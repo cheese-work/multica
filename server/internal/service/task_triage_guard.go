@@ -197,6 +197,11 @@ func guardIssueRunGate(ctx context.Context, q *db.Queries, issueID pgtype.UUID, 
 	if err := guardLoopBreaker(ctx, q, issueID, target); err != nil {
 		return ReviewGate{}, err
 	}
+	// Before the budget: a bounced blocked issue's handler run is refused
+	// whatever the budget has left (CHE-12599).
+	if err := guardPingPong(ctx, q, issueID, target); err != nil {
+		return ReviewGate{}, err
+	}
 	// Before the budget: a member's status move reopens a budget window, never
 	// this one (CHE-5720).
 	if err := guardWeeklyRuns(ctx, q, issueID, target); err != nil {

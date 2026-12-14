@@ -17,7 +17,7 @@ SET revision = revision + 1,
     updated_at = now()
 WHERE id = $1
   AND workspace_id = $2
-RETURNING id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id
+RETURNING id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id, actor_source, actor_source_label
 `
 
 type BumpCommentRevisionParams struct {
@@ -61,6 +61,8 @@ func (q *Queries) BumpCommentRevision(ctx context.Context, arg BumpCommentRevisi
 		&i.PinnedAt,
 		&i.PinnedByType,
 		&i.PinnedByID,
+		&i.ActorSource,
+		&i.ActorSourceLabel,
 	)
 	return i, err
 }
@@ -100,7 +102,7 @@ UPDATE comment SET
 WHERE comment.id IN (SELECT id FROM descendants)
   AND comment.id <> $1
   AND comment.resolved_at IS NOT NULL
-RETURNING id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id
+RETURNING id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id, actor_source, actor_source_label
 `
 
 type ClearOtherThreadResolutionsParams struct {
@@ -161,6 +163,8 @@ func (q *Queries) ClearOtherThreadResolutions(ctx context.Context, arg ClearOthe
 			&i.PinnedAt,
 			&i.PinnedByType,
 			&i.PinnedByID,
+			&i.ActorSource,
+			&i.ActorSourceLabel,
 		); err != nil {
 			return nil, err
 		}
@@ -191,7 +195,7 @@ UPDATE comment SET
     updated_at = now()
 WHERE comment.id IN (SELECT id FROM descendants)
   AND comment.resolved_at IS NOT NULL
-RETURNING id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id
+RETURNING id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id, actor_source, actor_source_label
 `
 
 type ClearThreadResolutionForReplyParams struct {
@@ -264,6 +268,8 @@ func (q *Queries) ClearThreadResolutionForReply(ctx context.Context, arg ClearTh
 			&i.PinnedAt,
 			&i.PinnedByType,
 			&i.PinnedByID,
+			&i.ActorSource,
+			&i.ActorSourceLabel,
 		); err != nil {
 			return nil, err
 		}
@@ -331,28 +337,6 @@ func (q *Queries) CountNewCommentsSince(ctx context.Context, arg CountNewComment
 	var count int64
 	err := row.Scan(&count)
 	return count, err
-}
-
-const countOtherPinnedCommentsForIssue = `-- name: CountOtherPinnedCommentsForIssue :one
-SELECT count(*)::int FROM comment
-WHERE issue_id = $1 AND workspace_id = $2
-  AND id <> $3
-  AND pinned_at IS NOT NULL AND deleted_at IS NULL
-`
-
-type CountOtherPinnedCommentsForIssueParams struct {
-	IssueID     pgtype.UUID `json:"issue_id"`
-	WorkspaceID pgtype.UUID `json:"workspace_id"`
-	CommentID   pgtype.UUID `json:"comment_id"`
-}
-
-// Pins on the issue besides @comment_id, so re-pinning a pinned comment is
-// never refused by the limit.
-func (q *Queries) CountOtherPinnedCommentsForIssue(ctx context.Context, arg CountOtherPinnedCommentsForIssueParams) (int32, error) {
-	row := q.db.QueryRow(ctx, countOtherPinnedCommentsForIssue, arg.IssueID, arg.WorkspaceID, arg.CommentID)
-	var column_1 int32
-	err := row.Scan(&column_1)
-	return column_1, err
 }
 
 const countThreadCommentsSince = `-- name: CountThreadCommentsSince :one
@@ -459,14 +443,16 @@ WITH touched_issue AS (
         revision = revision + 1,
         last_activity_at = GREATEST(COALESCE(last_activity_at, updated_at), now())
     WHERE issue.id = $1 AND issue.workspace_id = $2
-    RETURNING issue.id, issue.workspace_id, issue.revision
+    RETURNING issue.id, issue.workspace_id, issue.revision, issue.updated_at, issue.last_activity_at
 ), inserted_comment AS (
-    INSERT INTO comment (issue_id, workspace_id, author_type, author_id, content, type, parent_id, source_task_id, quick_action_id, via_plugin_id, suppressed_agent_ids, id, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, notify_only, ask_source_root_id)
-    SELECT ti.id, ti.workspace_id, $3, $4, $5, $6, $7, $8, $9, $10, $11::uuid[], COALESCE($12::uuid, gen_random_uuid()), $13::uuid, $14::uuid, $15::uuid, $16::text, COALESCE($17::boolean, false), $18::uuid
+    INSERT INTO comment (issue_id, workspace_id, author_type, author_id, content, type, parent_id, source_task_id, quick_action_id, via_plugin_id, actor_source, actor_source_label, suppressed_agent_ids, id, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, notify_only, ask_source_root_id)
+    SELECT ti.id, ti.workspace_id, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::uuid[], COALESCE($14::uuid, gen_random_uuid()), $15::uuid, $16::uuid, $17::uuid, $18::text, COALESCE($19::boolean, false), $20::uuid
     FROM touched_issue ti
-    RETURNING id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id
+    RETURNING id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id, actor_source, actor_source_label
 )
-SELECT inserted_comment.id, inserted_comment.issue_id, inserted_comment.author_type, inserted_comment.author_id, inserted_comment.content, inserted_comment.type, inserted_comment.created_at, inserted_comment.updated_at, inserted_comment.parent_id, inserted_comment.workspace_id, inserted_comment.resolved_at, inserted_comment.resolved_by_type, inserted_comment.resolved_by_id, inserted_comment.source_task_id, inserted_comment.quick_action_id, inserted_comment.via_plugin_id, inserted_comment.revision, inserted_comment.recovery_settled_at, inserted_comment.deleted_at, inserted_comment.suppressed_agent_ids, inserted_comment.decision_request_id, inserted_comment.decision_answer_id, inserted_comment.decision_intent_id, inserted_comment.decision_comment_kind, inserted_comment.github_notify_only, inserted_comment.taint_ids, inserted_comment.external_read, inserted_comment.notify_only, inserted_comment.ask_source_root_id, inserted_comment.pinned_at, inserted_comment.pinned_by_type, inserted_comment.pinned_by_id, touched_issue.revision AS issue_revision
+SELECT inserted_comment.id, inserted_comment.issue_id, inserted_comment.author_type, inserted_comment.author_id, inserted_comment.content, inserted_comment.type, inserted_comment.created_at, inserted_comment.updated_at, inserted_comment.parent_id, inserted_comment.workspace_id, inserted_comment.resolved_at, inserted_comment.resolved_by_type, inserted_comment.resolved_by_id, inserted_comment.source_task_id, inserted_comment.quick_action_id, inserted_comment.via_plugin_id, inserted_comment.revision, inserted_comment.recovery_settled_at, inserted_comment.deleted_at, inserted_comment.suppressed_agent_ids, inserted_comment.decision_request_id, inserted_comment.decision_answer_id, inserted_comment.decision_intent_id, inserted_comment.decision_comment_kind, inserted_comment.github_notify_only, inserted_comment.taint_ids, inserted_comment.external_read, inserted_comment.notify_only, inserted_comment.ask_source_root_id, inserted_comment.pinned_at, inserted_comment.pinned_by_type, inserted_comment.pinned_by_id, inserted_comment.actor_source, inserted_comment.actor_source_label, touched_issue.revision AS issue_revision,
+       touched_issue.updated_at AS issue_updated_at,
+       touched_issue.last_activity_at AS issue_last_activity_at
 FROM inserted_comment
 JOIN touched_issue ON touched_issue.id = inserted_comment.issue_id
 `
@@ -482,6 +468,8 @@ type CreateCommentParams struct {
 	SourceTaskID        pgtype.UUID   `json:"source_task_id"`
 	QuickActionID       pgtype.UUID   `json:"quick_action_id"`
 	ViaPluginID         pgtype.UUID   `json:"via_plugin_id"`
+	ActorSource         pgtype.Text   `json:"actor_source"`
+	ActorSourceLabel    pgtype.Text   `json:"actor_source_label"`
 	SuppressedAgentIds  []pgtype.UUID `json:"suppressed_agent_ids"`
 	ID                  pgtype.UUID   `json:"id"`
 	DecisionRequestID   pgtype.UUID   `json:"decision_request_id"`
@@ -525,7 +513,11 @@ type CreateCommentRow struct {
 	PinnedAt            pgtype.Timestamptz `json:"pinned_at"`
 	PinnedByType        pgtype.Text        `json:"pinned_by_type"`
 	PinnedByID          pgtype.UUID        `json:"pinned_by_id"`
+	ActorSource         pgtype.Text        `json:"actor_source"`
+	ActorSourceLabel    pgtype.Text        `json:"actor_source_label"`
 	IssueRevision       int64              `json:"issue_revision"`
+	IssueUpdatedAt      pgtype.Timestamptz `json:"issue_updated_at"`
+	IssueLastActivityAt pgtype.Timestamptz `json:"issue_last_activity_at"`
 }
 
 // A new comment counts as activity on its issue, so the same statement bumps
@@ -556,6 +548,8 @@ func (q *Queries) CreateComment(ctx context.Context, arg CreateCommentParams) (C
 		arg.SourceTaskID,
 		arg.QuickActionID,
 		arg.ViaPluginID,
+		arg.ActorSource,
+		arg.ActorSourceLabel,
 		arg.SuppressedAgentIds,
 		arg.ID,
 		arg.DecisionRequestID,
@@ -599,7 +593,11 @@ func (q *Queries) CreateComment(ctx context.Context, arg CreateCommentParams) (C
 		&i.PinnedAt,
 		&i.PinnedByType,
 		&i.PinnedByID,
+		&i.ActorSource,
+		&i.ActorSourceLabel,
 		&i.IssueRevision,
+		&i.IssueUpdatedAt,
+		&i.IssueLastActivityAt,
 	)
 	return i, err
 }
@@ -660,7 +658,7 @@ func (q *Queries) DeleteReplylessCommentTombstone(ctx context.Context, arg Delet
 }
 
 const getComment = `-- name: GetComment :one
-SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id FROM comment
+SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id, actor_source, actor_source_label FROM comment
 WHERE id = $1
 `
 
@@ -700,12 +698,14 @@ func (q *Queries) GetComment(ctx context.Context, id pgtype.UUID) (Comment, erro
 		&i.PinnedAt,
 		&i.PinnedByType,
 		&i.PinnedByID,
+		&i.ActorSource,
+		&i.ActorSourceLabel,
 	)
 	return i, err
 }
 
 const getCommentInWorkspace = `-- name: GetCommentInWorkspace :one
-SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id FROM comment
+SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id, actor_source, actor_source_label FROM comment
 WHERE id = $1 AND workspace_id = $2
 `
 
@@ -750,12 +750,14 @@ func (q *Queries) GetCommentInWorkspace(ctx context.Context, arg GetCommentInWor
 		&i.PinnedAt,
 		&i.PinnedByType,
 		&i.PinnedByID,
+		&i.ActorSource,
+		&i.ActorSourceLabel,
 	)
 	return i, err
 }
 
 const getDelegatedFailureRecoveryComment = `-- name: GetDelegatedFailureRecoveryComment :one
-SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id FROM comment
+SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id, actor_source, actor_source_label FROM comment
 WHERE issue_id = $1
   AND workspace_id = $2
   AND author_type = 'system'
@@ -811,12 +813,14 @@ func (q *Queries) GetDelegatedFailureRecoveryComment(ctx context.Context, arg Ge
 		&i.PinnedAt,
 		&i.PinnedByType,
 		&i.PinnedByID,
+		&i.ActorSource,
+		&i.ActorSourceLabel,
 	)
 	return i, err
 }
 
 const getDelegatedFailureRecoveryExhaustionComment = `-- name: GetDelegatedFailureRecoveryExhaustionComment :one
-SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id FROM comment
+SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id, actor_source, actor_source_label FROM comment
 WHERE issue_id = $1
   AND workspace_id = $2
   AND author_type = 'system'
@@ -872,12 +876,14 @@ func (q *Queries) GetDelegatedFailureRecoveryExhaustionComment(ctx context.Conte
 		&i.PinnedAt,
 		&i.PinnedByType,
 		&i.PinnedByID,
+		&i.ActorSource,
+		&i.ActorSourceLabel,
 	)
 	return i, err
 }
 
 const getLatestMemberCommentForIssueSince = `-- name: GetLatestMemberCommentForIssueSince :one
-SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id FROM comment
+SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id, actor_source, actor_source_label FROM comment
 WHERE issue_id = $1
   AND author_type = 'member'
   AND created_at > $2
@@ -936,6 +942,8 @@ func (q *Queries) GetLatestMemberCommentForIssueSince(ctx context.Context, arg G
 		&i.PinnedAt,
 		&i.PinnedByType,
 		&i.PinnedByID,
+		&i.ActorSource,
+		&i.ActorSourceLabel,
 	)
 	return i, err
 }
@@ -960,7 +968,7 @@ descendants AS (
     JOIN descendants d ON c.parent_id = d.id
     WHERE c.issue_id = $3 AND c.workspace_id = $4
 )
-SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id FROM comment
+SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id, actor_source, actor_source_label FROM comment
 WHERE comment.id IN (SELECT id FROM descendants)
   AND comment.deleted_at IS NULL
   AND comment.author_type = 'agent'
@@ -1024,6 +1032,8 @@ func (q *Queries) GetThreadLatestAgentComment(ctx context.Context, arg GetThread
 		&i.PinnedAt,
 		&i.PinnedByType,
 		&i.PinnedByID,
+		&i.ActorSource,
+		&i.ActorSourceLabel,
 	)
 	return i, err
 }
@@ -1048,7 +1058,7 @@ descendants AS (
     JOIN descendants d ON c.parent_id = d.id
     WHERE c.issue_id = $2 AND c.workspace_id = $3
 )
-SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id FROM comment
+SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id, actor_source, actor_source_label FROM comment
 WHERE comment.id IN (SELECT id FROM descendants)
   AND comment.deleted_at IS NULL
 ORDER BY comment.created_at DESC, comment.id DESC
@@ -1100,6 +1110,8 @@ func (q *Queries) GetThreadLatestComment(ctx context.Context, arg GetThreadLates
 		&i.PinnedAt,
 		&i.PinnedByType,
 		&i.PinnedByID,
+		&i.ActorSource,
+		&i.ActorSourceLabel,
 	)
 	return i, err
 }
@@ -1114,7 +1126,7 @@ WITH RECURSIVE root_of AS (
     FROM comment p
     JOIN root_of r ON p.id = r.parent_id
 )
-SELECT c.id, c.issue_id, c.author_type, c.author_id, c.content, c.type, c.created_at, c.updated_at, c.parent_id, c.workspace_id, c.resolved_at, c.resolved_by_type, c.resolved_by_id, c.source_task_id, c.quick_action_id, c.via_plugin_id, c.revision, c.recovery_settled_at, c.deleted_at, c.suppressed_agent_ids, c.decision_request_id, c.decision_answer_id, c.decision_intent_id, c.decision_comment_kind, c.github_notify_only, c.taint_ids, c.external_read, c.notify_only, c.ask_source_root_id, c.pinned_at, c.pinned_by_type, c.pinned_by_id FROM comment c
+SELECT c.id, c.issue_id, c.author_type, c.author_id, c.content, c.type, c.created_at, c.updated_at, c.parent_id, c.workspace_id, c.resolved_at, c.resolved_by_type, c.resolved_by_id, c.source_task_id, c.quick_action_id, c.via_plugin_id, c.revision, c.recovery_settled_at, c.deleted_at, c.suppressed_agent_ids, c.decision_request_id, c.decision_answer_id, c.decision_intent_id, c.decision_comment_kind, c.github_notify_only, c.taint_ids, c.external_read, c.notify_only, c.ask_source_root_id, c.pinned_at, c.pinned_by_type, c.pinned_by_id, c.actor_source, c.actor_source_label FROM comment c
 WHERE c.id = (SELECT id FROM root_of WHERE parent_id IS NULL LIMIT 1)
 `
 
@@ -1164,12 +1176,14 @@ func (q *Queries) GetThreadRoot(ctx context.Context, arg GetThreadRootParams) (C
 		&i.PinnedAt,
 		&i.PinnedByType,
 		&i.PinnedByID,
+		&i.ActorSource,
+		&i.ActorSourceLabel,
 	)
 	return i, err
 }
 
 const getTimeoutCheckpointComment = `-- name: GetTimeoutCheckpointComment :one
-SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id FROM comment
+SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id, actor_source, actor_source_label FROM comment
 WHERE issue_id = $1
   AND source_task_id = $2
   AND author_type = 'agent'
@@ -1224,6 +1238,8 @@ func (q *Queries) GetTimeoutCheckpointComment(ctx context.Context, arg GetTimeou
 		&i.PinnedAt,
 		&i.PinnedByType,
 		&i.PinnedByID,
+		&i.ActorSource,
+		&i.ActorSourceLabel,
 	)
 	return i, err
 }
@@ -1274,7 +1290,7 @@ func (q *Queries) IsCommentTriggerRateLimited(ctx context.Context, arg IsComment
 }
 
 const listChildCommentsForParents = `-- name: ListChildCommentsForParents :many
-SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id FROM comment
+SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id, actor_source, actor_source_label FROM comment
 WHERE parent_id = ANY($1::uuid[])
   AND issue_id = $2
   AND workspace_id = $3
@@ -1350,6 +1366,8 @@ func (q *Queries) ListChildCommentsForParents(ctx context.Context, arg ListChild
 			&i.PinnedAt,
 			&i.PinnedByType,
 			&i.PinnedByID,
+			&i.ActorSource,
+			&i.ActorSourceLabel,
 		); err != nil {
 			return nil, err
 		}
@@ -1363,7 +1381,7 @@ func (q *Queries) ListChildCommentsForParents(ctx context.Context, arg ListChild
 
 const listCommentAncestorPath = `-- name: ListCommentAncestorPath :many
 WITH RECURSIVE ancestor_path AS (
-  SELECT c.id, c.issue_id, c.author_type, c.author_id, c.content, c.type, c.created_at, c.updated_at, c.parent_id, c.workspace_id, c.resolved_at, c.resolved_by_type, c.resolved_by_id, c.source_task_id, c.quick_action_id, c.via_plugin_id, c.revision, c.recovery_settled_at, c.deleted_at, c.suppressed_agent_ids, c.decision_request_id, c.decision_answer_id, c.decision_intent_id, c.decision_comment_kind, c.github_notify_only, c.taint_ids, c.external_read, c.notify_only, c.ask_source_root_id, c.pinned_at, c.pinned_by_type, c.pinned_by_id, ARRAY[c.id]::uuid[] AS visited_ids, 1::integer AS depth, false AS cycle
+  SELECT c.id, c.issue_id, c.author_type, c.author_id, c.content, c.type, c.created_at, c.updated_at, c.parent_id, c.workspace_id, c.resolved_at, c.resolved_by_type, c.resolved_by_id, c.source_task_id, c.quick_action_id, c.via_plugin_id, c.revision, c.recovery_settled_at, c.deleted_at, c.suppressed_agent_ids, c.decision_request_id, c.decision_answer_id, c.decision_intent_id, c.decision_comment_kind, c.github_notify_only, c.taint_ids, c.external_read, c.notify_only, c.ask_source_root_id, c.pinned_at, c.pinned_by_type, c.pinned_by_id, c.actor_source, c.actor_source_label, ARRAY[c.id]::uuid[] AS visited_ids, 1::integer AS depth, false AS cycle
   FROM comment c
   WHERE c.id = $1
     AND c.workspace_id = $2
@@ -1371,7 +1389,7 @@ WITH RECURSIVE ancestor_path AS (
 
   UNION ALL
 
-  SELECT parent.id, parent.issue_id, parent.author_type, parent.author_id, parent.content, parent.type, parent.created_at, parent.updated_at, parent.parent_id, parent.workspace_id, parent.resolved_at, parent.resolved_by_type, parent.resolved_by_id, parent.source_task_id, parent.quick_action_id, parent.via_plugin_id, parent.revision, parent.recovery_settled_at, parent.deleted_at, parent.suppressed_agent_ids, parent.decision_request_id, parent.decision_answer_id, parent.decision_intent_id, parent.decision_comment_kind, parent.github_notify_only, parent.taint_ids, parent.external_read, parent.notify_only, parent.ask_source_root_id, parent.pinned_at, parent.pinned_by_type, parent.pinned_by_id,
+  SELECT parent.id, parent.issue_id, parent.author_type, parent.author_id, parent.content, parent.type, parent.created_at, parent.updated_at, parent.parent_id, parent.workspace_id, parent.resolved_at, parent.resolved_by_type, parent.resolved_by_id, parent.source_task_id, parent.quick_action_id, parent.via_plugin_id, parent.revision, parent.recovery_settled_at, parent.deleted_at, parent.suppressed_agent_ids, parent.decision_request_id, parent.decision_answer_id, parent.decision_intent_id, parent.decision_comment_kind, parent.github_notify_only, parent.taint_ids, parent.external_read, parent.notify_only, parent.ask_source_root_id, parent.pinned_at, parent.pinned_by_type, parent.pinned_by_id, parent.actor_source, parent.actor_source_label,
          path.visited_ids || parent.id,
          path.depth + 1,
          parent.id = ANY(path.visited_ids)
@@ -1384,7 +1402,7 @@ WITH RECURSIVE ancestor_path AS (
 )
 SELECT id, issue_id, author_type, author_id, content, type, created_at,
        updated_at, workspace_id, parent_id, resolved_at, resolved_by_type,
-       resolved_by_id, pinned_at, pinned_by_type, pinned_by_id, source_task_id, revision, quick_action_id, via_plugin_id,
+       resolved_by_id, pinned_at, pinned_by_type, pinned_by_id, source_task_id, revision, quick_action_id, via_plugin_id, actor_source, actor_source_label,
        deleted_at, depth, cycle
 FROM ancestor_path
 ORDER BY depth DESC
@@ -1397,29 +1415,31 @@ type ListCommentAncestorPathParams struct {
 }
 
 type ListCommentAncestorPathRow struct {
-	ID             pgtype.UUID        `json:"id"`
-	IssueID        pgtype.UUID        `json:"issue_id"`
-	AuthorType     string             `json:"author_type"`
-	AuthorID       pgtype.UUID        `json:"author_id"`
-	Content        string             `json:"content"`
-	Type           string             `json:"type"`
-	CreatedAt      pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
-	WorkspaceID    pgtype.UUID        `json:"workspace_id"`
-	ParentID       pgtype.UUID        `json:"parent_id"`
-	ResolvedAt     pgtype.Timestamptz `json:"resolved_at"`
-	ResolvedByType pgtype.Text        `json:"resolved_by_type"`
-	ResolvedByID   pgtype.UUID        `json:"resolved_by_id"`
-	PinnedAt       pgtype.Timestamptz `json:"pinned_at"`
-	PinnedByType   pgtype.Text        `json:"pinned_by_type"`
-	PinnedByID     pgtype.UUID        `json:"pinned_by_id"`
-	SourceTaskID   pgtype.UUID        `json:"source_task_id"`
-	Revision       int64              `json:"revision"`
-	QuickActionID  pgtype.UUID        `json:"quick_action_id"`
-	ViaPluginID    pgtype.UUID        `json:"via_plugin_id"`
-	DeletedAt      pgtype.Timestamptz `json:"deleted_at"`
-	Depth          int32              `json:"depth"`
-	Cycle          bool               `json:"cycle"`
+	ID               pgtype.UUID        `json:"id"`
+	IssueID          pgtype.UUID        `json:"issue_id"`
+	AuthorType       string             `json:"author_type"`
+	AuthorID         pgtype.UUID        `json:"author_id"`
+	Content          string             `json:"content"`
+	Type             string             `json:"type"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	WorkspaceID      pgtype.UUID        `json:"workspace_id"`
+	ParentID         pgtype.UUID        `json:"parent_id"`
+	ResolvedAt       pgtype.Timestamptz `json:"resolved_at"`
+	ResolvedByType   pgtype.Text        `json:"resolved_by_type"`
+	ResolvedByID     pgtype.UUID        `json:"resolved_by_id"`
+	PinnedAt         pgtype.Timestamptz `json:"pinned_at"`
+	PinnedByType     pgtype.Text        `json:"pinned_by_type"`
+	PinnedByID       pgtype.UUID        `json:"pinned_by_id"`
+	SourceTaskID     pgtype.UUID        `json:"source_task_id"`
+	Revision         int64              `json:"revision"`
+	QuickActionID    pgtype.UUID        `json:"quick_action_id"`
+	ViaPluginID      pgtype.UUID        `json:"via_plugin_id"`
+	ActorSource      pgtype.Text        `json:"actor_source"`
+	ActorSourceLabel pgtype.Text        `json:"actor_source_label"`
+	DeletedAt        pgtype.Timestamptz `json:"deleted_at"`
+	Depth            int32              `json:"depth"`
+	Cycle            bool               `json:"cycle"`
 }
 
 func (q *Queries) ListCommentAncestorPath(ctx context.Context, arg ListCommentAncestorPathParams) ([]ListCommentAncestorPathRow, error) {
@@ -1452,6 +1472,8 @@ func (q *Queries) ListCommentAncestorPath(ctx context.Context, arg ListCommentAn
 			&i.Revision,
 			&i.QuickActionID,
 			&i.ViaPluginID,
+			&i.ActorSource,
+			&i.ActorSourceLabel,
 			&i.DeletedAt,
 			&i.Depth,
 			&i.Cycle,
@@ -1584,7 +1606,7 @@ recent_replies AS (
   ORDER BY th.created_at DESC, th.id DESC
   LIMIT $6
 )
-SELECT c.id, c.issue_id, c.author_type, c.author_id, c.content, c.type, c.created_at, c.updated_at, c.parent_id, c.workspace_id, c.resolved_at, c.resolved_by_type, c.resolved_by_id, c.source_task_id, c.quick_action_id, c.via_plugin_id, c.revision, c.recovery_settled_at, c.deleted_at, c.suppressed_agent_ids, c.decision_request_id, c.decision_answer_id, c.decision_intent_id, c.decision_comment_kind, c.github_notify_only, c.taint_ids, c.external_read, c.notify_only, c.ask_source_root_id, c.pinned_at, c.pinned_by_type, c.pinned_by_id
+SELECT c.id, c.issue_id, c.author_type, c.author_id, c.content, c.type, c.created_at, c.updated_at, c.parent_id, c.workspace_id, c.resolved_at, c.resolved_by_type, c.resolved_by_id, c.source_task_id, c.quick_action_id, c.via_plugin_id, c.revision, c.recovery_settled_at, c.deleted_at, c.suppressed_agent_ids, c.decision_request_id, c.decision_answer_id, c.decision_intent_id, c.decision_comment_kind, c.github_notify_only, c.taint_ids, c.external_read, c.notify_only, c.ask_source_root_id, c.pinned_at, c.pinned_by_type, c.pinned_by_id, c.actor_source, c.actor_source_label
 FROM comment c
 WHERE c.id IN (SELECT id FROM recent_replies)
    OR (c.id = $1
@@ -1657,6 +1679,8 @@ func (q *Queries) ListCommentThreadContext(ctx context.Context, arg ListCommentT
 			&i.PinnedAt,
 			&i.PinnedByType,
 			&i.PinnedByID,
+			&i.ActorSource,
+			&i.ActorSourceLabel,
 		); err != nil {
 			return nil, err
 		}
@@ -1670,7 +1694,7 @@ func (q *Queries) ListCommentThreadContext(ctx context.Context, arg ListCommentT
 
 const listCommentThreadHistory = `-- name: ListCommentThreadHistory :many
 WITH RECURSIVE thread_history AS (
-  SELECT root.id, root.issue_id, root.author_type, root.author_id, root.content, root.type, root.created_at, root.updated_at, root.parent_id, root.workspace_id, root.resolved_at, root.resolved_by_type, root.resolved_by_id, root.source_task_id, root.quick_action_id, root.via_plugin_id, root.revision, root.recovery_settled_at, root.deleted_at, root.suppressed_agent_ids, root.decision_request_id, root.decision_answer_id, root.decision_intent_id, root.decision_comment_kind, root.github_notify_only, root.taint_ids, root.external_read, root.notify_only, root.ask_source_root_id, root.pinned_at, root.pinned_by_type, root.pinned_by_id
+  SELECT root.id, root.issue_id, root.author_type, root.author_id, root.content, root.type, root.created_at, root.updated_at, root.parent_id, root.workspace_id, root.resolved_at, root.resolved_by_type, root.resolved_by_id, root.source_task_id, root.quick_action_id, root.via_plugin_id, root.revision, root.recovery_settled_at, root.deleted_at, root.suppressed_agent_ids, root.decision_request_id, root.decision_answer_id, root.decision_intent_id, root.decision_comment_kind, root.github_notify_only, root.taint_ids, root.external_read, root.notify_only, root.ask_source_root_id, root.pinned_at, root.pinned_by_type, root.pinned_by_id, root.actor_source, root.actor_source_label
   FROM comment root
   WHERE root.id = $2
     AND root.workspace_id = $3
@@ -1683,7 +1707,7 @@ WITH RECURSIVE thread_history AS (
 
   UNION ALL
 
-  SELECT child.id, child.issue_id, child.author_type, child.author_id, child.content, child.type, child.created_at, child.updated_at, child.parent_id, child.workspace_id, child.resolved_at, child.resolved_by_type, child.resolved_by_id, child.source_task_id, child.quick_action_id, child.via_plugin_id, child.revision, child.recovery_settled_at, child.deleted_at, child.suppressed_agent_ids, child.decision_request_id, child.decision_answer_id, child.decision_intent_id, child.decision_comment_kind, child.github_notify_only, child.taint_ids, child.external_read, child.notify_only, child.ask_source_root_id, child.pinned_at, child.pinned_by_type, child.pinned_by_id
+  SELECT child.id, child.issue_id, child.author_type, child.author_id, child.content, child.type, child.created_at, child.updated_at, child.parent_id, child.workspace_id, child.resolved_at, child.resolved_by_type, child.resolved_by_id, child.source_task_id, child.quick_action_id, child.via_plugin_id, child.revision, child.recovery_settled_at, child.deleted_at, child.suppressed_agent_ids, child.decision_request_id, child.decision_answer_id, child.decision_intent_id, child.decision_comment_kind, child.github_notify_only, child.taint_ids, child.external_read, child.notify_only, child.ask_source_root_id, child.pinned_at, child.pinned_by_type, child.pinned_by_id, child.actor_source, child.actor_source_label
   FROM comment child
   JOIN thread_history parent ON child.parent_id = parent.id
   WHERE child.workspace_id = $3
@@ -1693,7 +1717,7 @@ WITH RECURSIVE thread_history AS (
       $6::uuid
     )
 )
-SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id
+SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id, actor_source, actor_source_label
 FROM thread_history
 ORDER BY created_at, id
 LIMIT $1
@@ -1741,6 +1765,8 @@ type ListCommentThreadHistoryRow struct {
 	PinnedAt            pgtype.Timestamptz `json:"pinned_at"`
 	PinnedByType        pgtype.Text        `json:"pinned_by_type"`
 	PinnedByID          pgtype.UUID        `json:"pinned_by_id"`
+	ActorSource         pgtype.Text        `json:"actor_source"`
+	ActorSourceLabel    pgtype.Text        `json:"actor_source_label"`
 }
 
 // Capture the anchor comment's complete chronological thread through that
@@ -1795,6 +1821,8 @@ func (q *Queries) ListCommentThreadHistory(ctx context.Context, arg ListCommentT
 			&i.PinnedAt,
 			&i.PinnedByType,
 			&i.PinnedByID,
+			&i.ActorSource,
+			&i.ActorSourceLabel,
 		); err != nil {
 			return nil, err
 		}
@@ -1807,7 +1835,7 @@ func (q *Queries) ListCommentThreadHistory(ctx context.Context, arg ListCommentT
 }
 
 const listCommentsByIDsForIssue = `-- name: ListCommentsByIDsForIssue :many
-SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id FROM comment
+SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id, actor_source, actor_source_label FROM comment
 WHERE id = ANY($1::uuid[])
   AND issue_id = $2
   AND workspace_id = $3
@@ -1871,6 +1899,8 @@ func (q *Queries) ListCommentsByIDsForIssue(ctx context.Context, arg ListComment
 			&i.PinnedAt,
 			&i.PinnedByType,
 			&i.PinnedByID,
+			&i.ActorSource,
+			&i.ActorSourceLabel,
 		); err != nil {
 			return nil, err
 		}
@@ -1883,8 +1913,8 @@ func (q *Queries) ListCommentsByIDsForIssue(ctx context.Context, arg ListComment
 }
 
 const listCommentsForIssue = `-- name: ListCommentsForIssue :many
-SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id FROM (
-    SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id FROM comment
+SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id, actor_source, actor_source_label FROM (
+    SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id, actor_source, actor_source_label FROM comment
     WHERE issue_id = $1 AND workspace_id = $2
     ORDER BY created_at DESC, id DESC
     LIMIT $3
@@ -1957,6 +1987,8 @@ func (q *Queries) ListCommentsForIssue(ctx context.Context, arg ListCommentsForI
 			&i.PinnedAt,
 			&i.PinnedByType,
 			&i.PinnedByID,
+			&i.ActorSource,
+			&i.ActorSourceLabel,
 		); err != nil {
 			return nil, err
 		}
@@ -1969,7 +2001,7 @@ func (q *Queries) ListCommentsForIssue(ctx context.Context, arg ListCommentsForI
 }
 
 const listCommentsForIssueUpTo = `-- name: ListCommentsForIssueUpTo :many
-SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id FROM comment
+SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id, actor_source, actor_source_label FROM comment
 WHERE issue_id = $1
   AND workspace_id = $2
   AND created_at <= $3
@@ -2036,6 +2068,8 @@ func (q *Queries) ListCommentsForIssueUpTo(ctx context.Context, arg ListComments
 			&i.PinnedAt,
 			&i.PinnedByType,
 			&i.PinnedByID,
+			&i.ActorSource,
+			&i.ActorSourceLabel,
 		); err != nil {
 			return nil, err
 		}
@@ -2048,7 +2082,7 @@ func (q *Queries) ListCommentsForIssueUpTo(ctx context.Context, arg ListComments
 }
 
 const listCommentsSinceForIssue = `-- name: ListCommentsSinceForIssue :many
-SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id FROM comment
+SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id, actor_source, actor_source_label FROM comment
 WHERE issue_id = $1 AND workspace_id = $2 AND created_at > $3
 ORDER BY created_at ASC, id ASC
 LIMIT $4
@@ -2110,6 +2144,8 @@ func (q *Queries) ListCommentsSinceForIssue(ctx context.Context, arg ListComment
 			&i.PinnedAt,
 			&i.PinnedByType,
 			&i.PinnedByID,
+			&i.ActorSource,
+			&i.ActorSourceLabel,
 		); err != nil {
 			return nil, err
 		}
@@ -2179,7 +2215,7 @@ func (q *Queries) ListEarlierIdenticalMemberCommentIDs(ctx context.Context, arg 
 }
 
 const listMemberCommentsForIssue = `-- name: ListMemberCommentsForIssue :many
-SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id FROM comment
+SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id, actor_source, actor_source_label FROM comment
 WHERE issue_id = $1 AND workspace_id = $2 AND author_type = 'member'
 ORDER BY created_at ASC, id ASC
 LIMIT $3
@@ -2244,6 +2280,8 @@ func (q *Queries) ListMemberCommentsForIssue(ctx context.Context, arg ListMember
 			&i.PinnedAt,
 			&i.PinnedByType,
 			&i.PinnedByID,
+			&i.ActorSource,
+			&i.ActorSourceLabel,
 		); err != nil {
 			return nil, err
 		}
@@ -2256,7 +2294,7 @@ func (q *Queries) ListMemberCommentsForIssue(ctx context.Context, arg ListMember
 }
 
 const listPinnedCommentsForIssue = `-- name: ListPinnedCommentsForIssue :many
-SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id FROM comment
+SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id, actor_source, actor_source_label FROM comment
 WHERE issue_id = $1 AND workspace_id = $2
   AND pinned_at IS NOT NULL AND deleted_at IS NULL
 ORDER BY created_at ASC, id ASC
@@ -2310,6 +2348,8 @@ func (q *Queries) ListPinnedCommentsForIssue(ctx context.Context, arg ListPinned
 			&i.PinnedAt,
 			&i.PinnedByType,
 			&i.PinnedByID,
+			&i.ActorSource,
+			&i.ActorSourceLabel,
 		); err != nil {
 			return nil, err
 		}
@@ -2355,7 +2395,7 @@ picked AS (
 SELECT c.id, c.issue_id, c.author_type, c.author_id, c.content, c.type,
        c.created_at, c.updated_at, c.parent_id, c.workspace_id,
        c.resolved_at, c.resolved_by_type, c.resolved_by_id, c.pinned_at, c.pinned_by_type, c.pinned_by_id,
-       c.source_task_id, c.quick_action_id, c.revision, c.deleted_at,
+       c.source_task_id, c.quick_action_id, c.actor_source, c.actor_source_label, c.revision, c.deleted_at,
        p.root_id AS thread_root_id,
        p.last_activity_at AS thread_last_activity_at
 FROM picked p
@@ -2392,6 +2432,8 @@ type ListRecentThreadCommentsForIssueRow struct {
 	PinnedByID           pgtype.UUID        `json:"pinned_by_id"`
 	SourceTaskID         pgtype.UUID        `json:"source_task_id"`
 	QuickActionID        pgtype.UUID        `json:"quick_action_id"`
+	ActorSource          pgtype.Text        `json:"actor_source"`
+	ActorSourceLabel     pgtype.Text        `json:"actor_source_label"`
 	Revision             int64              `json:"revision"`
 	DeletedAt            pgtype.Timestamptz `json:"deleted_at"`
 	ThreadRootID         pgtype.UUID        `json:"thread_root_id"`
@@ -2461,6 +2503,8 @@ func (q *Queries) ListRecentThreadCommentsForIssue(ctx context.Context, arg List
 			&i.PinnedByID,
 			&i.SourceTaskID,
 			&i.QuickActionID,
+			&i.ActorSource,
+			&i.ActorSourceLabel,
 			&i.Revision,
 			&i.DeletedAt,
 			&i.ThreadRootID,
@@ -2477,7 +2521,7 @@ func (q *Queries) ListRecentThreadCommentsForIssue(ctx context.Context, arg List
 }
 
 const listReconcilableCommentsForIssueSince = `-- name: ListReconcilableCommentsForIssueSince :many
-SELECT c.id, c.issue_id, c.author_type, c.author_id, c.content, c.type, c.created_at, c.updated_at, c.parent_id, c.workspace_id, c.resolved_at, c.resolved_by_type, c.resolved_by_id, c.source_task_id, c.quick_action_id, c.via_plugin_id, c.revision, c.recovery_settled_at, c.deleted_at, c.suppressed_agent_ids, c.decision_request_id, c.decision_answer_id, c.decision_intent_id, c.decision_comment_kind, c.github_notify_only, c.taint_ids, c.external_read, c.notify_only, c.ask_source_root_id, c.pinned_at, c.pinned_by_type, c.pinned_by_id FROM comment c
+SELECT c.id, c.issue_id, c.author_type, c.author_id, c.content, c.type, c.created_at, c.updated_at, c.parent_id, c.workspace_id, c.resolved_at, c.resolved_by_type, c.resolved_by_id, c.source_task_id, c.quick_action_id, c.via_plugin_id, c.revision, c.recovery_settled_at, c.deleted_at, c.suppressed_agent_ids, c.decision_request_id, c.decision_answer_id, c.decision_intent_id, c.decision_comment_kind, c.github_notify_only, c.taint_ids, c.external_read, c.notify_only, c.ask_source_root_id, c.pinned_at, c.pinned_by_type, c.pinned_by_id, c.actor_source, c.actor_source_label FROM comment c
 WHERE c.issue_id = $1
   AND (c.id = ANY($2::uuid[])
        OR comment_thread_root_id(c.id) = $3::uuid
@@ -2624,6 +2668,8 @@ func (q *Queries) ListReconcilableCommentsForIssueSince(ctx context.Context, arg
 			&i.PinnedAt,
 			&i.PinnedByType,
 			&i.PinnedByID,
+			&i.ActorSource,
+			&i.ActorSourceLabel,
 		); err != nil {
 			return nil, err
 		}
@@ -2676,7 +2722,7 @@ thread_resolutions AS (
 SELECT c.id, c.issue_id, c.author_type, c.author_id, c.content, c.type,
        c.created_at, c.updated_at, c.parent_id, c.workspace_id,
        c.resolved_at, c.resolved_by_type, c.resolved_by_id, c.pinned_at, c.pinned_by_type, c.pinned_by_id,
-       c.source_task_id, c.quick_action_id, c.revision, c.deleted_at,
+       c.source_task_id, c.quick_action_id, c.actor_source, c.actor_source_label, c.revision, c.deleted_at,
        ts.reply_count AS reply_count,
        ts.last_activity_at AS last_activity_at,
        tr.resolution_id AS resolution_id,
@@ -2713,6 +2759,8 @@ type ListRootCommentsForIssueRow struct {
 	PinnedByID        pgtype.UUID        `json:"pinned_by_id"`
 	SourceTaskID      pgtype.UUID        `json:"source_task_id"`
 	QuickActionID     pgtype.UUID        `json:"quick_action_id"`
+	ActorSource       pgtype.Text        `json:"actor_source"`
+	ActorSourceLabel  pgtype.Text        `json:"actor_source_label"`
 	Revision          int64              `json:"revision"`
 	DeletedAt         pgtype.Timestamptz `json:"deleted_at"`
 	ReplyCount        int32              `json:"reply_count"`
@@ -2761,6 +2809,8 @@ func (q *Queries) ListRootCommentsForIssue(ctx context.Context, arg ListRootComm
 			&i.PinnedByID,
 			&i.SourceTaskID,
 			&i.QuickActionID,
+			&i.ActorSource,
+			&i.ActorSourceLabel,
 			&i.Revision,
 			&i.DeletedAt,
 			&i.ReplyCount,
@@ -2820,7 +2870,7 @@ thread_resolutions AS (
 SELECT c.id, c.issue_id, c.author_type, c.author_id, c.content, c.type,
        c.created_at, c.updated_at, c.parent_id, c.workspace_id,
        c.resolved_at, c.resolved_by_type, c.resolved_by_id, c.pinned_at, c.pinned_by_type, c.pinned_by_id,
-       c.source_task_id, c.quick_action_id, c.revision, c.deleted_at,
+       c.source_task_id, c.quick_action_id, c.actor_source, c.actor_source_label, c.revision, c.deleted_at,
        ts.reply_count AS reply_count,
        ts.last_activity_at AS last_activity_at,
        tr.resolution_id AS resolution_id,
@@ -2858,6 +2908,8 @@ type ListRootCommentsSinceForIssueRow struct {
 	PinnedByID        pgtype.UUID        `json:"pinned_by_id"`
 	SourceTaskID      pgtype.UUID        `json:"source_task_id"`
 	QuickActionID     pgtype.UUID        `json:"quick_action_id"`
+	ActorSource       pgtype.Text        `json:"actor_source"`
+	ActorSourceLabel  pgtype.Text        `json:"actor_source_label"`
 	Revision          int64              `json:"revision"`
 	DeletedAt         pgtype.Timestamptz `json:"deleted_at"`
 	ReplyCount        int32              `json:"reply_count"`
@@ -2906,6 +2958,8 @@ func (q *Queries) ListRootCommentsSinceForIssue(ctx context.Context, arg ListRoo
 			&i.PinnedByID,
 			&i.SourceTaskID,
 			&i.QuickActionID,
+			&i.ActorSource,
+			&i.ActorSourceLabel,
 			&i.Revision,
 			&i.DeletedAt,
 			&i.ReplyCount,
@@ -2941,14 +2995,14 @@ descendants AS (
     SELECT c.id, c.issue_id, c.author_type, c.author_id, c.content, c.type,
            c.created_at, c.updated_at, c.parent_id, c.workspace_id,
            c.resolved_at, c.resolved_by_type, c.resolved_by_id, c.pinned_at, c.pinned_by_type, c.pinned_by_id,
-           c.source_task_id, c.quick_action_id, c.revision, c.deleted_at
+           c.source_task_id, c.quick_action_id, c.actor_source, c.actor_source_label, c.revision, c.deleted_at
     FROM comment c
     JOIN thread_root tr ON c.id = tr.id
     UNION
     SELECT c.id, c.issue_id, c.author_type, c.author_id, c.content, c.type,
            c.created_at, c.updated_at, c.parent_id, c.workspace_id,
            c.resolved_at, c.resolved_by_type, c.resolved_by_id, c.pinned_at, c.pinned_by_type, c.pinned_by_id,
-           c.source_task_id, c.quick_action_id, c.revision, c.deleted_at
+           c.source_task_id, c.quick_action_id, c.actor_source, c.actor_source_label, c.revision, c.deleted_at
     FROM comment c
     JOIN descendants d ON c.parent_id = d.id
     WHERE c.issue_id = $2 AND c.workspace_id = $3
@@ -2957,7 +3011,7 @@ reply_page AS (
     SELECT d.id, d.issue_id, d.author_type, d.author_id, d.content, d.type,
            d.created_at, d.updated_at, d.parent_id, d.workspace_id,
            d.resolved_at, d.resolved_by_type, d.resolved_by_id, d.pinned_at, d.pinned_by_type, d.pinned_by_id,
-           d.source_task_id, d.quick_action_id, d.revision, d.deleted_at
+           d.source_task_id, d.quick_action_id, d.actor_source, d.actor_source_label, d.revision, d.deleted_at
     FROM descendants d
     WHERE d.id NOT IN (SELECT id FROM thread_root)
       AND (
@@ -2970,19 +3024,19 @@ reply_page AS (
 SELECT id, issue_id, author_type, author_id, content, type,
        created_at, updated_at, parent_id, workspace_id,
        resolved_at, resolved_by_type, resolved_by_id, pinned_at, pinned_by_type, pinned_by_id,
-       source_task_id, quick_action_id, revision, deleted_at
+       source_task_id, quick_action_id, actor_source, actor_source_label, revision, deleted_at
 FROM (
     SELECT d.id, d.issue_id, d.author_type, d.author_id, d.content, d.type,
            d.created_at, d.updated_at, d.parent_id, d.workspace_id,
            d.resolved_at, d.resolved_by_type, d.resolved_by_id, d.pinned_at, d.pinned_by_type, d.pinned_by_id,
-           d.source_task_id, d.quick_action_id, d.revision, d.deleted_at
+           d.source_task_id, d.quick_action_id, d.actor_source, d.actor_source_label, d.revision, d.deleted_at
     FROM descendants d
     JOIN thread_root tr ON d.id = tr.id
     UNION ALL
     SELECT id, issue_id, author_type, author_id, content, type,
            created_at, updated_at, parent_id, workspace_id,
            resolved_at, resolved_by_type, resolved_by_id, pinned_at, pinned_by_type, pinned_by_id,
-           source_task_id, quick_action_id, revision, deleted_at
+           source_task_id, quick_action_id, actor_source, actor_source_label, revision, deleted_at
     FROM reply_page
 ) combined
 ORDER BY created_at ASC, id ASC
@@ -2999,26 +3053,28 @@ type ListThreadCommentsForIssuePagedParams struct {
 }
 
 type ListThreadCommentsForIssuePagedRow struct {
-	ID             pgtype.UUID        `json:"id"`
-	IssueID        pgtype.UUID        `json:"issue_id"`
-	AuthorType     string             `json:"author_type"`
-	AuthorID       pgtype.UUID        `json:"author_id"`
-	Content        string             `json:"content"`
-	Type           string             `json:"type"`
-	CreatedAt      pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
-	ParentID       pgtype.UUID        `json:"parent_id"`
-	WorkspaceID    pgtype.UUID        `json:"workspace_id"`
-	ResolvedAt     pgtype.Timestamptz `json:"resolved_at"`
-	ResolvedByType pgtype.Text        `json:"resolved_by_type"`
-	ResolvedByID   pgtype.UUID        `json:"resolved_by_id"`
-	PinnedAt       pgtype.Timestamptz `json:"pinned_at"`
-	PinnedByType   pgtype.Text        `json:"pinned_by_type"`
-	PinnedByID     pgtype.UUID        `json:"pinned_by_id"`
-	SourceTaskID   pgtype.UUID        `json:"source_task_id"`
-	QuickActionID  pgtype.UUID        `json:"quick_action_id"`
-	Revision       int64              `json:"revision"`
-	DeletedAt      pgtype.Timestamptz `json:"deleted_at"`
+	ID               pgtype.UUID        `json:"id"`
+	IssueID          pgtype.UUID        `json:"issue_id"`
+	AuthorType       string             `json:"author_type"`
+	AuthorID         pgtype.UUID        `json:"author_id"`
+	Content          string             `json:"content"`
+	Type             string             `json:"type"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	ParentID         pgtype.UUID        `json:"parent_id"`
+	WorkspaceID      pgtype.UUID        `json:"workspace_id"`
+	ResolvedAt       pgtype.Timestamptz `json:"resolved_at"`
+	ResolvedByType   pgtype.Text        `json:"resolved_by_type"`
+	ResolvedByID     pgtype.UUID        `json:"resolved_by_id"`
+	PinnedAt         pgtype.Timestamptz `json:"pinned_at"`
+	PinnedByType     pgtype.Text        `json:"pinned_by_type"`
+	PinnedByID       pgtype.UUID        `json:"pinned_by_id"`
+	SourceTaskID     pgtype.UUID        `json:"source_task_id"`
+	QuickActionID    pgtype.UUID        `json:"quick_action_id"`
+	ActorSource      pgtype.Text        `json:"actor_source"`
+	ActorSourceLabel pgtype.Text        `json:"actor_source_label"`
+	Revision         int64              `json:"revision"`
+	DeletedAt        pgtype.Timestamptz `json:"deleted_at"`
 }
 
 // Resolves @anchor_id to its thread root, recursively expands every descendant,
@@ -3072,6 +3128,8 @@ func (q *Queries) ListThreadCommentsForIssuePaged(ctx context.Context, arg ListT
 			&i.PinnedByID,
 			&i.SourceTaskID,
 			&i.QuickActionID,
+			&i.ActorSource,
+			&i.ActorSourceLabel,
 			&i.Revision,
 			&i.DeletedAt,
 		); err != nil {
@@ -3273,7 +3331,7 @@ WITH locked_issue AS MATERIALIZED (
     -- folding/re-evaluation and is not, by itself, a lock-order guarantee.
     SELECT count(*) AS locked_count FROM locked_issue
 )
-SELECT comment.id, comment.issue_id, comment.author_type, comment.author_id, comment.content, comment.type, comment.created_at, comment.updated_at, comment.parent_id, comment.workspace_id, comment.resolved_at, comment.resolved_by_type, comment.resolved_by_id, comment.source_task_id, comment.quick_action_id, comment.via_plugin_id, comment.revision, comment.recovery_settled_at, comment.deleted_at, comment.suppressed_agent_ids, comment.decision_request_id, comment.decision_answer_id, comment.decision_intent_id, comment.decision_comment_kind, comment.github_notify_only, comment.taint_ids, comment.external_read, comment.notify_only, comment.ask_source_root_id, comment.pinned_at, comment.pinned_by_type, comment.pinned_by_id
+SELECT comment.id, comment.issue_id, comment.author_type, comment.author_id, comment.content, comment.type, comment.created_at, comment.updated_at, comment.parent_id, comment.workspace_id, comment.resolved_at, comment.resolved_by_type, comment.resolved_by_id, comment.source_task_id, comment.quick_action_id, comment.via_plugin_id, comment.revision, comment.recovery_settled_at, comment.deleted_at, comment.suppressed_agent_ids, comment.decision_request_id, comment.decision_answer_id, comment.decision_intent_id, comment.decision_comment_kind, comment.github_notify_only, comment.taint_ids, comment.external_read, comment.notify_only, comment.ask_source_root_id, comment.pinned_at, comment.pinned_by_type, comment.pinned_by_id, comment.actor_source, comment.actor_source_label
 FROM comment
 CROSS JOIN issue_fence
 WHERE comment.id = $1 AND comment.workspace_id = $2
@@ -3335,6 +3393,8 @@ func (q *Queries) LockCommentForDelete(ctx context.Context, arg LockCommentForDe
 		&i.PinnedAt,
 		&i.PinnedByType,
 		&i.PinnedByID,
+		&i.ActorSource,
+		&i.ActorSourceLabel,
 	)
 	return i, err
 }
@@ -3373,7 +3433,7 @@ WITH locked_issue AS MATERIALIZED (
 ), issue_fence AS MATERIALIZED (
     SELECT count(*) AS locked_count FROM locked_issue
 )
-SELECT comment.id, comment.issue_id, comment.author_type, comment.author_id, comment.content, comment.type, comment.created_at, comment.updated_at, comment.parent_id, comment.workspace_id, comment.resolved_at, comment.resolved_by_type, comment.resolved_by_id, comment.source_task_id, comment.quick_action_id, comment.via_plugin_id, comment.revision, comment.recovery_settled_at, comment.deleted_at, comment.suppressed_agent_ids, comment.decision_request_id, comment.decision_answer_id, comment.decision_intent_id, comment.decision_comment_kind, comment.github_notify_only, comment.taint_ids, comment.external_read, comment.notify_only, comment.ask_source_root_id, comment.pinned_at, comment.pinned_by_type, comment.pinned_by_id
+SELECT comment.id, comment.issue_id, comment.author_type, comment.author_id, comment.content, comment.type, comment.created_at, comment.updated_at, comment.parent_id, comment.workspace_id, comment.resolved_at, comment.resolved_by_type, comment.resolved_by_id, comment.source_task_id, comment.quick_action_id, comment.via_plugin_id, comment.revision, comment.recovery_settled_at, comment.deleted_at, comment.suppressed_agent_ids, comment.decision_request_id, comment.decision_answer_id, comment.decision_intent_id, comment.decision_comment_kind, comment.github_notify_only, comment.taint_ids, comment.external_read, comment.notify_only, comment.ask_source_root_id, comment.pinned_at, comment.pinned_by_type, comment.pinned_by_id, comment.actor_source, comment.actor_source_label
 FROM comment
 CROSS JOIN issue_fence
 WHERE comment.id = $1 AND comment.workspace_id = $2
@@ -3429,6 +3489,8 @@ func (q *Queries) LockLiveComment(ctx context.Context, arg LockLiveCommentParams
 		&i.PinnedAt,
 		&i.PinnedByType,
 		&i.PinnedByID,
+		&i.ActorSource,
+		&i.ActorSourceLabel,
 	)
 	return i, err
 }
@@ -3453,7 +3515,7 @@ UPDATE comment SET
     updated_at = CASE WHEN pinned_at IS NULL THEN now() ELSE updated_at END
 WHERE id = $3
   AND deleted_at IS NULL
-RETURNING id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id
+RETURNING id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id, actor_source, actor_source_label
 `
 
 type PinCommentParams struct {
@@ -3462,8 +3524,7 @@ type PinCommentParams struct {
 	ID           pgtype.UUID `json:"id"`
 }
 
-// Idempotent: re-pinning keeps the original pinned_at + pinner. The handler
-// holds the issue lock and checks the per-issue limit in the same transaction.
+// Idempotent: re-pinning keeps the original pinned_at + pinner.
 func (q *Queries) PinComment(ctx context.Context, arg PinCommentParams) (Comment, error) {
 	row := q.db.QueryRow(ctx, pinComment, arg.PinnedByType, arg.PinnedByID, arg.ID)
 	var i Comment
@@ -3500,6 +3561,8 @@ func (q *Queries) PinComment(ctx context.Context, arg PinCommentParams) (Comment
 		&i.PinnedAt,
 		&i.PinnedByType,
 		&i.PinnedByID,
+		&i.ActorSource,
+		&i.ActorSourceLabel,
 	)
 	return i, err
 }
@@ -3513,7 +3576,7 @@ UPDATE comment SET
     updated_at = CASE WHEN resolved_at IS NULL THEN now() ELSE updated_at END
 WHERE id = $1
   AND deleted_at IS NULL
-RETURNING id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id
+RETURNING id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id, actor_source, actor_source_label
 `
 
 type ResolveCommentParams struct {
@@ -3561,6 +3624,8 @@ func (q *Queries) ResolveComment(ctx context.Context, arg ResolveCommentParams) 
 		&i.PinnedAt,
 		&i.PinnedByType,
 		&i.PinnedByID,
+		&i.ActorSource,
+		&i.ActorSourceLabel,
 	)
 	return i, err
 }
@@ -3579,7 +3644,7 @@ UPDATE comment SET
     updated_at = now()
 WHERE id = $1 AND workspace_id = $2
   AND deleted_at IS NULL
-RETURNING id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id
+RETURNING id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id, actor_source, actor_source_label
 `
 
 type TombstoneCommentParams struct {
@@ -3628,6 +3693,8 @@ func (q *Queries) TombstoneComment(ctx context.Context, arg TombstoneCommentPara
 		&i.PinnedAt,
 		&i.PinnedByType,
 		&i.PinnedByID,
+		&i.ActorSource,
+		&i.ActorSourceLabel,
 	)
 	return i, err
 }
@@ -3637,7 +3704,7 @@ UPDATE issue
 SET revision = revision + 1,
     last_activity_at = GREATEST(COALESCE(last_activity_at, updated_at), now())
 WHERE id = $1 AND workspace_id = $2
-RETURNING revision
+RETURNING revision, updated_at, last_activity_at
 `
 
 type TouchIssueForCommentDeleteParams struct {
@@ -3645,14 +3712,20 @@ type TouchIssueForCommentDeleteParams struct {
 	WorkspaceID pgtype.UUID `json:"workspace_id"`
 }
 
+type TouchIssueForCommentDeleteRow struct {
+	Revision       int64              `json:"revision"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	LastActivityAt pgtype.Timestamptz `json:"last_activity_at"`
+}
+
 // A delete counts as activity on its issue, like CreateComment and
 // UpdateComment. Runs inside the delete transaction after the comment rows
 // changed, so a delete that lost its race never touches the issue.
-func (q *Queries) TouchIssueForCommentDelete(ctx context.Context, arg TouchIssueForCommentDeleteParams) (int64, error) {
+func (q *Queries) TouchIssueForCommentDelete(ctx context.Context, arg TouchIssueForCommentDeleteParams) (TouchIssueForCommentDeleteRow, error) {
 	row := q.db.QueryRow(ctx, touchIssueForCommentDelete, arg.IssueID, arg.WorkspaceID)
-	var revision int64
-	err := row.Scan(&revision)
-	return revision, err
+	var i TouchIssueForCommentDeleteRow
+	err := row.Scan(&i.Revision, &i.UpdatedAt, &i.LastActivityAt)
+	return i, err
 }
 
 const unpinComment = `-- name: UnpinComment :one
@@ -3663,7 +3736,7 @@ UPDATE comment SET
     revision = revision + CASE WHEN pinned_at IS NOT NULL THEN 1 ELSE 0 END,
     updated_at = CASE WHEN pinned_at IS NOT NULL THEN now() ELSE updated_at END
 WHERE id = $1
-RETURNING id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id
+RETURNING id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id, actor_source, actor_source_label
 `
 
 // Idempotent: unpinning an unpinned comment just returns the row.
@@ -3703,6 +3776,8 @@ func (q *Queries) UnpinComment(ctx context.Context, id pgtype.UUID) (Comment, er
 		&i.PinnedAt,
 		&i.PinnedByType,
 		&i.PinnedByID,
+		&i.ActorSource,
+		&i.ActorSourceLabel,
 	)
 	return i, err
 }
@@ -3715,7 +3790,7 @@ UPDATE comment SET
     revision = revision + CASE WHEN resolved_at IS NOT NULL THEN 1 ELSE 0 END,
     updated_at = CASE WHEN resolved_at IS NOT NULL THEN now() ELSE updated_at END
 WHERE id = $1
-RETURNING id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id
+RETURNING id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id, actor_source, actor_source_label
 `
 
 // Idempotent: a no-op clear (already unresolved) just returns the row.
@@ -3755,6 +3830,8 @@ func (q *Queries) UnresolveComment(ctx context.Context, id pgtype.UUID) (Comment
 		&i.PinnedAt,
 		&i.PinnedByType,
 		&i.PinnedByID,
+		&i.ActorSource,
+		&i.ActorSourceLabel,
 	)
 	return i, err
 }
@@ -3777,7 +3854,7 @@ WITH locked_issue AS MATERIALIZED (
     -- prevents folding/re-evaluation; it does not itself establish lock order.
     SELECT count(*) AS locked_count FROM locked_issue
 ), target AS MATERIALIZED (
-    SELECT comment.id, comment.issue_id, comment.author_type, comment.author_id, comment.content, comment.type, comment.created_at, comment.updated_at, comment.parent_id, comment.workspace_id, comment.resolved_at, comment.resolved_by_type, comment.resolved_by_id, comment.source_task_id, comment.quick_action_id, comment.via_plugin_id, comment.revision, comment.recovery_settled_at, comment.deleted_at, comment.suppressed_agent_ids, comment.decision_request_id, comment.decision_answer_id, comment.decision_intent_id, comment.decision_comment_kind, comment.github_notify_only, comment.taint_ids, comment.external_read, comment.notify_only, comment.ask_source_root_id, comment.pinned_at, comment.pinned_by_type, comment.pinned_by_id,
+    SELECT comment.id, comment.issue_id, comment.author_type, comment.author_id, comment.content, comment.type, comment.created_at, comment.updated_at, comment.parent_id, comment.workspace_id, comment.resolved_at, comment.resolved_by_type, comment.resolved_by_id, comment.source_task_id, comment.quick_action_id, comment.via_plugin_id, comment.revision, comment.recovery_settled_at, comment.deleted_at, comment.suppressed_agent_ids, comment.decision_request_id, comment.decision_answer_id, comment.decision_intent_id, comment.decision_comment_kind, comment.github_notify_only, comment.taint_ids, comment.external_read, comment.notify_only, comment.ask_source_root_id, comment.pinned_at, comment.pinned_by_type, comment.pinned_by_id, comment.actor_source, comment.actor_source_label,
            ROW(comment.content, comment.source_task_id) IS DISTINCT FROM
                ROW($2, $3::uuid) AS did_change
     FROM comment
@@ -3814,7 +3891,7 @@ WITH locked_issue AS MATERIALIZED (
               comment.parent_id, comment.workspace_id, comment.resolved_at,
               comment.resolved_by_type, comment.resolved_by_id, comment.pinned_at,
               comment.pinned_by_type, comment.pinned_by_id, comment.source_task_id,
-              comment.quick_action_id, comment.via_plugin_id, comment.revision,
+              comment.quick_action_id, comment.via_plugin_id, comment.actor_source, comment.actor_source_label, comment.revision,
               comment.deleted_at, comment.decision_request_id, comment.decision_answer_id,
               comment.decision_intent_id, comment.decision_comment_kind, target.did_change
 ), touched_issue AS (
@@ -3825,7 +3902,7 @@ WITH locked_issue AS MATERIALIZED (
     WHERE updated_comment.did_change
       AND issue.id = updated_comment.issue_id
       AND issue.workspace_id = updated_comment.workspace_id
-    RETURNING issue.id, issue.revision
+    RETURNING issue.id, issue.revision, issue.updated_at, issue.last_activity_at
 )
 SELECT updated_comment.id, updated_comment.issue_id, updated_comment.author_type,
        updated_comment.author_id, updated_comment.content, updated_comment.type,
@@ -3834,11 +3911,13 @@ SELECT updated_comment.id, updated_comment.issue_id, updated_comment.author_type
        updated_comment.resolved_by_type, updated_comment.resolved_by_id,
        updated_comment.pinned_at, updated_comment.pinned_by_type, updated_comment.pinned_by_id,
        updated_comment.source_task_id, updated_comment.quick_action_id,
-       updated_comment.via_plugin_id, updated_comment.revision,
+       updated_comment.via_plugin_id, updated_comment.actor_source, updated_comment.actor_source_label, updated_comment.revision,
        updated_comment.deleted_at,
        updated_comment.decision_request_id, updated_comment.decision_answer_id,
        updated_comment.decision_intent_id, updated_comment.decision_comment_kind,
-       COALESCE((SELECT revision FROM touched_issue), 0)::bigint AS issue_revision
+       COALESCE((SELECT revision FROM touched_issue), 0)::bigint AS issue_revision,
+       (SELECT updated_at FROM touched_issue)::timestamptz AS issue_updated_at,
+       (SELECT last_activity_at FROM touched_issue)::timestamptz AS issue_last_activity_at
 FROM updated_comment
 `
 
@@ -3872,6 +3951,8 @@ type UpdateCommentRow struct {
 	SourceTaskID        pgtype.UUID        `json:"source_task_id"`
 	QuickActionID       pgtype.UUID        `json:"quick_action_id"`
 	ViaPluginID         pgtype.UUID        `json:"via_plugin_id"`
+	ActorSource         pgtype.Text        `json:"actor_source"`
+	ActorSourceLabel    pgtype.Text        `json:"actor_source_label"`
 	Revision            int64              `json:"revision"`
 	DeletedAt           pgtype.Timestamptz `json:"deleted_at"`
 	DecisionRequestID   pgtype.UUID        `json:"decision_request_id"`
@@ -3879,6 +3960,8 @@ type UpdateCommentRow struct {
 	DecisionIntentID    pgtype.UUID        `json:"decision_intent_id"`
 	DecisionCommentKind pgtype.Text        `json:"decision_comment_kind"`
 	IssueRevision       int64              `json:"issue_revision"`
+	IssueUpdatedAt      pgtype.Timestamptz `json:"issue_updated_at"`
+	IssueLastActivityAt pgtype.Timestamptz `json:"issue_last_activity_at"`
 }
 
 func (q *Queries) UpdateComment(ctx context.Context, arg UpdateCommentParams) (UpdateCommentRow, error) {
@@ -3912,6 +3995,8 @@ func (q *Queries) UpdateComment(ctx context.Context, arg UpdateCommentParams) (U
 		&i.SourceTaskID,
 		&i.QuickActionID,
 		&i.ViaPluginID,
+		&i.ActorSource,
+		&i.ActorSourceLabel,
 		&i.Revision,
 		&i.DeletedAt,
 		&i.DecisionRequestID,
@@ -3919,6 +4004,8 @@ func (q *Queries) UpdateComment(ctx context.Context, arg UpdateCommentParams) (U
 		&i.DecisionIntentID,
 		&i.DecisionCommentKind,
 		&i.IssueRevision,
+		&i.IssueUpdatedAt,
+		&i.IssueLastActivityAt,
 	)
 	return i, err
 }

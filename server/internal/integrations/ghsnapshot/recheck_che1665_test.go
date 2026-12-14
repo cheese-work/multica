@@ -91,6 +91,8 @@ func TestSweepRechecksDecidedSnapshotsOlderThanTTL(t *testing.T) {
 	freshDecided := seedPRAt(t, pool, q, inst, "fresh-decided", 2, "B")
 	staleUndecided := seedPRAt(t, pool, q, inst, "stale-undecided", 3, "C")
 	cleanupPRs(t, pool, oldDecided, freshDecided, staleUndecided)
+	// The undecided sweep source covers issue-linked PRs only (upstream v0.15.0).
+	linkPRToIssue(t, pool, staleUndecided)
 	setSnapshotAt(t, pool, oldDecided, now.Add(-2*time.Hour), "MERGEABLE", "SUCCESS")
 	setSnapshotAt(t, pool, freshDecided, now.Add(-30*time.Minute), "MERGEABLE", "SUCCESS")
 	setSnapshotAt(t, pool, staleUndecided, now.Add(-20*time.Minute), "UNKNOWN", "PENDING")

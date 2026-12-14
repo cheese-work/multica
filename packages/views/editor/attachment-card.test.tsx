@@ -139,9 +139,62 @@ describe("AttachmentCard — Eye / Download buttons", () => {
     // interpolation behavior of the mock.
     expect(screen.getByText("Uploading {{filename}}")).toBeTruthy();
   });
+
+  it("clips overflow only while uploading so idle focus rings stay visible", () => {
+    const { container, rerender } = render(
+      <AttachmentCard
+        filename="report.html"
+        contentType="text/html"
+        attachmentId="att-1"
+        href="https://cdn.example/report.html"
+        onPreview={() => {}}
+        onDownload={() => {}}
+      />,
+    );
+    const chrome = container.querySelector<HTMLElement>(".relative");
+    expect(chrome?.className).not.toContain("overflow-hidden");
+
+    rerender(
+      <AttachmentCard
+        filename="report.html"
+        contentType="text/html"
+        attachmentId="att-1"
+        href="https://cdn.example/report.html"
+        uploading
+        onPreview={() => {}}
+        onDownload={() => {}}
+      />,
+    );
+    expect(chrome?.className).toContain("overflow-hidden");
+  });
 });
 
 describe("AttachmentFileCard — a file in a grid of cards (MUL-7649)", () => {
+  it("clips overflow only while uploading so whole-card focus rings stay visible", () => {
+    const { container, rerender } = render(
+      <AttachmentFileCard
+        filename="spec.pdf"
+        canPreview
+        canDownload
+        onPreview={() => {}}
+        onDownload={() => {}}
+      />,
+    );
+    const card = container.firstElementChild as HTMLElement;
+    expect(card.className).not.toContain("overflow-hidden");
+
+    rerender(
+      <AttachmentFileCard
+        filename="spec.pdf"
+        canPreview
+        canDownload
+        uploading
+        onPreview={() => {}}
+        onDownload={() => {}}
+      />,
+    );
+    expect(card.className).toContain("overflow-hidden");
+  });
   it("shows the name, its badge and TYPE · size", () => {
     render(
       <AttachmentFileCard
@@ -177,6 +230,35 @@ describe("AttachmentFileCard — a file in a grid of cards (MUL-7649)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Download" }));
     expect(onDownload).toHaveBeenCalledTimes(1);
     expect(onPreview).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders an explicit Preview (Eye) button beside Download when it can preview", () => {
+    const onPreview = vi.fn();
+    render(
+      <AttachmentFileCard
+        filename="notes.md"
+        canPreview
+        canDownload
+        onPreview={onPreview}
+        onDownload={() => {}}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    expect(onPreview).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Download" })).toBeTruthy();
+  });
+
+  it("omits the Preview button when it cannot preview", () => {
+    render(
+      <AttachmentFileCard
+        filename="bundle.zip"
+        canPreview={false}
+        canDownload
+        onPreview={() => {}}
+        onDownload={() => {}}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Preview" })).toBeNull();
   });
 
   it("downloads on click when the viewer cannot show the file", () => {

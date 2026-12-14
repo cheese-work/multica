@@ -1,6 +1,8 @@
 import { fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MediaSourceProvider } from "../../media/media-context";
+import { seedChatPages } from "../../test/chat-store";
 
 const mocks = vi.hoisted(() => ({ useInfiniteQuery: vi.fn() }));
 vi.mock("@tanstack/react-query", async (original) => ({ ...await original<object>(), useInfiniteQuery: mocks.useInfiniteQuery }));
@@ -23,7 +25,7 @@ import { PredecessorDms } from "./predecessor-dms";
 describe("PredecessorDms media source", () => {
   beforeEach(() => {
     mocks.useInfiniteQuery.mockReturnValue({
-      data: { pages: [{ messages: [{ id: "message-1", role: "assistant", content: "hello" }] }] },
+      data: { pages: [{ messages: [] }], pageParams: [null] },
       isLoading: false,
       hasNextPage: false,
       isFetchingNextPage: false,
@@ -32,7 +34,10 @@ describe("PredecessorDms media source", () => {
   });
 
   it("scopes media links to the predecessor session", () => {
+    const qc = new QueryClient();
+    seedChatPages(qc, "predecessor-session", [{ id: "message-1", role: "assistant", content: "hello" } as never]);
     render(
+      <QueryClientProvider client={qc}>
       <MediaSourceProvider source={{ type: "chats", id: "successor-session" }}>
         <PredecessorDms sessions={[{
           id: "predecessor-session",
@@ -40,7 +45,8 @@ describe("PredecessorDms media source", () => {
           title: "Prior session",
           last_message: null,
         } as never]} />
-      </MediaSourceProvider>,
+      </MediaSourceProvider>
+      </QueryClientProvider>,
     );
 
     fireEvent.click(screen.getByRole("button", { name: /Prior session/ }));

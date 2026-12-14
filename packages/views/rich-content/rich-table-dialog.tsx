@@ -19,7 +19,8 @@ import {
   type Row,
   type SortingState,
 } from "@tanstack/react-table";
-import { Check, Copy, Search, X } from "@multica/ui/icons";
+import { Search, X } from "@multica/ui/icons";
+import { CopyCheckIcon } from "@multica/ui/components/common/copy-check-icon";
 import { Button } from "@multica/ui/components/ui/button";
 import { IconButton } from "@multica/ui/components/common/icon-button";
 import { DataTable } from "@multica/ui/components/ui/data-table";
@@ -206,7 +207,7 @@ export function RichTableDialog({ model, open, onOpenChange, getMarkdown, standa
           </div>
           <ViewerActions>
           <Button type="button" variant="outline" size="sm" onClick={() => copy("markdown", getMarkdown())}>
-            {copied === "markdown" ? <Check /> : <Copy />}
+            <CopyCheckIcon copied={copied === "markdown"} />
             {t(($) => $.table.copy_markdown)}
           </Button>
           <Button
@@ -215,7 +216,7 @@ export function RichTableDialog({ model, open, onOpenChange, getMarkdown, standa
             size="sm"
             onClick={() => copy("csv", tableToCsv(model.headerText, model.rowText))}
           >
-            {copied === "csv" ? <Check /> : <Copy />}
+            <CopyCheckIcon copied={copied === "csv"} />
             {t(($) => $.table.copy_csv)}
           </Button>
           <MediaLinkAction kind="table" content={getMarkdown()} />

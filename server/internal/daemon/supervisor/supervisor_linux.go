@@ -53,6 +53,9 @@ type Config struct {
 	// StartServices starts profile-owned services while the profile lock is held.
 	// Its stop function must wait for the services to finish.
 	StartServices func(context.Context) (func(), error)
+	// ServiceGenerationDone runs after a worker generation's service socket
+	// closes, so profile-owned services can release state it held.
+	ServiceGenerationDone func(genID string)
 }
 
 type WorkerInfo struct {
@@ -121,6 +124,7 @@ type Supervisor struct {
 	cfg       Config
 	epochs    EpochTracker
 	budget    *AdmissionBudget
+	ownership *OwnershipRegistry
 	mu        sync.RWMutex
 	state     State
 	port      int
@@ -154,6 +158,7 @@ func New(cfg Config) (*Supervisor, error) {
 	return &Supervisor{
 		cfg:       cfg,
 		budget:    budget,
+		ownership: NewOwnershipRegistry(),
 		state:     StateStarting,
 		controlCh: make(chan controlRequest),
 	}, nil
@@ -161,6 +166,11 @@ func New(cfg Config) (*Supervisor, error) {
 
 func (s *Supervisor) Budget() *AdmissionBudget {
 	return s.budget
+}
+
+// Ownership returns the registry of connected worker generations.
+func (s *Supervisor) Ownership() *OwnershipRegistry {
+	return s.ownership
 }
 
 func (s *Supervisor) SetMaxConcurrentTasks(n int) error {
@@ -300,8 +310,10 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	_ = childSock.Close()
 
 	waitCh := make(chan error, 1)
+	goneCh := make(chan struct{})
 	go func() {
 		waitCh <- cmd.Wait()
+		close(goneCh)
 	}()
 
 	var outSeq uint64
@@ -408,8 +420,11 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	inSeq = ackEnv.Seq
 	sess.outSeq = outSeq
 	sess.inSeq = inSeq
-	s.startSessionReader(sess)
-	defer s.budget.ReleaseGeneration(genID)
+	if err := s.startSessionReader(sess); err != nil {
+		_ = cleanupChild()
+		return err
+	}
+	defer s.releaseGeneration(genID, goneCh)
 
 	s.mu.Lock()
 	s.state = StateActive
@@ -505,7 +520,10 @@ func (s *Supervisor) Resume(ctx context.Context) error {
 	}
 }
 
-func (s *Supervisor) startSessionReader(sess *workerSession) {
+func (s *Supervisor) startSessionReader(sess *workerSession) error {
+	if err := s.ownership.Open(sess.genID, s.signalDelivery(sess, s.epochs.Current)); err != nil {
+		return err
+	}
 	sess.readerStarted = true
 	sess.ctrlReplyCh = make(chan Envelope, 4)
 	sess.readErrCh = make(chan struct{})
@@ -537,13 +555,26 @@ func (s *Supervisor) startSessionReader(sess *workerSession) {
 			sess.ctrlReplyCh <- env
 		}
 	}()
+	return nil
 }
 
 // ServeWorkerBudget serves MsgServiceRequest calls for one worker generation
 // over sock and releases that generation's budget entries when the socket closes.
 func (s *Supervisor) ServeWorkerBudget(ctx context.Context, genID string, epoch uint64, sock *os.File) error {
-	defer s.budget.ReleaseGeneration(genID)
+	return s.ServeWorkerBudgetUntilGone(ctx, genID, epoch, sock, nil)
+}
+
+// ServeWorkerBudgetUntilGone is ServeWorkerBudget for a worker whose process
+// the caller can observe: gone closes when that process has exited. A cleanup
+// lease the generation holds is kept after the socket closes until then, so a
+// worker that lost its channel mid-deletion still excludes every peer. A nil
+// gone releases the lease with the socket.
+func (s *Supervisor) ServeWorkerBudgetUntilGone(ctx context.Context, genID string, epoch uint64, sock *os.File, gone <-chan struct{}) error {
+	defer s.releaseGeneration(genID, gone)
 	sess := &workerSession{sock: sock, genID: genID}
+	if err := s.ownership.Open(genID, s.signalDelivery(sess, func() uint64 { return epoch })); err != nil {
+		return err
+	}
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
@@ -584,7 +615,76 @@ func (s *Supervisor) ServeWorkerBudget(ctx context.Context, genID string, epoch 
 	}
 }
 
+// releaseGeneration forgets a generation. A cleanup lease it held outlives
+// its channel until gone closes, because the worker process may still be
+// deleting shared state. A nil gone means the worker ends with its channel.
+func (s *Supervisor) releaseGeneration(genID string, gone <-chan struct{}) {
+	s.ownership.CloseUntilGone(genID, gone)
+	s.budget.ReleaseGeneration(genID)
+	if s.cfg.ServiceGenerationDone != nil {
+		s.cfg.ServiceGenerationDone(genID)
+	}
+}
+
+// signalDelivery pushes a control signal to one worker session.
+func (s *Supervisor) signalDelivery(sess *workerSession, epoch func() uint64) func(ControlSignal) error {
+	return func(sig ControlSignal) error {
+		return sess.sendEnvelope(MsgControlSignal, epoch(), sig)
+	}
+}
+
+func (s *Supervisor) handleOwnershipRequest(genID string, req ServiceRequestPayload) ServiceResponsePayload {
+	resp := ServiceResponsePayload{RequestID: req.RequestID}
+	switch req.Op {
+	case ServiceOpOwnershipPublish:
+		var facts OwnershipFacts
+		if err := json.Unmarshal(req.Data, &facts); err != nil {
+			resp.Error = err.Error()
+			return resp
+		}
+		if err := s.ownership.Publish(genID, facts); err != nil {
+			resp.Error = err.Error()
+			return resp
+		}
+	case ServiceOpOwnershipUnion:
+		data, err := json.Marshal(s.ownership.Union(s.budget, genID))
+		if err != nil {
+			resp.Error = err.Error()
+			return resp
+		}
+		resp.Data = data
+	case ServiceOpCleanupAcquire:
+		granted, reason := s.ownership.AcquireCleanup(s.budget, genID)
+		data, err := json.Marshal(CleanupGrant{Granted: granted, Reason: reason})
+		if err != nil {
+			resp.Error = err.Error()
+			return resp
+		}
+		resp.Data = data
+	case ServiceOpCleanupRelease:
+		s.ownership.ReleaseCleanup(genID)
+	case ServiceOpRouteSignal:
+		var sig ControlSignal
+		if err := json.Unmarshal(req.Data, &sig); err != nil || sig.TaskID == "" {
+			resp.Error = "invalid control signal"
+			return resp
+		}
+		data, err := json.Marshal(s.ownership.Route(s.budget, genID, sig))
+		if err != nil {
+			resp.Error = err.Error()
+			return resp
+		}
+		resp.Data = data
+	}
+	resp.OK = true
+	return resp
+}
+
 func (s *Supervisor) handleServiceRequest(genID string, req ServiceRequestPayload) ServiceResponsePayload {
+	switch req.Op {
+	case ServiceOpOwnershipPublish, ServiceOpOwnershipUnion, ServiceOpRouteSignal, ServiceOpCleanupAcquire, ServiceOpCleanupRelease:
+		return s.handleOwnershipRequest(genID, req)
+	}
 	if (req.Op == ServiceOpEnqueueReport || req.Op == ServiceOpEnvironment) && s.cfg.ServiceHandler != nil {
 		return s.cfg.ServiceHandler(genID, req)
 	}
@@ -905,6 +1005,10 @@ func RunWorker(ctx context.Context, getenv func(string) string, cb WorkerCallbac
 			inSeq = env.Seq
 			if env.Type == MsgServiceResponse {
 				_ = svcClient.deliverEnvelope(env)
+				continue
+			}
+			if env.Type == MsgControlSignal {
+				svcClient.deliverSignal(env)
 				continue
 			}
 			msgCh <- readResult{env: env}

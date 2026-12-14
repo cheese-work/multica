@@ -86,6 +86,32 @@ describe("ChatSessionHeader breadcrumb", () => {
     ).toBeTruthy();
   });
 
+  it("keeps the agent name for assistive tech but lets it collapse to the avatar on compact widths", () => {
+    const agent = { id: "agent-1", name: "Lambda" } as Agent;
+    render(
+      <I18nProvider locale="en" resources={TEST_RESOURCES}>
+        <ChatSessionHeader session={session} agent={agent} />
+      </I18nProvider>,
+    );
+    const link = within(screen.getByRole("banner")).getByRole("link", { name: "Lambda" });
+    expect(within(link).getByText("Lambda")).toHaveClass("sr-only", "@lg:not-sr-only");
+  });
+
+  it("groups the status controls into one chip row apart from the ⋯ menu", () => {
+    const agent = { id: "agent-1", name: "Lambda" } as Agent;
+    render(
+      <I18nProvider locale="en" resources={TEST_RESOURCES}>
+        <ChatSessionHeader session={{ ...session, preset_name: null }} agent={agent} />
+      </I18nProvider>,
+    );
+    const header = within(screen.getByRole("banner"));
+    const chips = header.getByTestId("chat-header-chips");
+    expect(within(chips).getByText("Upstream wakeups")).toBeInTheDocument();
+    expect(chips).not.toContainElement(header.getByRole("button", { name: "More actions" }));
+    // Below @lg the chip row wraps under the title row instead of squeezing it.
+    expect(chips).toHaveClass("@max-lg:order-last", "@max-lg:basis-full");
+  });
+
   it("opens the agent's settings from the ⋯ menu", () => {
     const agent = { id: "agent-1", name: "Lambda" } as Agent;
     render(
@@ -342,6 +368,20 @@ describe("ChatSessionHeader context meter", () => {
     renderHeader(withContext(tokens, window), { autoCompactThresholdTokens: 160_000 });
 
     expect(screen.queryByText(/ of \d/)).not.toBeInTheDocument();
+  });
+
+  // CHE-12790: the meter is runtime-agnostic. An Antigravity DM shows it as
+  // soon as the completed run reported both numbers, like Claude and Codex.
+  it("shows the meter for an Antigravity agent session once tokens and window are reported", () => {
+    const agent = { id: "agent-1", name: "Agy", provider: "antigravity" } as unknown as Agent;
+    const Header = ChatSessionHeader as unknown as React.ComponentType<Record<string, unknown>>;
+    render(
+      <I18nProvider locale="en" resources={TEST_RESOURCES}>
+        <Header session={withContext(250_000, 1_000_000)} agent={agent} autoCompactThresholdTokens={null} />
+      </I18nProvider>,
+    );
+
+    expect(screen.getByText("25% of 1M")).toBeInTheDocument();
   });
 
   it("shows the share and the window below the warning zone", () => {
