@@ -246,7 +246,6 @@ describe("derivePullRequestVerdict", () => {
 
   it("falls back to the checks verdict when GitHub has not decided mergeability", () => {
     expect(derivePullRequestVerdict({ ...open, checks_rollup: "success", checks_total: 4 })).toEqual({ kind: "passed", total: 4 });
-    expect(derivePullRequestVerdict({ ...open, checks_rollup: "success", merge_state_status: "unstable" }).kind).toBe("passed");
     expect(derivePullRequestVerdict({ ...open, checks_rollup: null }).kind).toBe("no_checks");
   });
 
@@ -273,6 +272,18 @@ describe("derivePullRequestVerdict", () => {
     expect(derivePullRequestVerdict({ ...cleared, state: "draft" }).kind).toBe("draft");
     // Without checks there is no positive claim to withhold.
     expect(derivePullRequestVerdict({ ...cleared, checks_rollup: null }).kind).toBe("no_checks");
+  });
+
+  it("never reads passed when GitHub reports unstable beside passing stored checks", () => {
+    // Shared head commit: GitHub counts a failure of another PR's run (the same
+    // workflow can also be filtered from the stored rollup) and says `unstable`.
+    const unstable = { ...open, checks_rollup: "success" as const, checks_total: 57, mergeable: "mergeable" as const, merge_state_status: "unstable" as const };
+    expect(derivePullRequestVerdict(unstable)).toEqual({ kind: "unknown" });
+    expect(derivePullRequestVerdict({ ...unstable, state: "draft" }).kind).toBe("draft");
+    // A failure the rollup does show still leads.
+    expect(derivePullRequestVerdict({ ...unstable, checks_rollup: "failure", checks_failed: 1 }).kind).toBe("failed");
+    // A conflict still leads.
+    expect(derivePullRequestVerdict({ ...unstable, mergeable: "conflicting" }).kind).toBe("conflicting");
   });
 
   it("lists a check that two workflows both fail once", () => {

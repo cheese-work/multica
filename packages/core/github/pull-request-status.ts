@@ -198,11 +198,12 @@ export interface PullRequestVerdictInput extends PullRequestChecksInput, PullReq
 // Priority (high → low):
 //   merged / closed → failed → conflicting → running → behind → blocked
 //   → draft → ready → passed → no checks → unknown
-// Passed checks beside an undecided merge verdict give `unknown`, never `passed`.
+// Passed checks beside an undecided or `unstable` merge verdict give `unknown`, never `passed`.
 //
-// `unstable` (non-passing checks) only restates the CI verdict, and `has_hooks`
-// is GitHub's "mergeable, with pre-receive hooks", so neither gets a verdict of
-// its own. A draft never reads as ready: it cannot be merged until marked
+// `unstable` (non-passing checks) restates a failed CI verdict; beside passed
+// checks it means GitHub sees a failure we do not, so it blocks `passed`.
+// `has_hooks` is GitHub's "mergeable, with pre-receive hooks" and gets no
+// verdict of its own. A draft never reads as ready: it cannot be merged until marked
 // ready for review. `unknown` means there is nothing current to say (no
 // snapshot, no legacy conclusion); the row renders no verdict for it.
 export function derivePullRequestVerdict(input: PullRequestVerdictInput): PullRequestVerdict {
@@ -228,7 +229,9 @@ export function derivePullRequestVerdict(input: PullRequestVerdictInput): PullRe
   if (input.state === "draft") return { kind: "draft" };
   if (merge.kind === "ready" || merge.kind === "has_hooks") return { kind: "ready" };
   // The merge verdict is still being decided: say nothing rather than "passed".
-  if (checks.kind === "passed" && merge.kind === "undecided") return { kind: "unknown" };
+  // `unstable` means GitHub counts a failing check that the stored checks do not
+  // show (a shared head commit, a check it counts differently): never green then.
+  if (checks.kind === "passed" && (merge.kind === "undecided" || merge.kind === "unstable")) return { kind: "unknown" };
   if (checks.kind === "passed") return { kind: "passed", total: checks.total };
   if (checks.kind === "none") return { kind: "no_checks" };
   return { kind: "unknown" };

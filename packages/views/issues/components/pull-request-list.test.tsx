@@ -182,6 +182,13 @@ describe("PullRequestList sidebar rows", () => {
     errors.mockRestore();
   });
 
+  it("does not call a PR green while GitHub says unstable beside passing stored checks", async () => {
+    mockPRs = [makePR({ checks_rollup: "success", checks_total: 57, mergeable: "mergeable", merge_state_status: "unstable" })];
+    renderList();
+    await waitForRender();
+    expect(screen.queryByTestId("pull-request-verdict")).not.toBeInTheDocument();
+  });
+
   it("does not call a PR green while its merge verdict is cleared", async () => {
     mockPRs = [makePR({ checks_rollup: "success", checks_total: 57, mergeable: null, merge_state_status: null })];
     renderList();
@@ -341,7 +348,7 @@ describe("PullRequestList sidebar rows", () => {
       makePR({
         checks_rollup: "success",
         checks_total: 3,
-        merge_state_status: "unstable",
+        merge_state_status: "clean",
         additions: 10,
         snapshot_stale: true,
         snapshot_fetched_at: new Date(Date.now() - 2 * 3_600_000).toISOString(),
