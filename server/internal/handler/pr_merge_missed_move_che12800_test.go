@@ -135,32 +135,72 @@ func TestPRMergeMissedMoveRespectsInterveningStatus(t *testing.T) {
 	}
 }
 
-// The child path: a parent held open by children reads open_children; a failed
-// re-run after the last child closes lands on the owed row instead of the log,
-// and the next real attempt moves the parent and clears it.
+// The child path, through the real re-run. The parent's own PR is merged and
+// its children hold it open; the last child closes (in SQL, so the closing
+// write fires no re-run of its own); the parent's status write then fails.
+// There is no owed row beforehand, so only the production failure path can
+// leave one: remove owePRMergeRetry from maybeAutoCompleteIssue and this fails.
 func TestPRMergeChildClosureFailureIsPersistedAndRetried(t *testing.T) {
 	fixtureOwed(t)
 	const installationID int64 = 12800004
-	c := newPRChildCase(t, installationID, false, true)
+	c := newPRChildCase(t, installationID, false, false)
+	ctx := context.Background()
+	ws, parent := parseUUID(testWorkspaceID), parseUUID(c.parentID)
+	t.Cleanup(func() {
+		testPool.Exec(context.Background(), `DELETE FROM issue_wakeup WHERE issue_id=$1 AND system_rule='pr_merge_owed'`, c.parentID)
+	})
 	firePRWebhook(t, c.secret, installationID, 41, c.parentIdentifier+": work", "", "feat/che12800-children", "merged")
 	if got := prAutoCompleteStateForTest(t, c.parentID); got.BlockedReason != prAutoCompleteBlockedChildren {
 		t.Fatalf("parent with open children = %+v, want blocked by open_children", got)
 	}
-	c.childDone(t, 0)
-	ctx := context.Background()
-	boom := errors.New("status write: the move was refused")
-	testHandler.owePRMergeRetry(ctx, parseUUID(testWorkspaceID), parseUUID(c.parentID), boom)
-	t.Cleanup(func() {
-		testPool.Exec(context.Background(), `DELETE FROM issue_wakeup WHERE issue_id=$1 AND system_rule='pr_merge_owed'`, c.parentID)
-	})
-	if found, msg := owedLastError(t, c.parentID); !found || !strings.Contains(msg, "move was refused") {
-		t.Fatalf("owed row found=%v last_error=%q, want the failed attempt persisted", found, msg)
+	// The webhook's own attempt may have left a row; the case starts with none.
+	if _, err := testPool.Exec(ctx, `DELETE FROM issue_wakeup WHERE issue_id=$1 AND system_rule='pr_merge_owed'`, c.parentID); err != nil {
+		t.Fatal(err)
 	}
-	c.childDone(t, 1) // the last child closes: the parent's decision re-runs
+	if _, err := testPool.Exec(ctx, `UPDATE issue SET status='done' WHERE id = ANY($1::uuid[])`, c.childIDs[:]); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fail the parent's status write, once, inside the re-run.
+	original := testHandler.TxStarter
+	t.Cleanup(func() { testHandler.TxStarter = original })
+	refused := errors.New("parent status write refused")
+	testHandler.TxStarter = hookedTxStarter{base: original, hook: func() error { return refused }}
+	testHandler.rerunPRMergeForParents(ctx, parent)
+	testHandler.TxStarter = original
+
+	if got := c.parentStatus(t); got != "in_review" {
+		t.Fatalf("parent = %q after a refused write, want in_review", got)
+	}
+	var pending bool
+	if err := testPool.QueryRow(ctx,
+		`SELECT next_fire_at > now() FROM issue_wakeup WHERE issue_id=$1 AND system_rule='pr_merge_owed'`, c.parentID).Scan(&pending); err != nil || !pending {
+		t.Fatalf("want a pending owed retry, got pending=%v err=%v", pending, err)
+	}
+	if found, msg := owedLastError(t, c.parentID); !found || !strings.Contains(msg, "parent status write refused") {
+		t.Fatalf("owed row found=%v last_error=%q, want the refusal recorded", found, msg)
+	}
+	got := prAutoCompleteStateForTest(t, c.parentID)
+	if got.State != prAutoCompleteAllMerged || got.BlockedReason != prAutoCompleteBlockedFailed || !strings.Contains(got.BlockedMessage, "refused") {
+		t.Fatalf("read model = %+v, want all_merged with transition_failed", got)
+	}
+
+	// The retry moves the parent once and clears both the row and the reason.
+	if err := testHandler.runPRMergeOwed(ctx, ws, parent, func(ctx context.Context) error {
+		return testHandler.autoCompleteIssue(ctx, ws, parent, nil)
+	}); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
 	if got := c.parentStatus(t); got != "merged" {
-		t.Fatalf("parent = %q after the last child closed, want merged", got)
+		t.Fatalf("parent = %q after the retry, want merged", got)
+	}
+	if n := len(statusRows(t, c.parentID)); n != 1 {
+		t.Fatalf("parent status_changed rows = %d, want exactly one move", n)
 	}
 	if found, _ := owedLastError(t, c.parentID); found {
 		t.Fatal("the owed row must be deleted once the parent moved")
+	}
+	if got := prAutoCompleteStateForTest(t, c.parentID); got.BlockedReason != "" {
+		t.Fatalf("one successful move must clear the reason, got %+v", got)
 	}
 }
