@@ -381,7 +381,6 @@ func (handler *Handler) publishDecisionResult(request *http.Request, issue db.Is
 	}
 	if result.ParkedActivity != nil {
 		handler.publishDecisionStatusChange(request.Context(), issue, result.ParkedIssue, result.ParkedActivity, "decision_request")
-		handler.releaseWIPHeld(request.Context(), issue, result.ParkedIssue)
 	}
 	handler.TaskService.PublishThreadUnresolvedOnReply(result.ClearedComments, workspaceID, "agent", agentID)
 	if result.AskStub != nil {
