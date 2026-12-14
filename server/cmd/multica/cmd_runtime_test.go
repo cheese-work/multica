@@ -472,8 +472,11 @@ func TestRuntimeUpdateWaitCancelledAndExpiredAreTerminal(t *testing.T) {
 			defer srv.Close()
 
 			err := runRuntimeUpdate(newRuntimeUpdateTestCmd(srv.URL, "table"), []string{"rt-1"})
-			if err == nil || !strings.Contains(err.Error(), status) {
-				t.Fatalf("error = %v, want a %s failure", err, status)
+			// Exact text: the client's own timeout ("timed out waiting for
+			// update (last status: ...)") also mentions the status.
+			want := "runtime update " + status + ": withdrawn"
+			if err == nil || err.Error() != want {
+				t.Fatalf("error = %v, want %q", err, want)
 			}
 		})
 	}
