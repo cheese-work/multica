@@ -19,10 +19,11 @@ import (
 	"github.com/multica-ai/multica/server/internal/daemon/sandbox"
 )
 
-// CHE-12618: the retired settings.commit_author_app opt-in maps to
-// broker-routed Managed Bot mode on a daemon that holds server-minted tokens.
+// CHE-12619: the settings.commit_author_app opt-in is retired. A stored flag
+// no longer changes the Git identity mode; the SQL migration moves flagged
+// workspaces to agent_git_identity_mode=bot, and only that setting is read.
 
-func TestLegacyCommitAuthorAppMapsToBotMode(t *testing.T) {
+func TestRetiredCommitAuthorAppFlagIsIgnored(t *testing.T) {
 	serverBroker := &BrokerConfig{TokenSource: "server", RepoIDs: map[string]int64{"o/r": 42}}
 	localBroker := &BrokerConfig{TokenSource: "local", RepoIDs: map[string]int64{"o/r": 42}}
 	cases := []struct {
@@ -31,15 +32,15 @@ func TestLegacyCommitAuthorAppMapsToBotMode(t *testing.T) {
 		settings string
 		want     string
 	}{
-		{"legacy on, server tokens", serverBroker, `{"commit_author_app":true}`, "bot"},
-		{"legacy on, explicit host, server tokens", serverBroker, `{"commit_author_app":true,"agent_git_identity_mode":"host"}`, "bot"},
-		{"legacy on and explicit bot", serverBroker, `{"commit_author_app":true,"agent_git_identity_mode":"bot"}`, "bot"},
-		{"legacy off", serverBroker, `{"commit_author_app":false}`, "host"},
-		{"legacy absent", serverBroker, `{}`, "host"},
-		{"legacy on, local tokens change nothing", localBroker, `{"commit_author_app":true}`, "host"},
-		{"legacy on, no broker changes nothing", nil, `{"commit_author_app":true}`, "host"},
-		{"legacy on, GitHub disabled falls back to legacy path", serverBroker, `{"commit_author_app":true,"github_enabled":false}`, "host"},
-		{"explicit bot without legacy", serverBroker, `{"agent_git_identity_mode":"bot"}`, "bot"},
+		{"flag on, server tokens, no mode", serverBroker, `{"commit_author_app":true}`, "host"},
+		{"flag on, explicit host, server tokens", serverBroker, `{"commit_author_app":true,"agent_git_identity_mode":"host"}`, "host"},
+		{"flag on and explicit bot", serverBroker, `{"commit_author_app":true,"agent_git_identity_mode":"bot"}`, "bot"},
+		{"flag off", serverBroker, `{"commit_author_app":false}`, "host"},
+		{"flag absent", serverBroker, `{}`, "host"},
+		{"flag on, local tokens", localBroker, `{"commit_author_app":true}`, "host"},
+		{"flag on, no broker", nil, `{"commit_author_app":true}`, "host"},
+		{"explicit bot without flag", serverBroker, `{"agent_git_identity_mode":"bot"}`, "bot"},
+		{"explicit bot, GitHub disabled", serverBroker, `{"agent_git_identity_mode":"bot","github_enabled":false}`, "host"},
 		{"malformed settings", serverBroker, `{bad`, "host"},
 	}
 	for _, c := range cases {
@@ -57,7 +58,7 @@ func TestLegacyCommitAuthorAppMapsToBotMode(t *testing.T) {
 	}
 }
 
-func TestLegacyCommitAuthorAppCheckoutUsesBrokerRoutedBotIdentity(t *testing.T) {
+func TestMigratedCommitAuthorAppWorkspaceUsesBrokerRoutedBotIdentity(t *testing.T) {
 	realGit := "/usr/bin/git"
 	if _, err := os.Stat(realGit); err != nil {
 		t.Skip("no /usr/bin/git")
@@ -118,11 +119,10 @@ func TestLegacyCommitAuthorAppCheckoutUsesBrokerRoutedBotIdentity(t *testing.T) 
 		want       string
 		mode       string
 	}{
-		{name: "legacy settings commit as the bot, shared", settings: `{"commit_author_app":true}`, claimBot: true, wantStatus: http.StatusOK, want: wantBot, mode: repoCheckoutModeShared},
-		{name: "legacy settings commit as the bot, isolated", settings: `{"commit_author_app":true}`, claimBot: true, wantStatus: http.StatusOK, want: wantBot, mode: repoCheckoutModeIsolated},
-		{name: "explicit bot plus legacy flag is not overwritten by the App identity", settings: `{"commit_author_app":true,"agent_git_identity_mode":"bot"}`, claimBot: true, wantStatus: http.StatusOK, want: wantBot, mode: repoCheckoutModeShared},
-		{name: "legacy settings fail closed when the claim carries no bot identity", settings: `{"commit_author_app":true}`, claimBot: false, wantStatus: http.StatusInternalServerError, mode: repoCheckoutModeShared},
-		{name: "rollback to commit_author_app false and host mode returns host identity", settings: `{"commit_author_app":false,"agent_git_identity_mode":"host"}`, claimBot: true, wantStatus: http.StatusOK, want: wantHost, mode: repoCheckoutModeShared},
+		{name: "migrated workspace (bot mode, flag left inert) commits as the bot, shared", settings: `{"commit_author_app":true,"agent_git_identity_mode":"bot"}`, claimBot: true, wantStatus: http.StatusOK, want: wantBot, mode: repoCheckoutModeShared},
+		{name: "migrated workspace commits as the bot, isolated", settings: `{"commit_author_app":true,"agent_git_identity_mode":"bot"}`, claimBot: true, wantStatus: http.StatusOK, want: wantBot, mode: repoCheckoutModeIsolated},
+		{name: "an unmigrated flag alone keeps the host identity", settings: `{"commit_author_app":true}`, claimBot: true, wantStatus: http.StatusOK, want: wantHost, mode: repoCheckoutModeShared},
+		{name: "rollback to host mode returns host identity", settings: `{"commit_author_app":true,"agent_git_identity_mode":"host"}`, claimBot: true, wantStatus: http.StatusOK, want: wantHost, mode: repoCheckoutModeShared},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

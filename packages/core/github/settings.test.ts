@@ -73,6 +73,14 @@ describe("deriveGitHubSettings", () => {
     expect(deriveGitHubSettings(ws({ agent_git_identity_mode: "unknown" })).agentGitIdentityMode).toBe("host");
     expect(deriveGitHubSettings(ws({})).agentGitIdentityMode).toBe("host");
   });
+
+  it("ignores the retired commit_author_app flag; the Web mode picker reads only agent_git_identity_mode (CHE-12619)", () => {
+    // The SQL migration moves flagged workspaces to bot mode and leaves the flag inert.
+    expect(deriveGitHubSettings(ws({ commit_author_app: true })).agentGitIdentityMode).toBe("host");
+    expect(
+      deriveGitHubSettings(ws({ commit_author_app: true, agent_git_identity_mode: "bot" })).agentGitIdentityMode,
+    ).toBe("bot");
+  });
 });
 
 describe("derivePRMergeStatus", () => {

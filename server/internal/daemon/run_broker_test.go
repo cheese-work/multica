@@ -93,28 +93,6 @@ func TestLoadBrokerConfigServerSourceNeedsNoKeyAndRepoIDsAreOptional(t *testing.
 	}
 }
 
-func TestCommitAuthorAppSettingAndTokenSourceMatrix(t *testing.T) {
-	identity := broker.GitIdentity{Name: "multica-test-app[bot]", Email: "multica-test-app[bot]@users.noreply.github.com"}
-	for _, tc := range []struct {
-		name     string
-		settings string
-		source   string
-		want     broker.GitIdentity
-	}{
-		{name: "default off", settings: `{}`, source: "server"},
-		{name: "explicit off", settings: `{"commit_author_app":false}`, source: "server"},
-		{name: "enabled server", settings: `{"commit_author_app":true}`, source: "server", want: identity},
-		{name: "enabled local", settings: `{"commit_author_app":true}`, source: "local"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := &BrokerConfig{TokenSource: tc.source}
-			if got := commitAuthorAppIdentity(json.RawMessage(tc.settings), cfg, identity); got != tc.want {
-				t.Fatalf("commitAuthorAppIdentity() = %+v, want %+v", got, tc.want)
-			}
-		})
-	}
-}
-
 // brokerFakeTools puts stand-in git and gh first on PATH and returns the dir.
 func brokerFakeTools(t *testing.T) {
 	t.Helper()

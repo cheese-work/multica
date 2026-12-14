@@ -4076,18 +4076,10 @@ func (d *Daemon) workspaceAgentGitIdentityMode(workspaceID string) string {
 	if s.GitHubEnabled != nil && !*s.GitHubEnabled {
 		return "host"
 	}
-	if s.AgentGitIdentityMode == "bot" || d.legacyCommitAuthorAppBot(ws.settings) {
+	if s.AgentGitIdentityMode == "bot" {
 		return "bot"
 	}
 	return "host"
-}
-
-// legacyCommitAuthorAppBot reports whether the retired commit_author_app
-// opt-in maps to broker-routed bot mode on this daemon (CHE-12618). Like the
-// legacy path it needs server-minted tokens: local token sources and daemons
-// without a broker keep host identity.
-func (d *Daemon) legacyCommitAuthorAppBot(settings json.RawMessage) bool {
-	return d.cfg.Broker != nil && d.cfg.Broker.TokenSource == "server" && commitAuthorAppEnabled(settings)
 }
 
 // resolveTaskManagedGitHubToken mints a short-lived Bot GH_TOKEN for the agent

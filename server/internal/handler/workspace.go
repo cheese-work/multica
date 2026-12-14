@@ -553,9 +553,6 @@ type UpdateWorkspaceRequest struct {
 	// 5 to 720. Owner or admin; queueorder.ValidateSetting checks the values.
 	QueueOrder        json.RawMessage `json:"queue_order"`
 	QueueAgingMinutes json.RawMessage `json:"queue_aging_minutes"`
-	// CommitAuthorApp sets settings.commit_author_app alone (CHE-10671):
-	// boolean true or false. Owner or admin; defaults off.
-	CommitAuthorApp json.RawMessage `json:"commit_author_app"`
 	// LoadSmoothingCeilingEnabled sets settings.load_smoothing_ceiling_enabled
 	// alone (CHE-11904): boolean true or false. Owner or admin; defaults on.
 	LoadSmoothingCeilingEnabled json.RawMessage `json:"load_smoothing_ceiling_enabled"`
@@ -634,10 +631,6 @@ func validateBoolWorkspaceSetting(key string, value any) error {
 	return nil
 }
 
-func validateCommitAuthorAppSetting(value any) error {
-	return validateBoolWorkspaceSetting("commit_author_app", value)
-}
-
 func validateLoadSmoothingCeilingEnabledSetting(value any) error {
 	return validateBoolWorkspaceSetting("load_smoothing_ceiling_enabled", value)
 }
@@ -678,7 +671,7 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 	if refuseMachineCoveredWrite(w, r, actorType, req.Context != nil, workspaceContextAction) {
 		return
 	}
-	if refuseMachineCoveredWrite(w, r, actorType, req.CompactPrompt != nil || req.AutoCompact != nil || req.IdleStartedGuard != nil || req.StepWatchdog != nil || req.WakeupsPaused != nil || req.CommitAuthorApp != nil || req.LoadSmoothingCeilingEnabled != nil, settingsPatchAction) {
+	if refuseMachineCoveredWrite(w, r, actorType, req.CompactPrompt != nil || req.AutoCompact != nil || req.IdleStartedGuard != nil || req.StepWatchdog != nil || req.WakeupsPaused != nil || req.LoadSmoothingCeilingEnabled != nil, settingsPatchAction) {
 		return
 	}
 	// Workspace configuration fields outside description and non-covered
@@ -796,7 +789,7 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 		}
 		// What depends on the stored settings (the pause guard, the PR merge
 		// switch) is decided under the workspace row lock in saveWorkspace.
-		if err := errors.Join(validateCompactConfig(req.Settings), validateAskGuardSetting(req.Settings), validateLongThreadSettings(req.Settings), validateAskLoopBackSetting(req.Settings), validateDecisionAskParkSetting(req.Settings), validateHeldSettingModeSetting(req.Settings), validateBlockedDispatchDedupSetting(req.Settings), validateAutoAdvanceAndMergedAutoCloseSettings(req.Settings), validateReviewFindingsCategorySetting(req.Settings), validateProviderHoldSetting(req.Settings), validateIncidentResponseSetting(req.Settings), validateGuardPolicySetting(req.Settings), validateAutopilotAssignGateSetting(req.Settings), validateAgentCannotDoSetting(req.Settings), h.validateCannotDoAgents(r.Context(), idUUID, req.Settings), validateCardLintSetting(req.Settings), validateCardThreadSetting(req.Settings), validateServerActionSetting(req.Settings), validateIntakeHoldSetting(req.Settings), validateQuickFirstSetting(req.Settings), validateDesignGuardSetting(req.Settings), validateCommitAuthorAppSetting(req.Settings), validateLoadSmoothingCeilingEnabledSetting(req.Settings), validateStepWatchdogSetting(req.Settings), validateProcessRouteSetting(req.Settings), planreview.ValidateSetting(req.Settings), ghstack.ValidateSetting(req.Settings), mergequeue.ValidateSetting(req.Settings), queueorder.ValidateSetting(req.Settings)); err != nil {
+		if err := errors.Join(validateCompactConfig(req.Settings), validateAskGuardSetting(req.Settings), validateLongThreadSettings(req.Settings), validateAskLoopBackSetting(req.Settings), validateDecisionAskParkSetting(req.Settings), validateHeldSettingModeSetting(req.Settings), validateBlockedDispatchDedupSetting(req.Settings), validateAutoAdvanceAndMergedAutoCloseSettings(req.Settings), validateReviewFindingsCategorySetting(req.Settings), validateProviderHoldSetting(req.Settings), validateIncidentResponseSetting(req.Settings), validateGuardPolicySetting(req.Settings), validateAutopilotAssignGateSetting(req.Settings), validateAgentCannotDoSetting(req.Settings), h.validateCannotDoAgents(r.Context(), idUUID, req.Settings), validateCardLintSetting(req.Settings), validateCardThreadSetting(req.Settings), validateServerActionSetting(req.Settings), validateIntakeHoldSetting(req.Settings), validateQuickFirstSetting(req.Settings), validateDesignGuardSetting(req.Settings), validateLoadSmoothingCeilingEnabledSetting(req.Settings), validateStepWatchdogSetting(req.Settings), validateProcessRouteSetting(req.Settings), planreview.ValidateSetting(req.Settings), ghstack.ValidateSetting(req.Settings), mergequeue.ValidateSetting(req.Settings), queueorder.ValidateSetting(req.Settings)); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -981,21 +974,6 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 		merged, _ := json.Marshal(fieldPatch)
 		params.MergeQueue = merged
 	}
-	if req.CommitAuthorApp != nil {
-		if _, ok := h.requireWorkspaceRole(w, r, id, "workspace not found", "owner", "admin"); !ok {
-			return
-		}
-		var enabled any
-		if err := json.Unmarshal(req.CommitAuthorApp, &enabled); err != nil {
-			writeError(w, http.StatusBadRequest, "commit_author_app must be a boolean")
-			return
-		}
-		if _, isBool := enabled.(bool); !isBool {
-			writeError(w, http.StatusBadRequest, "commit_author_app must be a boolean")
-			return
-		}
-		params.CommitAuthorApp = req.CommitAuthorApp
-	}
 	if req.LoadSmoothingCeilingEnabled != nil {
 		if _, ok := h.requireWorkspaceRole(w, r, id, "workspace not found", "owner", "admin"); !ok {
 			return
@@ -1104,7 +1082,7 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 	// behave — the GitHub master switch and the Co-authored-by toggle are read
 	// from this JSONB. Daemons cache settings and have no other way to learn
 	// they moved, so both edits have to wake every member's daemons.
-	if req.Name != nil || req.Settings != nil || req.CommitAuthorApp != nil {
+	if req.Name != nil || req.Settings != nil {
 		if members, err := h.Queries.ListMembers(r.Context(), ws.ID); err == nil {
 			userIDs := make([]string, 0, len(members))
 			for _, member := range members {
