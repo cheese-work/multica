@@ -310,8 +310,10 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	_ = childSock.Close()
 
 	waitCh := make(chan error, 1)
+	goneCh := make(chan struct{})
 	go func() {
 		waitCh <- cmd.Wait()
+		close(goneCh)
 	}()
 
 	var outSeq uint64
@@ -422,7 +424,7 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		_ = cleanupChild()
 		return err
 	}
-	defer s.releaseGeneration(genID)
+	defer s.releaseGeneration(genID, goneCh)
 
 	s.mu.Lock()
 	s.state = StateActive
@@ -559,7 +561,16 @@ func (s *Supervisor) startSessionReader(sess *workerSession) error {
 // ServeWorkerBudget serves MsgServiceRequest calls for one worker generation
 // over sock and releases that generation's budget entries when the socket closes.
 func (s *Supervisor) ServeWorkerBudget(ctx context.Context, genID string, epoch uint64, sock *os.File) error {
-	defer s.releaseGeneration(genID)
+	return s.ServeWorkerBudgetUntilGone(ctx, genID, epoch, sock, nil)
+}
+
+// ServeWorkerBudgetUntilGone is ServeWorkerBudget for a worker whose process
+// the caller can observe: gone closes when that process has exited. A cleanup
+// lease the generation holds is kept after the socket closes until then, so a
+// worker that lost its channel mid-deletion still excludes every peer. A nil
+// gone releases the lease with the socket.
+func (s *Supervisor) ServeWorkerBudgetUntilGone(ctx context.Context, genID string, epoch uint64, sock *os.File, gone <-chan struct{}) error {
+	defer s.releaseGeneration(genID, gone)
 	sess := &workerSession{sock: sock, genID: genID}
 	if err := s.ownership.Open(genID, s.signalDelivery(sess, func() uint64 { return epoch })); err != nil {
 		return err
@@ -604,8 +615,11 @@ func (s *Supervisor) ServeWorkerBudget(ctx context.Context, genID string, epoch 
 	}
 }
 
-func (s *Supervisor) releaseGeneration(genID string) {
-	s.ownership.Close(genID) // also drops a cleanup lease the generation held
+// releaseGeneration forgets a generation. A cleanup lease it held outlives
+// its channel until gone closes, because the worker process may still be
+// deleting shared state. A nil gone means the worker ends with its channel.
+func (s *Supervisor) releaseGeneration(genID string, gone <-chan struct{}) {
+	s.ownership.CloseUntilGone(genID, gone)
 	s.budget.ReleaseGeneration(genID)
 	if s.cfg.ServiceGenerationDone != nil {
 		s.cfg.ServiceGenerationDone(genID)

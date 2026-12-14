@@ -118,6 +118,37 @@ func (r *OwnershipRegistry) Close(genID string) {
 	}
 }
 
+// CloseUntilGone forgets a generation whose channel is gone but whose process
+// may still be running. A lost channel does not stop a worker that is in the
+// middle of a destructive operation, so a cleanup lease the generation holds
+// stays in force until gone is closed (the worker process has exited); no
+// other generation is admitted before then. A nil gone behaves like Close and
+// is for a caller that vouches the worker ends with its channel.
+func (r *OwnershipRegistry) CloseUntilGone(genID string, gone <-chan struct{}) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	delete(r.gens, genID)
+	holds := r.cleanup == genID
+	if holds && gone == nil {
+		r.cleanup = ""
+		holds = false
+	}
+	r.mu.Unlock()
+	if !holds {
+		return
+	}
+	go func() {
+		<-gone
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.cleanup == genID {
+			r.cleanup = ""
+		}
+	}()
+}
+
 // AcquireCleanup grants genID the right to run destructive cleanup of shared
 // state. It is granted only while genID is the only open generation, every
 // fact needed to prove that is complete, and nobody else holds the lease.

@@ -26,7 +26,35 @@ const (
 	twoProcEnvRoot = "GC_TWO_PROCESS_WORKSPACES_ROOT"
 	twoProcEnvRepo = "GC_TWO_PROCESS_REPO"
 	twoProcEnvHeld = "GC_TWO_PROCESS_HELD_ENV_ROOT"
+	twoProcEnvEnv  = "GC_TWO_PROCESS_ENV_ROOT"
+	twoProcEnvOccu = "GC_TWO_PROCESS_OCCUPANCY_DIR"
+
+	twoProcProbeRounds = 40
 )
+
+// probeRepoLock takes the repo's cross-process lock rounds times and, while
+// holding it, claims a shared occupancy marker with O_EXCL. A marker that
+// already exists means another process was inside its critical section at the
+// same time: the mutual exclusion the cache promises was broken. It returns
+// how many times that happened and how many critical sections completed.
+func probeRepoLock(cache *repocache.Cache, bare, dir string, rounds int) (violations, completed int) {
+	marker := filepath.Join(dir, "occupied")
+	for range rounds {
+		_ = cache.WithRepoLockContext(context.Background(), bare, func() error {
+			f, err := os.OpenFile(marker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+			if err != nil {
+				violations++
+				return nil
+			}
+			time.Sleep(2 * time.Millisecond)
+			_ = f.Close()
+			_ = os.Remove(marker)
+			completed++
+			return nil
+		})
+	}
+	return violations, completed
+}
 
 // TestGCTwoProcessHelperWorker is not a test: it is the child worker
 // generation of TestGCTwoProcessCheckoutFetchAgainstConcurrentGC. It joins the
@@ -55,6 +83,12 @@ func TestGCTwoProcessHelperWorker(t *testing.T) {
 	cache := repocache.New(filepath.Join(root, ".repos"), slog.New(slog.DiscardHandler))
 	repoURL := os.Getenv(twoProcEnvRepo)
 	say("READY")
+	bare := cache.BarePath("ws1", repoURL)
+	probeDone := make(chan [2]int, 1)
+	go func() {
+		v, c := probeRepoLock(cache, bare, os.Getenv(twoProcEnvOccu), twoProcProbeRounds)
+		probeDone <- [2]int{v, c}
+	}()
 	for i := range 6 {
 		if err := cache.Sync("ws1", []repocache.RepoInfo{{URL: repoURL}}); err != nil {
 			say("ERR sync: %v", err)
@@ -66,6 +100,8 @@ func TestGCTwoProcessHelperWorker(t *testing.T) {
 			say("ERR checkout %d: %v", i, err)
 		}
 	}
+	pr := <-probeDone
+	say("PROBE %d %d", pr[0], pr[1])
 	say("DONE")
 	time.Sleep(time.Minute) // keep the lock and the generation until the parent kills this process
 }
@@ -109,6 +145,11 @@ func TestGCTwoProcessCheckoutFetchAgainstConcurrentGC(t *testing.T) {
 	}
 	orphan := mkRoot("orphan-0a1b2c3d")
 	held := mkRoot("running-1b2c3d4e")
+	// An environment root only the child generation knows it serves from: no
+	// task lock, old, so this process could not tell it is in use. It is
+	// retained only because the child generation is open.
+	envRoot := mkRoot("env-2c3d4e5f")
+	occupancy := t.TempDir()
 	exists := func(p string) bool { _, err := os.Stat(p); return err == nil }
 
 	// Start the child generation and wait until it holds its task lock.
@@ -117,9 +158,11 @@ func TestGCTwoProcessCheckoutFetchAgainstConcurrentGC(t *testing.T) {
 		t.Fatal(err)
 	}
 	served := make(chan error, 1)
-	go func() { served <- sup.ServeWorkerBudget(ctx, "gen-child", 1, supervisorSide) }()
+	childGone := make(chan struct{})
+	go func() { served <- sup.ServeWorkerBudgetUntilGone(ctx, "gen-child", 1, supervisorSide, childGone) }()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestGCTwoProcessHelperWorker$")
-	cmd.Env = append(os.Environ(), twoProcEnvRoot+"="+root, twoProcEnvRepo+"="+repoURL, twoProcEnvHeld+"="+held)
+	cmd.Env = append(os.Environ(), twoProcEnvRoot+"="+root, twoProcEnvRepo+"="+repoURL, twoProcEnvHeld+"="+held,
+		twoProcEnvEnv+"="+envRoot, twoProcEnvOccu+"="+occupancy)
 	cmd.ExtraFiles = []*os.File{workerSide}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -129,7 +172,9 @@ func TestGCTwoProcessCheckoutFetchAgainstConcurrentGC(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = workerSide.Close()
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	var waitOnce sync.Once
+	reap := func() { waitOnce.Do(func() { _ = cmd.Wait(); close(childGone) }) }
+	t.Cleanup(func() { _ = cmd.Process.Kill(); reap() })
 	lines := make(chan string, 64)
 	go func() {
 		sc := bufio.NewScanner(stdout)
@@ -138,6 +183,7 @@ func TestGCTwoProcessCheckoutFetchAgainstConcurrentGC(t *testing.T) {
 		}
 		close(lines)
 	}()
+	var probeLine string
 	waitLine := func(want string) []string {
 		var errs []string
 		for {
@@ -148,6 +194,9 @@ func TestGCTwoProcessCheckoutFetchAgainstConcurrentGC(t *testing.T) {
 				}
 				if strings.HasPrefix(l, "ERR") {
 					errs = append(errs, l)
+				}
+				if strings.HasPrefix(l, "PROBE ") {
+					probeLine = l
 				}
 				if l == want {
 					return errs
@@ -189,7 +238,13 @@ func TestGCTwoProcessCheckoutFetchAgainstConcurrentGC(t *testing.T) {
 		mu.Unlock()
 	}
 	stopGC := make(chan struct{})
-	wg.Add(2)
+	bare := cache.BarePath("ws1", repoURL)
+	var parentViolations, parentCompleted int
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		parentViolations, parentCompleted = probeRepoLock(cache, bare, occupancy, twoProcProbeRounds)
+	}()
 	go func() {
 		defer wg.Done()
 		for i := range 6 {
@@ -223,8 +278,21 @@ func TestGCTwoProcessCheckoutFetchAgainstConcurrentGC(t *testing.T) {
 	for _, e := range append(childErrs, parentErrs...) {
 		t.Errorf("repo operation failed under concurrent mutation/GC: %s", e)
 	}
-	if !exists(orphan) || !exists(held) {
-		t.Fatalf("GC removed a retained root while the child generation was open (orphan=%v held=%v)", exists(orphan), exists(held))
+	// Maximum concurrent mutation across the two processes is one: neither
+	// side ever found the other inside the critical section, and every round
+	// of both sides completed.
+	var childViolations, childCompleted int
+	if _, err := fmt.Sscanf(probeLine, "PROBE %d %d", &childViolations, &childCompleted); err != nil {
+		t.Fatalf("child reported no lock probe result (%q): %v", probeLine, err)
+	}
+	if parentViolations != 0 || childViolations != 0 {
+		t.Fatalf("two processes were inside the repo lock at once: parent=%d child=%d violations", parentViolations, childViolations)
+	}
+	if parentCompleted != twoProcProbeRounds || childCompleted != twoProcProbeRounds {
+		t.Fatalf("lock probe rounds completed: parent=%d child=%d, want %d each", parentCompleted, childCompleted, twoProcProbeRounds)
+	}
+	if !exists(orphan) || !exists(held) || !exists(envRoot) {
+		t.Fatalf("GC removed a retained root while the child generation was open (orphan=%v held=%v env=%v)", exists(orphan), exists(held), exists(envRoot))
 	}
 	if !exists(cache.BarePath("ws1", repoURL)) {
 		t.Fatal("GC evicted the repo cache under live checkouts")
@@ -240,17 +308,17 @@ func TestGCTwoProcessCheckoutFetchAgainstConcurrentGC(t *testing.T) {
 	if err := cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
-	_ = cmd.Wait()
+	reap()
 	// Creating .task_lock freshened the directory; age it again like a root
 	// whose task ended long ago.
 	if err := os.Chtimes(held, old, old); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(30 * time.Second)
-	for exists(orphan) || exists(held) {
+	for exists(orphan) || exists(held) || exists(envRoot) {
 		d.runGC(ctx)
 		if time.Now().After(deadline) {
-			t.Fatalf("GC did not resume after the child died (orphan=%v held=%v)", exists(orphan), exists(held))
+			t.Fatalf("GC did not resume after the child died (orphan=%v held=%v env=%v)", exists(orphan), exists(held), exists(envRoot))
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
