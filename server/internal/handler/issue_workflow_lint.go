@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/capabilityrouting"
 	"github.com/multica-ai/multica/server/internal/issueworkflow"
 	"github.com/multica-ai/multica/server/internal/logger"
+	"github.com/multica-ai/multica/server/internal/util"
 	"github.com/multica-ai/multica/server/internal/workflowlint"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -102,6 +104,7 @@ func (h *Handler) workflowLintEnv(ctx context.Context, wsUUID pgtype.UUID, rows 
 		if hasRuntime {
 			la.Provider, la.RuntimeID, la.RuntimeOnline = rt.Provider, uuidToString(rt.ID), rt.Status == "online"
 			la.RuntimeVersion = runtimeVersion(rt.Metadata)
+			la.SandboxIsolated = runtimeSandboxIsolated(rt.Metadata)
 		}
 		env.Agents[uuidToString(a.ID)] = la
 	}
@@ -117,6 +120,29 @@ func (h *Handler) workflowLintEnv(ctx context.Context, wsUUID pgtype.UUID, rows 
 		env.AuthorRoutes[typ] = true
 	}
 
+	env.AuthorAgents = map[string][]string{}
+	for typ, entry := range capabilityrouting.FromSettings(settings) {
+		env.AuthorAgents[entry.Author] = append(env.AuthorAgents[entry.Author], typ)
+	}
+	for _, types := range env.AuthorAgents {
+		slices.Sort(types)
+	}
+	env.RouterAgents = routerAgentRoles(routingAgentFromSettings(settings))
+	if err := h.loadLintPresets(ctx, wsUUID, rows, &env); err != nil {
+		return env, nil, err
+	}
+
+	defs := decodeRows(rows)
+	env.Workflows = make(map[string]workflowlint.WorkflowRef, len(rows))
+	for _, row := range rows {
+		id := uuidToString(row.ID)
+		var def *issueworkflow.Definition
+		if d, ok := defs[id]; ok {
+			def = &d
+		}
+		env.Workflows[id] = workflowlint.RefOf(def, env.Agents)
+	}
+
 	// Lint reads only how many projects use each workflow (Usage.Projects), never
 	// their ids, so private projects count: a workflow used by a private project
 	// must not look unused.
@@ -125,6 +151,20 @@ func (h *Handler) workflowLintEnv(ctx context.Context, wsUUID pgtype.UUID, rows 
 		return env, nil, err
 	}
 	return env, byWorkflow, nil
+}
+
+// runtimeSandboxIsolated reads daemon_sandbox.isolated from the metadata a
+// daemon reported; nil when the runtime reports none.
+func runtimeSandboxIsolated(metadata []byte) *bool {
+	var m struct {
+		DaemonSandbox *struct {
+			Isolated *bool `json:"isolated"`
+		} `json:"daemon_sandbox"`
+	}
+	if json.Unmarshal(metadata, &m) != nil || m.DaemonSandbox == nil {
+		return nil
+	}
+	return m.DaemonSandbox.Isolated
 }
 
 // runtimeVersion reads the agent CLI version a daemon reported in the
@@ -335,4 +375,74 @@ func lintAgentHidden(agent db.Agent, targets []db.AgentInvocationTarget, rt db.A
 		}
 	}
 	return true
+}
+
+// routerAgentRoles maps each Router agent of cfg (primary, fallback and every
+// per-status override) to its role, for WF018. Routing off gives an empty map.
+func routerAgentRoles(cfg RoutingAgentConfig) map[string]string {
+	roles := map[string]string{}
+	canon := func(raw string) string {
+		if id, err := util.ParseUUID(raw); err == nil && id.Valid {
+			return uuidToString(id)
+		}
+		return ""
+	}
+	if cfg.AgentID == "" {
+		return roles
+	}
+	add := func(raw, role string) {
+		if id := canon(raw); id != "" {
+			if _, seen := roles[id]; !seen {
+				roles[id] = role
+			}
+		}
+	}
+	keys := make([]string, 0, len(cfg.Overrides))
+	for key := range cfg.Overrides {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	for _, key := range keys {
+		add(cfg.Overrides[key], "overrides."+key)
+	}
+	add(cfg.AgentID, "primary")
+	add(cfg.FallbackAgentID, "fallback")
+	return roles
+}
+
+// loadLintPresets fills Agent.Presets for the agents the workflows give a step
+// preset to (WF017). Other agents keep nil and are not checked.
+func (h *Handler) loadLintPresets(ctx context.Context, wsUUID pgtype.UUID, rows []db.IssueWorkflow, env *workflowlint.Env) error {
+	want := map[string]bool{}
+	for _, row := range rows {
+		def, err := issueworkflow.Decode(row)
+		if err != nil {
+			continue
+		}
+		for _, s := range def.Steps {
+			if s.Handler.Type == issueworkflow.HandlerAgent && s.Handler.ID != "" && s.Handler.Preset != "" {
+				want[s.Handler.ID] = true
+			}
+		}
+	}
+	for id := range want {
+		a, ok := env.Agents[id]
+		if !ok || a.Hidden {
+			continue
+		}
+		agentID, err := util.ParseUUID(id)
+		if err != nil {
+			continue
+		}
+		presets, err := h.Queries.ListAgentPresets(ctx, db.ListAgentPresetsParams{WorkspaceID: wsUUID, AgentID: agentID})
+		if err != nil {
+			return err
+		}
+		a.Presets = make([]string, 0, len(presets))
+		for _, p := range presets {
+			a.Presets = append(a.Presets, p.Name)
+		}
+		env.Agents[id] = a
+	}
+	return nil
 }
