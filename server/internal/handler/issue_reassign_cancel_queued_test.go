@@ -20,7 +20,7 @@ import (
 // triggered it) or "wakeup".
 func insertQueuedPriorOwnerTask(t *testing.T, agentID, issueID, kind string) string {
 	t.Helper()
-	cols, vals := "", ""
+	cols, vals := ", trigger_evidence_kind", ", 'issue_assignment'"
 	switch kind {
 	case "comment":
 		var commentID string
@@ -225,26 +225,30 @@ func TestCancelQueuedPriorAssigneeRunsKeepsRunThatAbsorbedAComment(t *testing.T)
 	}
 }
 
-// Only a status move from inside the previous owner's own run is exempt: the
-// completion settlement (CHE-11873) handles those duplicates. Handing the issue
-// to someone else without a status change is plain reassignment, and the
-// previous owner's queued duplicate is stale.
-func TestIsOwnStepHandoffNeedsAStatusMoveByThePreviousAgent(t *testing.T) {
-	prev := db.Issue{AssigneeType: pgtype.Text{String: "agent", Valid: true}, AssigneeID: parseUUID("11111111-1111-4111-8111-111111111111")}
-	owner := "11111111-1111-4111-8111-111111111111"
+// Only a status move from inside the previous owner's own run on this issue is
+// exempt: the completion settlement (CHE-11873) handles those duplicates. A run
+// on another issue settles only that issue, and a reassignment without a status
+// change is plain reassignment, so the previous owner's queued duplicate is stale.
+func TestIsOwnStepHandoffNeedsAStatusMoveFromTheOwnersRunOnThisIssue(t *testing.T) {
+	owner := parseUUID("11111111-1111-4111-8111-111111111111")
+	prev := db.Issue{AssigneeType: pgtype.Text{String: "agent", Valid: true}, AssigneeID: owner}
+	ownRun := &db.AgentTaskQueue{AgentID: owner}
+	otherRun := &db.AgentTaskQueue{AgentID: parseUUID("22222222-2222-4222-8222-222222222222")}
+	memberPrev := db.Issue{AssigneeType: pgtype.Text{String: "member", Valid: true}, AssigneeID: owner}
 	for _, tc := range []struct {
 		name          string
-		actorType     string
-		actorID       string
+		run           *db.AgentTaskQueue
+		prev          db.Issue
 		statusChanged bool
 		want          bool
 	}{
-		{"previous agent moves the step", "agent", owner, true, true},
-		{"previous agent reassigns without a status change", "agent", owner, false, false},
-		{"another agent moves the step", "agent", "22222222-2222-4222-8222-222222222222", true, false},
-		{"a member moves the step", "member", owner, true, false},
+		{"previous agent moves the step from its run on this issue", ownRun, prev, true, true},
+		{"previous agent reassigns without a status change", ownRun, prev, false, false},
+		{"no run on this issue (a run on another issue, or a member)", nil, prev, true, false},
+		{"another agent's run moves the step", otherRun, prev, true, false},
+		{"previous owner was a member", ownRun, memberPrev, true, false},
 	} {
-		if got := isOwnStepHandoff(tc.actorType, tc.actorID, prev, tc.statusChanged); got != tc.want {
+		if got := isOwnStepHandoff(tc.run, tc.prev, tc.statusChanged); got != tc.want {
 			t.Errorf("%s: isOwnStepHandoff = %v, want %v", tc.name, got, tc.want)
 		}
 	}
@@ -329,5 +333,34 @@ func TestCancelQueuedPriorAssigneeRunsInTxCommitAndRollback(t *testing.T) {
 	}
 	if got := taskStatus(t, newOwnerQueued); got != "queued" {
 		t.Fatalf("new owner's run = %q, want queued", got)
+	}
+}
+
+// The CHE-12142 reassignment cleanup also cancels a queued issue_assignment run;
+// one that absorbed a mention keeps it (CHE-12369), while a plain one still goes.
+func TestReassignKeepsAssignmentRunThatAbsorbedAMention(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	oldAgent := createHandlerTestAgent(t, "ReassignAbsorbedMentionOld", []byte("[]"))
+	newAgent := createHandlerTestAgent(t, "ReassignAbsorbedMentionNew", []byte("[]"))
+	issueID := insertAgentAssignedIssue(t, oldAgent, 92128, "reassign-absorbed-mention")
+	absorbing := insertQueuedIssueTask(t, oldAgent, issueID, "issue_assignment", "")
+	var commentID string
+	if err := testPool.QueryRow(context.Background(), `
+		INSERT INTO comment (issue_id, workspace_id, author_type, author_id, content, type)
+		VALUES ($1, $2, 'member', $3, 'mention to keep', 'comment') RETURNING id
+	`, issueID, testWorkspaceID, testUserID).Scan(&commentID); err != nil {
+		t.Fatalf("insert comment: %v", err)
+	}
+	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM comment WHERE id = $1`, commentID) })
+	if _, err := testPool.Exec(context.Background(), `UPDATE agent_task_queue SET coalesced_comment_ids = ARRAY[$2::uuid] WHERE id = $1`, absorbing, commentID); err != nil {
+		t.Fatalf("seed absorbed mention: %v", err)
+	}
+
+	reassignIssue(t, issueID, "agent", newAgent)
+
+	if got := taskStatus(t, absorbing); got != "queued" {
+		t.Fatalf("assignment run that absorbed a mention = %q, want queued", got)
 	}
 }

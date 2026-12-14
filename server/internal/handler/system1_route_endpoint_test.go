@@ -671,3 +671,36 @@ func TestRouteEndpointAgentCallerWithAnExplicitOwnerWritesNoLabel(t *testing.T) 
 		t.Fatalf("route rows = %d, want 0", n)
 	}
 }
+
+// CHE-12369: a route that hands the issue to a different agent cancels the
+// previous owner's queued assignment run with the move, keeps the new owner's
+// run, and takes nothing back when the route itself is refused.
+func TestRouteEndpointCancelsPreviousOwnersQueuedRunWithTheMove(t *testing.T) {
+	c := newRouteCase(t)
+	prior := c.otherAgent(t)
+	dbfx.Exec(t, `UPDATE issue SET assignee_type = 'agent', assignee_id = $2 WHERE id = $1`, c.issueID, prior)
+	stale := insertQueuedIssueTask(t, prior, c.issueID, "issue_assignment", "")
+
+	c.route(t, routeBody("in_review", nil), nil).Want(http.StatusOK)
+
+	if got := taskStatus(t, stale); got != "cancelled" {
+		t.Fatalf("previous owner's queued run = %q, want cancelled", got)
+	}
+	if runs := pendingStepRuns(t, c.issueID, c.handlerID); len(runs) != 1 {
+		t.Fatalf("new owner's pending runs = %v, want exactly 1", runs)
+	}
+}
+
+func TestRouteEndpointKeepsPreviousOwnersQueuedRunWhenTheRouteRollsBack(t *testing.T) {
+	c := newRouteCase(t)
+	prior := c.otherAgent(t)
+	dbfx.Exec(t, `UPDATE issue SET assignee_type = 'agent', assignee_id = $2 WHERE id = $1`, c.issueID, prior)
+	stale := insertQueuedIssueTask(t, prior, c.issueID, "issue_assignment", "")
+	supersededRun(t, c.handlerID, c.runtimeID, c.issueID, "in_review")
+
+	c.route(t, routeBody("in_review", nil), nil).Want(http.StatusConflict)
+
+	if got := taskStatus(t, stale); got != "queued" {
+		t.Fatalf("previous owner's queued run after a refused route = %q, want queued", got)
+	}
+}
