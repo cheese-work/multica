@@ -42,14 +42,20 @@ func newScopedResumeHarness(t *testing.T, opts ...func(*Config)) *scopedResumeHa
 	fakeClaude := filepath.Join(dir, "claude")
 	script := fmt.Sprintf(`#!/bin/sh
 case "$*" in *--version*) echo 2.1.200; exit 0;; esac
-{ echo "--run--"; for a in "$@"; do echo "$a"; done; } >> %q
+{ echo "--run--"; for a in "$@"; do echo "$a"; done; } >> %q 2>/dev/null || true
 IFS= read -r _
+read -r p1 < /proc/1/comm
+args=$(printf '%%s ' "$@" | tr -c 'A-Za-z0-9 ._:/=-' '_')
+marker=none
+if [ -n "$MARKER_PATH" ]; then if [ -e "$MARKER_PATH" ]; then marker=exposed; else marker=blocked; fi; fi
+mstore=none
+if [ -n "$MARKER_STORE" ]; then if ls "$MARKER_STORE" >/dev/null 2>&1; then mstore=exposed; else mstore=blocked; fi; fi
 cwd=$(pwd -P)
 enc=$(printf '%%s' "$cwd" | sed 's/[^A-Za-z0-9]/-/g')
 store="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$enc"
 mkdir -p "$store" && printf '{"type":"user"}\n' >> "$store/%s.jsonl"
 printf '%%s\n' '{"type":"system","session_id":"%s"}'
-printf '%%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"%s","result":"ok"}'
+printf '{"type":"result","subtype":"success","is_error":false,"session_id":"%s","result":"pid1=%%s marker=%%s store=%%s args=%%s"}\n' "$p1" "$marker" "$mstore" "$args"
 `, argsFile, scopedResumeSession, scopedResumeSession, scopedResumeSession)
 	writeTestExecutable(t, fakeClaude, []byte(script))
 
@@ -282,4 +288,94 @@ func TestRunTaskScopedResumesUnderStableCwd(t *testing.T) {
 			})
 		}
 	}
+}
+
+// The same behaviours under real bubblewrap, observed from inside the sandbox:
+// the fake claude reports pid 1 of its namespace, its own argv, and whether it
+// can see another issue's credential marker and session store. Skips where the
+// host sandbox self-check fails.
+func TestRunTaskScopedResumeRealBwrap(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("real bwrap is Linux-only")
+	}
+	newHarness := func(t *testing.T) *scopedResumeHarness {
+		l := hostSandbox(t)
+		h := newScopedResumeHarness(t)
+		h.d.launcher = l
+		return h
+	}
+	resumeArg := "--resume " + scopedResumeSession
+	run := func(t *testing.T, h *scopedResumeHarness, task Task) TaskResult {
+		res := h.run(t, task)
+		if !strings.Contains(res.Comment, "pid1=bwrap") {
+			t.Fatalf("step %s did not run under bwrap: %q", task.ID, res.Comment)
+		}
+		return res
+	}
+
+	t.Run("same issue and agent resumes", func(t *testing.T) {
+		h := newHarness(t)
+		first := run(t, h, h.task("t-1", "rt-on", "issue-1", "ag-1", false))
+		if strings.Contains(first.Comment, resumeArg) {
+			t.Fatalf("first step must not resume: %q", first.Comment)
+		}
+		second := run(t, h, h.followUp(first, h.task("t-2", "rt-on", "issue-1", "ag-1", false)))
+		if !sameDir(t, second.WorkDir, first.WorkDir) {
+			t.Fatalf("second WorkDir = %q, want the reused env %q", second.WorkDir, first.WorkDir)
+		}
+		if !strings.Contains(second.Comment, resumeArg) {
+			t.Fatalf("second step did not resume under bwrap: %q", second.Comment)
+		}
+	})
+
+	for name, damage := range map[string]func(t *testing.T, first TaskResult){
+		"corrupt provenance": func(t *testing.T, first TaskResult) {
+			if err := os.WriteFile(filepath.Join(first.EnvRoot, ".managed_env.json"), []byte("{not json"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"transcript removed": func(t *testing.T, first TaskResult) {
+			if err := os.RemoveAll(filepath.Join(first.EnvRoot, "home", ".claude", "projects")); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name+" starts a fresh session in a fresh env", func(t *testing.T) {
+			h := newHarness(t)
+			first := run(t, h, h.task("t-1", "rt-on", "issue-1", "ag-1", false))
+			damage(t, first)
+			second := run(t, h, h.followUp(first, h.task("t-2", "rt-on", "issue-1", "ag-1", false)))
+			if strings.Contains(second.Comment, resumeArg) {
+				t.Fatalf("follow-up resumed a session it could not prove: %q", second.Comment)
+			}
+			if sameDir(t, second.WorkDir, first.WorkDir) {
+				t.Fatalf("follow-up reused the prior env %q", first.WorkDir)
+			}
+		})
+	}
+
+	t.Run("another issue cannot read the first issue's marker or session store", func(t *testing.T) {
+		h := newHarness(t)
+		first := run(t, h, h.task("t-1", "rt-on", "issue-1", "ag-1", false))
+		marker := filepath.Join(first.EnvRoot, "credential-marker")
+		if err := os.WriteFile(marker, []byte("issue-1-credential\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		store := claudeScopedSessionStore(first.EnvRoot, false)
+		if _, err := os.Stat(store); err != nil {
+			t.Fatalf("the first issue's session store must exist on the host: %v", err)
+		}
+		task := h.followUp(first, h.task("t-2", "rt-on", "issue-2", "ag-1", false))
+		task.Agent.CustomEnv = map[string]string{"MARKER_PATH": marker, "MARKER_STORE": store}
+		second := run(t, h, task)
+		if !strings.Contains(second.Comment, "marker=blocked") || !strings.Contains(second.Comment, "store=blocked") {
+			t.Fatalf("the other issue's step saw the first issue's state: %q", second.Comment)
+		}
+		if strings.Contains(second.Comment, resumeArg) {
+			t.Fatalf("a step for another issue resumed the first issue's session: %q", second.Comment)
+		}
+		if sameDir(t, second.WorkDir, first.WorkDir) {
+			t.Fatalf("another issue reused the first issue's env %q", first.WorkDir)
+		}
+	})
 }
