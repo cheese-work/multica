@@ -326,6 +326,7 @@ export type {
   PRAutoLinkReason,
   PullRequestLinkSource,
   ListGitHubInstallationsResponse,
+  GitHubRateLimitBucket,
   GitHubRateLimitCaller,
   GitHubRateLimitInstallation,
   GitHubRateLimitResponse,

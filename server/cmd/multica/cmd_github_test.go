@@ -113,7 +113,8 @@ func TestGitHubRateLimitPrintsQuotaAndTopCallers(t *testing.T) {
 			"configured": true,
 			"installations": []map[string]any{{
 				"account_login": "cheese-work", "observed": true, "remaining": 216, "limit": 5600,
-				"reset_at": "2026-12-10T12:30:00Z", "floor": 560, "throttled": true,
+				"reset_at": "2026-12-10T12:30:00Z", "floor": 560, "throttled": false,
+				"graphql": map[string]any{"remaining": 120, "limit": 5000, "reset_at": "2026-12-10T12:30:00Z", "floor": 500, "throttled": true},
 			}, {"account_login": "idle-org", "observed": false}},
 			"callers": []map[string]any{{"class": "pulls", "network": 40, "not_modified": 160, "deduped": 3, "shed": 7}},
 		})
@@ -127,7 +128,7 @@ func TestGitHubRateLimitPrintsQuotaAndTopCallers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"cheese-work", "216/5600", "THROTTLED", "idle-org", "no data yet", "pulls", "160"} {
+	for _, want := range []string{"cheese-work", "216/5600", "120/5000", "THROTTLED", "idle-org", "no data yet", "pulls", "160"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output missing %q:\n%s", want, out)
 		}

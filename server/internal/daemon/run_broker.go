@@ -72,6 +72,9 @@ func (s *serverTokenSource) Mint(ctx context.Context, repoID int64, perms map[st
 		"daemon_sandbox": daemonSandbox,
 	}
 	if err := s.client.postJSONWithToken(ctx, path, s.daemonToken, request, &response); err != nil {
+		if throttled := throttledFromRequestError(err); throttled != nil {
+			return "", time.Time{}, broker.GitIdentity{}, throttled
+		}
 		var reqErr *requestError
 		if errors.As(err, &reqErr) {
 			if up := upstreamFromTokenRefusal(reqErr.Body); up != nil {
@@ -89,6 +92,21 @@ func (s *serverTokenSource) Mint(ctx context.Context, repoID int64, perms map[st
 	return response.Token, response.ExpiresAt, broker.GitIdentity{
 		Name: response.BotLogin, Email: response.BotLogin + "@users.noreply.github.com",
 	}, nil
+}
+
+// throttledFromRequestError turns the server's 429 (the shared GitHub quota is
+// below the write-headroom floor) into the broker's throttle error, keeping the
+// Retry-After the server advertised.
+func throttledFromRequestError(err error) *broker.ThrottledError {
+	var reqErr *requestError
+	if !errors.As(err, &reqErr) || reqErr.StatusCode != http.StatusTooManyRequests {
+		return nil
+	}
+	retry, convErr := strconv.Atoi(strings.TrimSpace(reqErr.RetryAfter))
+	if convErr != nil || retry < 0 {
+		retry = 0
+	}
+	return &broker.ThrottledError{RetryAfter: time.Duration(retry) * time.Second, Message: reqErr.Body}
 }
 
 func (s *serverTokenSource) resolveLaunch(repoID int64) (string, protocol.DaemonSandboxState, error) {
@@ -685,7 +703,17 @@ func (d *Daemon) startRunBroker(ctx context.Context, t activeRepoCheckoutTask, r
 	head := gitOut(res.Path, "rev-parse", "HEAD")
 	base := head
 	if res.Kept != "" && def != "" {
-		if mb := gitOut(bare, "merge-base", head, "refs/remotes/origin/"+def); mb != "" {
+		// The cache may lack HEAD when an earlier run committed work whose push
+		// never landed, so ask the checkout, which holds both sides. A base the
+		// cache does not hold makes every broker push fail ("bad object").
+		defRef := "refs/remotes/origin/" + def
+		mb := gitOut(bare, "merge-base", head, defRef)
+		if mb == "" {
+			if tip := gitOut(bare, "rev-parse", "--verify", defRef+"^{commit}"); tip != "" {
+				mb = gitOut(res.Path, "merge-base", head, tip)
+			}
+		}
+		if mb != "" {
 			base = mb
 		}
 	}
@@ -713,6 +741,13 @@ func (d *Daemon) applyCommitAuthorAppIdentity(ctx context.Context, rb *runBroker
 		return nil
 	}
 	if !commitAuthorAppEnabled(d.workspaceSettings(workspaceID)) {
+		return nil
+	}
+	// CHE-12618: commit_author_app maps to broker-routed bot mode, whose
+	// checkout already wrote the bot attribution; re-applying the App identity
+	// would overwrite it. The legacy path stays only as the fallback for
+	// workspaces where bot mode is off (github_enabled=false).
+	if d.workspaceAgentGitIdentityMode(workspaceID) == "bot" {
 		return nil
 	}
 	slug, ok := strings.CutPrefix(repocache.RepoIdentity(repoURL), "github.com/")

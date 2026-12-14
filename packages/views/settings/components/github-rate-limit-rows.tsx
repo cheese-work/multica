@@ -10,8 +10,8 @@ import { HostStatus } from "./code-host";
 const TOP_CALLERS = 3;
 
 /**
- * Live GitHub App quota under the connected accounts (CHE-12230): requests
- * left, when the window resets, whether the server has stopped background
+ * Live GitHub App quota under the connected accounts (CHE-12230): REST and
+ * GraphQL requests left, when the window resets, whether the server has stopped background
  * reads to keep room for agent pushes and PR writes, and the families that
  * spent the quota. Renders nothing until the server reports a quota.
  */
@@ -37,7 +37,7 @@ export function GitHubRateLimitRows() {
           label={
             <span className="flex flex-wrap items-center gap-x-2">
               {t(($) => $.github.rate_limit_label)}
-              {installation.observed && installation.throttled ? (
+              {installation.observed && (installation.throttled || installation.graphql?.throttled) ? (
                 <HostStatus tone="muted" label={t(($) => $.github.rate_limit_throttled)} />
               ) : null}
             </span>
@@ -57,7 +57,15 @@ export function GitHubRateLimitRows() {
                       : "—",
                   })}
                 </span>
-                {installation.throttled ? (
+                {installation.graphql ? (
+                  <span className="block break-words">
+                    {t(($) => $.github.rate_limit_graphql, {
+                      remaining: installation.graphql.remaining.toLocaleString(),
+                      limit: installation.graphql.limit.toLocaleString(),
+                    })}
+                  </span>
+                ) : null}
+                {installation.throttled || installation.graphql?.throttled ? (
                   <span className="block">{t(($) => $.github.rate_limit_throttled_hint)}</span>
                 ) : null}
                 {callers ? (
