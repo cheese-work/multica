@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/multica-ai/multica/server/internal/daemon/broker"
@@ -54,7 +55,8 @@ func TestRepoAllowedBySettings(t *testing.T) {
 		name, settings, repo string
 		ok                   bool
 	}{
-		{"no settings", "", "acme/other", true},
+		{"no settings sent", "", "acme/other", false},
+		{"settings with no policy", `{}`, "acme/other", true},
 		{"no policy", `{"x":1}`, "acme/other", true},
 		{"allowed", policy, "acme/widget", true},
 		{"case-insensitive", policy, "ACME/Widget", true},
@@ -67,5 +69,44 @@ func TestRepoAllowedBySettings(t *testing.T) {
 		if err := repoAllowedBySettings([]byte(c.settings), c.repo); (err == nil) != c.ok {
 			t.Errorf("%s: err = %v, want ok=%v", c.name, err, c.ok)
 		}
+	}
+}
+
+// The allowlist is read from the server on every merge: a policy change between
+// two merges applies to the second, and a failed read refuses.
+func TestBrokerRepoAllowedReadsTheServerLive(t *testing.T) {
+	var settings atomic.Value
+	settings.Store(`{"rule_mode":"off"}`)
+	var status atomic.Int32
+	status.Store(http.StatusOK)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/daemon/workspaces/ws-1/repos" || r.Header.Get("Authorization") != "Bearer tok" {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		if s := int(status.Load()); s != http.StatusOK {
+			http.Error(w, "boom", s)
+			return
+		}
+		_, _ = w.Write([]byte(`{"workspace_id":"ws-1","repos":[],"settings":` + settings.Load().(string) + `}`))
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL)
+	c.SetToken("tok")
+	allowed := c.BrokerRepoAllowed("ws-1")
+
+	if err := allowed(context.Background(), "acme/other"); err != nil {
+		t.Fatalf("no policy: %v", err)
+	}
+	settings.Store(`{"guard_policy":{"version":1,"repository_allowlist":{"acme":["widget"]}}}`)
+	if err := allowed(context.Background(), "acme/other"); err == nil {
+		t.Fatal("a policy added after the first call was not applied")
+	}
+	if err := allowed(context.Background(), "acme/widget"); err != nil {
+		t.Fatalf("listed repo refused: %v", err)
+	}
+	status.Store(http.StatusInternalServerError)
+	if err := allowed(context.Background(), "acme/widget"); err == nil {
+		t.Fatal("a failed settings read allowed the repository")
 	}
 }

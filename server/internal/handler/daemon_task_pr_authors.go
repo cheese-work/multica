@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -11,6 +12,7 @@ import (
 
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/util"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 // daemonPRAuthorsResponse is what a run's broker needs to refuse merging a PR
@@ -60,10 +62,19 @@ func (h *Handler) GetDaemonTaskPRAuthors(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	defer tx.Rollback(ctx)
-	result, err := service.PullRequestSigners(ctx, tx, h.Queries.WithTx(tx), service.MergeCandidate{
-		WorkspaceID: parseUUID(workspaceID), IssueID: task.IssueID, Owner: m[1], Repo: m[2],
+	qtx := h.Queries.WithTx(tx)
+	wsID := parseUUID(workspaceID)
+	candidate := service.MergeCandidate{
+		WorkspaceID: wsID, IssueID: task.IssueID, Owner: m[1], Repo: m[2],
 		Number: int32(number), HeadSHA: strings.ToLower(head),
-	}, CommentProtectionOn)
+	}
+	// The server's snapshot must be of the head being merged: an author record
+	// of an older head says nothing about the requested one.
+	if pull, perr := qtx.GetGitHubPullRequest(ctx, db.GetGitHubPullRequestParams{WorkspaceID: wsID, RepoOwner: m[1], RepoName: m[2], PrNumber: int32(number)}); perr == nil && !strings.EqualFold(pull.HeadSha, head) {
+		writeError(w, http.StatusConflict, "the stored pull request is at a different head; wait for the server to catch up")
+		return
+	}
+	result, err := service.PullRequestSigners(ctx, tx, qtx, candidate, CommentProtectionOn)
 	switch {
 	case errors.Is(err, service.ErrSignersPRNotStored):
 		writeError(w, http.StatusNotFound, "pull request not found")
@@ -76,6 +87,27 @@ func (h *Handler) GetDaemonTaskPRAuthors(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, "failed to read authors")
 		return
 	}
+	// Signers' author IDs hold the PR opener when commit identities decide the
+	// lab set, so add every agent that ran a work step on the issue (or authored
+	// a linked PR), whatever the lab mapping says: all of them wrote or may have
+	// continued the head.
+	rv, err := service.ReviewValuesForWorkspace(ctx, tx, wsID)
+	if err == nil {
+		var contributors []service.IssueAuthor
+		if contributors, err = service.IssueAuthors(ctx, qtx, task.IssueID, rv.AgentValue); err == nil {
+			for _, a := range contributors {
+				if !slices.Contains(result.AuthorAgentIDs, a.AgentID) {
+					result.AuthorAgentIDs = append(result.AuthorAgentIDs, a.AgentID)
+				}
+			}
+		}
+	}
+	if err != nil {
+		slog.Error("pr authors: contributors", "err", err)
+		writeError(w, http.StatusInternalServerError, "failed to read authors")
+		return
+	}
+	slices.Sort(result.AuthorAgentIDs)
 	ids := result.AuthorAgentIDs
 	if ids == nil {
 		ids = []string{}

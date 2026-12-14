@@ -40,7 +40,7 @@ func guards(b *Broker, authors map[int][]string, denied ...string) {
 			}
 			return PRAuthors{}, errors.New("no such PR record")
 		},
-		RepoAllowed: func(repo string) error {
+		RepoAllowed: func(_ context.Context, repo string) error {
 			if slices.Contains(denied, repo) {
 				return errors.New("not approved by the workspace repository allowlist")
 			}
@@ -189,7 +189,7 @@ func TestPRMergeAuthorLookupFailureRefuses(t *testing.T) {
 		Authors: func(context.Context, string, int, string) (PRAuthors, error) {
 			return PRAuthors{}, errors.New("server down")
 		},
-		RepoAllowed: func(string) error { return nil },
+		RepoAllowed: func(context.Context, string) error { return nil },
 	})
 	if code, body := r.merge(t, `{"number":1,"match_head":"`+mergeSHA+`","method":"squash"}`); code != 502 || f.prs[1].Merged {
 		t.Fatalf("status %d (%s) merged %v, want 502 and not merged", code, body, f.prs[1].Merged)
@@ -199,7 +199,7 @@ func TestPRMergeAuthorLookupFailureRefuses(t *testing.T) {
 		Authors: func(context.Context, string, int, string) (PRAuthors, error) {
 			return PRAuthors{AuthorAgentIDs: []string{"agent-y"}}, nil
 		},
-		RepoAllowed: func(string) error { return nil },
+		RepoAllowed: func(context.Context, string) error { return nil },
 	})
 	if code, _ := r.merge(t, `{"number":1,"match_head":"`+mergeSHA+`","method":"squash"}`); code != 403 || f.prs[1].Merged {
 		t.Fatalf("unknown merger: status %d merged %v", code, f.prs[1].Merged)
@@ -317,5 +317,29 @@ func TestParseGHPRMerge(t *testing.T) {
 		if got, err := ParseGHMergeArgs(strings.Fields(line), read); err == nil {
 			t.Errorf("%q accepted as %+v", line, got)
 		}
+	}
+}
+
+// With passing guards installed, only the missing pin refuses the merge: no
+// token is minted and GitHub is not called. Pinning the same broker then lets
+// the merge through.
+func TestPRMergeNeedsOwnedCheckout(t *testing.T) {
+	t.Parallel()
+	r, f, b := unpinnedRig(t, LaunchAuthority{TaskID: "task-1", AgentSegment: "x", AllowedRepos: map[string]int64{"o/r": 42}})
+	guards(b, map[int][]string{1: {"agent-y"}})
+	p := mergeable(f, "agent/y/che-5-abc")
+	body := `{"number":1,"repo":"o/r","match_head":"` + mergeSHA + `","method":"squash"}`
+	code, out := r.merge(t, body)
+	if code != 403 || !strings.Contains(out, "broker_unpinned") {
+		t.Fatalf("unpinned merge: status %d (%s), want 403 broker_unpinned", code, out)
+	}
+	if len(f.minted) != 0 || len(f.calls) != 0 || p.Merged {
+		t.Fatalf("unpinned merge reached GitHub: minted %v calls %v merged %v", f.minted, f.calls, p.Merged)
+	}
+	if err := b.Pin(r.pin); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := r.merge(t, body); code != 200 || !p.Merged {
+		t.Fatalf("pinned merge: status %d (%s) merged %v", code, out, p.Merged)
 	}
 }

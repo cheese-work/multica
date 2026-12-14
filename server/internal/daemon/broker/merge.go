@@ -47,8 +47,10 @@ type MergeGuards struct {
 	// Authors reads the recorded authors of the exact PR head for this run's
 	// task. An error, or no recorded author, refuses the merge.
 	Authors func(ctx context.Context, repo string, number int, head string) (PRAuthors, error)
-	// RepoAllowed applies the workspace repository allowlist to owner/repo.
-	RepoAllowed func(repo string) error
+	// RepoAllowed applies the workspace repository allowlist to owner/repo,
+	// read from the server at call time. An error, including an unreachable
+	// server, refuses the merge.
+	RepoAllowed func(ctx context.Context, repo string) error
 }
 
 // SetMergeGuards installs the guards a merge checks. The daemon calls it once
@@ -153,7 +155,7 @@ func (b *Broker) mergeOp(parent context.Context, pin Pin, req MergeRequest) (res
 	if err != nil {
 		return res, status, err
 	}
-	if err := guards.RepoAllowed(slug); err != nil {
+	if err := guards.RepoAllowed(parent, slug); err != nil {
 		return res, http.StatusForbidden, refuse(codeWrongRepo, "%s: %v", slug, err)
 	}
 

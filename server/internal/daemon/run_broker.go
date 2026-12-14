@@ -216,7 +216,7 @@ func (d *Daemon) launchRunBroker(ctx context.Context, policy resolvedRunSandboxP
 	if rb != nil && rb.b != nil {
 		rb.b.SetMergeGuards(broker.MergeGuards{
 			Authors:     d.client.BrokerPRAuthors(task.ID),
-			RepoAllowed: d.workspaceRepoAllowed(task.WorkspaceID),
+			RepoAllowed: d.client.BrokerRepoAllowed(task.WorkspaceID),
 		})
 	}
 	proxy, err := startRunReadProxy(d.client, task, rb, agentEnv, restricted, log)
@@ -838,19 +838,24 @@ func upstreamFromTokenRefusal(body string) *broker.UpstreamError {
 	return up
 }
 
-// workspaceRepoAllowed returns the check a merge makes against the workspace
-// guard policy's repository_allowlist. It reads the settings on every call so
-// an admin edit applies at once. A policy that cannot be read or parsed refuses
-// the repository: an unknown boundary is never "no boundary".
-func (d *Daemon) workspaceRepoAllowed(workspaceID string) func(repo string) error {
-	return func(repo string) error {
-		return repoAllowedBySettings(d.workspaceSettings(workspaceID), repo)
+// BrokerRepoAllowed returns the check a merge makes against the workspace guard
+// policy's repository_allowlist. It reads the workspace settings from the
+// server on every call, so a policy edit applies at once and a cached copy is
+// never trusted. A failed read, or an answer with no settings at all, refuses:
+// only settings that arrive and name no policy confirm that none exists.
+func (c *Client) BrokerRepoAllowed(workspaceID string) func(ctx context.Context, repo string) error {
+	return func(ctx context.Context, repo string) error {
+		resp, err := c.GetWorkspaceRepos(ctx, workspaceID)
+		if err != nil {
+			return fmt.Errorf("repository allowlist: workspace settings unavailable: %w", err)
+		}
+		return repoAllowedBySettings(resp.Settings, repo)
 	}
 }
 
 func repoAllowedBySettings(settings []byte, repo string) error {
 	if len(settings) == 0 {
-		return nil
+		return errors.New("repository allowlist: the server sent no workspace settings")
 	}
 	var stored struct {
 		GuardPolicy json.RawMessage `json:"guard_policy"`
