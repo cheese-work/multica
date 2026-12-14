@@ -29,6 +29,8 @@ Refresh the ledger at each trigger, in the same PR as the change when possible.
 
 A stale result files that one refresh issue for the dev team. The refresh PR moves the pin.
 
+CI enforces the sync row (CHE-12177): `scripts/fork-sync-guard.mjs` fails an upstream sync PR unless `docs/fork/UPSTREAM-OVERLAP.md` changed in the PR, its intro above the first `##` heading names the target `UPSTREAM_VERSION`, and the PR body has an `## Upstream Overlap Disposition` section. The section lists each overlap decision (Keep fork, Adopt upstream, Coexist with follow-up), or says `None (no new overlaps)` with the evidence. Run it offline: `node --test scripts/fork-sync-guard.test.mjs`.
+
 ## Upstream candidate steps (CHE-4843)
 
 Two standing steps for every upstream PR candidate. They come from FX045 (#10111): a maintainer commit (`5ab8141e45`) added a 404 guard to our focus refetch, and the watcher never saw the PR.
