@@ -6962,7 +6962,10 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	// to work on it, with the step's brief as the handoff note. (MUL-7420)
 	// The previous owner's still-queued runs go with the reassignment (CHE-12369).
 	// Only queued ones: a running writer and the new owner's run are untouched.
-	if assigneeChanged {
+	// An agent handing the issue off from inside its own run is not a stale slot:
+	// its queued duplicates are settled when that run completes
+	// (superseded_by_completed_step), so they stay here.
+	if assigneeChanged && !(actorType == "agent" && actorID == uuidToString(prevIssue.AssigneeID)) {
 		h.TaskService.CancelQueuedPriorAssigneeRuns(r.Context(), issue, prevIssue.AssigneeType.String, prevIssue.AssigneeID)
 	}
 	if willRun && handoff != nil && !trigger.WorkflowHandoff {
@@ -8144,7 +8147,7 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 			// Same single predicate as UpdateIssue — batch must not grow its own
 			// copy of the enqueue rule (the historical source of four-entry-point
 			// drift, MUL-3375). suppress_run applies batch-wide.
-			if assigneeChanged {
+			if assigneeChanged && !(actorType == "agent" && actorID == uuidToString(prevIssue.AssigneeID)) {
 				h.TaskService.CancelQueuedPriorAssigneeRuns(r.Context(), issue, prevIssue.AssigneeType.String, prevIssue.AssigneeID)
 			}
 			if willRun && handoff != nil && !trigger.WorkflowHandoff {
