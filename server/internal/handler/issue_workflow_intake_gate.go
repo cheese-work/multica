@@ -40,6 +40,12 @@ func (w *workflowWrite) loadGateFacts(ctx context.Context, q *db.Queries, issue 
 	if entryGateOn(step, issueworkflow.GuardQAProof) {
 		facts.QA = w.loadQAFacts(ctx, q, issue)
 	}
+	if entryGateOn(step, issueworkflow.GuardIntakePO) {
+		facts.IntakePO = loadPOIntakeFacts(ctx, q, issue)
+	}
+	if entryGateOn(step, issueworkflow.GuardOutcomeMeasured) {
+		facts.Outcome = loadOutcomeFacts(ctx, q, issue)
+	}
 }
 
 // commentsSince reads the issue's comments after since, oldest first.
@@ -92,6 +98,12 @@ func loadIntakeFacts(ctx context.Context, q *db.Queries, issue db.Issue) *issuew
 // stepEntered is when the issue entered the step it is in: its newest status
 // move onto that status; zero when no such move is stored.
 func stepEntered(ctx context.Context, q *db.Queries, issue db.Issue) (time.Time, error) {
+	return statusEntered(ctx, q, issue, issue.Status)
+}
+
+// statusEntered is when the issue newest moved onto status; zero when no such
+// move is stored.
+func statusEntered(ctx context.Context, q *db.Queries, issue db.Issue, status string) (time.Time, error) {
 	rows, err := q.ListActivitiesForIssue(ctx, db.ListActivitiesForIssueParams{IssueID: issue.ID, Limit: gateActivityScanSize})
 	if err != nil {
 		return time.Time{}, err
@@ -103,7 +115,7 @@ func stepEntered(ctx context.Context, q *db.Queries, issue db.Issue) (time.Time,
 		var d struct {
 			To string `json:"to"`
 		}
-		if json.Unmarshal(rows[i].Details, &d) == nil && d.To == issue.Status {
+		if json.Unmarshal(rows[i].Details, &d) == nil && d.To == status {
 			return rows[i].CreatedAt.Time, nil
 		}
 	}
@@ -205,4 +217,59 @@ func (h *Handler) flushRefusedIntakeCall(ctx context.Context, w *workflowWrite) 
 	if err := w.writeIntakeCall(ctx, h.Queries, c); err != nil {
 		slog.Warn("intake_call activity not recorded", "issue_id", uuidToString(c.issue.ID), "err", err)
 	}
+}
+
+// loadPOIntakeFacts reads the intake_po lines from the description and the
+// comments, the newest value of a line winning.
+func loadPOIntakeFacts(ctx context.Context, q *db.Queries, issue db.Issue) *issueworkflow.POIntakeFacts {
+	facts := &issueworkflow.POIntakeFacts{Title: issue.Title, Lines: issueworkflow.ParsePOLines(issue.Description.String)}
+	comments, err := commentsSince(ctx, q, issue, time.Time{})
+	if err != nil {
+		facts.Err = "the comments could not be read: " + err.Error()
+		return facts
+	}
+	for _, c := range comments {
+		for name, value := range issueworkflow.ParsePOLines(c.Content) {
+			facts.Lines[name] = value
+		}
+	}
+	return facts
+}
+
+// loadOutcomeFacts reads the comments written since the issue's merge: the
+// newest move onto merged, or else the newest merge of a linked pull request.
+// An issue with neither has no merge, and the gate refuses it (CHE-12607).
+func loadOutcomeFacts(ctx context.Context, q *db.Queries, issue db.Issue) *issueworkflow.OutcomeFacts {
+	facts := &issueworkflow.OutcomeFacts{}
+	merged, err := statusEntered(ctx, q, issue, "merged")
+	if err != nil {
+		facts.Err = "the merge time could not be read: " + err.Error()
+		return facts
+	}
+	if merged.IsZero() {
+		var prMerged pgtype.Timestamptz
+		err := q.Conn().QueryRow(ctx, `
+			SELECT max(coalesce(pr.merged_at, pr.pr_updated_at))
+			FROM issue_pull_request ipr
+			JOIN github_pull_request pr ON pr.id = ipr.pull_request_id
+			WHERE ipr.issue_id = $1 AND ipr.link_kind = 'closing' AND pr.state = 'merged'`, issue.ID).Scan(&prMerged)
+		if err != nil {
+			facts.Err = "the pull request merge time could not be read: " + err.Error()
+			return facts
+		}
+		if !prMerged.Valid {
+			return facts
+		}
+		merged = prMerged.Time
+	}
+	facts.Merged = true
+	comments, err := commentsSince(ctx, q, issue, merged)
+	if err != nil {
+		facts.Err = "the comments could not be read: " + err.Error()
+		return facts
+	}
+	for _, c := range comments {
+		facts.Bodies = append(facts.Bodies, c.Content)
+	}
+	return facts
 }

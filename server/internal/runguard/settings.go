@@ -24,10 +24,14 @@ type Modes struct {
 	Ask                          Mode
 	Stall                        Mode
 	HasRunaway, HasAsk, HasStall bool
+	// PingPong is the issue-wide ping-pong breaker (off, warn or block). It
+	// defaults to warn: a fresh workspace sees the finding before it refuses.
+	PingPong    Mode
+	HasPingPong bool
 }
 
 func Parse(settings []byte) (Modes, error) {
-	m := Modes{Runaway: Block, Ask: Block, Stall: Act}
+	m := Modes{Runaway: Block, Ask: Block, Stall: Act, PingPong: Warn}
 	if len(settings) == 0 {
 		return m, nil
 	}
@@ -44,11 +48,11 @@ func Parse(settings []byte) (Modes, error) {
 		return Modes{}, fmt.Errorf("run_guards must be an object")
 	}
 	for key := range group {
-		if key != "runaway" && key != "ask" && key != "stall" {
+		if key != "runaway" && key != "ask" && key != "stall" && key != "pingpong" {
 			return Modes{}, fmt.Errorf("unknown run_guards key %q", key)
 		}
 	}
-	for key, dst := range map[string]*Mode{"runaway": &m.Runaway, "ask": &m.Ask, "stall": &m.Stall} {
+	for key, dst := range map[string]*Mode{"runaway": &m.Runaway, "ask": &m.Ask, "stall": &m.Stall, "pingpong": &m.PingPong} {
 		v, present := group[key]
 		if !present {
 			continue
@@ -65,6 +69,8 @@ func Parse(settings []byte) (Modes, error) {
 			m.HasAsk = true
 		case "stall":
 			m.HasStall = true
+		case "pingpong":
+			m.HasPingPong = true
 		}
 	}
 	return m, nil
