@@ -585,3 +585,39 @@ func TestWorkflowFailoverReviewerChangedExhaustionRecordsRevisedHistory(t *testi
 		t.Fatalf("active tasks = %d, want 0", n)
 	}
 }
+
+func TestWorkflowFailoverRoutingHandlerReroutesToHealthyRouteMember(t *testing.T) {
+	c := newFailoverAuthorCase(t)
+	// The routing agent is the automatic handler of todo; its provider is held
+	// and its single route points at a healthy agent.
+	setWorkspaceSettings(t, mustJSON(t, map[string]any{
+		"capability_routing": map[string]any{
+			"default": map[string]any{"author": c.anthropicAuthor, "reviewers": []string{c.openaiRev, c.googleRev}},
+		},
+		"background_agents": map[string]any{"routing": map[string]any{"agent_id": c.anthropicAuthor}},
+		"workflow_failover": map[string]any{
+			"enabled": true,
+			"routes": map[string]any{
+				c.anthropicAuthor: []map[string]string{{"agent_id": c.googleAuthor, "runtime_id": agentRuntime(t, c.googleAuthor)}},
+			},
+		},
+	}))
+	// A routing agent replaces a static agent handler; the held routing agent
+	// then takes the same final decision.
+	setColumnHandoff(t, c.projectID, "todo", handToAgent(c.openaiAuthor, "Triage.")).Want(http.StatusOK)
+	// Routing needs the routing agent visible and its runtime live (CHE-4117).
+	dbfx.Exec(t, `UPDATE agent SET visibility = 'workspace' WHERE id = $1`, c.anthropicAuthor)
+	dbfx.Exec(t, `UPDATE agent_runtime SET status = 'online', last_seen_at = now() WHERE id = (SELECT runtime_id FROM agent WHERE id = $1)`, c.anthropicAuthor)
+	seedProviderBreaker(t, "anthropic", "open")
+	issueID := dbfx.Issue(t, "fix(router): routing reroute "+workflowTestSuffix(), testutil.Cols{"project_id": c.projectID, "status": "backlog"})
+	updateIssueForTest(t, issueID, map[string]any{"status": "todo"}).Want(http.StatusOK)
+	if status, _, id := issueStatusAndAssignee(t, issueID); status != "todo" || id != c.googleAuthor {
+		t.Fatalf("got (%s,%s), want todo routed to google author %s (anthropic=%s openai=%s)", status, id, c.googleAuthor, c.anthropicAuthor, c.openaiAuthor)
+	}
+	// Explicit override keeps the named agent, held or not.
+	issue2 := dbfx.Issue(t, "fix(router): routing override "+workflowTestSuffix(), testutil.Cols{"project_id": c.projectID, "status": "backlog"})
+	updateIssueForTest(t, issue2, map[string]any{"status": "todo", "assignee_type": "agent", "assignee_id": c.anthropicAuthor}).Want(http.StatusOK)
+	if _, _, id := issueStatusAndAssignee(t, issue2); id != c.anthropicAuthor {
+		t.Fatalf("explicit override rerouted to %s, want %s", id, c.anthropicAuthor)
+	}
+}
