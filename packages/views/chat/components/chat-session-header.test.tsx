@@ -344,6 +344,20 @@ describe("ChatSessionHeader context meter", () => {
     expect(screen.queryByText(/ of \d/)).not.toBeInTheDocument();
   });
 
+  // CHE-12790: the meter is runtime-agnostic. An Antigravity DM shows it as
+  // soon as the completed run reported both numbers, like Claude and Codex.
+  it("shows the meter for an Antigravity agent session once tokens and window are reported", () => {
+    const agent = { id: "agent-1", name: "Agy", provider: "antigravity" } as unknown as Agent;
+    const Header = ChatSessionHeader as unknown as React.ComponentType<Record<string, unknown>>;
+    render(
+      <I18nProvider locale="en" resources={TEST_RESOURCES}>
+        <Header session={withContext(250_000, 1_000_000)} agent={agent} autoCompactThresholdTokens={null} />
+      </I18nProvider>,
+    );
+
+    expect(screen.getByText("25% of 1M")).toBeInTheDocument();
+  });
+
   it("shows the share and the window below the warning zone", () => {
     renderHeader(withContext(124_000, 200_000), { autoCompactThresholdTokens: 160_000 });
 
