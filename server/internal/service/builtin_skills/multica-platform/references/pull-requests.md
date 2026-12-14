@@ -106,6 +106,6 @@ by pushing to the PR. Unlink only when the link is wrong.
 - `multica github gate-checks --repo <owner/name> --pr <n> --head <40-char-sha> --issue <issue-id> [--output json]`
   reads the stored checks of `--head` for the `in_review` gate (CHE-12341):
   `ci_green` is false when any check's newest run is red, unfinished or absent,
-  or when `--head` is no longer the PR's newest head; `security_gate.state` is
+  when `--head` is no longer the PR's newest head, or when the stored checks are older than two minutes or undated (`snapshot_fresh` false: refresh first); `security_gate.state` is
   `success`, `failure`, `pending` or `missing`; `pass` is both together, with a
   `ci_reason` when it is false. Facts only: the caller owns the rule.

@@ -3,6 +3,7 @@ package service
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // CHE-12341 (CHE-12334 part 3): the in_review gate facts. The evaluator is pure,
@@ -10,8 +11,11 @@ import (
 
 const gateHead = "0123456789012345678901234567890123456789"
 
+var gateNow = time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+
 func gateInput(runs ...GateCheckRun) GateChecksInput {
-	return GateChecksInput{RequestedHead: gateHead, PRHead: gateHead, SnapshotHead: gateHead, Rollup: "SUCCESS", Runs: runs}
+	return GateChecksInput{RequestedHead: gateHead, PRHead: gateHead, SnapshotHead: gateHead, Rollup: "SUCCESS", Runs: runs,
+		SnapshotFetchedAt: gateNow.Add(-30 * time.Second), Now: gateNow}
 }
 
 var (
@@ -117,5 +121,29 @@ func TestGateChecksHeadFactsEchoTheComparison(t *testing.T) {
 	got := EvaluateGateChecks(in)
 	if got.HeadCurrent || !got.SnapshotCurrent {
 		t.Fatalf("head_current=%v snapshot_current=%v, want false, true", got.HeadCurrent, got.SnapshotCurrent)
+	}
+}
+
+func TestGateChecksStaleOrUndatedSnapshotWithholdsPass(t *testing.T) {
+	// A failed refresh keeps the last green snapshot of the same head, so a red
+	// rerun on that head would read green. An old or undated snapshot is not
+	// evidence: no pass until it is refreshed.
+	for name, fetched := range map[string]time.Time{
+		"stale":   gateNow.Add(-admissionSnapshotMaxAge - time.Second),
+		"undated": {},
+	} {
+		in := gateInput(ciPass, gatePass)
+		in.SnapshotFetchedAt = fetched
+		got := EvaluateGateChecks(in)
+		if got.SnapshotFresh || got.CIGreen || got.Pass {
+			t.Errorf("%s: snapshot_fresh=%v ci_green=%v pass=%v, want all false", name, got.SnapshotFresh, got.CIGreen, got.Pass)
+		}
+		if !strings.Contains(got.CIReason, "refresh") {
+			t.Errorf("%s: reason = %q, want it to ask for a refresh", name, got.CIReason)
+		}
+	}
+	got := EvaluateGateChecks(gateInput(ciPass, gatePass))
+	if !got.SnapshotFresh || !got.Pass {
+		t.Errorf("fresh snapshot: snapshot_fresh=%v pass=%v, want both true", got.SnapshotFresh, got.Pass)
 	}
 }

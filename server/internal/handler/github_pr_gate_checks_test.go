@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,7 +31,7 @@ type gateChecksBody struct {
 }
 
 // newGateChecksFixture stores a linked PR whose snapshot is for signersTestHead
-// with the given rollup, and returns its issue, number and id.
+// fetched just now with the given rollup, and returns its issue, number and id.
 func newGateChecksFixture(t *testing.T, rollup string) (issueID string, number int, prID string) {
 	t.Helper()
 	if testHandler == nil || testPool == nil {
@@ -39,8 +40,8 @@ func newGateChecksFixture(t *testing.T, rollup string) (issueID string, number i
 	number = 92000 + int(time.Now().UnixNano()%1000)
 	issueID = dbfx.Issue(t, "pr gate checks endpoint")
 	if err := testPool.QueryRow(context.Background(), `INSERT INTO github_pull_request
-		(workspace_id, installation_id, repo_owner, repo_name, pr_number, title, state, html_url, pr_created_at, pr_updated_at, head_sha, snapshot_head_sha, checks_rollup_state)
-		VALUES ($1, 1, 'acme', 'widget', $2, 'gate PR', 'open', 'https://example.test/pr', now(), now(), $3, $3, $4)
+		(workspace_id, installation_id, repo_owner, repo_name, pr_number, title, state, html_url, pr_created_at, pr_updated_at, head_sha, snapshot_head_sha, snapshot_fetched_at, checks_rollup_state)
+		VALUES ($1, 1, 'acme', 'widget', $2, 'gate PR', 'open', 'https://example.test/pr', now(), now(), $3, $3, now(), $4)
 		RETURNING id::text`, testWorkspaceID, number, signersTestHead, rollup).Scan(&prID); err != nil {
 		t.Fatalf("seed PR: %v", err)
 	}
@@ -102,6 +103,17 @@ func TestGetPullRequestGateChecksBothOkPasses(t *testing.T) {
 	got := getGateChecks(t, issue, number, signersTestHead)
 	if !got.CIGreen || !got.SecurityGate.Success || !got.Pass || !got.Linked || !got.HeadCurrent {
 		t.Fatalf("result = %+v, want ci_green, security_gate.success, pass, linked and head_current", got)
+	}
+}
+
+func TestGetPullRequestGateChecksStaleGreenSnapshotDoesNotPass(t *testing.T) {
+	issue, number, prID := newGateChecksFixture(t, "SUCCESS")
+	seedGateCheck(t, prID, 0, "build", "completed", "success", false)
+	seedGateCheck(t, prID, 1, "security-gate", "completed", "success", true)
+	dbfx.Exec(t, `UPDATE github_pull_request SET snapshot_fetched_at = now() - interval '1 hour' WHERE id = $1`, prID)
+	got := getGateChecks(t, issue, number, signersTestHead)
+	if got.CIGreen || got.Pass || !strings.Contains(got.CIReason, "refresh") {
+		t.Fatalf("result = %+v, want ci_green=false, pass=false and a refresh reason", got)
 	}
 }
 

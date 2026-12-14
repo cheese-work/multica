@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -38,6 +39,11 @@ type GateChecksInput struct {
 	// Rollup is the stored checks rollup of the snapshot.
 	Rollup string
 	Runs   []GateCheckRun
+	// SnapshotFetchedAt is when the snapshot was last fetched (zero when never).
+	// A failed refresh keeps the last snapshot of the same head, so only a recent
+	// fetch counts as evidence. Now is the clock (zero means time.Now()).
+	SnapshotFetchedAt time.Time
+	Now               time.Time
 }
 
 // GateCheck is one check in the result. State is passed, failed or pending.
@@ -62,12 +68,15 @@ type GateChecksResult struct {
 	// HeadCurrent is true when the requested head is the PR's newest head.
 	HeadCurrent bool `json:"head_current"`
 	// SnapshotCurrent is true when the stored checks are for the requested head.
-	SnapshotCurrent bool         `json:"snapshot_current"`
-	ChecksRollup    string       `json:"checks_rollup"`
-	CIGreen         bool         `json:"ci_green"`
-	CIReason        string       `json:"ci_reason"`
-	Checks          []GateCheck  `json:"checks"`
-	SecurityGate    GateSecurity `json:"security_gate"`
+	SnapshotCurrent bool `json:"snapshot_current"`
+	// SnapshotFresh is true when the stored checks were fetched within
+	// admissionSnapshotMaxAge. An old or undated snapshot never passes.
+	SnapshotFresh bool         `json:"snapshot_fresh"`
+	ChecksRollup  string       `json:"checks_rollup"`
+	CIGreen       bool         `json:"ci_green"`
+	CIReason      string       `json:"ci_reason"`
+	Checks        []GateCheck  `json:"checks"`
+	SecurityGate  GateSecurity `json:"security_gate"`
 	// Pass is ci_green and security_gate.success together.
 	Pass bool `json:"pass"`
 }
@@ -92,7 +101,7 @@ func gateCheckState(r GateCheckRun) string {
 
 // EvaluateGateChecks decides the gate facts from stored rows. It never reports
 // green on weak evidence: a moved head, a snapshot of another head, a rollup
-// that is not SUCCESS, no checks, a check that failed or is unfinished, or no
+// that is not SUCCESS, an old or undated snapshot, no checks, a check that failed or is unfinished, or no
 // check that actually succeeded all fail it with a reason. A check with
 // several stored rows fails when any row is not passing.
 func EvaluateGateChecks(in GateChecksInput) GateChecksResult {
@@ -102,6 +111,11 @@ func EvaluateGateChecks(in GateChecksInput) GateChecksResult {
 		ChecksRollup:    in.Rollup,
 		Checks:          make([]GateCheck, 0, len(in.Runs)),
 	}
+	now := in.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	res.SnapshotFresh = !in.SnapshotFetchedAt.IsZero() && now.Sub(in.SnapshotFetchedAt) <= admissionSnapshotMaxAge
 	var failed, pending []string
 	succeeded := false
 	security := ""
@@ -130,6 +144,8 @@ func EvaluateGateChecks(in GateChecksInput) GateChecksResult {
 		res.CIReason = "head " + in.RequestedHead + " is not the PR's newest head"
 	case !res.SnapshotCurrent:
 		res.CIReason = "stored checks are not for head " + in.RequestedHead
+	case !res.SnapshotFresh:
+		res.CIReason = "stored checks are old or undated; refresh the snapshot first"
 	case len(in.Runs) == 0:
 		res.CIReason = "no checks are stored for the head"
 	case len(failed) > 0:
@@ -185,5 +201,6 @@ func PullRequestGateChecks(ctx context.Context, q *db.Queries, c MergeCandidate)
 	return EvaluateGateChecks(GateChecksInput{
 		RequestedHead: c.HeadSHA, PRHead: pull.HeadSha, SnapshotHead: pull.SnapshotHeadSha,
 		Rollup: pull.ChecksRollupState.String, Runs: runs,
+		SnapshotFetchedAt: pull.SnapshotFetchedAt.Time,
 	}), nil
 }

@@ -14,7 +14,7 @@ import (
 
 const gateChecksTestHead = "0123456789012345678901234567890123456789"
 
-const gateChecksTestBody = `{"repo":"acme/widget","pr":206,"head_sha":"0123456789012345678901234567890123456789","issue_id":"01a216e3-7195-7649-819f-023aafeeb7f4","linked":true,"head_current":true,"snapshot_current":true,"checks_rollup":"FAILURE","ci_green":false,"ci_reason":"checks failed: build","checks":[{"name":"build","status":"completed","conclusion":"failure","state":"failed","is_status_context":false},{"name":"security-gate","status":"completed","conclusion":"success","state":"passed","is_status_context":true}],"security_gate":{"present":true,"state":"success","success":true},"pass":false,"future_field":"kept"}`
+const gateChecksTestBody = `{"repo":"acme/widget","pr":206,"head_sha":"0123456789012345678901234567890123456789","issue_id":"01a216e3-7195-7649-819f-023aafeeb7f4","linked":true,"head_current":true,"snapshot_current":true,"snapshot_fresh":true,"checks_rollup":"FAILURE","ci_green":false,"ci_reason":"checks failed: build","checks":[{"name":"build","status":"completed","conclusion":"failure","state":"failed","is_status_context":false},{"name":"security-gate","status":"completed","conclusion":"success","state":"passed","is_status_context":true}],"security_gate":{"present":true,"state":"success","success":true},"pass":false,"future_field":"kept"}`
 
 func newGateChecksTestCmd(output, repo string, pr int, head, issue string) *cobra.Command {
 	cmd := &cobra.Command{Use: "gate-checks"}
