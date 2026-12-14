@@ -417,11 +417,14 @@ func antigravityLatestStepContext(steps map[int]TokenUsage) int64 {
 
 // antigravityContextWindow resolves the context window of a model agy runs:
 // Gemini models have a 1M window; Claude models 200k, or 1M for the `[1m]`
-// variant. Anything else is unknown (zero) so the meter stays hidden rather
-// than showing a guess.
+// variant. When the run named no model at all ("unknown"), agy runs its default
+// model, a Gemini one, so it gets the Gemini window. Any other model is unknown
+// (zero) so the meter stays hidden rather than showing a guess.
 func antigravityContextWindow(model string) int64 {
 	m := strings.ToLower(strings.TrimSpace(model))
 	switch {
+	case m == "" || m == "unknown":
+		return 1_000_000
 	case strings.Contains(m, "gemini"):
 		return 1_000_000
 	case strings.Contains(m, "claude"):
@@ -1309,7 +1312,7 @@ func readAntigravityTranscriptOutput(logPath, conversationID string) string {
 // readAntigravityTranscriptContext returns the prompt size of the latest
 // completed model call recorded in the conversation transcript: input plus
 // cached tokens of the last PLANNER_RESPONSE / source=MODEL / DONE record that
-// has any. It backs the context meter when stdout carried no step usage
+// has any since the turn's last USER_INPUT. It backs the context meter when stdout carried no step usage
 // (print-mode recovery, MUL-3726). Best-effort: zero when the app data dir,
 // conversation or usage is unavailable.
 func readAntigravityTranscriptContext(logPath, conversationID string) int64 {
@@ -1336,6 +1339,12 @@ func readAntigravityTranscriptContext(logPath, conversationID string) int64 {
 		}
 		var rec antigravityTranscriptRecord
 		if err := json.Unmarshal(line, &rec); err != nil {
+			continue
+		}
+		if rec.Type == "USER_INPUT" {
+			// The transcript accumulates across resumed turns: usage recorded
+			// before this turn's input belongs to an earlier turn.
+			latest = 0
 			continue
 		}
 		if rec.Type != "PLANNER_RESPONSE" || rec.Source != "MODEL" || !strings.EqualFold(rec.Status, "DONE") {

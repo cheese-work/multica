@@ -39,8 +39,8 @@ func TestAntigravityContextWindow(t *testing.T) {
 		{"claude-opus-4-7", 200_000},
 		{"Claude Sonnet 4.6 (Thinking)", 200_000},
 		{"claude-opus-4-7[1m]", 1_000_000},
-		{"unknown", 0},
-		{"", 0},
+		{"unknown", 1_000_000}, // no model named anywhere: agy's default Gemini model
+		{"", 1_000_000},
 		{"gpt-oss-120b", 0},
 	} {
 		if got := antigravityContextWindow(tc.model); got != tc.want {
@@ -71,6 +71,25 @@ func TestReadAntigravityTranscriptContext(t *testing.T) {
 	}
 	if got := readAntigravityTranscriptContext("", agyContextConv); got != 0 {
 		t.Fatalf("empty log path = %d, want 0", got)
+	}
+}
+
+// A resumed turn that recorded no usage must not report an earlier turn's.
+func TestReadAntigravityTranscriptContextIgnoresEarlierTurns(t *testing.T) {
+	t.Parallel()
+	appDataDir := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "agy.log")
+	if err := os.WriteFile(logPath, []byte("I0630 14:19:40.582492 1 common.go:156] CLI app data directory: "+appDataDir+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	seedAntigravityTranscript(t, appDataDir, agyContextConv, []string{
+		`{"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE","step_index":0,"content":"first"}`,
+		`{"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","step_index":1,"content":"a","input_tokens":5000,"cache_read_tokens":100}`,
+		`{"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE","step_index":2,"content":"second"}`,
+		`{"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","step_index":3,"content":"b"}`,
+	})
+	if got := readAntigravityTranscriptContext(logPath, agyContextConv); got != 0 {
+		t.Fatalf("context = %d, want 0 (current turn recorded no usage)", got)
 	}
 }
 
@@ -189,5 +208,17 @@ func TestAntigravityExecuteKeepsContextWhenCompactionFails(t *testing.T) {
 	result := runAntigravityContextTurn(t, script, map[string]string{antigravityAutoCompactEnv: "400000"}, ExecOptions{})
 	if tokens, window := resultContext(t, result); tokens != 450000 || window != 1_000_000 {
 		t.Fatalf("context = %d of %d, want 450000 of 1000000", tokens, window)
+	}
+}
+
+// No model in init, log or options: agy runs its default Gemini model.
+func TestAntigravityExecuteReportsDefaultModelWindow(t *testing.T) {
+	t.Parallel()
+	script := "#!/bin/sh\ncat <<'JSONL'\n" +
+		agyStepLine(2, 300, 200, 0) + "\n" +
+		`{"event":"result","result":{"conversation_id":"` + agyContextConv + `","status":"SUCCESS","response":"Hi"}}` + "\nJSONL\nexit 0\n"
+	result := runAntigravityContextTurn(t, script, nil, ExecOptions{})
+	if tokens, window := resultContext(t, result); tokens != 500 || window != 1_000_000 {
+		t.Fatalf("context = %d of %d, want 500 of 1000000", tokens, window)
 	}
 }
