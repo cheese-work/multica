@@ -73,7 +73,11 @@ func PushWithLease(ctx context.Context, socket, repoDir, lease string, out io.Wr
 		return err
 	}
 	var pin Pin
-	if err := getJSON(ctx, hc, "http://broker/pin", &pin); err != nil {
+	pinURL := "http://broker/pin"
+	if slug := OriginSlug(repoDir); slug != "" {
+		pinURL += "?" + url.Values{"slug": {slug}}.Encode()
+	}
+	if err := getJSON(ctx, hc, pinURL, &pin); err != nil {
 		return err
 	}
 	bundle := exec.CommandContext(ctx, "git", "-C", repoDir, "bundle", "create", "-", ref, "^"+pin.Base)
@@ -110,6 +114,26 @@ func PushWithLease(ctx context.Context, socket, repoDir, lease string, out io.Wr
 	}
 	_, err = fmt.Fprintf(out, "pushed %s\n", ref)
 	return err
+}
+
+// OriginSlug returns the owner/repo the checkout's origin remote names, or ""
+// when there is no origin or it is not a GitHub repository. The broker uses it
+// to pick the pin of the repository a push or PR is for when the run works in
+// more than one.
+func OriginSlug(repoDir string) string {
+	gitBin := os.Getenv("MULTICA_GUARD_REAL_GIT") // the shim's own git, never the shim
+	if gitBin == "" {
+		gitBin = "git"
+	}
+	out, err := exec.Command(gitBin, "-C", repoDir, "remote", "get-url", "origin").Output()
+	if err != nil {
+		return ""
+	}
+	slug, err := ParseRepoTarget(strings.TrimSpace(string(out)))
+	if err != nil {
+		return ""
+	}
+	return slug
 }
 
 func unixClient(socket string) *http.Client {
