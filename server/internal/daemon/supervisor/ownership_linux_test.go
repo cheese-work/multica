@@ -33,6 +33,12 @@ func startOwnershipPeer(t *testing.T, ctx context.Context, sup *Supervisor, gen 
 		<-served
 		supervisorSide.Close()
 	})
+	// ServeWorkerBudget registers the generation on its own goroutine, so a
+	// returned helper does not yet mean the generation is open. The serve loop
+	// registers before it reads requests, so a completed round trip proves it.
+	if _, err := client.OwnershipUnion(ctx); err != nil {
+		t.Fatalf("generation %q was not admitted: %v", gen, err)
+	}
 	return &ownershipPeer{client: client, signals: signals}
 }
 

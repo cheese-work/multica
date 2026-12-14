@@ -17,8 +17,6 @@ const failoverExhaustedReason = "review-gate: provider diversity not satisfiable
 
 func newFailoverReviewCase(t *testing.T, withBlocked bool, mutate func(c *thirdLabCase, settings map[string]any)) thirdLabCase {
 	t.Helper()
-	testHandler.workflowFailoverFinalDecision = true
-	t.Cleanup(func() { testHandler.workflowFailoverFinalDecision = false })
 	c := newThirdLabCase(t, false, withBlocked, func(c thirdLabCase) string { return c.openaiRev })
 	// A model the offline catalog resolves to a breaker provider.
 	dbfx.Exec(t, `UPDATE agent SET model = 'gemini-3.1-pro' WHERE id = ANY($1::uuid[])`, []string{c.googleRev, c.googleAuthor})
