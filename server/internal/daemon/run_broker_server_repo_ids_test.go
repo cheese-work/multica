@@ -272,3 +272,21 @@ func TestLaunchRunBrokerKeepsLocalOverride(t *testing.T) {
 		t.Fatalf("daemon config changed: %v", d.cfg.Broker.RepoIDs)
 	}
 }
+
+func TestLaunchAuthorityCarriesAgentBranchSegment(t *testing.T) {
+	cfg := &BrokerConfig{RepoIDs: map[string]int64{"o/r": 1}}
+	got := launchAuthorityForTask(Task{ID: "t", Agent: &AgentData{Name: "E5 Software Leader"}}, cfg)
+	if got.AgentSegment != "e5-software-leader" {
+		t.Fatalf("AgentSegment = %q, want the branch form of the agent name", got.AgentSegment)
+	}
+	if got.AllowedRepos["o/r"] != 1 {
+		t.Fatalf("allowed repos lost: %v", got.AllowedRepos)
+	}
+	if got := launchAuthorityForTask(Task{ID: "t"}, cfg); got.AgentSegment != "" {
+		t.Fatalf("a task with no agent got segment %q", got.AgentSegment)
+	}
+	// An elevated run keeps its segment too, though it never merges.
+	if got := launchAuthorityForTask(Task{ID: "t", Agent: &AgentData{Name: "A"}, Profile: "elevated"}, cfg); !got.Elevated {
+		t.Fatalf("elevated lost: %+v", got)
+	}
+}
