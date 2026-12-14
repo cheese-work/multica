@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -240,7 +241,20 @@ func TestGCTwoProcessHelperWorker(t *testing.T) {
 	pr := <-probeDone
 	say("PROBE %d %d", pr[0], pr[1])
 	say("DONE")
-	time.Sleep(time.Minute) // keep the lock and the generation until the parent kills this process
+	// On the parent's command, take the canonical repo lock for the shared
+	// bare repo and hold it until the parent kills this process: the crash
+	// happens while the lock is held, not after the work is over.
+	if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil {
+		say("ERR waiting for hold command: %v", err)
+		return
+	}
+	if err := cache.WithRepoLockContext(ctx, bare, func() error {
+		say("HOLDING")
+		time.Sleep(time.Minute)
+		return nil
+	}); err != nil {
+		say("ERR hold repo lock: %v", err)
+	}
 }
 
 func gitInit(t *testing.T, dir string) {
@@ -300,6 +314,10 @@ func TestGCTwoProcessCheckoutFetchAgainstConcurrentGC(t *testing.T) {
 		twoProcEnvOccu+"="+occupancy)
 	cmd.ExtraFiles = []*os.File{workerSide}
 	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	childStdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -493,7 +511,23 @@ func TestGCTwoProcessCheckoutFetchAgainstConcurrentGC(t *testing.T) {
 		}
 	}
 
-	// Kill the child: its lock and its generation go with it, and GC resumes.
+	// The child takes the canonical repo lock and signals it holds it. While
+	// it does, this process cannot take the same lock: the contention is real.
+	if _, err := io.WriteString(childStdin, "hold\n"); err != nil {
+		t.Fatal(err)
+	}
+	if errs := waitLine("HOLDING"); len(errs) > 0 {
+		t.Fatalf("child could not take the repo lock: %v", errs)
+	}
+	contendCtx, contendCancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	contendErr := cache.WithRepoLockContext(contendCtx, bare, func() error { return nil })
+	contendCancel()
+	if contendErr == nil {
+		t.Fatal("this process took the repo lock while the child process held it")
+	}
+
+	// Kill the child while it holds the lock: the lock and its generation go
+	// with it, and GC resumes.
 	if err := cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
@@ -525,8 +559,12 @@ func TestGCTwoProcessCheckoutFetchAgainstConcurrentGC(t *testing.T) {
 	if got := lockInodes(repoCacheRoot); len(got) < len(seenInodes) {
 		t.Fatalf("lock files disappeared: had %v, now %v", seenInodes, got)
 	}
-	if err := cache.WithRepoLockContext(ctx, bare, func() error { return nil }); err != nil {
-		t.Fatalf("repo lock still held after the holder was killed: %v", err)
+	// The holder died with the lock taken, yet this process acquires the very
+	// same lock now: the kernel released it with the process.
+	acquireCtx, acquireCancel := context.WithTimeout(ctx, 10*time.Second)
+	defer acquireCancel()
+	if err := cache.WithRepoLockContext(acquireCtx, bare, func() error { return nil }); err != nil {
+		t.Fatalf("repo lock not released after the holder was killed while holding it: %v", err)
 	}
 	mu.Lock()
 	defer mu.Unlock()
