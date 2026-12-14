@@ -65,7 +65,8 @@ export function deriveChecksStatus(input: PullRequestChecksInput): PullRequestCh
   const passed = input.checks_passed ?? 0;
   const failed = input.checks_failed ?? 0;
   const running = input.checks_running ?? input.checks_pending ?? 0;
-  const names = input.failed_check_names ?? [];
+  // Two workflows can report a failing check under one name; list it once.
+  const names = [...new Set(input.failed_check_names ?? [])];
 
   if (rollup === "failure" || rollup === "error" || failed > 0) {
     return { kind: "failed", failed, total, names };
@@ -104,20 +105,30 @@ export type PullRequestMergeStatus =
   | { kind: "behind" }
   | { kind: "unstable" }
   | { kind: "has_hooks" }
+  | { kind: "undecided" }
   | { kind: "none" };
 
 export interface PullRequestMergeInput {
   snapshot_available?: boolean;
   mergeable?: GitHubPullRequestMergeable | null;
   merge_state_status?: GitHubPullRequestMergeStateStatus | null;
+  /** Legacy mirror of GitHub's `mergeable_state`; only a `dirty` value is read,
+   * as a fallback when the snapshot verdict has not landed. */
+  mergeable_state?: string | null;
 }
 
 // Priority (high → low):
 //   1. mergeable conflicting OR merge_state dirty → conflicting
+//      (legacy `mergeable_state` dirty counts when no snapshot verdict is stored)
 //   2. merge_state clean                          → ready
 //   3. merge_state blocked/behind/unstable/hooks  → that faithful label
-//   4. otherwise                                  → none  (render nothing)
+//   4. current snapshot, verdict cleared/unknown  → undecided
+//   5. otherwise                                  → none  (render nothing)
 //
+// `undecided` is a current snapshot whose merge verdict is explicitly null or
+// unknown (a base-branch merge clears it until the refresh lands): the card
+// must not claim "passed" or "ready" then. An absent field (older backend) is
+// not undecided.
 // `mergeable` answers only "is there a conflict"; `merge_state_status === dirty`
 // is GitHub's other view of the same fact (an unmergeable conflict), so both
 // map to `conflicting`. "Ready" is asserted ONLY from `clean` — never inferred
@@ -128,12 +139,16 @@ export function deriveMergeStatus(input: PullRequestMergeInput): PullRequestMerg
   const mergeable = input.mergeable ?? null;
   const mergeState = input.merge_state_status ?? null;
 
+  const verdictMissing = (mergeable === null || mergeable === "unknown") && (mergeState === null || mergeState === "unknown");
+
   if (mergeable === "conflicting" || mergeState === "dirty") return { kind: "conflicting" };
+  if (verdictMissing && input.mergeable_state?.toLowerCase() === "dirty") return { kind: "conflicting" };
   if (mergeState === "clean") return { kind: "ready" };
   if (mergeState === "blocked") return { kind: "blocked" };
   if (mergeState === "behind") return { kind: "behind" };
   if (mergeState === "unstable") return { kind: "unstable" };
   if (mergeState === "has_hooks") return { kind: "has_hooks" };
+  if (input.snapshot_available === true && verdictMissing && input.mergeable !== undefined) return { kind: "undecided" };
   return { kind: "none" };
 }
 
@@ -183,6 +198,7 @@ export interface PullRequestVerdictInput extends PullRequestChecksInput, PullReq
 // Priority (high → low):
 //   merged / closed → failed → conflicting → running → behind → blocked
 //   → draft → ready → passed → no checks → unknown
+// Passed checks beside an undecided merge verdict give `unknown`, never `passed`.
 //
 // `unstable` (non-passing checks) only restates the CI verdict, and `has_hooks`
 // is GitHub's "mergeable, with pre-receive hooks", so neither gets a verdict of
@@ -211,6 +227,8 @@ export function derivePullRequestVerdict(input: PullRequestVerdictInput): PullRe
   if (merge.kind === "blocked") return { kind: "blocked" };
   if (input.state === "draft") return { kind: "draft" };
   if (merge.kind === "ready" || merge.kind === "has_hooks") return { kind: "ready" };
+  // The merge verdict is still being decided: say nothing rather than "passed".
+  if (checks.kind === "passed" && merge.kind === "undecided") return { kind: "unknown" };
   if (checks.kind === "passed") return { kind: "passed", total: checks.total };
   if (checks.kind === "none") return { kind: "no_checks" };
   return { kind: "unknown" };

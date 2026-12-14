@@ -146,6 +146,49 @@ describe("PullRequestList sidebar rows", () => {
     expect(screen.getByText("backend")).toBeInTheDocument();
   });
 
+  it("shows the conflict row above the failed checks when only the legacy state says dirty", async () => {
+    mockPRs = [
+      makePR({
+        checks_rollup: "failure",
+        checks_total: 58,
+        checks_failed: 7,
+        failed_check_names: ["backend"],
+        mergeable: null,
+        merge_state_status: null,
+        mergeable_state: "dirty",
+      }),
+    ];
+    renderList();
+    await waitForRender();
+    expect(verdict()).toHaveTextContent("7/58 failed");
+    const items = screen.getAllByRole("listitem").map((li) => li.textContent);
+    expect(items.slice(0, 2)).toEqual(["Has merge conflicts", "backend"]);
+  });
+
+  it("lists a check name that two workflows both fail only once", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    mockPRs = [
+      makePR({
+        checks_rollup: "failure",
+        checks_total: 58,
+        checks_failed: 2,
+        failed_check_names: ["guard-check / PR guard rules", "guard-check / PR guard rules"],
+      }),
+    ];
+    renderList();
+    await waitForRender();
+    expect(screen.getAllByText("guard-check / PR guard rules")).toHaveLength(1);
+    expect(errors.mock.calls.flat().join(" ")).not.toContain("same key");
+    errors.mockRestore();
+  });
+
+  it("does not call a PR green while its merge verdict is cleared", async () => {
+    mockPRs = [makePR({ checks_rollup: "success", checks_total: 57, mergeable: null, merge_state_status: null })];
+    renderList();
+    await waitForRender();
+    expect(screen.queryByTestId("pull-request-verdict")).not.toBeInTheDocument();
+  });
+
   it("folds problems past three into a +N more line", async () => {
     mockPRs = [
       makePR({
@@ -298,6 +341,7 @@ describe("PullRequestList sidebar rows", () => {
       makePR({
         checks_rollup: "success",
         checks_total: 3,
+        merge_state_status: "unstable",
         additions: 10,
         snapshot_stale: true,
         snapshot_fetched_at: new Date(Date.now() - 2 * 3_600_000).toISOString(),
