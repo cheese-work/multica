@@ -679,7 +679,7 @@ func TestRouteEndpointCancelsPreviousOwnersQueuedRunWithTheMove(t *testing.T) {
 	c := newRouteCase(t)
 	prior := c.otherAgent(t)
 	dbfx.Exec(t, `UPDATE issue SET assignee_type = 'agent', assignee_id = $2 WHERE id = $1`, c.issueID, prior)
-	stale := insertQueuedIssueTask(t, prior, c.issueID, "issue_assignment", "")
+	stale := insertQueuedPriorOwnerTask(t, prior, c.issueID, "assignment")
 
 	c.route(t, routeBody("in_review", nil), nil).Want(http.StatusOK)
 
@@ -695,7 +695,7 @@ func TestRouteEndpointKeepsPreviousOwnersQueuedRunWhenTheRouteRollsBack(t *testi
 	c := newRouteCase(t)
 	prior := c.otherAgent(t)
 	dbfx.Exec(t, `UPDATE issue SET assignee_type = 'agent', assignee_id = $2 WHERE id = $1`, c.issueID, prior)
-	stale := insertQueuedIssueTask(t, prior, c.issueID, "issue_assignment", "")
+	stale := insertQueuedPriorOwnerTask(t, prior, c.issueID, "assignment")
 	supersededRun(t, c.handlerID, c.runtimeID, c.issueID, "in_review")
 
 	c.route(t, routeBody("in_review", nil), nil).Want(http.StatusConflict)

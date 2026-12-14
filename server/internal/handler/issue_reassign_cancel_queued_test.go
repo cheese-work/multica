@@ -15,14 +15,16 @@ import (
 // a reassignment never cancels in-flight work stays (see
 // issue_reassign_no_cancel_test.go); these tests pin its boundary.
 
-// insertQueuedPriorOwnerTask inserts a queued task for the agent on the issue. kind
-// is "assignment" (no comment, no wakeup), "comment" (a person's comment
-// triggered it) or "wakeup".
+// insertQueuedPriorOwnerTask inserts a queued task for the agent on the issue.
+// kind is "assignment" (a status handoff run: its trigger is the handoff
+// comment, with no wakeup, no absorbed comments and no trigger evidence, so no
+// cleanup other than the prior-owner cancel (CHE-12369) can cancel it),
+// "comment" (a person's comment triggered it) or "wakeup".
 func insertQueuedPriorOwnerTask(t *testing.T, agentID, issueID, kind string) string {
 	t.Helper()
-	cols, vals := ", trigger_evidence_kind", ", 'issue_assignment'"
+	cols, vals := "", ""
 	switch kind {
-	case "comment":
+	case "assignment", "comment":
 		var commentID string
 		if err := testPool.QueryRow(context.Background(), `
 			INSERT INTO comment (issue_id, workspace_id, author_type, author_id, content, type)
@@ -32,6 +34,9 @@ func insertQueuedPriorOwnerTask(t *testing.T, agentID, issueID, kind string) str
 		}
 		t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM comment WHERE id = $1`, commentID) })
 		cols, vals = ", trigger_comment_id", ", '"+commentID+"'"
+		if kind == "assignment" {
+			cols, vals = cols+", trigger_kind", vals+", 'status_handoff'"
+		}
 	case "wakeup":
 		cols, vals = ", context", `, jsonb_build_object('wakeup_id', gen_random_uuid()::text)`
 	}
@@ -362,5 +367,58 @@ func TestReassignKeepsAssignmentRunThatAbsorbedAMention(t *testing.T) {
 
 	if got := taskStatus(t, absorbing); got != "queued" {
 		t.Fatalf("assignment run that absorbed a mention = %q, want queued", got)
+	}
+}
+
+// An owner running on issue A who hands off issue B with a status change is not
+// finishing B's step: completing A settles only A, so B's queued handoff run of
+// the previous owner is stale and goes (CHE-12369). Both writers.
+func TestUpdateIssueFromARunOnAnotherIssueCancelsPreviousOwnersQueuedHandoff(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	owner := createHandlerTestAgent(t, "ReassignOtherIssueOwner", []byte("[]"))
+	newAgent := createHandlerTestAgent(t, "ReassignOtherIssueNew", []byte("[]"))
+	issueA := insertAgentAssignedIssue(t, owner, 92129, "reassign-other-issue-a")
+	issueB := insertAgentAssignedIssue(t, owner, 92130, "reassign-other-issue-b")
+	runningOnA := insertRunningIssueTask(t, owner, issueA)
+	stale := insertQueuedPriorOwnerTask(t, owner, issueB, "assignment")
+
+	agentUpdateIssue(t, issueB, owner, runningOnA, map[string]any{"status": "in_review", "assignee_type": "agent", "assignee_id": newAgent}).Want(http.StatusOK)
+
+	if got := taskStatus(t, stale); got != "cancelled" {
+		t.Fatalf("previous owner's queued handoff on the other issue = %q, want cancelled", got)
+	}
+	if got := taskStatus(t, runningOnA); got != "running" {
+		t.Fatalf("owner's running run on its own issue = %q, want running", got)
+	}
+}
+
+func TestBatchUpdateIssuesFromARunOnAnotherIssueCancelsPreviousOwnersQueuedHandoff(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	owner := createHandlerTestAgent(t, "BatchReassignOtherIssueOwner", []byte("[]"))
+	newAgent := createHandlerTestAgent(t, "BatchReassignOtherIssueNew", []byte("[]"))
+	issueA := insertAgentAssignedIssue(t, owner, 92131, "batch-reassign-other-issue-a")
+	issueB := insertAgentAssignedIssue(t, owner, 92132, "batch-reassign-other-issue-b")
+	runningOnA := insertRunningIssueTask(t, owner, issueA)
+	stale := insertQueuedPriorOwnerTask(t, owner, issueB, "assignment")
+
+	req := newRequest("POST", "/api/issues/batch-update", map[string]any{
+		"issue_ids": []string{issueB},
+		"updates":   map[string]any{"status": "in_review", "assignee_type": "agent", "assignee_id": newAgent},
+	})
+	req.Header.Set("X-Actor-Source", "task_token")
+	req.Header.Set("X-Agent-ID", owner)
+	req.Header.Set("X-Task-ID", runningOnA)
+	w := httptest.NewRecorder()
+	testHandler.BatchUpdateIssues(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("BatchUpdateIssues: expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+
+	if got := taskStatus(t, stale); got != "cancelled" {
+		t.Fatalf("previous owner's queued handoff on the other issue = %q, want cancelled", got)
 	}
 }

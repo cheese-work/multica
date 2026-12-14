@@ -351,7 +351,7 @@ func TestMoveIssueOnEdgeTxCancelsPreviousOwnersQueuedRunOnCommitOnly(t *testing.
 	c, handlerID := newHandoffEdgeCase(t, 2853101)
 	prior := createHandlerTestAgent(t, "edge tx prior owner", nil)
 	dbfx.Exec(t, `UPDATE issue SET assignee_type = 'agent', assignee_id = $2 WHERE id = $1`, c.issueID, prior)
-	stale := insertQueuedIssueTask(t, prior, c.issueID, "issue_assignment", "")
+	stale := insertQueuedPriorOwnerTask(t, prior, c.issueID, "assignment")
 	ctx := context.Background()
 
 	move := func(commit bool) edgeMove {
