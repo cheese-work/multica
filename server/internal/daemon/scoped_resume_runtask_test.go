@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -31,7 +32,7 @@ type scopedResumeHarness struct {
 
 const scopedResumeSession = "s-resume"
 
-func newScopedResumeHarness(t *testing.T) *scopedResumeHarness {
+func newScopedResumeHarness(t *testing.T, opts ...func(*Config)) *scopedResumeHarness {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("shell-script agent fixture is POSIX-only")
@@ -60,7 +61,7 @@ printf '%%s\n' '{"type":"result","subtype":"success","is_error":false,"session_i
 	meta, _ := json.Marshal(map[string]any{"daemon_sandbox": protocol.DaemonSandboxState{
 		Mode: "on", Isolated: true, Broker: "unconfigured", UnsandboxedPaths: []string{},
 	}})
-	d := New(Config{
+	cfg := Config{
 		DaemonID:                   "daemon-resume",
 		WorkspacesRoot:             t.TempDir(),
 		AgentTimeout:               15 * time.Second,
@@ -69,7 +70,11 @@ printf '%%s\n' '{"type":"result","subtype":"success","is_error":false,"session_i
 		SandboxMode:                sandbox.ModeOff,
 		Agents:                     map[string]AgentEntry{"claude": {Path: fakeClaude}},
 		RuntimeProfileSandboxModes: map[string]string{"prof-on": "on"},
-	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	d := New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	d.launcher = &recordingLauncher{}
 	d.executionEnvironmentCommand = nil
 	d.workspaces["ws-1"] = &workspaceState{
@@ -241,5 +246,40 @@ func TestRunTaskScopedResumeFailsClosedToFreshSession(t *testing.T) {
 				t.Fatalf("follow-up reused the prior env %q", first.WorkDir)
 			}
 		})
+	}
+}
+
+// With a stable cwd Claude runs in a fixed per-agent directory, so its
+// transcript is keyed by that path, not by the env workdir. The resume check
+// must look where the launch writes.
+func TestRunTaskScopedResumesUnderStableCwd(t *testing.T) {
+	if _, err := exec.LookPath("bwrap"); err != nil {
+		t.Skip("stable cwd needs bwrap")
+	}
+	probe := exec.Command("bwrap", "--dev-bind", "/", "/", "true")
+	if err := probe.Run(); err != nil {
+		t.Skipf("bwrap cannot create a mount namespace here: %v", err)
+	}
+	modes := map[string]func(*Config){
+		"StableCwdAgents": func(c *Config) { c.StableCwdAgents = []string{"resume-agent"} },
+		"CostTrialLever":  func(c *Config) { c.CostTrialLever = true },
+	}
+	for name, mode := range modes {
+		for _, managed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s managed=%v", name, managed), func(t *testing.T) {
+				h := newScopedResumeHarness(t, mode)
+				first := h.run(t, h.task("t-1", "rt-on", "issue-1", "ag-1", managed))
+				stable := filepath.Join(h.d.cfg.WorkspacesRoot, ".stable-cwd", "ag-1")
+				store := claudeScopedSessionStore(first.EnvRoot, managed)
+				if _, err := os.Stat(filepath.Join(store, encodeTranscriptCwd(stable), scopedResumeSession+".jsonl")); err != nil {
+					t.Fatalf("the first run did not write its transcript under the stable cwd: %v", err)
+				}
+				h.run(t, h.followUp(first, h.task("t-2", "rt-on", "issue-1", "ag-1", managed)))
+				if !h.lastRunResumed(t) {
+					data, _ := os.ReadFile(h.argsFile)
+					t.Fatalf("second step did not resume under the stable cwd; args:\n%s", data)
+				}
+			})
+		}
 	}
 }

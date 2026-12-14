@@ -9575,6 +9575,19 @@ func (d *Daemon) lockReusablePriorEnvRoot(ctx context.Context, task Task, localA
 	return claim, workDir, lockedInfo, true, nil
 }
 
+// claudeLaunchCwd is the directory this run starts Claude in, which keys its
+// session transcript. A stable cwd (CostTrialLever or StableCwdAgents) replaces
+// the env workdir, the same decision the launch below makes, including the
+// fallback to the workdir when the mount point cannot be created.
+func (d *Daemon) claudeLaunchCwd(task Task, provider, workDir string) string {
+	_, bwrapErr := exec.LookPath("bwrap")
+	stable, _ := d.cfg.bootPrefixFor(task, provider, bwrapErr == nil)
+	if stable != "" && os.MkdirAll(stable, 0o755) == nil {
+		return stable
+	}
+	return workDir
+}
+
 // envRootBusyRetryInterval is how often the wait below re-tries the lock. The
 // window it is covering is seconds long, so this only has to be small relative
 // to that, not tight.
@@ -10495,6 +10508,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		lateProbe := scopedResumeProbe{
 			ManagedClaude: lateProfile == execenv.HarnessProfileManaged && provider == "claude",
 			SessionID:     task.PriorSessionID,
+			Cwd:           d.claudeLaunchCwd(task, provider, priorWorkDir),
 		}
 		if reason := verifyScopedResumeBinding(policy.ScopedResume, priorWorkDir, lateProbe); reason != "" {
 			if taskLog != nil {

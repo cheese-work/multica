@@ -365,6 +365,10 @@ type scopedResumeProbe struct {
 	// under the per-run HOME.
 	ManagedClaude bool
 	SessionID     string
+	// Cwd is the directory the run launches Claude in, which keys the
+	// transcript. It differs from the env workdir under a stable cwd. "" means
+	// the prior workdir.
+	Cwd string
 }
 
 // claudeScopedSessionStore returns the projects directory the claude CLI writes
@@ -427,7 +431,11 @@ func verifyScopedResumeBinding(want *execenv.ScopedResumeBinding, priorWorkDir s
 	if probe.SessionID == "." || probe.SessionID == ".." || strings.ContainsAny(probe.SessionID, "/\\:\x00") {
 		return "session_id_invalid"
 	}
-	transcript := filepath.Join(store, encodeTranscriptCwd(filepath.Clean(priorWorkDir)), probe.SessionID+".jsonl")
+	cwd := probe.Cwd
+	if cwd == "" {
+		cwd = priorWorkDir
+	}
+	transcript := filepath.Join(store, encodeTranscriptCwd(filepath.Clean(cwd)), probe.SessionID+".jsonl")
 	if st, err := os.Lstat(transcript); err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
 		return "transcript_missing"
 	}
