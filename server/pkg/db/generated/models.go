@@ -291,11 +291,11 @@ type AgentTaskQueue struct {
 	DocID                    pgtype.UUID        `json:"doc_id"`
 	DocThreadID              pgtype.UUID        `json:"doc_thread_id"`
 	DocCommentID             pgtype.UUID        `json:"doc_comment_id"`
-	SessionResumeReason      pgtype.Text        `json:"session_resume_reason"`
-	SessionResumeStepChanged pgtype.Bool        `json:"session_resume_step_changed"`
 	TranscriptPurgedAt       pgtype.Timestamptz `json:"transcript_purged_at"`
 	TranscriptPurgedBy       pgtype.UUID        `json:"transcript_purged_by"`
 	EligibleAt               pgtype.Timestamptz `json:"eligible_at"`
+	SessionResumeReason      pgtype.Text        `json:"session_resume_reason"`
+	SessionResumeStepChanged pgtype.Bool        `json:"session_resume_step_changed"`
 }
 
 type AgentToLabel struct {
