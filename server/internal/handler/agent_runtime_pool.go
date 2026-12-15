@@ -128,7 +128,9 @@ func (h *Handler) SetAgentRuntimePool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var requested []pgtype.UUID
+	// Non-nil even for runtime_ids [], so pgx sends an empty array and not
+	// NULL: `x = ANY(NULL)` is NULL and would keep every member.
+	requested := []pgtype.UUID{}
 	if req.RuntimeIDs != nil {
 		if len(*req.RuntimeIDs) > maxAgentPoolRuntimes {
 			writeErrorCode(w, http.StatusBadRequest, "pool_runtime_limit", "a pool holds at most 64 runtimes")

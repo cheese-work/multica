@@ -422,3 +422,96 @@ func TestRuntimeTagsWrite(t *testing.T) {
 		t.Fatalf("tags after clear = %q", stored)
 	}
 }
+
+// TestPoolClearWithEmptyRuntimeIDsRemovesEveryMember: runtime_ids [] is a
+// write, not an omission. Every active member becomes a tombstone, and the
+// same write through GET shows an empty pool. Omitting runtime_ids leaves the
+// members alone.
+func TestPoolClearWithEmptyRuntimeIDsRemovesEveryMember(t *testing.T) {
+	f := newPoolFixture(t)
+	if w := putPool(f.ownerID, f.agentID, map[string]any{"runtime_ids": []string{f.rtA1, f.rtA2}}); w.Code != http.StatusOK {
+		t.Fatalf("write: %d %s", w.Code, w.Body.String())
+	}
+	if w := putPool(f.ownerID, f.agentID, map[string]any{"pool_mode": true}); w.Code != http.StatusOK {
+		t.Fatalf("mode only: %d %s", w.Code, w.Body.String())
+	}
+	if got := poolMemberIDs(getPool(t, f.ownerID, f.agentID), false); len(got) != 2 {
+		t.Fatalf("omitting runtime_ids changed the members: %v", got)
+	}
+
+	w := putPool(f.ownerID, f.agentID, map[string]any{"runtime_ids": []string{}})
+	if w.Code != http.StatusOK {
+		t.Fatalf("clear: %d %s", w.Code, w.Body.String())
+	}
+	var put AgentRuntimePoolResponse
+	if err := json.NewDecoder(w.Body).Decode(&put); err != nil {
+		t.Fatalf("decode PUT: %v", err)
+	}
+	if got := poolMemberIDs(put, false); len(got) != 0 {
+		t.Fatalf("PUT response active = %v, want none", got)
+	}
+	resp := getPool(t, f.ownerID, f.agentID)
+	if got := poolMemberIDs(resp, false); len(got) != 0 {
+		t.Fatalf("GET active = %v, want none", got)
+	}
+	if got := poolMemberIDs(resp, true); len(got) != 2 {
+		t.Fatalf("GET removed = %v, want both tombstones", got)
+	}
+	var active, total int
+	dbfx.QueryRow(t, `SELECT count(*) FILTER (WHERE removed_at IS NULL), count(*) FROM agent_runtime_pool WHERE agent_id = $1`, f.agentID).Scan(&active, &total)
+	if active != 0 || total != 2 {
+		t.Fatalf("rows active/total = %d/%d, want 0/2", active, total)
+	}
+}
+
+// TestWorkspaceDeleteRemovesPoolRowsOnly: deleting a workspace removes the
+// active and the removed pool rows of its agents and leaves another
+// workspace's pool rows alone.
+func TestWorkspaceDeleteRemovesPoolRowsOnly(t *testing.T) {
+	if testPool == nil {
+		t.Skip("database not available")
+	}
+	f := newWorkspaceDeletePathFixture(t, "agent-runtime-pool")
+	ctx := t.Context()
+	var spareRuntime string
+	if err := testPool.QueryRow(ctx, `
+INSERT INTO agent_runtime (workspace_id, name, runtime_mode, provider, status, device_info, metadata, owner_id)
+VALUES ($1, 'victim spare runtime', 'cloud', 'delete-test', 'offline', '', '{}'::jsonb, $2)
+RETURNING id
+`, f.victimID, testUserID).Scan(&spareRuntime); err != nil {
+		t.Fatalf("create spare runtime: %v", err)
+	}
+	t.Cleanup(func() {
+		bg := context.Background()
+		_, _ = testPool.Exec(bg, `DELETE FROM agent_runtime_pool WHERE agent_id = ANY($1::uuid[])`, []string{f.victimAgent, f.neighbourAgent})
+		_, _ = testPool.Exec(bg, `DELETE FROM agent_runtime WHERE id = $1`, spareRuntime)
+	})
+	for _, row := range []struct{ agent, runtime, removed string }{
+		{f.victimAgent, f.victimRuntime, "NULL"},
+		{f.victimAgent, spareRuntime, "now()"},
+		{f.neighbourAgent, f.neighbourRuntime, "NULL"},
+	} {
+		if _, err := testPool.Exec(ctx, `INSERT INTO agent_runtime_pool (agent_id, runtime_id, rank, removed_at) VALUES ($1, $2, 0, `+row.removed+`)`, row.agent, row.runtime); err != nil {
+			t.Fatalf("insert pool row: %v", err)
+		}
+	}
+
+	w := httptest.NewRecorder()
+	testHandler.DeleteWorkspace(w, withURLParam(newRequest(http.MethodDelete, "/api/workspaces/"+f.victimID, nil), "id", f.victimID))
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("delete workspace = %d %s, want 204", w.Code, w.Body.String())
+	}
+	count := func(agentID string) (n int) {
+		t.Helper()
+		if err := testPool.QueryRow(ctx, `SELECT count(*) FROM agent_runtime_pool WHERE agent_id = $1`, agentID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := count(f.victimAgent); n != 0 {
+		t.Errorf("victim workspace left %d pool rows (active and removed)", n)
+	}
+	if n := count(f.neighbourAgent); n != 1 {
+		t.Errorf("neighbour workspace has %d pool rows, want 1", n)
+	}
+}
