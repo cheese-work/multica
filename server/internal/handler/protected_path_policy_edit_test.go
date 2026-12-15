@@ -142,15 +142,27 @@ func TestProtectedPathPolicyWriteWithoutAnAssertionIsRefused(test *testing.T) {
 func TestProtectedPathPolicyAssertionIsBoundToTheChange(test *testing.T) {
 	p := newPolicyEdit(test, 1)
 	base := p.read("default").SHA256
-	// The same challenge cannot carry other patterns, another name or a delete.
+	// The same challenge cannot carry other patterns or another name.
 	issued, _ := p.challenge("default", policyA, base, http.StatusOK)
 	p.put("default", policyB, base, p.sign(0, issued), http.StatusForbidden)
 	issued, _ = p.challenge("default", policyA, base, http.StatusOK)
 	p.put("other", policyA, p.read("other").SHA256, p.sign(0, issued), http.StatusForbidden)
-	issued, _ = p.challenge("default", policyA, base, http.StatusOK)
-	p.del("default", base, p.sign(0, issued), http.StatusNotFound) // no stored row: refused before the assertion is read
 	if p.stored("default") != "" || p.stored("other") != "" {
 		test.Fatal("a mismatched assertion wrote a policy")
+	}
+	// A signed replace cannot be spent on a delete of a stored policy.
+	p.putSigned("default", policyA, base, http.StatusOK)
+	stored := p.read("default").SHA256
+	issued, _ = p.challenge("default", policyB, stored, http.StatusOK)
+	p.del("default", stored, p.sign(0, issued), http.StatusForbidden)
+	if got := p.stored("default"); got != ".github/**,skills/**" {
+		test.Fatalf("stored = %q, want the policy untouched by a delete signed as a replace", got)
+	}
+	// And a signed delete cannot be spent on a replace.
+	issued, _ = p.challenge("default", nil, stored, http.StatusOK)
+	p.put("default", policyB, stored, p.sign(0, issued), http.StatusForbidden)
+	if got := p.stored("default"); got != ".github/**,skills/**" {
+		test.Fatalf("stored = %q, want the policy untouched by a replace signed as a delete", got)
 	}
 }
 
@@ -162,8 +174,26 @@ func TestProtectedPathPolicyAssertionIsSingleUse(test *testing.T) {
 	p.put("default", policyA, base, assertion, http.StatusOK)
 	// Replayed against the version it wrote: the base no longer matches.
 	p.put("default", policyA, base, assertion, http.StatusConflict)
-	// Replayed with the fresh base: the challenge is spent.
-	p.put("default", policyA, p.read("default").SHA256, assertion, http.StatusForbidden)
+}
+
+// A write that leaves the version unchanged keeps the base current, so a replay
+// is stopped by the spent challenge alone, not by a stale base.
+func TestProtectedPathPolicyReplayWithACurrentBaseIsRefused(test *testing.T) {
+	p := newPolicyEdit(test, 1)
+	p.putSigned("default", policyA, p.read("default").SHA256, http.StatusOK)
+	current := p.read("default").SHA256
+	issued, _ := p.challenge("default", policyA, current, http.StatusOK) // same patterns: base stays current
+	assertion := p.sign(0, issued)
+	p.put("default", policyA, current, assertion, http.StatusOK)
+	if p.read("default").SHA256 != current {
+		test.Fatal("rewriting the same patterns moved the digest; the replay below would prove nothing")
+	}
+	p.put("default", policyA, current, assertion, http.StatusForbidden)
+	if got := p.stored("default"); got != ".github/**,skills/**" {
+		test.Fatalf("stored = %q", got)
+	}
+	// Proof the replay is stopped by consumption: a fresh signature for the same change still works.
+	p.putSigned("default", policyA, current, http.StatusOK)
 }
 
 func TestProtectedPathPolicyStaleBaseIsA409WithTheCurrentVersion(test *testing.T) {
@@ -280,30 +310,38 @@ func TestProtectedPathPolicyWriteIsRefusedWithoutPasskeysConfigured(test *testin
 	}
 }
 
-// Admins keep write access (decision recorded in CHE-13171): they sign with their own passkey.
-func TestProtectedPathPolicyAdminSignsWithTheirOwnPasskey(test *testing.T) {
-	p := newPolicyEdit(test, 0)
+// Only the owner writes (CHE-13171 criterion 3): an admin is refused on the
+// challenge, the replace and the delete, even with a passkey of their own.
+func TestProtectedPathPolicyAdminIsRefused(test *testing.T) {
+	p := newPolicyEdit(test, 1)
+	base := p.read("default").SHA256
+	p.putSigned("default", policyA, base, http.StatusOK)
+	stored := p.read("default").SHA256
 	admin := enrollUser(test)
 	dbfx.Member(test, p.workspace, admin, "admin")
+	owner := p.owner
 	p.owner = admin
-	base := p.read("default").SHA256
-	// No passkey yet: the role passes and the missing credential is what stops the write.
-	p.challenge("default", policyA, base, http.StatusConflict)
-	p.addPasskey()
-	p.putSigned("default", policyA, base, http.StatusOK)
+	p.addPasskey() // the admin's own device; index 1
+	body := map[string]any{"patterns": policyB, "base_sha256": stored}
+	p.call(p.handler.ChallengeProtectedPathPolicy, http.MethodPost, "default", "/challenge", admin, "interactive_jwt", body, http.StatusForbidden)
+	body["assertion"] = map[string]any{"challenge_id": "00000000-0000-0000-0000-000000000000"}
+	p.call(p.handler.SetProtectedPathPolicy, http.MethodPut, "default", "", admin, "interactive_jwt", body, http.StatusForbidden)
+	p.call(p.handler.DeleteProtectedPathPolicy, http.MethodDelete, "default", "", admin, "interactive_jwt", map[string]any{"base_sha256": stored}, http.StatusForbidden)
+	p.owner = owner
 	if got := p.stored("default"); got != ".github/**,skills/**" {
-		test.Fatalf("stored = %q", got)
+		test.Fatalf("stored = %q, want it untouched", got)
 	}
 }
 
+// An assertion belongs to the person who asked for it: a second owner cannot spend it.
 func TestProtectedPathPolicyAssertionOfAnotherPersonIsRefused(test *testing.T) {
 	p := newPolicyEdit(test, 1)
 	base := p.read("default").SHA256
 	issued, _ := p.challenge("default", policyA, base, http.StatusOK)
 	signed := p.sign(0, issued)
-	admin := enrollUser(test)
-	dbfx.Member(test, p.workspace, admin, "admin")
-	p.owner = admin
+	second := enrollUser(test)
+	dbfx.Member(test, p.workspace, second, "owner")
+	p.owner = second
 	p.put("default", policyA, base, signed, http.StatusForbidden)
 	if got := p.stored("default"); got != "" {
 		test.Fatalf("stored = %q, want it untouched", got)

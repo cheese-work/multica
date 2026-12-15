@@ -22,10 +22,9 @@ import (
 // longer matches and the server answers 409 with the current version. Only a
 // browser session carries the passkey, so a token caller never writes.
 //
-// Who may write: owner and admin, as before the gate (CHE-13083). The
-// assertion is the signer's own passkey, so an admin signs with theirs. The
-// decision-gate and guard-policy edits stay owner-only; narrowing this one is
-// a one-word change in policyWriteCaller.
+// Who may write: the workspace owner only, as for the guard policy and the
+// decision gate (CHE-13171 criterion 3: non-owners stay 403, admins included).
+// The write is signed with the owner's own passkey.
 
 const (
 	protectedPathPolicyUpdateKind = "workspace.protected_path_policy.update"
@@ -73,7 +72,7 @@ func protectedPathPolicyCurrent(ctx context.Context, queries *db.Queries, worksp
 }
 
 // policyWriteCaller admits only a person with an interactive session who is an
-// owner or admin of the workspace, on a server that has passkeys configured.
+// owner of the workspace, on a server that has passkeys configured.
 func (h *Handler) policyWriteCaller(writer http.ResponseWriter, request *http.Request) (pgtype.UUID, db.Member, bool) {
 	id := workspaceIDFromURL(request, "id")
 	actorType, _ := h.resolveActor(request, requestUserID(request), id)
@@ -89,7 +88,7 @@ func (h *Handler) policyWriteCaller(writer http.ResponseWriter, request *http.Re
 		writeFeatureDisabled(writer, "passkeys_unavailable", "passkeys are not configured")
 		return userID, db.Member{}, false
 	}
-	member, ok := h.requireWorkspaceRole(writer, request, id, "workspace not found", "owner", "admin")
+	member, ok := h.requireWorkspaceRole(writer, request, id, "workspace not found", "owner")
 	return userID, member, ok
 }
 
