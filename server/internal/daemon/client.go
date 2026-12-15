@@ -1075,13 +1075,14 @@ func (c *Client) BrokerPolicy(workspaceID string) func(context.Context) ([]strin
 // reads the task's live one-time protected-path exceptions (CHE-13084) from the
 // server on every call, so a revoke applies to the next push. A failed read is
 // an error and the broker then covers nothing. An exception with an unreadable
-// end time is dropped: one without an end is no exception.
+// end time, or no repository, is dropped: one without an end or a repository is no exception.
 func (c *Client) BrokerExceptions(taskID string) func(context.Context) ([]broker.Exception, error) {
 	path := fmt.Sprintf("/api/daemon/tasks/%s/protected-path-exceptions", taskID)
 	return func(ctx context.Context) ([]broker.Exception, error) {
 		var resp struct {
 			Exceptions []struct {
 				ID        string   `json:"id"`
+				RepoID    string   `json:"repo_id"`
 				Branch    string   `json:"branch"`
 				HeadSHA   string   `json:"head_sha"`
 				Paths     []string `json:"paths"`
@@ -1094,10 +1095,10 @@ func (c *Client) BrokerExceptions(taskID string) func(context.Context) ([]broker
 		out := make([]broker.Exception, 0, len(resp.Exceptions))
 		for _, e := range resp.Exceptions {
 			exp, err := time.Parse(time.RFC3339, e.ExpiresAt)
-			if err != nil || e.Branch == "" {
+			if err != nil || e.Branch == "" || e.RepoID == "" {
 				continue
 			}
-			out = append(out, broker.Exception{ID: e.ID, Ref: "refs/heads/" + e.Branch, SHA: e.HeadSHA, Paths: e.Paths, ExpiresAt: exp})
+			out = append(out, broker.Exception{ID: e.ID, Repo: e.RepoID, Ref: "refs/heads/" + e.Branch, SHA: e.HeadSHA, Paths: e.Paths, ExpiresAt: exp})
 		}
 		return out, nil
 	}

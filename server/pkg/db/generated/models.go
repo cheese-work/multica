@@ -4416,6 +4416,7 @@ type RunCapabilityGrant struct {
 	PinnedHeadSha     pgtype.Text        `json:"pinned_head_sha"`
 	PinnedBranch      pgtype.Text        `json:"pinned_branch"`
 	PinnedPaths       []string           `json:"pinned_paths"`
+	PinnedRepoID      pgtype.Text        `json:"pinned_repo_id"`
 }
 
 type RunGateEvent struct {

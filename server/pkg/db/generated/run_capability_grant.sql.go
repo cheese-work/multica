@@ -12,9 +12,9 @@ import (
 )
 
 const createProtectedPathExceptionGrant = `-- name: CreateProtectedPathExceptionGrant :one
-INSERT INTO run_capability_grant (workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, pinned_head_sha, pinned_branch, pinned_paths)
-VALUES ($1, $2, $3, $4, now(), now() + make_interval(secs => $9::float8), $5, $6, $7, $8)
-RETURNING id, workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, revoked_at, pinned_base_sha, pinned_head_sha, pinned_branch, pinned_paths
+INSERT INTO run_capability_grant (workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, pinned_head_sha, pinned_branch, pinned_paths, pinned_repo_id)
+VALUES ($1, $2, $3, $4, now(), now() + make_interval(secs => $10::float8), $5, $6, $7, $8, $9)
+RETURNING id, workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, revoked_at, pinned_base_sha, pinned_head_sha, pinned_branch, pinned_paths, pinned_repo_id
 `
 
 type CreateProtectedPathExceptionGrantParams struct {
@@ -26,6 +26,7 @@ type CreateProtectedPathExceptionGrantParams struct {
 	PinnedHeadSha     pgtype.Text `json:"pinned_head_sha"`
 	PinnedBranch      pgtype.Text `json:"pinned_branch"`
 	PinnedPaths       []string    `json:"pinned_paths"`
+	PinnedRepoID      pgtype.Text `json:"pinned_repo_id"`
 	TtlSeconds        float64     `json:"ttl_seconds"`
 }
 
@@ -41,6 +42,7 @@ func (q *Queries) CreateProtectedPathExceptionGrant(ctx context.Context, arg Cre
 		arg.PinnedHeadSha,
 		arg.PinnedBranch,
 		arg.PinnedPaths,
+		arg.PinnedRepoID,
 		arg.TtlSeconds,
 	)
 	var i RunCapabilityGrant
@@ -58,6 +60,7 @@ func (q *Queries) CreateProtectedPathExceptionGrant(ctx context.Context, arg Cre
 		&i.PinnedHeadSha,
 		&i.PinnedBranch,
 		&i.PinnedPaths,
+		&i.PinnedRepoID,
 	)
 	return i, err
 }
@@ -65,7 +68,7 @@ func (q *Queries) CreateProtectedPathExceptionGrant(ctx context.Context, arg Cre
 const createRunCapabilityGrant = `-- name: CreateRunCapabilityGrant :one
 INSERT INTO run_capability_grant (workspace_id, issue_id, scopes, granted_by_member_id, expires_at, reason, pinned_base_sha, pinned_head_sha)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-RETURNING id, workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, revoked_at, pinned_base_sha, pinned_head_sha, pinned_branch, pinned_paths
+RETURNING id, workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, revoked_at, pinned_base_sha, pinned_head_sha, pinned_branch, pinned_paths, pinned_repo_id
 `
 
 type CreateRunCapabilityGrantParams struct {
@@ -105,12 +108,13 @@ func (q *Queries) CreateRunCapabilityGrant(ctx context.Context, arg CreateRunCap
 		&i.PinnedHeadSha,
 		&i.PinnedBranch,
 		&i.PinnedPaths,
+		&i.PinnedRepoID,
 	)
 	return i, err
 }
 
 const listActiveProtectedPathExceptionGrants = `-- name: ListActiveProtectedPathExceptionGrants :many
-SELECT id, workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, revoked_at, pinned_base_sha, pinned_head_sha, pinned_branch, pinned_paths FROM run_capability_grant
+SELECT id, workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, revoked_at, pinned_base_sha, pinned_head_sha, pinned_branch, pinned_paths, pinned_repo_id FROM run_capability_grant
 WHERE workspace_id = $1 AND pinned_branch IS NOT NULL AND revoked_at IS NULL AND expires_at > clock_timestamp()
 ORDER BY created_at DESC, id
 LIMIT 200
@@ -139,6 +143,7 @@ func (q *Queries) ListActiveProtectedPathExceptionGrants(ctx context.Context, wo
 			&i.PinnedHeadSha,
 			&i.PinnedBranch,
 			&i.PinnedPaths,
+			&i.PinnedRepoID,
 		); err != nil {
 			return nil, err
 		}
@@ -151,7 +156,7 @@ func (q *Queries) ListActiveProtectedPathExceptionGrants(ctx context.Context, wo
 }
 
 const listLiveProtectedPathExceptionsForIssue = `-- name: ListLiveProtectedPathExceptionsForIssue :many
-SELECT id, workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, revoked_at, pinned_base_sha, pinned_head_sha, pinned_branch, pinned_paths FROM run_capability_grant
+SELECT id, workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, revoked_at, pinned_base_sha, pinned_head_sha, pinned_branch, pinned_paths, pinned_repo_id FROM run_capability_grant
 WHERE workspace_id = $1 AND issue_id = $2 AND pinned_branch IS NOT NULL
   AND revoked_at IS NULL AND expires_at > clock_timestamp()
   AND $3::text = ANY(scopes)
@@ -189,6 +194,7 @@ func (q *Queries) ListLiveProtectedPathExceptionsForIssue(ctx context.Context, a
 			&i.PinnedHeadSha,
 			&i.PinnedBranch,
 			&i.PinnedPaths,
+			&i.PinnedRepoID,
 		); err != nil {
 			return nil, err
 		}
@@ -201,7 +207,7 @@ func (q *Queries) ListLiveProtectedPathExceptionsForIssue(ctx context.Context, a
 }
 
 const listProtectedPathExceptionGrantsForIssue = `-- name: ListProtectedPathExceptionGrantsForIssue :many
-SELECT id, workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, revoked_at, pinned_base_sha, pinned_head_sha, pinned_branch, pinned_paths FROM run_capability_grant
+SELECT id, workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, revoked_at, pinned_base_sha, pinned_head_sha, pinned_branch, pinned_paths, pinned_repo_id FROM run_capability_grant
 WHERE workspace_id = $1 AND issue_id = $2 AND pinned_branch IS NOT NULL
   AND ($3::bool OR (revoked_at IS NULL AND expires_at > clock_timestamp()))
 ORDER BY created_at DESC, id
@@ -237,6 +243,7 @@ func (q *Queries) ListProtectedPathExceptionGrantsForIssue(ctx context.Context, 
 			&i.PinnedHeadSha,
 			&i.PinnedBranch,
 			&i.PinnedPaths,
+			&i.PinnedRepoID,
 		); err != nil {
 			return nil, err
 		}
@@ -251,7 +258,7 @@ func (q *Queries) ListProtectedPathExceptionGrantsForIssue(ctx context.Context, 
 const revokeProtectedPathExceptionGrant = `-- name: RevokeProtectedPathExceptionGrant :one
 UPDATE run_capability_grant SET revoked_at = clock_timestamp()
 WHERE id = $1 AND workspace_id = $2 AND issue_id = $3 AND pinned_branch IS NOT NULL AND revoked_at IS NULL
-RETURNING id, workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, revoked_at, pinned_base_sha, pinned_head_sha, pinned_branch, pinned_paths
+RETURNING id, workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, revoked_at, pinned_base_sha, pinned_head_sha, pinned_branch, pinned_paths, pinned_repo_id
 `
 
 type RevokeProtectedPathExceptionGrantParams struct {
@@ -277,6 +284,7 @@ func (q *Queries) RevokeProtectedPathExceptionGrant(ctx context.Context, arg Rev
 		&i.PinnedHeadSha,
 		&i.PinnedBranch,
 		&i.PinnedPaths,
+		&i.PinnedRepoID,
 	)
 	return i, err
 }

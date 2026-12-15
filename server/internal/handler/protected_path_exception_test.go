@@ -18,6 +18,7 @@ const exceptionBranch = "agent/e5-engineer/che-13084-7f2e8c31fe34"
 
 type exceptionJSON struct {
 	ID        string   `json:"id"`
+	RepoID    string   `json:"repo_id"`
 	IssueID   string   `json:"issue_id"`
 	Name      string   `json:"name"`
 	Branch    string   `json:"branch"`
@@ -32,7 +33,7 @@ type exceptionJSON struct {
 
 func validExceptionBody() map[string]any {
 	return map[string]any{
-		"branch": exceptionBranch, "head_sha": sha40, "paths": []string{"AGENTS.md"},
+		"repo_id": "129714106", "branch": exceptionBranch, "head_sha": sha40, "paths": []string{"AGENTS.md"},
 		"ttl_seconds": 1800, "reason": "CHE-12848 upstream AGENTS.md line, reviewed",
 	}
 }
@@ -90,7 +91,7 @@ func TestProtectedPathExceptionMintBindsBranchShaPathsAndTTL(t *testing.T) {
 	issueID := dbfx.Issue(t, "exception target")
 	before := time.Now()
 	got := mintException(t, issueID)
-	if got.ID == "" || got.IssueID != issueID || got.Name != "default" || got.Branch != exceptionBranch || got.HeadSHA != sha40 ||
+	if got.ID == "" || got.IssueID != issueID || got.Name != "default" || got.RepoID != "129714106" || got.Branch != exceptionBranch || got.HeadSHA != sha40 ||
 		len(got.Paths) != 1 || got.Paths[0] != "AGENTS.md" || !got.Active || got.RevokedAt != nil {
 		t.Fatalf("response = %+v", got)
 	}
@@ -98,7 +99,7 @@ func TestProtectedPathExceptionMintBindsBranchShaPathsAndTTL(t *testing.T) {
 	if err != nil || exp.Before(before.Add(29*time.Minute)) || exp.After(time.Now().Add(31*time.Minute)) {
 		t.Fatalf("expires_at %q (%v) is not about 30 minutes out", got.ExpiresAt, err)
 	}
-	if n := dbfx.Count(t, `SELECT count(*) FROM run_capability_grant WHERE id = $1 AND scopes = ARRAY['protected_paths:default'] AND pinned_branch = $2 AND pinned_head_sha = $3 AND pinned_paths = ARRAY['AGENTS.md'] AND revoked_at IS NULL`,
+	if n := dbfx.Count(t, `SELECT count(*) FROM run_capability_grant WHERE id = $1 AND scopes = ARRAY['protected_paths:default'] AND pinned_branch = $2 AND pinned_head_sha = $3 AND pinned_repo_id = '129714106' AND pinned_paths = ARRAY['AGENTS.md'] AND revoked_at IS NULL`,
 		got.ID, exceptionBranch, sha40); n != 1 {
 		t.Fatalf("stored rows = %d, want 1", n)
 	}
@@ -218,8 +219,8 @@ func TestProtectedPathExceptionListAndRevoke(t *testing.T) {
 	gone := mintException(t, issueID)
 	revokeException(t, issueID, gone.ID, nil).Want(http.StatusOK)
 	// An expired grant, written the way a past mint would have been.
-	dbfx.Exec(t, `INSERT INTO run_capability_grant (workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, pinned_head_sha, pinned_branch, pinned_paths)
-		SELECT $1, $2, ARRAY['protected_paths:default'], id, now() - interval '2 hours', now() - interval '1 hour', 'old', $3, $4, ARRAY['AGENTS.md'] FROM member WHERE workspace_id = $1 LIMIT 1`,
+	dbfx.Exec(t, `INSERT INTO run_capability_grant (workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, pinned_head_sha, pinned_branch, pinned_paths, pinned_repo_id)
+		SELECT $1, $2, ARRAY['protected_paths:default'], id, now() - interval '2 hours', now() - interval '1 hour', 'old', $3, $4, ARRAY['AGENTS.md'], '129714106' FROM member WHERE workspace_id = $1 LIMIT 1`,
 		testWorkspaceID, issueID, sha40, exceptionBranch)
 	// A plain grant with no branch is not an exception and is never listed.
 	postGrant(t, issueID, validGrantBody(), nil).Want(http.StatusCreated)
@@ -309,16 +310,17 @@ func TestDaemonReadsOnlyLiveExceptionsOfTheTasksIssue(t *testing.T) {
 	revokeException(t, issueID, revoked.ID, nil).Want(http.StatusOK)
 	mintException(t, otherIssue)
 	postGrant(t, issueID, validGrantBody(), nil).Want(http.StatusCreated)
-	dbfx.Exec(t, `INSERT INTO run_capability_grant (workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, pinned_head_sha, pinned_branch, pinned_paths)
-		SELECT $1, $2, ARRAY['protected_paths:default'], id, now() - interval '2 hours', now() - interval '1 hour', 'old', $3, $4, ARRAY['AGENTS.md'] FROM member WHERE workspace_id = $1 LIMIT 1`,
+	dbfx.Exec(t, `INSERT INTO run_capability_grant (workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, pinned_head_sha, pinned_branch, pinned_paths, pinned_repo_id)
+		SELECT $1, $2, ARRAY['protected_paths:default'], id, now() - interval '2 hours', now() - interval '1 hour', 'old', $3, $4, ARRAY['AGENTS.md'], '129714106' FROM member WHERE workspace_id = $1 LIMIT 1`,
 		testWorkspaceID, issueID, sha40, exceptionBranch)
-	// A grant for another named policy is not the one the broker enforces.
-	other := validExceptionBody()
-	other["name"] = "other-policy"
-	postException(t, issueID, other, nil).Want(http.StatusCreated)
+	// A grant for another named policy is not the one the broker enforces. The
+	// mint refuses to write one, so it can only exist as a stray row.
+	dbfx.Exec(t, `INSERT INTO run_capability_grant (workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, pinned_head_sha, pinned_branch, pinned_paths, pinned_repo_id)
+		SELECT $1, $2, ARRAY['protected_paths:other-policy'], id, now(), now() + interval '30 minutes', 'stray', $3, $4, ARRAY['AGENTS.md'], '129714106' FROM member WHERE workspace_id = $1 LIMIT 1`,
+		testWorkspaceID, issueID, sha40, exceptionBranch)
 
 	got := daemonExceptions(t, taskID)
-	if len(got) != 1 || got[0].ID != live.ID || got[0].Branch != exceptionBranch || got[0].HeadSHA != sha40 || got[0].Paths[0] != "AGENTS.md" {
+	if len(got) != 1 || got[0].ID != live.ID || got[0].RepoID != "129714106" || got[0].Branch != exceptionBranch || got[0].HeadSHA != sha40 || got[0].Paths[0] != "AGENTS.md" {
 		t.Fatalf("daemon read = %+v, want only %s", got, live.ID)
 	}
 	// A task bound to no issue has no workspace scope, so the daemon read is 404.

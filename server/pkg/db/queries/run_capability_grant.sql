@@ -6,8 +6,8 @@ RETURNING *;
 -- created_at and expires_at both come from now(), so a one-hour grant sits
 -- exactly on the table's one-hour check whatever the clocks say.
 -- name: CreateProtectedPathExceptionGrant :one
-INSERT INTO run_capability_grant (workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, pinned_head_sha, pinned_branch, pinned_paths)
-VALUES ($1, $2, $3, $4, now(), now() + make_interval(secs => sqlc.arg('ttl_seconds')::float8), $5, $6, $7, $8)
+INSERT INTO run_capability_grant (workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, pinned_head_sha, pinned_branch, pinned_paths, pinned_repo_id)
+VALUES ($1, $2, $3, $4, now(), now() + make_interval(secs => sqlc.arg('ttl_seconds')::float8), $5, $6, $7, $8, $9)
 RETURNING *;
 
 -- name: ListProtectedPathExceptionGrantsForIssue :many

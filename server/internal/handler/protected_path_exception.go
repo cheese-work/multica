@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -34,6 +35,26 @@ const (
 	defaultExceptionPolicy = "default"
 )
 
+var exceptionRepoID = regexp.MustCompile(`^[1-9][0-9]{0,17}$`)
+
+// validExceptionPattern is validPolicyPattern plus a parse check on every
+// segment: the broker allows nothing for a pattern that does not parse, so a
+// grant naming one could never do what the person meant.
+func validExceptionPattern(p string) bool {
+	if !validPolicyPattern(p) {
+		return false
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "" {
+			return false
+		}
+		if _, err := path.Match(seg, ""); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
 var exceptionBranchRE = regexp.MustCompile(`^[A-Za-z0-9._/-]{1,255}$`)
 
 // validExceptionBranch accepts a short branch name: no refs/ prefix, no empty,
@@ -52,6 +73,7 @@ func validExceptionBranch(b string) bool {
 
 type createProtectedPathExceptionRequest struct {
 	Name       string   `json:"name"`
+	RepoID     string   `json:"repo_id"`
 	Branch     string   `json:"branch"`
 	HeadSHA    string   `json:"head_sha"`
 	Paths      []string `json:"paths"`
@@ -64,6 +86,7 @@ type protectedPathExceptionResponse struct {
 	WorkspaceID       string   `json:"workspace_id"`
 	IssueID           string   `json:"issue_id"`
 	Name              string   `json:"name"`
+	RepoID            string   `json:"repo_id"`
 	Branch            string   `json:"branch"`
 	HeadSHA           string   `json:"head_sha"`
 	Paths             []string `json:"paths"`
@@ -88,7 +111,7 @@ func exceptionPolicyName(g db.RunCapabilityGrant) string {
 func protectedPathExceptionToResponse(g db.RunCapabilityGrant, now time.Time) protectedPathExceptionResponse {
 	resp := protectedPathExceptionResponse{
 		ID: uuidToString(g.ID), WorkspaceID: uuidToString(g.WorkspaceID), IssueID: uuidToString(g.IssueID),
-		Name: exceptionPolicyName(g), Branch: g.PinnedBranch.String, HeadSHA: g.PinnedHeadSha.String,
+		Name: exceptionPolicyName(g), RepoID: g.PinnedRepoID.String, Branch: g.PinnedBranch.String, HeadSHA: g.PinnedHeadSha.String,
 		Paths: append([]string{}, g.PinnedPaths...), Reason: g.Reason, GrantedByMemberID: uuidToString(g.GrantedByMemberID),
 		CreatedAt: g.CreatedAt.Time.UTC().Format(time.RFC3339), ExpiresAt: g.ExpiresAt.Time.UTC().Format(time.RFC3339),
 		Active: !g.RevokedAt.Valid && g.ExpiresAt.Time.After(now),
@@ -132,8 +155,14 @@ func (h *Handler) CreateProtectedPathException(w http.ResponseWriter, r *http.Re
 	if name == "" {
 		name = defaultExceptionPolicy
 	}
-	if !policyName.MatchString(name) {
-		writeError(w, http.StatusBadRequest, "invalid policy name")
+	if name != defaultExceptionPolicy {
+		// The broker enforces only the policy named "default"; a grant for any
+		// other name would be active and do nothing.
+		writeError(w, http.StatusBadRequest, "name must be \""+defaultExceptionPolicy+"\": the push broker enforces only that policy")
+		return
+	}
+	if !exceptionRepoID.MatchString(req.RepoID) {
+		writeError(w, http.StatusBadRequest, "repo_id must be the numeric GitHub repository ID")
 		return
 	}
 	if !validExceptionBranch(req.Branch) {
@@ -146,8 +175,8 @@ func (h *Handler) CreateProtectedPathException(w http.ResponseWriter, r *http.Re
 	}
 	paths := make([]string, 0, len(req.Paths))
 	for _, p := range req.Paths {
-		if !validPolicyPattern(p) {
-			writeError(w, http.StatusBadRequest, "paths must be relative patterns without '..'")
+		if !validExceptionPattern(p) {
+			writeError(w, http.StatusBadRequest, "paths must be relative, well-formed patterns without '..'")
 			return
 		}
 		if !slices.Contains(paths, p) {
@@ -184,6 +213,7 @@ func (h *Handler) CreateProtectedPathException(w http.ResponseWriter, r *http.Re
 		GrantedByMemberID: member.ID, TtlSeconds: float64(ttl), Reason: reason,
 		PinnedHeadSha: pgtype.Text{String: req.HeadSHA, Valid: true},
 		PinnedBranch:  pgtype.Text{String: req.Branch, Valid: true}, PinnedPaths: paths,
+		PinnedRepoID: pgtype.Text{String: req.RepoID, Valid: true},
 	})
 	if err != nil {
 		slog.Warn("create protected-path exception failed", append(logger.RequestAttrs(r), "error", err)...)

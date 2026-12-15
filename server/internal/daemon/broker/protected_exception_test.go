@@ -35,7 +35,7 @@ func TestPushAllowsProtectedPathUnderExactException(t *testing.T) {
 	r := newRig(t)
 	r.write(t, "AGENTS.md", "reviewed change\n")
 	r.except(t, func(sha string) []Exception {
-		return []Exception{{ID: "g1", Ref: r.pin.Ref, SHA: sha, Paths: []string{"AGENTS.md"}, ExpiresAt: time.Now().Add(time.Hour)}}
+		return []Exception{{ID: "g1", Repo: r.pin.Repo, Ref: r.pin.Ref, SHA: sha, Paths: []string{"AGENTS.md"}, ExpiresAt: time.Now().Add(time.Hour)}}
 	})
 	r.start(t)
 	if code, body := r.pushStatus(t); code != 200 {
@@ -49,7 +49,7 @@ func TestPushAllowsProtectedPathUnderExactException(t *testing.T) {
 func TestPushRefusesProtectedPathOutsideTheException(t *testing.T) {
 	t.Parallel()
 	valid := func(r *rig, sha string) Exception {
-		return Exception{ID: "g1", Ref: r.pin.Ref, SHA: sha, Paths: []string{"AGENTS.md"}, ExpiresAt: time.Now().Add(time.Hour)}
+		return Exception{ID: "g1", Repo: r.pin.Repo, Ref: r.pin.Ref, SHA: sha, Paths: []string{"AGENTS.md"}, ExpiresAt: time.Now().Add(time.Hour)}
 	}
 	for name, tc := range map[string]struct {
 		edit func(*rig, testing.TB)
@@ -98,6 +98,30 @@ func TestPushRefusesProtectedPathOutsideTheException(t *testing.T) {
 		"nested": {
 			edit: func(r *rig, t testing.TB) { r.write(t, "a/AGENTS.md", "x\n") },
 			ex:   func(r *rig, sha string) []Exception { return []Exception{valid(r, sha)} },
+		},
+		"other repository": {
+			edit: func(r *rig, t testing.TB) { r.write(t, "AGENTS.md", "x\n") },
+			ex: func(r *rig, sha string) []Exception {
+				e := valid(r, sha)
+				e.Repo = "43"
+				return []Exception{e}
+			},
+		},
+		"no repository": {
+			edit: func(r *rig, t testing.TB) { r.write(t, "AGENTS.md", "x\n") },
+			ex: func(r *rig, sha string) []Exception {
+				e := valid(r, sha)
+				e.Repo = ""
+				return []Exception{e}
+			},
+		},
+		"malformed pattern": {
+			edit: func(r *rig, t testing.TB) { r.write(t, "AGENTS.md", "x\n") },
+			ex: func(r *rig, sha string) []Exception {
+				e := valid(r, sha)
+				e.Paths = []string{"[", "AGENTS.[md", "**/[x"}
+				return []Exception{e}
+			},
 		},
 		"no paths": {
 			edit: func(r *rig, t testing.TB) { r.write(t, "AGENTS.md", "x\n") },
@@ -166,8 +190,9 @@ func TestPushWithoutProtectedChangeIgnoresExceptionOutage(t *testing.T) {
 	}
 }
 
-// The exception is read on every push: a revoke applies to the next push, and
-// a second commit is never covered by the first commit's exception.
+// The exception is read on every push: a second commit is never covered by the
+// first commit's exception, and a revoke applies to the next push of the very
+// commit that was granted.
 func TestPushExceptionReadLiveAndBoundToOneCommit(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -178,7 +203,7 @@ func TestPushExceptionReadLiveAndBoundToOneCommit(t *testing.T) {
 		if !live {
 			return nil, nil
 		}
-		return []Exception{{ID: "g1", Ref: r.pin.Ref, SHA: first, Paths: []string{"AGENTS.md"}, ExpiresAt: time.Now().Add(time.Hour)}}, nil
+		return []Exception{{ID: "g1", Repo: r.pin.Repo, Ref: r.pin.Ref, SHA: first, Paths: []string{"AGENTS.md"}, ExpiresAt: time.Now().Add(time.Hour)}}, nil
 	}
 	r.start(t)
 	if code, body := r.pushStatus(t); code != 200 {
@@ -188,8 +213,13 @@ func TestPushExceptionReadLiveAndBoundToOneCommit(t *testing.T) {
 	if code, body := r.pushStatus(t); code != 403 {
 		t.Fatalf("second commit status %d (%s), want 403", code, body)
 	}
+	// Back on the granted commit the exception still applies, until it is revoked.
+	git(t, r.work, "reset", "--hard", "-q", first)
+	if code, body := r.pushStatus(t); code != 200 {
+		t.Fatalf("granted commit again: status %d (%s), want 200", code, body)
+	}
 	live = false
 	if code, body := r.pushStatus(t); code != 403 {
-		t.Fatalf("revoked status %d (%s), want 403", code, body)
+		t.Fatalf("revoked, granted commit: status %d (%s), want 403", code, body)
 	}
 }
