@@ -3045,6 +3045,17 @@
     "save_failed": "Não foi possível salvar as rodadas de revisão de planos.",
     "member_note": "Somente proprietários e administradores do workspace podem alterar isto."
   },
+  "wip_cap": {
+    "title": "Limite de trabalho por responsável",
+    "description": "O máximo de issues que um agente pode ter iniciadas ao mesmo tempo. Um agente no limite não pode iniciar outra até concluir ou estacionar uma. Revisões, merges e retomadas de decisão nunca são retidos.",
+    "limit_label": "Issues iniciadas por responsável",
+    "off": "Desativado",
+    "invalid": "Informe um número inteiro de 0 a {{max}}. 0 desativa o limite.",
+    "save": "Salvar",
+    "saved": "Limite de trabalho por responsável salvo.",
+    "save_failed": "Não foi possível salvar o limite de trabalho por responsável.",
+    "member_note": "Somente proprietários e administradores do workspace podem alterar isto."
+  },
   "delegated_writes": {
     "title": "Delegated governed writes",
     "description": "Which agents may write which governed fields, and whether a person must decide first.",

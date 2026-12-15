@@ -3045,6 +3045,17 @@
     "save_failed": "Impossible d'enregistrer les tours de revue des plans.",
     "member_note": "Seuls les propriétaires et administrateurs de l'espace de travail peuvent modifier ceci."
   },
+  "wip_cap": {
+    "title": "Limite de travail par responsable",
+    "description": "Le nombre maximal de tickets qu'un agent peut avoir démarrés en même temps. Un agent à la limite ne peut pas en démarrer un autre avant d'en terminer ou d'en mettre un en attente. Les revues, fusions et reprises de décision ne sont jamais retenues.",
+    "limit_label": "Tickets démarrés par responsable",
+    "off": "Désactivé",
+    "invalid": "Saisissez un nombre entier de 0 à {{max}}. 0 désactive la limite.",
+    "save": "Enregistrer",
+    "saved": "Limite de travail par responsable enregistrée.",
+    "save_failed": "Impossible d'enregistrer la limite de travail par responsable.",
+    "member_note": "Seuls les propriétaires et administrateurs de l'espace de travail peuvent modifier ceci."
+  },
   "delegated_writes": {
     "title": "Écritures gouvernées déléguées",
     "description": "Quels agents peuvent écrire quels champs gouvernés, et si une personne doit d’abord décider.",

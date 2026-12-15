@@ -3045,6 +3045,17 @@
     "save_failed": "Could not save plan review rounds.",
     "member_note": "Only workspace owners and admins can change this."
   },
+  "wip_cap": {
+    "title": "Per-owner work limit",
+    "description": "The most issues one agent can have started at once. An agent at the limit cannot start another until it finishes or parks one. Reviews, merges and decision resumes are never held.",
+    "limit_label": "Started issues per owner",
+    "off": "Off",
+    "invalid": "Enter a whole number from 0 to {{max}}. 0 turns the cap off.",
+    "save": "Save",
+    "saved": "Per-owner work limit saved.",
+    "save_failed": "Could not save the per-owner work limit.",
+    "member_note": "Only workspace owners and admins can change this."
+  },
   "delegated_writes": {
     "title": "Delegated governed writes",
     "description": "Which agents may write which governed fields, and whether a person must decide first.",

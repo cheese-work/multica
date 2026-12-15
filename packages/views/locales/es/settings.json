@@ -3045,6 +3045,17 @@
     "save_failed": "No se pudieron guardar las rondas de revisión de planes.",
     "member_note": "Solo los propietarios y administradores del espacio de trabajo pueden cambiar esto."
   },
+  "wip_cap": {
+    "title": "Límite de trabajo por responsable",
+    "description": "El máximo de incidencias que un agente puede tener iniciadas a la vez. Un agente en el límite no puede iniciar otra hasta terminar o aparcar una. Las revisiones, fusiones y reanudaciones de decisión nunca se retienen.",
+    "limit_label": "Incidencias iniciadas por responsable",
+    "off": "Desactivado",
+    "invalid": "Introduce un número entero de 0 a {{max}}. 0 desactiva el límite.",
+    "save": "Guardar",
+    "saved": "Límite de trabajo por responsable guardado.",
+    "save_failed": "No se pudo guardar el límite de trabajo por responsable.",
+    "member_note": "Solo los propietarios y administradores del espacio de trabajo pueden cambiar esto."
+  },
   "delegated_writes": {
     "title": "Delegated governed writes",
     "description": "Which agents may write which governed fields, and whether a person must decide first.",
