@@ -55,6 +55,16 @@ func revalidateRecoverySettlementInTx(ctx context.Context, q *db.Queries, req re
 		return db.Issue{}, policy, errRecoveryProtectedSkip
 	}
 
+	if req.ProofBound {
+		fingerprint, err := currentRecoveryProofFingerprint(ctx, q, locked.ID)
+		if err != nil {
+			return db.Issue{}, policy, err
+		}
+		if fingerprint != req.ProofFingerprint {
+			return db.Issue{}, policy, errRecoveryPlanStale
+		}
+	}
+
 	var existing *db.IssueStepWatchdogAction
 	actions, err := q.ListIssueStepWatchdogActionsForUpdate(ctx, locked.ID)
 	if err != nil {
@@ -475,8 +485,7 @@ func (h *Handler) recoveryTargetUsable(ctx context.Context, workspaceID pgtype.U
 }
 
 func (h *Handler) evaluateRecoveryPRProof(ctx context.Context, issue db.Issue, recRow db.IssueStepWatchdogAction, hasRec bool, det *recoveryLedgerDetails, now time.Time) recoveryPRProofStatus {
-	status, _ := h.evaluateRecoveryPRProofDetailed(ctx, issue, recRow, hasRec, det, now)
-	return status
+	return h.evaluateRecoveryPRProofDetailed(ctx, issue, recRow, hasRec, det, now, "", true).Status
 }
 
 // classifyRecoveryPRRows applies the frozen freshness contract to the open and
@@ -507,8 +516,13 @@ func classifyRecoveryPRRows(rows []db.ListEdgePullRequestsRow, now time.Time) (s
 		switch rollup {
 		case "FAILURE", "ERROR":
 			red = append(red, recoveryHeadEntry{PRID: util.UUIDToString(pr.PrID), HeadSHA: head})
-		case "PENDING":
+		case "PENDING", "EXPECTED":
 			hasPending = true
+		case "SUCCESS":
+			// Known success: the only state that counts as non-red proof.
+		default:
+			// An unrecognized rollup is unknown, never green.
+			unknown = append(unknown, pr)
 		}
 	}
 	slices.SortFunc(red, func(a, b recoveryHeadEntry) int {
@@ -539,24 +553,60 @@ func openRecoveryPRs(prs []db.ListEdgePullRequestsRow) []db.ListEdgePullRequests
 	return open
 }
 
+// recoveryProofResult is one classification of the linked PRs. Fingerprint
+// binds the result to the exact PR states, heads and rollups it read, so a
+// prepared plan can be rejected when they change before it is committed.
+type recoveryProofResult struct {
+	Status      recoveryPRProofStatus
+	Red         []recoveryHeadEntry
+	Fingerprint string
+	// Refreshed reports that the one bounded refresh for this proof already ran.
+	Refreshed bool
+}
+
+// recoveryProofFingerprint is a stable digest input of the open PR facts a
+// recovery classification depends on: PR, state, head, snapshot head and rollup.
+func recoveryProofFingerprint(prs []db.ListEdgePullRequestsRow) string {
+	parts := make([]string, 0, len(prs))
+	for _, pr := range openRecoveryPRs(prs) {
+		parts = append(parts, strings.Join([]string{
+			util.UUIDToString(pr.PrID), pr.State, strings.TrimSpace(pr.PrHeadSha),
+			strings.TrimSpace(pr.HeadSha), strings.ToUpper(strings.TrimSpace(pr.ChecksRollupState)),
+		}, "|"))
+	}
+	slices.Sort(parts)
+	return strings.Join(parts, ";")
+}
+
+// currentRecoveryProofFingerprint reads the fingerprint with q, so a caller
+// holding the workflow locks compares the live facts with its prepared plan.
+func currentRecoveryProofFingerprint(ctx context.Context, q *db.Queries, issueID pgtype.UUID) (string, error) {
+	prs, err := q.ListEdgePullRequests(ctx, []pgtype.UUID{issueID})
+	if err != nil {
+		return "", err
+	}
+	return recoveryProofFingerprint(prs), nil
+}
+
 // evaluateRecoveryPRProofDetailed classifies the linked PRs and, when the proof
 // is unknown, makes at most one bounded refresh through the existing GitHub
-// fetch path before concluding. red names every proven red PR/head.
-func (h *Handler) evaluateRecoveryPRProofDetailed(ctx context.Context, issue db.Issue, recRow db.IssueStepWatchdogAction, hasRec bool, det *recoveryLedgerDetails, now time.Time) (recoveryPRProofStatus, []recoveryHeadEntry) {
+// fetch path before concluding. A non-empty gateKey shares that one refresh
+// between concurrent ticks for the same occurrence and head vector.
+func (h *Handler) evaluateRecoveryPRProofDetailed(ctx context.Context, issue db.Issue, recRow db.IssueStepWatchdogAction, hasRec bool, det *recoveryLedgerDetails, now time.Time, gateKey string, allowRefresh bool) recoveryProofResult {
 	prs, err := h.Queries.ListEdgePullRequests(ctx, []pgtype.UUID{issue.ID})
 	if err != nil {
-		return recoveryProofUnavailable, nil
+		return recoveryProofResult{Status: recoveryProofUnavailable}
 	}
 	openPRs := openRecoveryPRs(prs)
 	if len(openPRs) == 0 {
-		return recoveryProofOK, nil
+		return recoveryProofResult{Status: recoveryProofOK, Fingerprint: recoveryProofFingerprint(prs)}
 	}
 	status, red, unknown := classifyRecoveryPRRows(openPRs, now)
-	if status == recoveryProofUnavailable && !det.ProofRefreshed {
-		det.ProofRefreshed = true
-		if hasRec {
-			_ = h.persistRecoveryDetails(ctx, recRow.ID, issue.ID, *det)
-		}
+	result := recoveryProofResult{Status: status, Red: red, Fingerprint: recoveryProofFingerprint(prs), Refreshed: det.ProofRefreshed}
+	if status != recoveryProofUnavailable || !allowRefresh {
+		return result
+	}
+	refresh := func() {
 		refreshCtx, cancel := context.WithTimeout(ctx, recoveryRefreshTimeout)
 		defer cancel()
 		for _, pr := range unknown {
@@ -569,11 +619,26 @@ func (h *Handler) evaluateRecoveryPRProofDetailed(ctx context.Context, issue db.
 				h.PRRefresh.RefreshPullRequestSync(refreshCtx, pr.InstallationID, pr.RepoOwner, pr.RepoName, pr.PrNumber)
 			}
 		}
-		if refreshed, rerr := h.Queries.ListEdgePullRequests(ctx, []pgtype.UUID{issue.ID}); rerr == nil {
-			status, red, _ = classifyRecoveryPRRows(openRecoveryPRs(refreshed), now)
-		}
 	}
-	return status, red
+	switch {
+	case gateKey != "":
+		recoveryRefreshes.do(gateKey, now, refresh)
+		result.Refreshed = true
+	case !det.ProofRefreshed:
+		det.ProofRefreshed = true
+		if hasRec {
+			_ = h.persistRecoveryDetails(ctx, recRow.ID, issue.ID, *det)
+		}
+		refresh()
+		result.Refreshed = true
+	default:
+		return result
+	}
+	if refreshed, rerr := h.Queries.ListEdgePullRequests(ctx, []pgtype.UUID{issue.ID}); rerr == nil {
+		result.Status, result.Red, _ = classifyRecoveryPRRows(openRecoveryPRs(refreshed), now)
+		result.Fingerprint = recoveryProofFingerprint(refreshed)
+	}
+	return result
 }
 
 type monitoredRecoveryCandidate struct {

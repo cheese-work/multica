@@ -193,19 +193,30 @@ WHERE i.workspace_id = $1
           WHERE r.issue_id = child.id AND r.status = 'open' AND r.created_at > now() - interval '72 hours'
             AND NOT EXISTS (SELECT 1 FROM issue_decision_park d WHERE d.issue_id = child.id))))
   AND (
+    -- CHE-11669: a PENDING/EXPECTED PR protects the issue. In agent_review only a
+    -- usable snapshot does (current head, fetched within 30 minutes and not older
+    -- than the PR update): stale proof is a candidate, so the classifier can
+    -- refresh it or hold. A PR whose checks are fresh red on the current head
+    -- also opens an agent_review issue despite a PENDING sibling; the recovery
+    -- classifier returns that to the author. No other status gets the exception.
     NOT EXISTS (
       SELECT 1 FROM issue_pull_request ip JOIN github_pull_request p ON p.id = ip.pull_request_id
-      WHERE ip.issue_id = i.id AND p.state IN ('open', 'draft') AND p.checks_rollup_state = 'PENDING')
-    -- CHE-11669: a PENDING sibling never hides a PR whose checks are fresh red
-    -- on its current head; the recovery classifier returns that to the author.
-    OR EXISTS (
+      WHERE ip.issue_id = i.id AND p.state IN ('open', 'draft')
+        AND p.checks_rollup_state IN ('PENDING', 'EXPECTED')
+        AND (
+          i.status <> 'agent_review'
+          OR (p.snapshot_head_sha <> '' AND p.snapshot_head_sha = p.head_sha
+              AND p.snapshot_fetched_at IS NOT NULL
+              AND p.snapshot_fetched_at >= clock_timestamp() - interval '30 minutes'
+              AND (p.pr_updated_at IS NULL OR p.snapshot_fetched_at >= p.pr_updated_at))))
+    OR (i.status = 'agent_review' AND EXISTS (
       SELECT 1 FROM issue_pull_request ip JOIN github_pull_request p ON p.id = ip.pull_request_id
       WHERE ip.issue_id = i.id AND p.state IN ('open', 'draft')
         AND p.checks_rollup_state IN ('FAILURE', 'ERROR')
         AND p.snapshot_head_sha <> '' AND p.snapshot_head_sha = p.head_sha
         AND p.snapshot_fetched_at IS NOT NULL
         AND p.snapshot_fetched_at >= clock_timestamp() - interval '30 minutes'
-        AND (p.pr_updated_at IS NULL OR p.snapshot_fetched_at >= p.pr_updated_at))
+        AND (p.pr_updated_at IS NULL OR p.snapshot_fetched_at >= p.pr_updated_at)))
   )
   AND NOT EXISTS (
     SELECT 1 FROM decision_request r

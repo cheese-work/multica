@@ -139,6 +139,12 @@ type recoveryDispatchPlan struct {
 	IdleSince             time.Time
 	EligibilityDeadlineAt time.Time
 	AfterWriteHook        func(ctx context.Context, q *db.Queries, updated db.Issue) error
+	// ProofBound marks a plan classified on PR proof: ProofFingerprint is the
+	// PR state it read, compared again under the workflow locks. ProofRefreshed
+	// carries the one bounded refresh into delivery.
+	ProofBound       bool
+	ProofFingerprint string
+	ProofRefreshed   bool
 }
 
 type recoveryResult struct {
@@ -459,6 +465,11 @@ func (h *Handler) executeStepWatchdogRecovery(ctx context.Context, trigger recov
 			if err != nil {
 				return recoveryResult{}, err
 			}
+			if reloaded.Status != issue.Status {
+				// A concurrent recovery or a person moved the issue: the plan was
+				// made for another status, so the caller classifies again.
+				return recoveryResult{}, errRecoveryPlanStale
+			}
 			issue = reloaded
 		}
 		res, retry, err := h.tryExecuteStepWatchdogRecoveryOnce(ctx, trigger, issue, plan)
@@ -531,7 +542,12 @@ func (h *Handler) tryExecuteStepWatchdogRecoveryOnce(ctx context.Context, trigge
 			IdleSince:             plan.IdleSince,
 			EligibilityDeadlineAt: plan.EligibilityDeadlineAt,
 			RequireIdleThreshold:  true,
+			ProofBound:            plan.ProofBound,
+			ProofFingerprint:      plan.ProofFingerprint,
 		})
+		if errors.Is(holdErr, errRecoveryPlanStale) {
+			return recoveryResult{}, false, holdErr
+		}
 		if errors.Is(holdErr, errRecoveryProtectedSkip) || isStaleMove(holdErr) {
 			return recoveryResult{}, false, nil
 		}
@@ -554,7 +570,12 @@ func (h *Handler) tryExecuteStepWatchdogRecoveryOnce(ctx context.Context, trigge
 			IdleSince:             plan.IdleSince,
 			EligibilityDeadlineAt: plan.EligibilityDeadlineAt,
 			RequireIdleThreshold:  true,
+			ProofBound:            plan.ProofBound,
+			ProofFingerprint:      plan.ProofFingerprint,
 		})
+		if errors.Is(holdErr, errRecoveryPlanStale) {
+			return recoveryResult{}, false, holdErr
+		}
 		if errors.Is(holdErr, errRecoveryProtectedSkip) || isStaleMove(holdErr) {
 			return recoveryResult{}, false, nil
 		}
@@ -605,6 +626,22 @@ func (h *Handler) tryExecuteStepWatchdogRecoveryOnce(ctx context.Context, trigge
 				existingID = recheck.ExistingSameOcc.ID
 			}
 			return &errRecoveryPreIntentRefusal{reason: recheck.RefusalReason, existingRecoveryID: existingID}
+		}
+		if plan.ProofBound {
+			fingerprint, err := currentRecoveryProofFingerprint(ctx, q, issue.ID)
+			if err != nil {
+				return err
+			}
+			if fingerprint != plan.ProofFingerprint {
+				return errRecoveryPlanStale
+			}
+		}
+		if toStatus == statusAgentReview && plan.Target.Type == "agent" {
+			// The system caller is exempt from the agent-only scope check of the
+			// workflow writer, so a recovery pick is judged here (CHE-9192).
+			if err := h.checkReviewerScope(ctx, q, locked, locked.Title, stepAssignee, true); err != nil {
+				return err
+			}
 		}
 		occ = lockedOcc
 		headVector = lockedHead
@@ -679,6 +716,7 @@ func (h *Handler) tryExecuteStepWatchdogRecoveryOnce(ctx context.Context, trigge
 			EligibilityDeadlineAt:  eligDeadline.UTC().Format(time.RFC3339Nano),
 			DeliveryDeadlineAt:     deliveryDeadline.UTC().Format(time.RFC3339Nano),
 			OrdinaryProgressAnchor: progressAnchor,
+			ProofRefreshed:         plan.ProofRefreshed,
 		}
 		rawDetails, err := json.Marshal(details)
 		if err != nil {
@@ -726,6 +764,7 @@ func (h *Handler) tryExecuteStepWatchdogRecoveryOnce(ctx context.Context, trigge
 	)
 	var preRefusal *errRecoveryPreIntentRefusal
 	var revIndErr *ReviewIndependenceError
+	var outOfScope *AgentOutOfScopeError
 	switch {
 	case errors.As(moveErr, &preRefusal):
 		holdRes, holdErr := h.settleRecoveryTasklessHold(ctx, recoveryHoldRequest{
@@ -740,7 +779,12 @@ func (h *Handler) tryExecuteStepWatchdogRecoveryOnce(ctx context.Context, trigge
 			IdleSince:             plan.IdleSince,
 			EligibilityDeadlineAt: plan.EligibilityDeadlineAt,
 			RequireIdleThreshold:  true,
+			ProofBound:            plan.ProofBound,
+			ProofFingerprint:      plan.ProofFingerprint,
 		})
+		if errors.Is(holdErr, errRecoveryPlanStale) {
+			return recoveryResult{}, false, holdErr
+		}
 		if errors.Is(holdErr, errRecoveryProtectedSkip) || isStaleMove(holdErr) {
 			return recoveryResult{}, false, nil
 		}
@@ -761,7 +805,38 @@ func (h *Handler) tryExecuteStepWatchdogRecoveryOnce(ctx context.Context, trigge
 			IdleSince:             plan.IdleSince,
 			EligibilityDeadlineAt: plan.EligibilityDeadlineAt,
 			RequireIdleThreshold:  true,
+			ProofBound:            plan.ProofBound,
+			ProofFingerprint:      plan.ProofFingerprint,
 		})
+		if errors.Is(holdErr, errRecoveryPlanStale) {
+			return recoveryResult{}, false, holdErr
+		}
+		if errors.Is(holdErr, errRecoveryProtectedSkip) || isStaleMove(holdErr) {
+			return recoveryResult{}, false, nil
+		}
+		return holdRes, false, holdErr
+	case errors.Is(moveErr, errRecoveryPlanStale), errors.Is(moveErr, errHandoffAssigneeNotApplicable):
+		// The writer re-read the issue under its locks and found it no longer
+		// where the plan started (a concurrent recovery or move won): classify again.
+		return recoveryResult{}, false, errRecoveryPlanStale
+	case errors.As(moveErr, &outOfScope):
+		holdRes, holdErr := h.settleRecoveryTasklessHold(ctx, recoveryHoldRequest{
+			IssueID:               issue.ID,
+			WorkspaceID:           issue.WorkspaceID,
+			Reason:                recoveryReasonReviewerOutOfScope,
+			PreferredOwner:        &plan.Target,
+			SourceTerminalTaskID:  sourceTaskID,
+			HeadVector:            headVector,
+			AuthorUnion:           authorUnion,
+			IdleSince:             plan.IdleSince,
+			EligibilityDeadlineAt: plan.EligibilityDeadlineAt,
+			RequireIdleThreshold:  true,
+			ProofBound:            plan.ProofBound,
+			ProofFingerprint:      plan.ProofFingerprint,
+		})
+		if errors.Is(holdErr, errRecoveryPlanStale) {
+			return recoveryResult{}, false, holdErr
+		}
 		if errors.Is(holdErr, errRecoveryProtectedSkip) || isStaleMove(holdErr) {
 			return recoveryResult{}, false, nil
 		}
@@ -833,6 +908,9 @@ func (h *Handler) tryExecuteStepWatchdogRecoveryOnce(ctx context.Context, trigge
 		AuthorUnion:          authorUnion,
 		IdleSince:            plan.IdleSince,
 	})
+	if errors.Is(holdErr, errRecoveryPlanStale) {
+		return recoveryResult{}, false, holdErr
+	}
 	if errors.Is(holdErr, errRecoveryProtectedSkip) || isStaleMove(holdErr) {
 		return recoveryResult{}, false, nil
 	}
@@ -958,18 +1036,41 @@ func (h *Handler) maybeRecoverOnCompletion(ctx context.Context, task *db.AgentTa
 	if err != nil {
 		return
 	}
-	plan := recoveryDispatchPlan{
-		ToStatus:  issue.Status,
-		Reason:    "run-ended-without-continuation",
-		IdleSince: time.Now(),
-	}
-	if t := recoveryTargetFromIssue(issue); t != nil {
-		plan.Target = *t
-	}
 	trigger := recoveryTrigger{Kind: recoveryTriggerKindCompletion, Task: *task}
-	if _, err := h.executeStepWatchdogRecovery(ctx, trigger, issue, plan); err != nil {
+	// The completion request must not wait on a GitHub refresh: unknown proof is
+	// left to the next sweep, which refreshes once and holds.
+	if err := h.recoverRouted(ctx, trigger, issue, "run-ended-without-continuation", time.Now(), false); err != nil {
 		slog.Warn("step_watchdog: completion recovery failed", "issue_id", uuidToString(issue.ID), "task_id", uuidToString(task.ID), "error", err)
 	}
+}
+
+// recoverRouted classifies issue, then executes the routed plan. When the PR
+// facts change between classification and the locked claim, it classifies again
+// outside the locks, at most three times; the next tick retries after that.
+func (h *Handler) recoverRouted(ctx context.Context, trigger recoveryTrigger, issue db.Issue, reason string, idleSince time.Time, allowRefresh bool) error {
+	const maxPlans = 3
+	for attempt := 0; attempt < maxPlans; attempt++ {
+		if attempt > 0 {
+			reloaded, err := h.Queries.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{WorkspaceID: issue.WorkspaceID, ID: issue.ID})
+			if err != nil {
+				return err
+			}
+			issue = reloaded
+		}
+		base := recoveryDispatchPlan{ToStatus: issue.Status, Reason: reason, IdleSince: idleSince}
+		if t := recoveryTargetFromIssue(issue); t != nil {
+			base.Target = *t
+		}
+		plan, skip, err := h.planRecoveryRoute(ctx, issue, base, time.Now(), allowRefresh)
+		if err != nil || skip {
+			return err
+		}
+		_, err = h.executeStepWatchdogRecovery(ctx, trigger, issue, plan)
+		if !errors.Is(err, errRecoveryPlanStale) {
+			return err
+		}
+	}
+	return nil
 }
 
 // sweepStepWatchdogRecovery is the T2 trigger: for every workspace with
@@ -1019,21 +1120,5 @@ func (h *Handler) recoverIdleFinding(ctx context.Context, finding correctedStepW
 			return nil
 		}
 	}
-	plan := recoveryDispatchPlan{
-		ToStatus:  issue.Status,
-		Reason:    "idle-without-continuation",
-		IdleSince: finding.IdleSince,
-	}
-	if t := recoveryTargetFromIssue(issue); t != nil {
-		plan.Target = *t
-	}
-	routed, skip, err := h.planRecoveryRoute(ctx, issue, plan, time.Now())
-	if err != nil {
-		return err
-	}
-	if skip {
-		return nil
-	}
-	_, err = h.executeStepWatchdogRecovery(ctx, recoveryTriggerElapsed, issue, routed)
-	return err
+	return h.recoverRouted(ctx, recoveryTriggerElapsed, issue, "idle-without-continuation", finding.IdleSince, true)
 }

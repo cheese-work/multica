@@ -4,12 +4,15 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/internal/util"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 // stage4Fixture is an agent_review issue whose reviewer run ended. The author
@@ -80,7 +83,7 @@ func (f stage4Fixture) authorRun(t *testing.T, agent string) {
 
 // reviewerRun records a finished reviewer run (role row included, so it is not
 // authorship) with the given terminal status and error text.
-func (f stage4Fixture) reviewerRun(t *testing.T, agent, status, errText string) {
+func (f stage4Fixture) reviewerRun(t *testing.T, agent, status, errText string) string {
 	t.Helper()
 	var runtimeID, model string
 	dbfx.QueryRow(t, `SELECT runtime_id::text, COALESCE(model, '') FROM agent WHERE id = $1`, agent).Scan(&runtimeID, &model)
@@ -93,6 +96,7 @@ func (f stage4Fixture) reviewerRun(t *testing.T, agent, status, errText string) 
 	dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, actor_id, action, details)
 		VALUES ($1, $2, 'agent', $3::text::uuid, 'workflow_role', jsonb_build_object('task_id', $4::text, 'agent_id', $3::text, 'role', 'reviewer', 'status', 'agent_review'))`,
 		testWorkspaceID, f.issueID, agent, taskID)
+	return taskID
 }
 
 func (f stage4Fixture) recoverNow(t *testing.T) error {
@@ -117,6 +121,19 @@ func (f stage4Fixture) assignee(t *testing.T) string {
 func (f stage4Fixture) tasksFor(t *testing.T, agent string) int {
 	t.Helper()
 	return dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 AND status IN ('queued','dispatched','running')`, f.issueID, agent)
+}
+
+// wantClaimTo asserts one recover claim whose new target is agent.
+func (f stage4Fixture) wantClaimTo(t *testing.T, agent string) {
+	t.Helper()
+	rows := f.recoverRows(t)
+	if len(rows) != 1 {
+		t.Fatalf("recover rows = %d, want 1", len(rows))
+	}
+	det := decodeRecoveryDetails(t, rows[0].Details)
+	if det.NewTarget == nil || det.NewTarget.ID != agent || rows[0].Outcome == recoveryOutcomeHeld {
+		t.Fatalf("claim outcome=%q new target=%+v, want a dispatched claim to %s", rows[0].Outcome, det.NewTarget, agent)
+	}
 }
 
 func (f stage4Fixture) allTasks(t *testing.T) int { return taskCount(t, f.issueID) }
@@ -242,7 +259,8 @@ func TestStage4_StaleNewerNullSnapshotsHoldWithoutPermission(t *testing.T) {
 func TestStage4_MissingAuthorHoldsWithoutTakeover(t *testing.T) {
 	f := newStage4Fixture(t)
 	dbfx.Exec(t, `DELETE FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2`, f.issueID, f.authorID)
-	dbfx.Exec(t, `UPDATE workspace SET settings = settings - 'capability_routing' WHERE id = $1`, testWorkspaceID)
+	// capability_routing still configures an author: it is not evidence that the
+	// issue ever had one, so returning work to it would be a takeover.
 	f.reviewerRun(t, f.anthropic, "failed", "exit status 143")
 	f.pr(t, "open", "redhead3", "FAILURE")
 	before := f.nonLeaderTasks(t)
@@ -319,6 +337,10 @@ func TestStage4_ContributorUnionAndUnknownLabForbidden(t *testing.T) {
 	if got := f.assignee(t); got != f.anthropic {
 		t.Fatalf("assignee = %s, want the only independent lab (Anthropic %s); unknown=%s openai=%s google=%s", got, f.anthropic, unknown, f.openai, f.google)
 	}
+	f.wantClaimTo(t, f.anthropic)
+	if n := f.tasksFor(t, f.anthropic); n != 1 {
+		t.Fatalf("selected reviewer tasks = %d, want 1", n)
+	}
 }
 
 // V4: no independent healthy reviewer blocks with the exact diversity prefix,
@@ -379,6 +401,10 @@ func TestStage4_TwoContributorLabsAllowOnlyTheThird(t *testing.T) {
 	if got := f.assignee(t); got != f.anthropic {
 		t.Fatalf("assignee = %s, want only the third lab (Anthropic %s)", got, f.anthropic)
 	}
+	f.wantClaimTo(t, f.anthropic)
+	if n := f.tasksFor(t, f.anthropic); n != 1 {
+		t.Fatalf("selected reviewer tasks = %d, want 1", n)
+	}
 }
 
 // V3/V4: an unknown-lab reviewer is never a fallback.
@@ -417,14 +443,21 @@ func TestStage4_ConcurrentTicksOneAuthorReturn(t *testing.T) {
 		IdleSince: time.Now().Add(-15 * time.Minute), CanMutate: true,
 	}
 	var wg sync.WaitGroup
+	errs := make(chan error, 4)
 	for range 4 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_ = testHandler.recoverIdleFinding(context.Background(), finding)
+			errs <- testHandler.recoverIdleFinding(context.Background(), finding)
 		}()
 	}
 	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent tick failed: %v", err)
+		}
+	}
 
 	if n := f.tasksFor(t, f.authorID); n != 1 {
 		t.Fatalf("author tasks = %d, want exactly 1", n)
@@ -461,4 +494,261 @@ func TestStage4_ReviewerLostBetweenSelectionAndAdmissionHolds(t *testing.T) {
 	if n := f.nonLeaderTasks(t); n != before {
 		t.Fatalf("recovery tasks = %d, want none", n-before)
 	}
+}
+
+func oneShot(fn func()) func() {
+	var once sync.Once
+	return func() { once.Do(fn) }
+}
+
+// P1 stale permission: the PR facts change between classification and the
+// locked claim. The prepared author route is rejected under the lock and the
+// issue is classified again outside it.
+func TestStage4_PRFactsChangeBeforeClaimReclassifies(t *testing.T) {
+	for _, tc := range []struct{ name, mutate string }{
+		{"red A then green B head", `UPDATE github_pull_request SET head_sha = 'greenB001', snapshot_head_sha = 'greenB001', checks_rollup_state = 'SUCCESS' WHERE id = $1`},
+		{"same head rollup flips green", `UPDATE github_pull_request SET checks_rollup_state = 'SUCCESS' WHERE id = $1`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newStage4Fixture(t)
+			f.reviewerRun(t, f.anthropic, "failed", "exit status 143")
+			pr := f.pr(t, "open", "redA0001", "FAILURE")
+			recoveryBeforeMoveHook = oneShot(func() { dbfx.Exec(t, tc.mutate, pr) })
+			t.Cleanup(func() { recoveryBeforeMoveHook = func() {} })
+
+			if err := f.recoverNow(t); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.assignee(t); got == f.authorID {
+				t.Fatalf("a red route prepared on the old PR facts was committed")
+			}
+			if n := f.tasksFor(t, f.authorID); n != 0 {
+				t.Fatalf("author tasks = %d, want 0", n)
+			}
+			f.wantClaimTo(t, f.openai)
+			if got := f.assignee(t); got != f.openai {
+				t.Fatalf("assignee = %s, want the reclassified reviewer replacement %s", got, f.openai)
+			}
+			if n := f.tasksFor(t, f.openai); n != 1 {
+				t.Fatalf("replacement reviewer tasks = %d, want 1", n)
+			}
+		})
+	}
+}
+
+// P1 completion: a reviewer run that ends cleanly on a red PR is routed by the
+// same planner instead of redispatching the reviewer and spending the claim.
+func TestStage4_CompletionRoutesRedAndLeavesUnknownToTheSweep(t *testing.T) {
+	complete := func(t *testing.T, f stage4Fixture) {
+		taskID := f.reviewerRun(t, f.anthropic, "completed", "")
+		task, err := testHandler.Queries.GetAgentTask(context.Background(), parseUUID(taskID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dbfx.Exec(t, `UPDATE issue SET created_at = now() - interval '30 minutes' WHERE id = $1`, f.issueID)
+		testHandler.maybeRecoverOnCompletion(context.Background(), &task)
+	}
+
+	t.Run("red returns to the author", func(t *testing.T) {
+		f := newStage4Fixture(t)
+		f.pr(t, "open", "cmpred01", "FAILURE")
+		complete(t, f)
+		if issue := f.reload(t); issue.Status != "in_progress" || f.assignee(t) != f.authorID {
+			t.Fatalf("status=%q assignee=%s, want returned to the author", issue.Status, f.assignee(t))
+		}
+		if n := f.tasksFor(t, f.anthropic); n != 0 {
+			t.Fatalf("reviewer was redispatched %d times on a red PR", n)
+		}
+		f.wantClaimTo(t, f.authorID)
+	})
+
+	t.Run("unknown proof waits for the sweep, which holds", func(t *testing.T) {
+		f := newStage4Fixture(t)
+		pr := f.pr(t, "open", "cmpunk01", "FAILURE")
+		dbfx.Exec(t, `UPDATE github_pull_request SET snapshot_fetched_at = NULL WHERE id = $1`, pr)
+		var hookCalls atomic.Int32
+		testHandler.recoveryPRRefreshHook = func(context.Context, db.ListEdgePullRequestsRow) error { hookCalls.Add(1); return nil }
+		t.Cleanup(func() { testHandler.recoveryPRRefreshHook = nil })
+
+		complete(t, f)
+		if rows := f.recoverRows(t); len(rows) != 0 || hookCalls.Load() != 0 {
+			t.Fatalf("completion with unknown proof: rows=%d refreshes=%d, want untouched and no refresh in the request", len(rows), hookCalls.Load())
+		}
+		if err := f.recoverNow(t); err != nil {
+			t.Fatal(err)
+		}
+		f.wantHold(t, recoveryReasonProofUnavailable)
+		if hookCalls.Load() != 1 {
+			t.Fatalf("refreshes = %d, want exactly 1", hookCalls.Load())
+		}
+	})
+}
+
+// P1 CI waits and proof states, through the real candidate query and classifier.
+func TestStage4_ProofStatesAndCandidateQuery(t *testing.T) {
+	candidates := func(t *testing.T, f stage4Fixture) int {
+		issue := f.reload(t)
+		rows, err := testHandler.Queries.ListCorrectedIdleStartedGuardIssues(context.Background(), db.ListCorrectedIdleStartedGuardIssuesParams{
+			WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, Statuses: idleGuardDefaultStatuses, AfterSeconds: 300,
+			Episode: pgtype.Bool{Bool: true, Valid: true}, StopPrefix: cheeseStopPrefix + "%",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(rows)
+	}
+	idle := func(t *testing.T, f stage4Fixture) {
+		f.reviewerRun(t, f.anthropic, "failed", "exit status 143")
+		dbfx.Exec(t, `UPDATE issue SET created_at = now() - interval '30 minutes' WHERE id = $1`, f.issueID)
+	}
+
+	t.Run("stale PENDING is a candidate in agent_review and holds", func(t *testing.T) {
+		f := newStage4Fixture(t)
+		idle(t, f)
+		pr := f.pr(t, "open", "stalepen1", "PENDING")
+		dbfx.Exec(t, `UPDATE github_pull_request SET snapshot_fetched_at = now() - interval '2 hours', pr_updated_at = now() - interval '3 hours' WHERE id = $1`, pr)
+		if candidates(t, f) != 1 {
+			t.Fatalf("a stale PENDING snapshot must not hide an agent_review issue from the candidate query")
+		}
+		if err := f.recoverNow(t); err != nil {
+			t.Fatal(err)
+		}
+		f.wantHold(t, recoveryReasonProofUnavailable)
+	})
+
+	t.Run("fresh PENDING and EXPECTED stay protected", func(t *testing.T) {
+		for _, state := range []string{"PENDING", "EXPECTED"} {
+			f := newStage4Fixture(t)
+			idle(t, f)
+			f.pr(t, "open", "fresh"+strings.ToLower(state), state)
+			if candidates(t, f) != 0 {
+				t.Fatalf("fresh %s must protect the issue", state)
+			}
+			if err := f.recoverNow(t); err != nil {
+				t.Fatal(err)
+			}
+			if rows := f.recoverRows(t); len(rows) != 0 || f.assignee(t) != f.anthropic {
+				t.Fatalf("%s: rows=%d assignee=%s, want untouched", state, len(rows), f.assignee(t))
+			}
+		}
+	})
+
+	t.Run("unrecognized state is unknown, never green", func(t *testing.T) {
+		f := newStage4Fixture(t)
+		idle(t, f)
+		f.pr(t, "open", "weird001", "MYSTERY")
+		if err := f.recoverNow(t); err != nil {
+			t.Fatal(err)
+		}
+		f.wantHold(t, recoveryReasonProofUnavailable)
+	})
+
+	t.Run("red beside PENDING opens agent_review only", func(t *testing.T) {
+		f := newStage4Fixture(t)
+		idle(t, f)
+		f.pr(t, "open", "pendsib01", "PENDING")
+		f.pr(t, "open", "redsib001", "FAILURE")
+		if candidates(t, f) != 1 {
+			t.Fatalf("fresh red beside PENDING must be a candidate in agent_review")
+		}
+		dbfx.Exec(t, `UPDATE issue SET status = 'in_progress' WHERE id = $1`, f.issueID)
+		if candidates(t, f) != 0 {
+			t.Fatalf("the red exception must not reach other statuses")
+		}
+	})
+}
+
+// P1 eligibility: the shared role-scope and readiness predicates apply to every
+// recovery pick, including the routing entry's first choice and a provider hold.
+func TestStage4_OutOfScopeAndHeldReviewersAreNeverPicked(t *testing.T) {
+	pool := func(t *testing.T, f stage4Fixture, reviewers ...string) {
+		table := mustJSON(t, map[string]any{"default": map[string]any{"author": f.authorID, "reviewers": reviewers}})
+		dbfx.Exec(t, `UPDATE workspace SET settings = settings || jsonb_build_object('capability_routing', $2::jsonb) WHERE id = $1`, testWorkspaceID, string(table))
+	}
+	t.Run("out-of-scope first choice", func(t *testing.T) {
+		f := newStage4Fixture(t)
+		dbfx.Exec(t, `UPDATE agent SET scheduling_paused_at = now() WHERE id = $1`, f.anthropic)
+		pool(t, f, f.openai, f.anthropic)
+		scope := mustJSON(t, map[string]any{"agents": map[string]any{f.openai: []string{"plan", "plan_review"}}})
+		dbfx.Exec(t, `UPDATE workspace SET settings = settings || jsonb_build_object('agent_role_scope', $2::jsonb) WHERE id = $1`, testWorkspaceID, string(scope))
+		f.pr(t, "open", "scope001", "SUCCESS")
+		if err := f.recoverNow(t); err != nil {
+			t.Fatal(err)
+		}
+		if n := f.tasksFor(t, f.openai); n != 0 || f.assignee(t) == f.openai {
+			t.Fatalf("out-of-scope reviewer was picked (tasks=%d)", n)
+		}
+		f.wantHold(t, reviewGateDiversityNotSatisfiable)
+	})
+	t.Run("scope changes after selection", func(t *testing.T) {
+		f := newStage4Fixture(t)
+		dbfx.Exec(t, `UPDATE agent SET scheduling_paused_at = now() WHERE id = $1`, f.anthropic)
+		f.pr(t, "open", "scope002", "SUCCESS")
+		recoveryBeforeMoveHook = oneShot(func() {
+			scope := mustJSON(t, map[string]any{"agents": map[string]any{f.openai: []string{"plan"}}})
+			dbfx.Exec(t, `UPDATE workspace SET settings = settings || jsonb_build_object('agent_role_scope', $2::jsonb) WHERE id = $1`, testWorkspaceID, string(scope))
+		})
+		t.Cleanup(func() { recoveryBeforeMoveHook = func() {} })
+		if err := f.recoverNow(t); err != nil {
+			t.Fatal(err)
+		}
+		if n := f.tasksFor(t, f.openai); n != 0 {
+			t.Fatalf("a reviewer scoped out before admission got %d tasks", n)
+		}
+		f.wantHold(t, recoveryReasonReviewerOutOfScope)
+	})
+	t.Run("provider-held reviewer", func(t *testing.T) {
+		f := newStage4Fixture(t)
+		dbfx.Exec(t, `UPDATE agent SET scheduling_paused_at = now() WHERE id = $1`, f.anthropic)
+		pool(t, f, f.openai, f.anthropic)
+		dbfx.Exec(t, `UPDATE workspace SET settings = settings || '{"provider_holds":[{"provider":"openai","text":"held"}]}'::jsonb WHERE id = $1`, testWorkspaceID)
+		f.pr(t, "open", "hold0001", "SUCCESS")
+		if err := f.recoverNow(t); err != nil {
+			t.Fatal(err)
+		}
+		if n := f.tasksFor(t, f.openai); n != 0 || f.assignee(t) == f.openai {
+			t.Fatalf("provider-held reviewer was picked (tasks=%d)", n)
+		}
+		f.wantHold(t, reviewGateDiversityNotSatisfiable)
+	})
+}
+
+// Refresh budget: concurrent ticks share one bounded refresh per occurrence and
+// head vector, and every tick settles to the same single hold.
+func TestStage4_ConcurrentTicksShareOneBoundedRefresh(t *testing.T) {
+	f := newStage4Fixture(t)
+	f.reviewerRun(t, f.anthropic, "failed", "exit status 143")
+	pr := f.pr(t, "open", "budget01", "FAILURE")
+	dbfx.Exec(t, `UPDATE github_pull_request SET snapshot_fetched_at = NULL WHERE id = $1`, pr)
+	var calls atomic.Int32
+	testHandler.recoveryPRRefreshHook = func(context.Context, db.ListEdgePullRequestsRow) error {
+		calls.Add(1)
+		time.Sleep(150 * time.Millisecond)
+		return nil
+	}
+	t.Cleanup(func() { testHandler.recoveryPRRefreshHook = nil })
+	dbfx.Exec(t, `UPDATE issue SET created_at = now() - interval '30 minutes' WHERE id = $1`, f.issueID)
+	issue := f.reload(t)
+	finding := correctedStepWatchdogFinding{WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, Status: issue.Status, IdleSince: time.Now().Add(-15 * time.Minute), CanMutate: true}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 4)
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- testHandler.recoverIdleFinding(context.Background(), finding)
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent tick failed: %v", err)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("refresh calls = %d, want exactly 1 for one occurrence and head vector", calls.Load())
+	}
+	f.wantHold(t, recoveryReasonProofUnavailable)
 }

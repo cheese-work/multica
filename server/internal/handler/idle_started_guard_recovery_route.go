@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -16,51 +17,97 @@ import (
 )
 
 const (
-	recoveryReasonChecksRed        = "checks-red"
-	recoveryReasonReviewerFailed   = "reviewer-failed"
-	recoveryReasonReviewerUnusable = "reviewer-unhealthy"
+	recoveryReasonChecksRed          = "checks-red"
+	recoveryReasonReviewerFailed     = "reviewer-failed"
+	recoveryReasonReviewerUnusable   = "reviewer-unhealthy"
+	recoveryReasonReviewerOutOfScope = "recovery-reviewer-out-of-scope"
 )
+
+// errRecoveryPlanStale means the PR facts a prepared plan was classified on
+// changed before the plan committed. The caller classifies again outside locks.
+var errRecoveryPlanStale = errors.New("idle guard recovery: prepared plan is stale")
 
 // planRecoveryRoute turns the default redispatch plan of an idle finding into
 // the routed plan of an agent_review orphan (CHE-11635 stage 4):
 //
 //  1. Fresh FAILURE/ERROR on any linked open or draft PR returns the issue to
 //     its recorded author, naming every red PR/head. It outranks everything.
-//  2. A usable PENDING snapshot is a protected wait: skip is true.
-//  3. Proof that stays unknown after one bounded refresh is a named hold, never
-//     green.
+//  2. A usable PENDING/EXPECTED snapshot is a protected wait: skip is true.
+//  3. Proof that stays unknown after the one bounded refresh is a named hold,
+//     never green. Without refresh (the completion path) unknown is skipped and
+//     left to the sweep.
 //  4. With non-red proof (or no PR), a terminally failed or unhealthy assigned
 //     reviewer is replaced through the shared pickReviewer contract by a
-//     healthy configured reviewer outside every contributor lab; exhaustion is
-//     a named hold with the exact diversity prefix.
+//     healthy, in-scope configured reviewer outside every contributor lab;
+//     exhaustion is a named hold with the exact diversity prefix.
 //
 // Any other issue, and a healthy reviewer that merely ended without a verdict,
-// keep the default plan. The returned plan never names a prose agent, never
-// takes over from the primary author, and still goes through the one recovery
-// claim, final admission and independence checks of the workflow writer.
-func (h *Handler) planRecoveryRoute(ctx context.Context, issue db.Issue, base recoveryDispatchPlan, now time.Time) (plan recoveryDispatchPlan, skip bool, err error) {
+// keep the default plan. The plan is bound to the PR facts it read; the writer
+// compares them again under the workflow locks. It never names a prose agent,
+// never takes over from the primary author, and still goes through the one
+// recovery claim, final admission and independence checks of the workflow
+// writer.
+func (h *Handler) planRecoveryRoute(ctx context.Context, issue db.Issue, base recoveryDispatchPlan, now time.Time, allowRefresh bool) (plan recoveryDispatchPlan, skip bool, err error) {
 	if issue.Status != statusAgentReview {
 		return base, false, nil
 	}
+	occ, err := resolveRecoveryOccurrence(ctx, h.Queries, issue)
+	if err != nil {
+		return base, false, err
+	}
+	heads, err := sortedOpenPRHeadVector(ctx, h.Queries, issue.ID)
+	if err != nil {
+		return base, false, err
+	}
+	gateKey := util.UUIDToString(issue.ID) + "|" + occ.Key + "|" + formatRecoveryHeadVector(heads)
 	var det recoveryLedgerDetails
-	status, red := h.evaluateRecoveryPRProofDetailed(ctx, issue, db.IssueStepWatchdogAction{}, false, &det, now)
-	switch status {
+	proof := h.evaluateRecoveryPRProofDetailed(ctx, issue, db.IssueStepWatchdogAction{}, false, &det, now, gateKey, allowRefresh)
+	base.ProofBound = true
+	base.ProofFingerprint = proof.Fingerprint
+	base.ProofRefreshed = proof.Refreshed
+	switch proof.Status {
 	case recoveryProofPending:
 		return base, true, nil
 	case recoveryProofUnavailable:
+		if !allowRefresh {
+			return base, true, nil
+		}
 		base.RefusalReason = recoveryReasonProofUnavailable
 		return base, false, nil
 	case recoveryProofRed:
-		plan, err = h.authorReturnPlan(ctx, issue, base, red)
+		plan, err = h.authorReturnPlan(ctx, issue, base, proof.Red)
 		return plan, false, err
 	}
 	plan, err = h.reviewerRecoveryPlan(ctx, issue, base)
 	return plan, false, err
 }
 
-// authorReturnPlan routes proven red checks to the recorded author with the
-// existing sticky-author contract. An absent or unavailable author, or a
-// workflow without an author step, is a named hold, not another agent's work.
+// recordedAuthor is the author the issue itself records: the sticky author row,
+// else the agent that most recently worked it as author. Capability routing's
+// configured author is deliberately not a fallback: returning work to an agent
+// that never held it would be a takeover.
+func (h *Handler) recordedAuthor(ctx context.Context, issue db.Issue) (pgtype.UUID, error) {
+	isRouter := routerAgentSet(ctx, h.Queries, issue.WorkspaceID, routerScope(ctx, h.Queries, issue.WorkspaceID, issue.WorkflowID, issue.ProjectID))
+	sticky, err := issueworkflow.StickyStepAssignee(ctx, h.Queries, issue.WorkspaceID, issue.ID, issueworkflow.AuthorStepKey)
+	if err != nil {
+		return pgtype.UUID{}, err
+	}
+	if sticky != nil && sticky.Type == issueworkflow.HandlerAgent && sticky.ID.Valid && !isRouter(sticky.ID) {
+		return sticky.ID, nil
+	}
+	executor, err := liveExecutor(ctx, h.Queries, issue.WorkspaceID, issue.ID)
+	if err != nil {
+		return pgtype.UUID{}, err
+	}
+	if executor.Valid && !isRouter(executor) {
+		return executor, nil
+	}
+	return pgtype.UUID{}, nil
+}
+
+// authorReturnPlan routes proven red checks to the recorded author. An absent
+// or unavailable author, or a workflow without an author step, is a named hold,
+// not another agent's work.
 func (h *Handler) authorReturnPlan(ctx context.Context, issue db.Issue, base recoveryDispatchPlan, red []recoveryHeadEntry) (recoveryDispatchPlan, error) {
 	def, _, err := issueworkflow.ForIssue(ctx, h.Queries, issue.WorkspaceID, issue.WorkflowID, issue.ProjectID)
 	if err != nil {
@@ -81,13 +128,11 @@ func (h *Handler) authorReturnPlan(ctx context.Context, issue db.Issue, base rec
 		base.RefusalReason = recoveryReasonMissingHandler
 		return base, nil
 	}
-	humans, err := authorHumans(ctx, h.Queries, issue.WorkspaceID, subjectOf(issue))
+	authorID, err := h.recordedAuthor(ctx, issue)
 	if err != nil {
 		return base, err
 	}
-	authorID := humans.AuthorID
-	if humans.AuthorType != issueworkflow.HandlerAgent || !authorID.Valid ||
-		!h.recoveryTargetUsable(ctx, issue.WorkspaceID, issueworkflow.HandlerAgent, authorID) {
+	if !authorID.Valid || !h.recoveryTargetUsable(ctx, issue.WorkspaceID, issueworkflow.HandlerAgent, authorID) {
 		base.RefusalReason = recoveryReasonMissingAuthor
 		return base, nil
 	}
@@ -139,6 +184,7 @@ func (h *Handler) reviewerRecoveryPlan(ctx context.Context, issue db.Issue, base
 		if err != nil {
 			return pgtype.UUID{}, err
 		}
+		g.enforceScope = true
 		g.admit = func(ctx context.Context, agent db.Agent) bool {
 			if excludeCurrent && agent.ID == issue.AssigneeID {
 				return false
@@ -200,4 +246,47 @@ func diversityHoldReason(e *ReviewIndependenceError) string {
 		return reviewGateDiversityNotSatisfiable
 	}
 	return reviewGateDiversityNotSatisfiable + ": " + reason
+}
+
+// recoveryRefreshGate lets concurrent ticks share one bounded PR refresh per
+// occurrence and head vector: the first caller refreshes, the others wait for it
+// and then re-read. The zero value is ready to use.
+type recoveryRefreshGate struct {
+	mu      sync.Mutex
+	entries map[string]*recoveryRefreshEntry
+}
+
+type recoveryRefreshEntry struct {
+	once sync.Once
+	at   time.Time
+}
+
+// recoveryRefreshes is process-wide because Handler is copied by value; keys
+// carry the issue ID, so handlers and tests never share an entry.
+var recoveryRefreshes recoveryRefreshGate
+
+const (
+	recoveryRefreshGateTTL = 30 * time.Minute
+	recoveryRefreshGateMax = 2048
+)
+
+func (g *recoveryRefreshGate) do(key string, now time.Time, refresh func()) {
+	g.mu.Lock()
+	if g.entries == nil {
+		g.entries = make(map[string]*recoveryRefreshEntry)
+	}
+	if len(g.entries) >= recoveryRefreshGateMax {
+		for k, e := range g.entries {
+			if now.Sub(e.at) > recoveryRefreshGateTTL {
+				delete(g.entries, k)
+			}
+		}
+	}
+	entry, ok := g.entries[key]
+	if !ok {
+		entry = &recoveryRefreshEntry{at: now}
+		g.entries[key] = entry
+	}
+	g.mu.Unlock()
+	entry.once.Do(refresh)
 }
