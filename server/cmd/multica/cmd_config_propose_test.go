@@ -829,3 +829,40 @@ func TestProposeAgentSkillsTrimBatchRefusesBadManifestDriftAndNonSubset(t *testi
 		})
 	}
 }
+
+// CHE-12636: turning the runaway umbrella to block says what stays off and
+// what falls back to a default.
+func TestRunawayBlockWarnings(t *testing.T) {
+	raw := func(s string) json.RawMessage { return json.RawMessage(s) }
+	t.Run("explicit off sub-modes are named as staying off", func(t *testing.T) {
+		stored := map[string]json.RawMessage{
+			"run_budget": raw(`{"mode":"off"}`),
+			"run_guard":  raw(`{"mode":"off","stop_loss":{"mode":"off"}}`),
+		}
+		got := strings.Join(runawayBlockWarnings(stored, map[string]json.RawMessage{"run_guards": raw(`{"runaway":"block"}`)}), "\n")
+		for _, want := range []string{"run_budget.mode", "run_guard.mode", "run_guard.stop_loss.mode", "stays off"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("warnings %q lack %q", got, want)
+			}
+		}
+	})
+	t.Run("unset sub-modes warn that a default applies (off to block)", func(t *testing.T) {
+		stored := map[string]json.RawMessage{"run_guards": raw(`{"runaway":"off"}`)}
+		got := runawayBlockWarnings(stored, map[string]json.RawMessage{"run_guards": raw(`{"runaway":"block"}`)})
+		if len(got) != 3 || !strings.Contains(got[0], "unset") {
+			t.Fatalf("want three unset warnings, got %q", got)
+		}
+	})
+	t.Run("no warning when runaway is not block or all sub-modes are set", func(t *testing.T) {
+		if got := runawayBlockWarnings(nil, map[string]json.RawMessage{"run_guards": raw(`{"runaway":"warn"}`)}); got != nil {
+			t.Fatalf("warn must not warn, got %q", got)
+		}
+		stored := map[string]json.RawMessage{
+			"run_budget": raw(`{"mode":"block"}`),
+			"run_guard":  raw(`{"mode":"warn","stop_loss":{"mode":"warn"}}`),
+		}
+		if got := runawayBlockWarnings(stored, map[string]json.RawMessage{"run_guards": raw(`{"runaway":"block"}`)}); got != nil {
+			t.Fatalf("explicit non-off sub-modes must not warn, got %q", got)
+		}
+	})
+}

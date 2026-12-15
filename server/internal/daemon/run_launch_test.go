@@ -276,3 +276,91 @@ func TestRunTaskOnSkipsAbsentAndVanishedBareRepoObjectsPin(t *testing.T) {
 		t.Fatalf("wrapped command failed: %v", err)
 	}
 }
+
+// settingsClaude reports the --settings path it was launched with and whether
+// that path is readable from where it runs.
+const settingsClaude = `#!/bin/sh
+case "$*" in *--version*) echo 9.9.9; exit 0;; esac
+settings=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--settings" ]; then settings="$a"; break; fi
+  prev="$a"
+done
+readable=no
+if [ -n "$settings" ] && [ -r "$settings" ]; then readable=yes; fi
+IFS= read -r _
+printf '%s\n' '{"type":"system","session_id":"s1"}'
+printf '{"type":"result","subtype":"success","is_error":false,"session_id":"s1","result":"settings=%s readable=%s"}\n' "$settings" "$readable"
+`
+
+// claudeSettingsLaunchCases are the two causes of a daemon --settings file.
+func claudeSettingsLaunchCases(d *Daemon, task *Task) map[string]func() {
+	return map[string]func(){
+		"strip attribution": func() {
+			d.workspaces[task.WorkspaceID] = &workspaceState{settings: []byte(`{"claude_strip_attribution":true}`)}
+		},
+		"disabled runtime skill": func() {
+			task.Agent.DisabledRuntimeSkills = []DisabledRuntimeSkillData{{RuntimeID: "rt", Provider: "claude", Root: "user", Key: "some-skill", Name: "some-skill"}}
+		},
+	}
+}
+
+// The generated --settings file sits in the task env root, outside every
+// writable mount. runTask must hand exactly that path to the sandbox as a
+// read-only bind, or a sandboxed claude exits with "Settings file not found".
+func TestRunTaskOnBindsClaudeSettingsFileIntoSandboxSpec(t *testing.T) {
+	probe, _, _ := launchDaemon(t, sandbox.ModeOn, &recordingLauncher{})
+	for name := range claudeSettingsLaunchCases(probe, &Task{}) {
+		t.Run(name, func(t *testing.T) {
+			rec := &recordingLauncher{}
+			d, task, _ := launchDaemon(t, sandbox.ModeOn, rec)
+			fake := filepath.Join(t.TempDir(), "claude")
+			writeTestExecutable(t, fake, []byte(settingsClaude))
+			d.cfg.Agents = map[string]AgentEntry{"claude": {Path: fake}}
+			claudeSettingsLaunchCases(d, &task)[name]()
+
+			res, err := d.runTask(context.Background(), task, "claude", 0, quietLog())
+			if err != nil || res.Status != "completed" {
+				t.Fatalf("runTask = %+v, %v", res, err)
+			}
+			path := strings.TrimPrefix(strings.Fields(res.Comment)[0], "settings=")
+			if path == "" || !filepath.IsAbs(path) {
+				t.Fatalf("claude got no --settings path: %q", res.Comment)
+			}
+			rec.mu.Lock()
+			defer rec.mu.Unlock()
+			if len(rec.specs) == 0 {
+				t.Fatal("no sandbox wrap recorded")
+			}
+			for _, spec := range rec.specs {
+				if !containsPath(spec.ReadOnly, path) {
+					t.Fatalf("--settings file %s not in sandbox read-only binds %v", path, spec.ReadOnly)
+				}
+			}
+		})
+	}
+}
+
+// Same path under a real bwrap: the --settings file must be readable inside.
+func TestRunTaskOnClaudeSettingsFileReadableInsideBwrap(t *testing.T) {
+	l := hostSandbox(t)
+	probe, _, _ := launchDaemon(t, sandbox.ModeOn, l)
+	for name := range claudeSettingsLaunchCases(probe, &Task{}) {
+		t.Run(name, func(t *testing.T) {
+			d, task, _ := launchDaemon(t, sandbox.ModeOn, l)
+			fake := filepath.Join(t.TempDir(), "claude")
+			writeTestExecutable(t, fake, []byte(settingsClaude))
+			d.cfg.Agents = map[string]AgentEntry{"claude": {Path: fake}}
+			claudeSettingsLaunchCases(d, &task)[name]()
+
+			res, err := d.runTask(context.Background(), task, "claude", 0, quietLog())
+			if err != nil || res.Status != "completed" {
+				t.Fatalf("runTask = %+v, %v", res, err)
+			}
+			if !strings.Contains(res.Comment, "readable=yes") || strings.Contains(res.Comment, "settings= ") {
+				t.Fatalf("--settings file not readable inside bwrap: %q", res.Comment)
+			}
+		})
+	}
+}
