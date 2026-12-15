@@ -7542,6 +7542,11 @@ func (h *Handler) publishIssueSnapshots(ctx context.Context, issues []db.Issue, 
 		h.fillStatusCategory(ctx, issue.WorkspaceID, projectaccess.Hidden{}, &response)
 		h.publish(protocol.EventIssueUpdated, uuidToString(issue.WorkspaceID), actorType, actorID, map[string]any{"issue": response})
 	}
+	// A snapshot carries no prev_status, and the workflow remap and quick move
+	// that publish it can take issues out of in_progress, so wake held WIP runs.
+	if len(issues) > 0 {
+		h.wakeWIPHeld(uuidToString(issues[0].WorkspaceID))
+	}
 }
 
 // publishClearedDuplicates broadcasts issue:updated for duplicates whose
