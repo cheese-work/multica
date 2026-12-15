@@ -272,7 +272,7 @@ One line per verb. Run `multica <command> --help` for flags. Read verbs have no 
 | `multica guard plugin list` | List the plugins of every scope in the stored policy |
 | `multica guard plugin get <name>` | Show every scope's definition of one plugin |
 | `multica guard plugin set --file <policy.json>` | Validate a policy and write the action file for `decision request --action-file`; changes nothing until approved |
-| `multica guard protected-paths list` | List the protected-path policies the push broker enforces (`source` is `workspace` or the built-in `initial`) |
+| `multica guard protected-paths list` | List every stored policy plus the effective `default` (`source` is `workspace` or the built-in `initial`). Only `default` affects pushes; the push broker reads it on every push |
 | `multica guard protected-paths set <pattern>... [--name default]` | Replace the policy with exactly these 1 to 64 patterns (owner/admin person only; agents get 403; audited) |
 | `multica guard protected-paths add <pattern>... [--name default]` | Add patterns; starts from the built-in policy when none is stored (owner/admin person only) |
 | `multica guard protected-paths remove <pattern>... [--name default]` | Remove patterns; refuses an unknown pattern and an empty result (owner/admin person only) |
