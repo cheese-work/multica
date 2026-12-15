@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/multica-ai/multica/server/internal/daemon/worktreemat"
@@ -259,6 +260,13 @@ func newTrashEntryName(base string) string {
 
 // removeTreeLinkSafe unlinks any nested symlinks or Windows directory junctions
 // before calling os.RemoveAll so link targets outside root can never be touched.
+//
+// Read-only trees (a Go module cache is written 0555/0444 unless the toolchain
+// ran with -modcacherw) make os.RemoveAll fail with EACCES: unlinking an entry
+// needs write permission on its parent directory. When the first attempt fails
+// that way the tree is made owner-writable directory by directory and removal
+// is retried, so a staged entry converges to gone instead of sitting in
+// .gc-trash forever and being retried on every sweep.
 func removeTreeLinkSafe(root string) error {
 	info, err := os.Lstat(root)
 	if err != nil {
@@ -271,18 +279,61 @@ func removeTreeLinkSafe(root string) error {
 		return os.Remove(root)
 	}
 	if info.IsDir() {
-		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
-			if walkErr != nil || p == root {
-				return nil
-			}
-			if d.Type()&linkedDirModes != 0 {
-				_ = os.Remove(p)
-				if d.IsDir() {
-					return filepath.SkipDir
-				}
-			}
-			return nil
-		})
+		unlinkNestedLinks(root)
 	}
+	err = os.RemoveAll(root)
+	if err == nil || !info.IsDir() || !isPermissionDenied(err) {
+		return err
+	}
+	chmodTreeOwnerWritable(root)
+	// Links hidden inside directories that were unreadable on the first pass
+	// are visible now; unlink them before the retry so RemoveAll never meets one
+	// it could mishandle.
+	unlinkNestedLinks(root)
 	return os.RemoveAll(root)
+}
+
+func unlinkNestedLinks(root string) {
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || p == root {
+			return nil
+		}
+		if d.Type()&linkedDirModes != 0 {
+			_ = os.Remove(p)
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+		}
+		return nil
+	})
+}
+
+func isPermissionDenied(err error) bool {
+	return errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM)
+}
+
+// chmodTreeOwnerWritable grants the owner rwx on every real directory under
+// (and including) root, top-down so each directory is readable before it is
+// listed. It never follows a link: every entry is Lstat'ed and anything that is
+// not a plain directory is skipped, so a link to a directory outside root is
+// neither chmod'ed nor descended into. Best effort: a directory that cannot be
+// changed (not owned by the daemon user) is left for RemoveAll to report.
+func chmodTreeOwnerWritable(dir string) {
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode()&linkedDirModes != 0 {
+		return
+	}
+	if info.Mode().Perm()&0o700 != 0o700 {
+		_ = os.Chmod(dir, info.Mode().Perm()|0o700)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.Type()&linkedDirModes != 0 || !e.IsDir() {
+			continue
+		}
+		chmodTreeOwnerWritable(filepath.Join(dir, e.Name()))
+	}
 }
