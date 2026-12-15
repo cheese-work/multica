@@ -171,7 +171,7 @@ var otherWriteFamilies = map[string]writeFamily{
 	"api/wakeup-definitions":       {4, byWorkspace},
 	"api/webhooks":                 {5, byPublic},
 	"api/wecom":                    {1, byPublic},
-	"api/workspaces":               {82, byWorkspace + "; the browser gateway credential issue and revoke routes and the GitHub repository ID sync are RequireHumanActor, the browser login lease routes (mint, renew, release), the guard-policy and decision-gate passkey edits and provider-breaker reset are RequireHumanActor, and the scheduling pause or resume and browser-lease revoke-all routes refuse agent and machine credentials in the handler"},
+	"api/workspaces":               {83, byWorkspace + "; the browser gateway credential issue and revoke routes and the GitHub repository ID sync are RequireHumanActor, the browser login lease routes (mint, renew, release), the guard-policy and decision-gate passkey edits, provider-breaker reset and recovery-claim reconcile are RequireHumanActor, and the scheduling pause or resume and browser-lease revoke-all routes refuse agent and machine credentials in the handler"},
 	"auth/google":                  {1, byPublic},
 	"auth/logout":                  {1, byPublic},
 	"auth/send-code":               {1, byPublic},
@@ -181,6 +181,8 @@ var otherWriteFamilies = map[string]writeFamily{
 }
 
 func TestRouterWriteRoutesAuditedAgainstTaskWriteScope(t *testing.T) {
+	// The MCP/OAuth surface is default-off; this audit must still see it.
+	t.Setenv("MULTICA_MCP_ENABLED", "true")
 	router := NewRouter(testPool, realtime.NewHub(), events.New(), analytics.NoopClient{}, nil)
 	families := map[string][]string{}
 	var scoped, denied []string

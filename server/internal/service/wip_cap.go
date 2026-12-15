@@ -9,29 +9,43 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/issuestatus"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
-// WIP cap (CHE-12093). Two caps bound the issues that hold an execution slot,
-// so agents finish started work before they start more:
+// WIP cap (CHE-12093, per owner since CHE-12943). The cap bounds the issues an
+// owner has started, so agents finish started work before they start more:
 //
-//	workspace.settings.wip_cap  {"wip_cap": {"limit": 8, "exclude_coordinators": true, "urgent_bypass": true}}
-//	project.wip_limit           integer, per project
+//	workspace.settings.wip_cap  {"wip_cap": {"limit": 3, "exclude_coordinators": true, "urgent_bypass": true}}
+//	project.wip_limit           integer, per project, an optional ceiling over all owners
 //
-// limit 0 or an absent key is off, the default. exclude_coordinators and
-// urgent_bypass default to true. A todo run is held when its workspace cap OR
-// its project cap is full: both must admit it.
+// limit is the per-owner limit L. 0 or an absent key is off, the default.
+// exclude_coordinators and urgent_bypass default to true. An issue counts
+// against its owner from the moment it enters a started category until it is
+// done, closed or back in an unstarted category: the issue_wip_stamp trigger
+// stamps issue.wip_owner_id (the assignee agent at the start) and
+// issue.wip_started_at, and keeps the stamp through review, decision, handoff
+// and merge statuses. Passive coordinators and issues on an open human
+// decision younger than 72 h do not count; blocked issues do.
 //
-// Admission happens at claim time (ClaimAgentTask) and only on the todo path.
-// Held runs are ordered: a todo run is not admitted ahead of an earlier held run
-// of the workspace whose project still has room, so the freed slot goes to the
-// highest priority, then oldest, held run whichever runtime polls first. A
-// hold older than wipFIFOWindow stops ordering other runs.
+// Only new starts are gated, never finishers. Two doors enforce it:
+//
+//   - A write by an agent that moves an unstarted issue into a started category
+//     is refused with 409 wip_full when its owner is at the cap (AdmitWIPStart,
+//     called from the issue write path). Members and system writers are never
+//     refused; their starts are stamped and counted.
+//   - Admission at claim time (ClaimAgentTask): a run of an unstarted issue is
+//     not claimable while its agent is at the cap. Runs of started issues
+//     (reviews, merges, decision resumes, handoffs) are never held. The freed
+//     slot goes to the highest priority, then oldest, held run of the agent.
+//
+// An urgent run or issue, and an issue that blocks one of the owner's started
+// issues, passes the cap and is audited as wip_cap_bypass.
 //
 // The hold is stamped on the run as context.wip_hold and cleared when the run
 // is claimed. ReleaseWIPHeld wakes the runtimes of held runs when an issue
-// leaves in_progress; it is a latency hook, not the admission point.
+// leaves a started category; it is a latency hook, not the admission point.
 
 const (
 	wipHoldKey          = "wip_hold"
@@ -78,16 +92,24 @@ func (c WIPCap) enabled() bool { return c.Limit > 0 }
 type wipAdmission struct {
 	cap      WIPCap
 	inFlight int64
-	// blockedProjects are the projects at their cap; their todo runs are held.
+	// blockedProjects are the projects at their cap; their runs of unstarted
+	// issues are held.
 	blockedProjects []pgtype.UUID
+	// unlockedProjects are the capped projects this claim holds no admission
+	// lock for; the claim SQL leaves their runs of unstarted issues queued.
+	unlockedProjects []pgtype.UUID
+	// projectLimits are the limits of every capped project of the workspace, so
+	// a bypass into an unlocked project can still be audited against its cap.
+	projectLimits map[pgtype.UUID]int32
 	// gated is true when any cap is on; the claim SQL then applies admission.
 	gated bool
 }
 
-// blocked reports whether the workspace cap holds todo-path runs now.
+// blocked reports whether the claiming owner's cap holds runs of unstarted
+// issues now.
 func (a wipAdmission) blocked() bool { return a.cap.enabled() && a.inFlight >= int64(a.cap.Limit) }
 
-// anyBlocked reports whether a workspace or project cap is full now.
+// anyBlocked reports whether the owner's cap or a project cap is full now.
 func (a wipAdmission) anyBlocked() bool { return a.blocked() || len(a.blockedProjects) > 0 }
 
 // projectBlocked reports whether a project's cap is full now.
@@ -97,34 +119,61 @@ func (a wipAdmission) projectBlocked(projectID pgtype.UUID) bool {
 	})
 }
 
-// wipAdmissionFor locks the workspace and counts the slots of every cap. With
-// no cap on, it returns a zero value and takes no lock. The lock is held to the
-// end of the transaction, so concurrent claims admit one run per free slot.
-func wipAdmissionFor(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID) (wipAdmission, error) {
+// wipAdmissionFor counts the slots of every cap for one claim by agentID on
+// runtimeID. With no cap on, it returns a zero value. The caller holds the agent
+// row lock (GetAgentForClaimUpdate), which serializes the claims of one owner.
+// A project ceiling spans owners, so a claim that has a queued start in a capped
+// project tries that project's admission lock (held to commit), then counts it,
+// before any run is dispatched. It never waits for the lock: a claim that does
+// not get it, or has no start in the project, leaves that project's runs of
+// unstarted issues queued for the next claim and carries on with the rest. The
+// owner count includes its unstarted issues with a dispatched run: admitted,
+// not yet started.
+func wipAdmissionFor(ctx context.Context, q *db.Queries, workspaceID, agentID, runtimeID pgtype.UUID) (wipAdmission, error) {
 	ws, err := q.GetWorkspace(ctx, workspaceID)
 	if err != nil {
 		return wipAdmission{}, fmt.Errorf("load workspace for wip cap: %w", err)
 	}
 	cap := WIPCapFromSettings(ws.Settings)
-	projects, err := q.ListWIPCappedProjects(ctx, workspaceID)
+	projects, err := q.ListWIPCappedProjects(ctx, db.ListWIPCappedProjectsParams{
+		WorkspaceID: workspaceID, AgentID: agentID, RuntimeID: runtimeID,
+	})
 	if err != nil {
 		return wipAdmission{}, fmt.Errorf("list wip capped projects: %w", err)
 	}
 	if !cap.enabled() && len(projects) == 0 {
 		return wipAdmission{cap: cap}, nil
 	}
-	if err := q.LockWorkspaceWIPCap(ctx, workspaceID); err != nil {
-		return wipAdmission{}, fmt.Errorf("lock wip cap: %w", err)
+	adm := wipAdmission{cap: cap, gated: true, projectLimits: make(map[pgtype.UUID]int32, len(projects))}
+	for _, p := range projects {
+		adm.projectLimits[p.ID] = p.WipLimit
 	}
-	adm := wipAdmission{cap: cap, gated: true}
+	var lockedProjects []db.ListWIPCappedProjectsRow
+	for _, p := range projects {
+		if !p.HasQueuedStart {
+			adm.unlockedProjects = append(adm.unlockedProjects, p.ID)
+			continue
+		}
+		locked, err := q.TryLockWIPProject(ctx, p.ID)
+		if err != nil {
+			return wipAdmission{}, fmt.Errorf("lock wip project: %w", err)
+		}
+		if !locked {
+			// Another claim is admitting into this project: leave its runs
+			// queued for the next poll instead of waiting.
+			adm.unlockedProjects = append(adm.unlockedProjects, p.ID)
+			continue
+		}
+		lockedProjects = append(lockedProjects, p)
+	}
 	if cap.enabled() {
-		adm.inFlight, err = countWIPInFlight(ctx, q, workspaceID, pgtype.UUID{}, cap)
+		adm.inFlight, err = countWIPInFlight(ctx, q, workspaceID, agentID, pgtype.UUID{}, cap, true)
 		if err != nil {
 			return wipAdmission{}, err
 		}
 	}
-	for _, p := range projects {
-		n, err := countWIPInFlight(ctx, q, workspaceID, p.ID, cap)
+	for _, p := range lockedProjects {
+		n, err := countWIPInFlight(ctx, q, workspaceID, pgtype.UUID{}, p.ID, cap, true)
 		if err != nil {
 			return wipAdmission{}, err
 		}
@@ -135,9 +184,13 @@ func wipAdmissionFor(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID
 	return adm, nil
 }
 
-func countWIPInFlight(ctx context.Context, q *db.Queries, workspaceID, projectID pgtype.UUID, cap WIPCap) (int64, error) {
+// countWIPInFlight counts the issues holding a slot: owner's (or any owner's,
+// when ownerID is unset) and, with includeReserved, admitted but not yet
+// started.
+func countWIPInFlight(ctx context.Context, q *db.Queries, workspaceID, ownerID, projectID pgtype.UUID, cap WIPCap, includeReserved bool) (int64, error) {
 	n, err := q.CountWIPInFlight(ctx, db.CountWIPInFlightParams{
-		WorkspaceID: workspaceID, ProjectID: projectID, ExcludeCoordinators: cap.ExcludeCoordinators,
+		WorkspaceID: workspaceID, OwnerID: ownerID, ProjectID: projectID,
+		IncludeReserved: includeReserved, ExcludeCoordinators: cap.ExcludeCoordinators,
 	})
 	if err != nil {
 		return 0, fmt.Errorf("count wip in flight: %w", err)
@@ -147,62 +200,160 @@ func countWIPInFlight(ctx context.Context, q *db.Queries, workspaceID, projectID
 
 // wipAfterClaim runs in the claim transaction after ClaimAgentTask. It stamps
 // the hold on the agent's runs that a full cap is holding, clears the hold of
-// the claimed run, and audits a claimed todo run that passed a full cap.
+// the claimed run, and audits a claimed run of an unstarted issue that passed a
+// full cap.
 func wipAfterClaim(ctx context.Context, q *db.Queries, adm wipAdmission, agent db.Agent, runtimeID pgtype.UUID, claimed *db.AgentTaskQueue) error {
 	if claimed != nil && strings.Contains(string(claimed.Context), `"`+wipHoldKey+`"`) {
 		if err := q.ClearWIPHold(ctx, claimed.ID); err != nil {
 			return err
 		}
 	}
-	if !adm.anyBlocked() {
+	if !adm.gated {
 		return nil
 	}
-	if err := q.MarkWIPHeldTasks(ctx, db.MarkWIPHeldTasksParams{
-		WorkspaceBlocked: adm.blocked(), WipLimit: int32(adm.cap.Limit), InFlight: adm.inFlight,
-		AgentID: agent.ID, RuntimeID: runtimeID, UrgentBypass: adm.cap.UrgentBypass,
-		BlockedProjectIds: adm.blockedProjects,
-	}); err != nil {
-		return fmt.Errorf("mark wip held tasks: %w", err)
+	if adm.anyBlocked() {
+		if err := q.MarkWIPHeldTasks(ctx, db.MarkWIPHeldTasksParams{
+			OwnerBlocked: adm.blocked(), WipLimit: int32(adm.cap.Limit), InFlight: adm.inFlight,
+			AgentID: agent.ID, RuntimeID: runtimeID, UrgentBypass: adm.cap.UrgentBypass,
+			BlockedProjectIds: adm.blockedProjects,
+		}); err != nil {
+			return fmt.Errorf("mark wip held tasks: %w", err)
+		}
 	}
 	if claimed == nil || !claimed.IssueID.Valid {
 		return nil
 	}
 	issue, err := q.GetIssue(ctx, claimed.IssueID)
-	if err != nil || issue.Status != "todo" {
+	if err != nil {
 		return err
 	}
-	if !adm.blocked() && !adm.projectBlocked(issue.ProjectID) {
+	if issuestatus.Category(ctx, q, issue.WorkspaceID, issue.Status) != issuestatus.CategoryUnstarted {
 		return nil
 	}
-	// A todo run claimed past a full cap is audited when it is urgent or unblocks
-	// open work; the claim SQL admits only those.
+	full := adm.blocked() || adm.projectBlocked(issue.ProjectID)
+	if !full {
+		// The project's lock was not held, so it was not counted: bypasses stay
+		// nonblocking, and their audit reads the occupancy without the run just
+		// dispatched.
+		if limit, capped := adm.projectLimits[issue.ProjectID]; capped && issue.ProjectID.Valid {
+			n, err := countWIPInFlight(ctx, q, issue.WorkspaceID, pgtype.UUID{}, issue.ProjectID, adm.cap, true)
+			if err != nil {
+				return err
+			}
+			full = n-1 >= int64(limit)
+		}
+	}
+	if !full {
+		return nil
+	}
+	// A run of an unstarted issue claimed past a full cap is audited when it is
+	// urgent or unblocks the owner's started work; the claim SQL admits only
+	// those.
 	reason := "urgent"
 	if claimed.Priority < urgentTaskPriority {
-		unblocks, err := q.IssueUnblocksOpenWork(ctx, claimed.IssueID)
+		unblocks, err := q.IssueUnblocksOwnerWIP(ctx, db.IssueUnblocksOwnerWIPParams{IssueID: claimed.IssueID, OwnerID: agent.ID})
 		if err != nil {
 			return fmt.Errorf("check wip unblock: %w", err)
 		}
 		if !unblocks {
 			return nil
 		}
-		reason = "unblocks_open_work"
+		reason = "unblocks_owner_wip"
 	}
-	details, _ := json.Marshal(map[string]any{
-		"reason": reason, "limit": adm.cap.Limit, "in_flight": adm.inFlight,
-		"task_id": util.UUIDToString(claimed.ID), "agent_id": util.UUIDToString(agent.ID),
-	})
+	return auditWIPBypass(ctx, q, issue, reason, adm.cap.Limit, adm.inFlight, agent.ID, claimed.ID)
+}
+
+func auditWIPBypass(ctx context.Context, q *db.Queries, issue db.Issue, reason string, limit int, inFlight int64, ownerID, taskID pgtype.UUID) error {
+	d := map[string]any{
+		"reason": reason, "limit": limit, "in_flight": inFlight, "owner_id": util.UUIDToString(ownerID),
+	}
+	if taskID.Valid {
+		d["task_id"] = util.UUIDToString(taskID)
+	}
+	details, _ := json.Marshal(d)
 	if _, err := q.CreateActivity(ctx, db.CreateActivityParams{
 		WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, ActorType: pgtype.Text{String: "system", Valid: true},
 		Action: activityWIPBypass, Details: details,
 	}); err != nil {
 		return fmt.Errorf("audit wip bypass: %w", err)
 	}
-	slog.Info("wip cap urgent bypass", "issue_id", util.UUIDToString(issue.ID), "limit", adm.cap.Limit, "in_flight", adm.inFlight)
+	slog.Info("wip cap bypass", "issue_id", util.UUIDToString(issue.ID), "reason", reason, "limit", limit, "in_flight", inFlight)
 	return nil
 }
 
-// ReleaseWIPHeld wakes the runtimes of the workspace's held todo runs after an
-// issue left in_progress, so they poll and the claim admits them in order. It
+// ErrWIPFull is returned by AdmitWIPStart when an agent's start is refused.
+type ErrWIPFull struct {
+	Limit    int
+	InFlight int64
+	OwnerID  pgtype.UUID
+}
+
+func (e *ErrWIPFull) Error() string {
+	return fmt.Sprintf("wip_full: owner %s has %d started issues, the limit is %d; finish or park one before starting another", util.UUIDToString(e.OwnerID), e.InFlight, e.Limit)
+}
+
+// WIPStartOwner returns the agent that would own issue if it were started now
+// by a write that leaves the assignee as given: the assignee agent, or the
+// zero UUID when it has none (no owner, no cap).
+func WIPStartOwner(assigneeType pgtype.Text, assigneeID pgtype.UUID) pgtype.UUID {
+	if assigneeType.Valid && assigneeType.String == "agent" && assigneeID.Valid {
+		return assigneeID
+	}
+	return pgtype.UUID{}
+}
+
+// LockWIPOwner serializes the starts of one owner until commit.
+func LockWIPOwner(ctx context.Context, q *db.Queries, ownerID pgtype.UUID) error {
+	return q.LockWIPOwnerAdmission(ctx, ownerID)
+}
+
+// AdmitWIPStart decides an agent's write that moves issue from an unstarted to
+// a started category and gives the owner its first slot. It must run in the
+// write's transaction, after the issue row is locked, and take LockWIPOwner
+// first. priority is the issue's priority after the write. It returns
+// *ErrWIPFull at the cap. An urgent issue and an issue that
+// blocks one of the owner's started issues pass and are audited. With the cap
+// off, or without an owner, it admits.
+func AdmitWIPStart(ctx context.Context, q *db.Queries, issue db.Issue, ownerID pgtype.UUID, priority string) error {
+	if !ownerID.Valid {
+		return nil
+	}
+	ws, err := q.GetWorkspace(ctx, issue.WorkspaceID)
+	if err != nil {
+		return fmt.Errorf("load workspace for wip cap: %w", err)
+	}
+	cap := WIPCapFromSettings(ws.Settings)
+	if !cap.enabled() {
+		return nil
+	}
+	n, err := countWIPInFlight(ctx, q, issue.WorkspaceID, ownerID, pgtype.UUID{}, cap, false)
+	if err != nil {
+		return err
+	}
+	if n < int64(cap.Limit) {
+		return nil
+	}
+	reason := ""
+	switch {
+	case cap.UrgentBypass && priority == "urgent":
+		reason = "urgent"
+	default:
+		unblocks, err := q.IssueUnblocksOwnerWIP(ctx, db.IssueUnblocksOwnerWIPParams{IssueID: issue.ID, OwnerID: ownerID})
+		if err != nil {
+			return fmt.Errorf("check wip unblock: %w", err)
+		}
+		if unblocks {
+			reason = "unblocks_owner_wip"
+		}
+	}
+	if reason == "" {
+		return &ErrWIPFull{Limit: cap.Limit, InFlight: n, OwnerID: ownerID}
+	}
+	return auditWIPBypass(ctx, q, issue, reason, cap.Limit, n, ownerID, pgtype.UUID{})
+}
+
+// ReleaseWIPHeld wakes the runtimes of the workspace's held runs after an
+// issue left a started category, so they poll and the claim admits them in order. It
 // does not clear holds or pick runs: admission is decided by the claim SQL.
 // It returns the held runs it woke, in admission order.
 func (s *TaskService) ReleaseWIPHeld(ctx context.Context, workspaceID pgtype.UUID) ([]db.AgentTaskQueue, error) {

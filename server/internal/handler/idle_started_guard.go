@@ -132,6 +132,9 @@ func (handler *Handler) sweepIdleStarted(ctx context.Context, legacySlot bool) e
 	if !legacySlot {
 		return failures
 	}
+	// CHE-12944: stale WIP decay shares this job on the five-minute slot only;
+	// it has its own mode setting and must not accelerate on minute slots.
+	failures = errors.Join(failures, handler.SweepWIPDecay(ctx))
 	findings, err := handler.checkIdleStartedIssues(ctx)
 	failures = errors.Join(failures, err)
 	for _, finding := range findings {
