@@ -194,6 +194,14 @@ func TestProtectedPathExceptionValidation(t *testing.T) {
 		"empty reason":          mutate("reason", " "),
 		"reason too long":       mutate("reason", strings.Repeat("x", 1001)),
 		"bad policy name":       mutate("name", "../x"),
+		"unenforced policy":     mutate("name", "other-policy"),
+		"no repo id":            mutate("repo_id", ""),
+		"repo id not numeric":   mutate("repo_id", "acme/widget"),
+		"repo id leading zero":  mutate("repo_id", "012"),
+		"malformed bracket":     mutate("paths", []string{"docs/[x"}),
+		"malformed in a list":   mutate("paths", []string{"AGENTS.md", "docs/[x"}),
+		"malformed escape":      mutate("paths", []string{"docs/\\"}),
+		"empty segment":         mutate("paths", []string{"docs//a.md"}),
 		"unknown field":         mutate("granted_by_member_id", "00000000-0000-0000-0000-000000000000"),
 	}
 	for name, body := range cases {

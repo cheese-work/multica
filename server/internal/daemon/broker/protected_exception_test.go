@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -221,5 +222,57 @@ func TestPushExceptionReadLiveAndBoundToOneCommit(t *testing.T) {
 	live = false
 	if code, body := r.pushStatus(t); code != 403 {
 		t.Fatalf("revoked, granted commit: status %d (%s), want 403", code, body)
+	}
+}
+
+// One run, two pinned repositories, one task-wide exception list (as the
+// daemon supplies it), the same ref and the same commit SHA in both: the
+// exception holds only for the repository it names.
+func TestExceptionHoldsOnlyForItsRepositoryAmongPins(t *testing.T) {
+	t.Parallel()
+	b, rigs := multiRig(t,
+		map[string]int64{"o/a": 42, "o/b": 43},
+		map[string]string{"o/a": "42", "o/b": "43"})
+	a, bb := rigs["o/a"], rigs["o/b"]
+	a.write(t, "AGENTS.md", "reviewed\n")
+	sha := a.headSHA(t)
+	if a.pin.Ref != bb.pin.Ref {
+		t.Fatalf("rigs use different refs %q and %q", a.pin.Ref, bb.pin.Ref)
+	}
+	shared := func(context.Context) ([]Exception, error) {
+		return []Exception{{ID: "g1", Repo: "42", Ref: a.pin.Ref, SHA: sha, Paths: []string{"AGENTS.md"}, ExpiresAt: time.Now().Add(time.Hour)}}, nil
+	}
+	a.pin.Exceptions, bb.pin.Exceptions = shared, shared
+	if err := b.Pin(a.pin); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Pin(bb.pin); err != nil {
+		t.Fatal(err)
+	}
+
+	// The same ref and SHA, asked under each pin.
+	b.mu.Lock()
+	b.activate(a.pin)
+	okA := b.exemption(context.Background(), a.pin.Ref, sha)("AGENTS.md")
+	b.activate(bb.pin)
+	okB := b.exemption(context.Background(), a.pin.Ref, sha)("AGENTS.md")
+	b.mu.Unlock()
+	if !okA || okB {
+		t.Fatalf("exemption under its repository = %v, under the other pin = %v; want true, false", okA, okB)
+	}
+
+	// End to end: the push to the named repository goes through, the other is refused.
+	bb.write(t, "AGENTS.md", "also changed\n")
+	if err := Push(context.Background(), a.socket, bb.work, io.Discard); err == nil {
+		t.Fatal("push to the other repository changed a protected path without an exception")
+	}
+	if got := bb.remoteRef(t, bb.pin.Ref); got != "" {
+		t.Fatalf("other remote gained %q", got)
+	}
+	if err := Push(context.Background(), a.socket, a.work, io.Discard); err != nil {
+		t.Fatalf("push to the excepted repository: %v", err)
+	}
+	if got := a.remoteRef(t, a.pin.Ref); got != sha {
+		t.Fatalf("excepted remote at %q, want %q", got, sha)
 	}
 }
