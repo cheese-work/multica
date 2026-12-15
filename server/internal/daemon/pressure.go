@@ -82,6 +82,31 @@ const (
 	recoverFactor  = 1.5 // recovered free bytes >= trip bytes x 1.5
 )
 
+// pressureThresholds holds the free-space percentages the breaker compares
+// against. Inode percentages and the byte floors are fixed.
+type pressureThresholds struct {
+	warnFree, tripFree, recoverFree float64
+}
+
+// defaultPressureThresholds are the 15/8/12 percent defaults.
+var defaultPressureThresholds = pressureThresholds{
+	warnFree: warnFreePercent, tripFree: tripFreePercent, recoverFree: recoverFreePercent,
+}
+
+// thresholdsForMinFree derives all three levels from the one operator knob,
+// disk_min_free_pct (the trip level), keeping the default 7- and 4-point gaps.
+// A zero or out-of-range value falls back to the defaults.
+func thresholdsForMinFree(minFreePct float64) pressureThresholds {
+	if minFreePct < minDiskMinFreePct || minFreePct > maxDiskMinFreePct {
+		return defaultPressureThresholds
+	}
+	return pressureThresholds{
+		tripFree:    minFreePct,
+		warnFree:    minFreePct + (warnFreePercent - tripFreePercent),
+		recoverFree: minFreePct + (recoverFreePercent - tripFreePercent),
+	}
+}
+
 // fsSample is one statfs reading. Files == 0 means the filesystem does not
 // report inodes (btrfs, some network mounts), so inode checks are skipped.
 type fsSample struct {
@@ -115,6 +140,10 @@ func pct(part, whole uint64) float64 {
 
 // classifyFS returns the level of one reading and why it is not ok.
 func classifyFS(s fsSample) (pressureLevel, string) {
+	return classifyFSWith(s, defaultPressureThresholds)
+}
+
+func classifyFSWith(s fsSample, th pressureThresholds) (pressureLevel, string) {
 	if s.Err != nil {
 		return pressureTrip, fmt.Sprintf("%s: probe failed: %v", s.Path, s.Err)
 	}
@@ -127,11 +156,11 @@ func classifyFS(s fsSample) (pressureLevel, string) {
 		inodes = pct(s.FilesFree, s.Files)
 	}
 	switch {
-	case free < tripFreePercent || s.Avail < tripBytes(s.Total):
+	case free < th.tripFree || s.Avail < tripBytes(s.Total):
 		return pressureTrip, fmt.Sprintf("%s: %.1f%% free (%d MiB)", s.Path, free, s.Avail>>20)
 	case inodes >= 0 && inodes < tripFreeInodePercent:
 		return pressureTrip, fmt.Sprintf("%s: %.1f%% inodes free", s.Path, inodes)
-	case free < warnFreePercent || s.Avail < warnBytesFloor:
+	case free < th.warnFree || s.Avail < warnBytesFloor:
 		return pressureWarn, fmt.Sprintf("%s: %.1f%% free (%d MiB)", s.Path, free, s.Avail>>20)
 	case inodes >= 0 && inodes < warnFreeInodePercent:
 		return pressureWarn, fmt.Sprintf("%s: %.1f%% inodes free", s.Path, inodes)
@@ -141,10 +170,14 @@ func classifyFS(s fsSample) (pressureLevel, string) {
 
 // recoveredFS reports whether a reading has the headroom that lifts a trip.
 func recoveredFS(s fsSample) bool {
+	return recoveredFSWith(s, defaultPressureThresholds)
+}
+
+func recoveredFSWith(s fsSample, th pressureThresholds) bool {
 	if s.Err != nil || s.Total == 0 {
 		return false
 	}
-	if pct(s.Avail, s.Total) < recoverFreePercent {
+	if pct(s.Avail, s.Total) < th.recoverFree {
 		return false
 	}
 	if float64(s.Avail) < recoverFactor*float64(tripBytes(s.Total)) {
@@ -178,9 +211,31 @@ type pressureMonitor struct {
 	lastObs   time.Time
 	lastSweep time.Time
 	reasons   []string
+	// limiting is the mount that sets the current level (worst sample).
+	limiting string
+	th       pressureThresholds
 }
 
-func newPressureMonitor() *pressureMonitor { return &pressureMonitor{} }
+func newPressureMonitor() *pressureMonitor {
+	return &pressureMonitor{th: defaultPressureThresholds}
+}
+
+// newPressureMonitorWithMinFree builds a monitor whose trip level is
+// minFreePct percent free (disk_min_free_pct).
+func newPressureMonitorWithMinFree(minFreePct float64) *pressureMonitor {
+	return &pressureMonitor{th: thresholdsForMinFree(minFreePct)}
+}
+
+// breakerState reports the level name and the mount limiting it, for the
+// hygiene status block. Safe on a nil monitor.
+func (m *pressureMonitor) breakerState() (level, limitingMount string) {
+	if m == nil {
+		return pressureOK.String(), ""
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.level.String(), m.limiting
+}
 
 // Tripped reports whether issue claims are held. Safe on a nil monitor.
 func (m *pressureMonitor) Tripped() bool {
@@ -210,20 +265,41 @@ func (m *pressureMonitor) Observe(now time.Time, samples []fsSample) pressureObs
 		// Nothing to watch (unsupported platform): never hold claims.
 		return m.snapshot()
 	}
+	th := m.th
+	if th == (pressureThresholds{}) {
+		th = defaultPressureThresholds
+	}
 	worst := pressureOK
 	allRecovered := true
 	var reasons []string
+	// badMount names the worst mount that is tripped or short of recovery;
+	// warnMount a mount that only warns. A mount that has met the recovery
+	// threshold but still warns (14% free, say) must not take over the name
+	// of the mount that tripped a hold that is still in force.
+	badMount, warnMount := "", ""
+	badLvl := pressureOK
 	for _, s := range samples {
-		lvl, why := classifyFS(s)
+		lvl, why := classifyFSWith(s, th)
 		if lvl > worst {
 			worst = lvl
 		}
 		if lvl != pressureOK {
 			reasons = append(reasons, why)
 		}
-		if !recoveredFS(s) {
+		if !recoveredFSWith(s, th) {
 			allRecovered = false
 		}
+		if lvl == pressureTrip || !recoveredFSWith(s, th) {
+			if badMount == "" || lvl > badLvl {
+				badMount, badLvl = s.Path, lvl
+			}
+		} else if lvl == pressureWarn && warnMount == "" {
+			warnMount = s.Path
+		}
+	}
+	limiting := badMount
+	if limiting == "" {
+		limiting = warnMount
 	}
 	unhealthy := worst == pressureTrip || !allRecovered
 
@@ -264,6 +340,15 @@ func (m *pressureMonitor) Observe(now time.Time, samples []fsSample) pressureObs
 	}
 	m.level = level
 	m.reasons = reasons
+	// While claims are held, keep naming the mount that tripped through the
+	// healthy recovery samples; clear it only once the hold lifts.
+	if badMount == "" && m.tripped && m.limiting != "" {
+		limiting = m.limiting
+	}
+	if !m.tripped && level == pressureOK {
+		limiting = ""
+	}
+	m.limiting = limiting
 
 	sweep := false
 	if level >= pressureWarn && (level > prev || now.Sub(m.lastSweep) >= pressureSweepCooldown) {
