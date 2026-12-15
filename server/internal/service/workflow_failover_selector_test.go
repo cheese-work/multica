@@ -1174,3 +1174,49 @@ func TestWorkflowFailoverSelector_RouteScopedBreaker(t *testing.T) {
 		t.Fatalf("candidates = %+v; want [route A breaker_hold, route B admitted]", dec.Candidates)
 	}
 }
+
+// CHE-12422: the primary is judged by its own route key too. Only its own
+// route being open reroutes it; an open bare provider row must not divert a
+// healthy scoped primary.
+func TestWorkflowFailoverSelector_RouteScopedPrimary(t *testing.T) {
+	ctx := context.Background()
+
+	setup := func(t *testing.T) (*failoverFixture, pgtype.UUID, pgtype.UUID) {
+		f := newFailoverFixture(t)
+		rtClaude := f.addRuntime(t, "rt-claude", "claude")
+		rtOpenAI := f.addRuntime(t, "rt-openai", "codex")
+		primary := f.addAgent(t, "primary-claude-g7", rtClaude, "claude-sonnet-5-5")
+		alt := f.addAgent(t, "alt-openai", rtOpenAI, "gpt-5.6-sol")
+		if _, err := f.pool.Exec(ctx, `UPDATE agent SET runtime_config = jsonb_build_object('provider_route', 'group-7') WHERE id = $1`, primary); err != nil {
+			t.Fatal(err)
+		}
+		f.setFailover(t, true, map[string][]workflowfailover.Alternative{
+			util.UUIDToString(primary): {{AgentID: util.UUIDToString(alt), RuntimeID: util.UUIDToString(rtOpenAI)}},
+		})
+		return f, primary, alt
+	}
+
+	t.Run("open primary route reroutes to a healthy alternate", func(t *testing.T) {
+		f, primary, alt := setup(t)
+		f.setBreaker(t, "anthropic@group-7", "open", "5 minutes")
+		dec, err := SelectWorkflowFailover(ctx, db.New(f.pool), f.baseInput(primary))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !dec.Rerouted || dec.SelectedAgentID != alt {
+			t.Fatalf("selection = %+v; want reroute to alternate %s", dec, util.UUIDToString(alt))
+		}
+	})
+
+	t.Run("open bare provider leaves a healthy scoped primary selected", func(t *testing.T) {
+		f, primary, _ := setup(t)
+		f.setBreaker(t, "anthropic", "open", "5 minutes")
+		dec, err := SelectWorkflowFailover(ctx, db.New(f.pool), f.baseInput(primary))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dec.Rerouted || dec.FailoverTriggered || dec.PrimaryAdmit != "normal" {
+			t.Fatalf("selection = %+v; want primary kept, admit normal", dec)
+		}
+	})
+}

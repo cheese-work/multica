@@ -307,7 +307,13 @@ func SelectWorkflowFailover(ctx context.Context, q *db.Queries, in FailoverSelec
 	dec.OriginalProvider = primaryProvider
 	dec.SelectedProvider = primaryProvider
 
-	row, exists, err := providerBreakerRow(ctx, q, in.WorkspaceID, primaryProvider)
+	// The primary's breaker is scoped to its route (CHE-12422); the vendor
+	// stays the provider label and the key for policy holds.
+	primaryKey, scoped := agentBreakerKey(primary)
+	if !scoped {
+		primaryKey = primaryProvider
+	}
+	row, exists, err := providerBreakerRow(ctx, q, in.WorkspaceID, primaryKey)
 	if err != nil {
 		return FailoverDecision{}, err
 	}
