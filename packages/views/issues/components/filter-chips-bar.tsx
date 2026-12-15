@@ -268,7 +268,7 @@ export function useFilterChips(
     relationFilters.length > 0 ||
     dueDateFilters.length > 0 ||
     advancedFilter !== null ||
-    wipOwnerFilter !== null ||
+    !!wipOwnerFilter ||
     Object.values(propertyFilters).some((selected) => selected.length > 0);
   // A date the view saves is part of the view, like its other conditions.
   const showDateChip =
@@ -294,7 +294,7 @@ export function useFilterChips(
   });
   const { data: agents = [] } = useQuery({
     ...agentListOptions(wsId),
-    enabled: enabled && (assigneeFilters.length > 0 || creatorFilters.length > 0 || wipOwnerFilter !== null),
+    enabled: enabled && (assigneeFilters.length > 0 || creatorFilters.length > 0 || !!wipOwnerFilter),
   });
   const { data: squads = [] } = useQuery({
     ...squadListOptions(wsId),
