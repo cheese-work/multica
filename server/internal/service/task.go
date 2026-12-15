@@ -5270,13 +5270,14 @@ func (s *TaskService) claimTaskOutcome(ctx context.Context, agentID, runtimeID p
 		// the claims of one owner admit one run per free slot.
 		var wip wipAdmission
 		if !scope.chatOnly {
-			if wip, err = wipAdmissionFor(ctx, qtx, agent.WorkspaceID, agent.ID); err != nil {
+			if wip, err = wipAdmissionFor(ctx, qtx, agent.WorkspaceID, agent.ID, claimRuntimeID); err != nil {
 				outcome = "error_claim"
 				return err
 			}
 			claimParams.WipGated = wip.gated
 			claimParams.WipOwnerBlocked = wip.blocked()
 			claimParams.WipBlockedProjectIds = wip.blockedProjects
+			claimParams.WipUnlockedProjectIds = wip.unlockedProjects
 			claimParams.WipUrgentBypass = wip.cap.UrgentBypass
 		}
 		if b := scope.upto; b != nil {

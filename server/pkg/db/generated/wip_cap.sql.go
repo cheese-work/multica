@@ -107,21 +107,40 @@ func (q *Queries) IssueUnblocksOwnerWIP(ctx context.Context, arg IssueUnblocksOw
 }
 
 const listWIPCappedProjects = `-- name: ListWIPCappedProjects :many
-SELECT id, wip_limit FROM project
-WHERE workspace_id = $1
-  AND wip_limit > 0
-  AND archived_at IS NULL
-ORDER BY id
+SELECT p.id, p.wip_limit,
+       EXISTS (
+           SELECT 1 FROM agent_task_queue atq
+           JOIN issue i ON i.id = atq.issue_id
+           WHERE i.project_id = p.id
+             AND atq.agent_id = $1
+             AND atq.runtime_id = $2
+             AND atq.status = 'queued'
+             AND issue_wip_category(i.workspace_id, i.status) = 'unstarted'
+       )::boolean AS has_queued_start
+FROM project p
+WHERE p.workspace_id = $3
+  AND p.wip_limit > 0
+  AND p.archived_at IS NULL
+ORDER BY p.id
 `
 
-type ListWIPCappedProjectsRow struct {
-	ID       pgtype.UUID `json:"id"`
-	WipLimit int32       `json:"wip_limit"`
+type ListWIPCappedProjectsParams struct {
+	AgentID     pgtype.UUID `json:"agent_id"`
+	RuntimeID   pgtype.UUID `json:"runtime_id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
 }
 
-// Ordered by id: the order the project admission locks are taken in.
-func (q *Queries) ListWIPCappedProjects(ctx context.Context, workspaceID pgtype.UUID) ([]ListWIPCappedProjectsRow, error) {
-	rows, err := q.db.Query(ctx, listWIPCappedProjects, workspaceID)
+type ListWIPCappedProjectsRow struct {
+	ID             pgtype.UUID `json:"id"`
+	WipLimit       int32       `json:"wip_limit"`
+	HasQueuedStart bool        `json:"has_queued_start"`
+}
+
+// The workspace's capped projects in id order. has_queued_start is true when the claiming agent has a queued run
+// of an unstarted issue of the project on this runtime: only then does the claim
+// lock and count the project.
+func (q *Queries) ListWIPCappedProjects(ctx context.Context, arg ListWIPCappedProjectsParams) ([]ListWIPCappedProjectsRow, error) {
+	rows, err := q.db.Query(ctx, listWIPCappedProjects, arg.AgentID, arg.RuntimeID, arg.WorkspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +148,7 @@ func (q *Queries) ListWIPCappedProjects(ctx context.Context, workspaceID pgtype.
 	items := []ListWIPCappedProjectsRow{}
 	for rows.Next() {
 		var i ListWIPCappedProjectsRow
-		if err := rows.Scan(&i.ID, &i.WipLimit); err != nil {
+		if err := rows.Scan(&i.ID, &i.WipLimit, &i.HasQueuedStart); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -293,19 +312,6 @@ func (q *Queries) LockWIPOwnerAdmission(ctx context.Context, ownerID pgtype.UUID
 	return err
 }
 
-const lockWIPProject = `-- name: LockWIPProject :exec
-SELECT pg_advisory_xact_lock(hashtextextended('wip-project:' || $1::uuid::text, 0))
-`
-
-// Serializes the admission of runs into one capped project across owners: two
-// owners on different runtimes cannot both count a free slot. Callers take the
-// locks of all capped projects in id order (ListWIPCappedProjects), so two
-// claims never wait on each other in a cycle. Held to commit.
-func (q *Queries) LockWIPProject(ctx context.Context, projectID pgtype.UUID) error {
-	_, err := q.db.Exec(ctx, lockWIPProject, projectID)
-	return err
-}
-
 const markWIPHeldTasks = `-- name: MarkWIPHeldTasks :exec
 UPDATE agent_task_queue atq
 SET context = COALESCE(atq.context, '{}'::jsonb) || jsonb_build_object(
@@ -360,4 +366,21 @@ func (q *Queries) MarkWIPHeldTasks(ctx context.Context, arg MarkWIPHeldTasksPara
 		arg.BlockedProjectIds,
 	)
 	return err
+}
+
+const tryLockWIPProject = `-- name: TryLockWIPProject :one
+SELECT pg_try_advisory_xact_lock(hashtextextended('wip-project:' || $1::uuid::text, 0))::boolean
+`
+
+// Serializes the admission of runs into one capped project across owners: two
+// owners on different runtimes cannot both count a free slot. A claim tries the
+// lock only for a capped project it has a queued start in, and never waits for
+// it: when another claim holds it, this claim leaves that project's runs queued
+// for the next poll and goes on with everything else, so no claim waits on a
+// lock and no two claims can deadlock on locks. Held to commit.
+func (q *Queries) TryLockWIPProject(ctx context.Context, projectID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, tryLockWIPProject, projectID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }

@@ -11,20 +11,34 @@
 -- (MUL-9501); the claim path serializes on the agent row it already holds.
 SELECT pg_advisory_xact_lock(hashtextextended('wip-owner:' || sqlc.arg('owner_id')::uuid::text, 0));
 
--- name: LockWIPProject :exec
+-- name: TryLockWIPProject :one
 -- Serializes the admission of runs into one capped project across owners: two
--- owners on different runtimes cannot both count a free slot. Callers take the
--- locks of all capped projects in id order (ListWIPCappedProjects), so two
--- claims never wait on each other in a cycle. Held to commit.
-SELECT pg_advisory_xact_lock(hashtextextended('wip-project:' || sqlc.arg('project_id')::uuid::text, 0));
+-- owners on different runtimes cannot both count a free slot. A claim tries the
+-- lock only for a capped project it has a queued start in, and never waits for
+-- it: when another claim holds it, this claim leaves that project's runs queued
+-- for the next poll and goes on with everything else, so no claim waits on a
+-- lock and no two claims can deadlock on locks. Held to commit.
+SELECT pg_try_advisory_xact_lock(hashtextextended('wip-project:' || sqlc.arg('project_id')::uuid::text, 0))::boolean;
 
 -- name: ListWIPCappedProjects :many
--- Ordered by id: the order the project admission locks are taken in.
-SELECT id, wip_limit FROM project
-WHERE workspace_id = sqlc.arg('workspace_id')
-  AND wip_limit > 0
-  AND archived_at IS NULL
-ORDER BY id;
+-- The workspace's capped projects in id order. has_queued_start is true when the claiming agent has a queued run
+-- of an unstarted issue of the project on this runtime: only then does the claim
+-- lock and count the project.
+SELECT p.id, p.wip_limit,
+       EXISTS (
+           SELECT 1 FROM agent_task_queue atq
+           JOIN issue i ON i.id = atq.issue_id
+           WHERE i.project_id = p.id
+             AND atq.agent_id = sqlc.arg('agent_id')
+             AND atq.runtime_id = sqlc.arg('runtime_id')
+             AND atq.status = 'queued'
+             AND issue_wip_category(i.workspace_id, i.status) = 'unstarted'
+       )::boolean AS has_queued_start
+FROM project p
+WHERE p.workspace_id = sqlc.arg('workspace_id')
+  AND p.wip_limit > 0
+  AND p.archived_at IS NULL
+ORDER BY p.id;
 
 -- name: CountWIPInFlight :one
 -- Issues holding a slot: started issues stamped with the owner (owner_id) or,

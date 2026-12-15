@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/testutil"
@@ -465,6 +466,40 @@ func TestWIPCapSlotFreedByAnyWriterIsClaimed(t *testing.T) {
 	}
 }
 
+type claimResult struct {
+	id  string
+	err error
+}
+
+// claimAsync claims for runtime on its own goroutine and reports the result on
+// a channel, so a failure is raised on the test goroutine, never from a worker.
+func (f *wipFixture) claimAsync(runtime pgtype.UUID) <-chan claimResult {
+	out := make(chan claimResult, 1)
+	go func() {
+		got, err := f.svc.ClaimTaskForRuntime(context.Background(), runtime)
+		r := claimResult{err: err}
+		if got != nil {
+			r.id = util.UUIDToString(got.ID)
+		}
+		out <- r
+	}()
+	return out
+}
+
+func wipWait(t *testing.T, ch <-chan claimResult, what string) claimResult {
+	t.Helper()
+	select {
+	case r := <-ch:
+		if r.err != nil {
+			t.Fatalf("%s: %v", what, r.err)
+		}
+		return r
+	case <-time.After(15 * time.Second):
+		t.Fatalf("%s: claim did not finish", what)
+		return claimResult{}
+	}
+}
+
 // A project ceiling spans owners. Two owners on different runtimes claim into a
 // project limited to one at the same moment: the project admission lock makes
 // the count and the dispatch one step, so exactly one run is admitted.
@@ -479,23 +514,59 @@ func TestWIPCapProjectCeilingAdmitsOneOfTwoOwners(t *testing.T) {
 			"status": "todo", "project_id": project, "assignee_type": "agent", "assignee_id": agentB,
 		}), 2)
 
-		claimed := make(chan string, 2)
-		start := make(chan struct{})
-		for _, runtime := range []pgtype.UUID{f.runtimeID, util.MustParseUUID(runtimeB)} {
-			go func() {
-				<-start
-				claimed <- f.claimOn(t, runtime)
-			}()
-		}
-		close(start)
+		a, b := f.claimAsync(f.runtimeID), f.claimAsync(util.MustParseUUID(runtimeB))
 		admitted := 0
-		for i := 0; i < 2; i++ {
-			if <-claimed != "" {
+		for _, ch := range []<-chan claimResult{a, b} {
+			if wipWait(t, ch, "project race").id != "" {
 				admitted++
 			}
 		}
 		if admitted != 1 {
 			t.Fatalf("round %d: %d runs admitted into a project limited to one, want 1", round, admitted)
 		}
+	}
+}
+
+// A capped project's admission lock is tried only by a claim with a queued
+// start in that project, and never waited for. While another claim holds it,
+// the claim of an unrelated project's start and of a started review complete
+// at once, and the start into the capped project stays queued until the lock
+// is released.
+func TestWIPCapProjectLockOnlyHoldsStartsIntoThatProject(t *testing.T) {
+	f := newWIPFixture(t, `{}`)
+	capped := f.fx.Project(t, "capped", testutil.Cols{"wip_limit": 5})
+	other := f.fx.Project(t, "other")
+	review := f.task(t, f.owned(t, "in review", testutil.Cols{"status": "in_review", "project_id": other}), "queued", 3)
+	unrelated := f.task(t, f.owned(t, "start elsewhere", testutil.Cols{"status": "todo", "project_id": other}), "queued", 2)
+	into := f.task(t, f.owned(t, "start into capped", testutil.Cols{"status": "todo", "project_id": capped}), "queued", 1)
+
+	ctx := context.Background()
+	holder, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			_ = holder.Rollback(ctx)
+		}
+	}
+	defer release()
+	if _, err := holder.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('wip-project:' || $1::text, 0))`, capped); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, want := range []string{review, unrelated} {
+		if got := wipWait(t, f.claimAsync(f.runtimeID), "claim outside the locked project").id; got != want {
+			t.Fatalf("claimed %q while the capped project was locked, want %s", got, want)
+		}
+	}
+	if got := wipWait(t, f.claimAsync(f.runtimeID), "claim into the locked project").id; got != "" {
+		t.Fatalf("a start into the locked project was claimed (%q) before the lock was released", got)
+	}
+	release()
+	if got := wipWait(t, f.claimAsync(f.runtimeID), "claim after release").id; got != into {
+		t.Fatalf("claimed %q after the lock was released, want %s", got, into)
 	}
 }

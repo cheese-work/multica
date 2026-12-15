@@ -1206,10 +1206,16 @@ WHERE id = (
                 AND ui.wip_started_at IS NOT NULL)
           OR NOT EXISTS (SELECT 1 FROM issue wti WHERE wti.id = atq.issue_id
               AND issue_wip_category(wti.workspace_id, wti.status) = 'unstarted')
+          -- A run into a capped project is claimed only while this claim holds that
+          -- project's admission lock (wip_unlocked_project_ids lists the capped
+          -- projects it does not hold), and the project has room.
           OR (NOT @wip_owner_blocked::boolean
               AND NOT EXISTS (SELECT 1 FROM issue pi
                   WHERE pi.id = atq.issue_id
-                    AND pi.project_id = ANY(@wip_blocked_project_ids::uuid[]))))
+                    AND pi.project_id = ANY(@wip_blocked_project_ids::uuid[]))
+              AND NOT EXISTS (SELECT 1 FROM issue pi
+                  WHERE pi.id = atq.issue_id
+                    AND pi.project_id = ANY(@wip_unlocked_project_ids::uuid[]))))
       -- 0 for a normal claim; 4 (urgent) when the agent is at its cap and only
       -- the reserved urgent slot is left (CHE-5118).
       AND atq.priority >= @min_priority::int

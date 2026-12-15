@@ -95,6 +95,9 @@ type wipAdmission struct {
 	// blockedProjects are the projects at their cap; their runs of unstarted
 	// issues are held.
 	blockedProjects []pgtype.UUID
+	// unlockedProjects are the capped projects this claim holds no admission
+	// lock for; the claim SQL leaves their runs of unstarted issues queued.
+	unlockedProjects []pgtype.UUID
 	// gated is true when any cap is on; the claim SQL then applies admission.
 	gated bool
 }
@@ -113,19 +116,25 @@ func (a wipAdmission) projectBlocked(projectID pgtype.UUID) bool {
 	})
 }
 
-// wipAdmissionFor counts the slots of every cap for one claim by agentID. With
-// no cap on, it returns a zero value. The caller holds the agent row lock
-// (GetAgentForClaimUpdate), which serializes the claims of one owner; the
-// project admission locks serialize the claims of different owners into one
-// capped project. Concurrent claims admit one run per free slot. The owner count includes its
-// unstarted issues with a dispatched run: admitted, not yet started.
-func wipAdmissionFor(ctx context.Context, q *db.Queries, workspaceID, agentID pgtype.UUID) (wipAdmission, error) {
+// wipAdmissionFor counts the slots of every cap for one claim by agentID on
+// runtimeID. With no cap on, it returns a zero value. The caller holds the agent
+// row lock (GetAgentForClaimUpdate), which serializes the claims of one owner.
+// A project ceiling spans owners, so a claim that has a queued start in a capped
+// project tries that project's admission lock (held to commit), then counts it,
+// before any run is dispatched. It never waits for the lock: a claim that does
+// not get it, or has no start in the project, leaves that project's runs of
+// unstarted issues queued for the next claim and carries on with the rest. The
+// owner count includes its unstarted issues with a dispatched run: admitted,
+// not yet started.
+func wipAdmissionFor(ctx context.Context, q *db.Queries, workspaceID, agentID, runtimeID pgtype.UUID) (wipAdmission, error) {
 	ws, err := q.GetWorkspace(ctx, workspaceID)
 	if err != nil {
 		return wipAdmission{}, fmt.Errorf("load workspace for wip cap: %w", err)
 	}
 	cap := WIPCapFromSettings(ws.Settings)
-	projects, err := q.ListWIPCappedProjects(ctx, workspaceID)
+	projects, err := q.ListWIPCappedProjects(ctx, db.ListWIPCappedProjectsParams{
+		WorkspaceID: workspaceID, AgentID: agentID, RuntimeID: runtimeID,
+	})
 	if err != nil {
 		return wipAdmission{}, fmt.Errorf("list wip capped projects: %w", err)
 	}
@@ -133,14 +142,23 @@ func wipAdmissionFor(ctx context.Context, q *db.Queries, workspaceID, agentID pg
 		return wipAdmission{cap: cap}, nil
 	}
 	adm := wipAdmission{cap: cap, gated: true}
-	// A project ceiling spans owners, which the agent row lock does not
-	// serialize: take every capped project's admission lock, in id order, before
-	// counting. The locks are held to commit, so the run this claim admits is
-	// counted (dispatched) by the next claim.
+	var lockedProjects []db.ListWIPCappedProjectsRow
 	for _, p := range projects {
-		if err := q.LockWIPProject(ctx, p.ID); err != nil {
+		if !p.HasQueuedStart {
+			adm.unlockedProjects = append(adm.unlockedProjects, p.ID)
+			continue
+		}
+		locked, err := q.TryLockWIPProject(ctx, p.ID)
+		if err != nil {
 			return wipAdmission{}, fmt.Errorf("lock wip project: %w", err)
 		}
+		if !locked {
+			// Another claim is admitting into this project: leave its runs
+			// queued for the next poll instead of waiting.
+			adm.unlockedProjects = append(adm.unlockedProjects, p.ID)
+			continue
+		}
+		lockedProjects = append(lockedProjects, p)
 	}
 	if cap.enabled() {
 		adm.inFlight, err = countWIPInFlight(ctx, q, workspaceID, agentID, pgtype.UUID{}, cap, true)
@@ -148,7 +166,7 @@ func wipAdmissionFor(ctx context.Context, q *db.Queries, workspaceID, agentID pg
 			return wipAdmission{}, err
 		}
 	}
-	for _, p := range projects {
+	for _, p := range lockedProjects {
 		n, err := countWIPInFlight(ctx, q, workspaceID, pgtype.UUID{}, p.ID, cap, true)
 		if err != nil {
 			return wipAdmission{}, err
