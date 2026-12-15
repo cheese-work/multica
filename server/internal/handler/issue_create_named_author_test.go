@@ -98,15 +98,33 @@ func TestReassignWithdrawsTheFormerAssigneesQueuedStepRun(t *testing.T) {
 	}
 }
 
-func TestReassignKeepsARunThatAlreadyStarted(t *testing.T) {
+// CHE-12534: a reassignment stops the former assignee's started run by default.
+// stop_previous_assignee_runs=false is the opt-out that keeps it running.
+func startedStepRunAfterReassign(t *testing.T, extra map[string]any) string {
+	t.Helper()
 	c := newAuthorCase(t)
 	c.route(t, c.authorID)
 	issueID := createAuthorStepIssue(t, c, "")
 	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'running', started_at = now() WHERE issue_id = $1 AND agent_id = $2`, issueID, c.authorID)
 
-	updateIssueForTest(t, issueID, map[string]any{"assignee_type": "agent", "assignee_id": c.person}).Want(http.StatusOK)
+	body := map[string]any{"assignee_type": "agent", "assignee_id": c.person}
+	for k, v := range extra {
+		body[k] = v
+	}
+	updateIssueForTest(t, issueID, body).Want(http.StatusOK)
 
-	if status, _ := queuedTaskFailureReason(t, issueID, c.authorID); status != "running" {
+	status, _ := queuedTaskFailureReason(t, issueID, c.authorID)
+	return status
+}
+
+func TestReassignStopsARunThatAlreadyStartedByDefault(t *testing.T) {
+	if status := startedStepRunAfterReassign(t, nil); status != "cancelled" {
+		t.Fatalf("former assignee's started run = %s, want cancelled", status)
+	}
+}
+
+func TestReassignKeepsARunThatAlreadyStartedWhenOptedOut(t *testing.T) {
+	if status := startedStepRunAfterReassign(t, map[string]any{"stop_previous_assignee_runs": false}); status != "running" {
 		t.Fatalf("former assignee's started run = %s, want running", status)
 	}
 }
