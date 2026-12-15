@@ -337,7 +337,7 @@ func (h *Handler) RouteIssue(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var notConfirmed *service.StopNotConfirmedError
 		switch {
-		case writeAgentIssueStatusError(w, err) || writeIssueStatusRaceError(w, err) || writeIssueWorkflowError(r.Context(), w, err) || writeBudgetRebindingError(w, err):
+		case writeAgentIssueStatusError(w, err) || writeWIPFullError(w, err) || writeIssueStatusRaceError(w, err) || writeIssueWorkflowError(r.Context(), w, err) || writeBudgetRebindingError(w, err):
 		case errors.As(err, &notConfirmed):
 			writeErrorCode(w, http.StatusConflict, "stop_not_confirmed", notConfirmed.Error())
 		case errors.Is(err, pgx.ErrNoRows) && req.ExpectedRevision != nil:
