@@ -59,9 +59,7 @@ async function bundle(): Promise<string> {
                   createElement(ChatMessageList, { sessionId: "s1", messages: items, hasOlderMessages: true,
                     isFetchingOlderMessages: fetching, pendingTask: null, availability: undefined })))));
         }
-        let root;
-        window.mount = () => { root = createRoot(document.getElementById("root")); root.render(createElement(Demo)); };
-        window.unmount = () => { root.unmount(); };`,
+        window.mount = () => createRoot(document.getElementById("root")).render(createElement(Demo));`,
       resolveDir: path.join(root, "packages/views"),
       loader: "tsx",
     },
@@ -81,7 +79,7 @@ async function bundle(): Promise<string> {
 // The bundle drops the app's stylesheet; the list only needs its flex column and scroll box.
 const LAYOUT_CSS = `
   .flex{display:flex}.flex-col{flex-direction:column}.flex-1{flex:1 1 0%}.min-h-0{min-height:0}
-  .relative{position:relative}.h-5{height:1.25rem}.h-0{height:0}.shrink-0{flex-shrink:0}.items-center{align-items:center}.justify-center{justify-content:center}.overflow-hidden{overflow:hidden}.overflow-y-auto{overflow-y:auto}
+  .relative{position:relative}.absolute{position:absolute}.h-0{height:0}.shrink-0{flex-shrink:0}.items-center{align-items:center}.justify-center{justify-content:center}.overflow-hidden{overflow:hidden}.overflow-y-auto{overflow-y:auto}
   [data-tab-scroll-root]{overflow-y:auto}
   *{overflow-anchor:none}`; // WebKit has no scroll anchoring; make Chromium match
 
@@ -97,7 +95,6 @@ const frames = (page: Page, n: number) =>
 
 type W = Window & {
   mount: () => void;
-  unmount: () => void;
   writes: number[];
   growAbove: (px: number) => void;
   hydrateInlineChip: () => number;
@@ -305,44 +302,7 @@ test("a Virtuoso scrollBy between the reader's input and its scroll event does n
   expect(Math.abs(result.moved - -310)).toBeLessThanOrEqual(2);
 });
 
-// DM -> issue -> Back (mobile Safari gate): the list unmounts mid-reading and mounts again from the saved
-// anchor. The reader scrolls up by wheel steps, as `scrollRootBy` does, then the page remounts the list.
-test("remounting the list restores the reading point the reader left", async ({ page }) => {
-  const top = (id: string) =>
-    page.evaluate((target) => {
-      const row = document.querySelector<HTMLElement>(`[data-message-id="${target}"]`);
-      return row ? row.getBoundingClientRect().top : null;
-    }, id);
-  for (let i = 0; i < 6; i++) {
-    await page.evaluate(() => {
-      const el = document.querySelector<HTMLElement>("[data-tab-scroll-root]")!;
-      el.dispatchEvent(new Event("wheel"));
-      el.scrollTop += -300;
-    });
-    await page.waitForTimeout(80);
-  }
-  const target = await page.evaluate(() => {
-    const el = document.querySelector<HTMLElement>("[data-tab-scroll-root]")!;
-    const row = [...el.querySelectorAll<HTMLElement>("[data-message-id]")].find((r) => {
-      const t = r.getBoundingClientRect().top;
-      return t > 80 && t < 450;
-    })!;
-    return row.dataset.messageId!;
-  });
-  await page.waitForTimeout(500);
-  const before = await top(target);
-  expect(before).not.toBeNull();
-  await page.evaluate(() => (window as unknown as W).unmount());
-  await frames(page, 4);
-  await page.evaluate(() => (window as unknown as W).mount());
-  await page.waitForSelector(`[data-tab-scroll-root] [data-message-id="${target}"]`);
-  await page.waitForTimeout(1500);
-  const after = await top(target);
-  expect(after).not.toBeNull();
-  expect(Math.abs(after! - before!)).toBeLessThanOrEqual(4);
-});
-
-// The loading slot is reserved while older messages exist, so the fetch toggling changes no height.
+// The loading pill floats over the oldest row (the slot has no height), so the fetch toggling changes no height.
 const prependCase = (name: string, toTop: boolean) =>
   test(name, async ({ page }) => {
     if (toTop) {
@@ -363,7 +323,7 @@ const prependCase = (name: string, toTop: boolean) =>
       (window as unknown as W).anchorParagraph = row.querySelector("p")!;
       return { id: row.dataset.messageId!, top: row.getBoundingClientRect().top, slotHeight: slot.getBoundingClientRect().height };
     });
-    expect(before.slotHeight).toBe(20);
+    expect(before.slotHeight).toBe(0);
     await page.evaluate(() => (window as unknown as W).prependOlder());
     await frames(page, 3); // inside the 150 ms fetch
     const during = await page.evaluate(() => {

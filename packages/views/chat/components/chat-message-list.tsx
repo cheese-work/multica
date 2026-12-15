@@ -287,15 +287,17 @@ function ChatListHeader({ context }: { context?: ChatListContext }) {
           onQuoteMessage={context.onQuoteMessage}
         />
       )}
-      <div
-        data-older-loading-slot=""
-        className={cn(
-          "flex shrink-0 items-center justify-center text-center text-caption text-muted-foreground",
-          context?.hasOlderMessages ? "h-5" : "h-0",
-        )}
-        aria-live="polite"
-      >
-        {context?.isFetchingOlderMessages ? t(($) => $.message_list.loading_older) : null}
+      {/* Zero height, always: a banner that takes room above index 0 (or a slot reserved
+          for one) is a header size Virtuoso has to estimate, restore against and re-measure.
+          The pill floats over the oldest row instead, so the fetch moves nothing. */}
+      <div data-older-loading-slot="" className="relative h-0" aria-live="polite">
+        {context?.isFetchingOlderMessages ? (
+          <div className="pointer-events-none absolute inset-x-0 top-1 z-10 flex justify-center">
+            <span className="rounded-full bg-background/90 px-3 py-0.5 text-caption text-muted-foreground shadow-sm">
+              {t(($) => $.message_list.loading_older)}
+            </span>
+          </div>
+        ) : null}
       </div>
     </div>
   );
@@ -556,7 +558,11 @@ function pointRect(point: Node, char: Range | undefined): DOMRect | undefined {
   if (!point.isConnected) return undefined;
   if (!char) return rectOf(point);
   if (char.collapsed || char.startContainer !== point) return undefined;
-  return char.getBoundingClientRect();
+  const box = char.getBoundingClientRect();
+  // A character with no rendered box (collapsed whitespace at a wrap) reports an
+  // all-zero rect at the page origin: that is no position, not the viewport top.
+  if (box.width === 0 && box.height === 0) return undefined;
+  return box;
 }
 
 export function ChatMessageList({
@@ -760,7 +766,6 @@ export function ChatMessageList({
     // Only a reader's own scroll is carried: a hidden list, or a scroll with no input
     // behind it (restore, tab switch), is measured afresh.
     if (!scroller || scroller.clientHeight === 0) return false;
-    if (Date.now() - lastReaderInput.current > READER_INPUT_MS) return false;
     for (const row of scroller.querySelectorAll("[data-message-id]")) {
       const known = rowHeights.current.get(row);
       const height = row.getBoundingClientRect().height;
@@ -788,27 +793,27 @@ export function ChatMessageList({
     // would be taken for the reader's. Re-measure the reading point right after it.
     const virtuosoScrollBy = scrollContainerEl.scrollBy;
     scrollContainerEl.scrollBy = function (this: Element, ...args: Parameters<typeof virtuosoScrollBy>) {
-      const before = scrollContainerEl.scrollTop;
-      virtuosoScrollBy.apply(this, args);
       const anchor = readingAnchor.current;
-      // The anchor is only the reader's position while no scroll is waiting to be
-      // recorded: input arrives before its scroll event, and an anchor captured on
-      // the input is still where the reader WAS. Hold only an anchor measured at
-      // this very offset, or the hold would pull the reader's own scroll back.
+      // Our hold already puts the reading point back for a resize of a known row, so
+      // Virtuoso's answer to the same resize would count it twice: ours is the single
+      // correction. Only against an anchor measured at this very offset: input arrives
+      // before its scroll event, and an anchor captured on it is still where the reader
+      // WAS. Rows Virtuoso mounts and measures itself are not ours to hold (a remount's
+      // restore lands through them), so those scrollBy calls run untouched.
       if (
         anchor &&
-        Math.abs(anchor.scrollTop - before) < 2 &&
+        Math.abs(anchor.scrollTop - scrollContainerEl.scrollTop) < 2 &&
         readerMoved.current &&
         !restoreTarget.current &&
         !isFollowingRef.current() &&
         scrollContainerEl.clientHeight > 0 &&
-        Date.now() - lastReaderInput.current <= READER_INPUT_MS &&
         (Date.now() - lastKnownRowResize.current <= KNOWN_RESIZE_MS || hasPendingRowResize())
       ) {
         holdAnchor();
-        // Virtuoso's write and our correction are not the reader's scroll.
         anchor.scrollTop = scrollContainerEl.scrollTop;
+        return;
       }
+      virtuosoScrollBy.apply(this, args);
     } as typeof virtuosoScrollBy;
     const mark = () => {
       lastReaderInput.current = Date.now();
@@ -821,7 +826,7 @@ export function ChatMessageList({
       landRestore();
       const restored = restoreUntil.current > 0;
       if (readerMoved.current || (restored && Date.now() >= restoreUntil.current)) {
-        if (hasPendingRowResize()) carryAnchor();
+        if (Date.now() - lastReaderInput.current <= READER_INPUT_MS && hasPendingRowResize()) carryAnchor();
         else captureAnchor();
       }
     };
