@@ -222,3 +222,107 @@ func TestRepoCheckoutHandlerBrokerRoutedBotBlocksCrossUserUnconnectedRepo(t *tes
 		t.Fatalf("raw Bot token requested %d times", n)
 	}
 }
+
+// serverRepoIDsOnlyServer maps acme/demo solely in the server's workspace
+// repo-ID map (token_source "server"), never in the host's local repo_ids, and
+// fails the test if a raw Bot token is requested.
+func serverRepoIDsOnlyServer(t *testing.T, tokenCalls *atomic.Int32, ids map[string]int64) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/daemon/workspaces/ws-1/repos":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"workspace_id":    "ws-1",
+				"repos":           []RepoData{{URL: "https://github.com/acme/demo"}},
+				"repos_version":   "v1",
+				"settings":        json.RawMessage(`{"agent_git_identity_mode":"bot"}`),
+				"github_repo_ids": ids,
+			})
+		case strings.HasSuffix(r.URL.Path, "/github/repo-token"):
+			tokenCalls.Add(1)
+			http.Error(w, "raw token must not be requested", http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// CHE-12616 review round 1: a repository known only to the server's repo-ID
+// map must keep bot attribution at checkout, including for another user's
+// task, while still getting no credential helper and no raw token.
+func TestRepoCheckoutHandlerBrokerRoutedBotUsesServerOnlyRepoIDs(t *testing.T) {
+	var calls atomic.Int32
+	srv := serverRepoIDsOnlyServer(t, &calls, map[string]int64{"acme/demo": 42})
+	cache := &recordingRepoCache{lookupPath: t.TempDir()}
+	d := newBrokerRefusalTestDaemon(t, srv.URL, true)
+	d.cfg.Broker = &BrokerConfig{AppID: "1", InstallationID: 2, TokenSource: "server", RepoIDs: map[string]int64{"acme/other": 7}}
+	d.repoCache = cache
+	rec := postBotCheckout(t, d, activeRepoCheckoutTask{
+		WorkspaceID:          "ws-1",
+		TaskID:               "task-1",
+		AgentName:            "Emacs",
+		WorkDir:              t.TempDir(),
+		RuntimeOwnerID:       "owner-1",
+		InitiatorID:          "other-user-2",
+		InitiatorGitName:     "Ada Lovelace",
+		InitiatorGitEmail:    "ada@example.com",
+		AgentGitIdentityMode: "bot",
+		GitHubBotName:        "acme-app[bot]",
+		GitHubBotEmail:       "7+acme-app[bot]@users.noreply.github.com",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 for a server-mapped repo; body = %s", rec.Code, rec.Body.String())
+	}
+	if len(cache.params) != 1 {
+		t.Fatalf("expected 1 worktree call, got %d", len(cache.params))
+	}
+	gid := cache.params[0].GitIdentity
+	if gid == nil {
+		t.Fatal("server-mapped repo lost bot attribution")
+	}
+	if gid.AuthorName != "Emacs (Multica)" || gid.CommitterName != "acme-app[bot]" ||
+		gid.CommitterEmail != "7+acme-app[bot]@users.noreply.github.com" {
+		t.Fatalf("identity = %+v", gid)
+	}
+	if gid.CoAuthorTrailer != "Co-authored-by: Ada Lovelace <ada@example.com>" {
+		t.Fatalf("co-author trailer = %q", gid.CoAuthorTrailer)
+	}
+	if !gid.DisableSigning {
+		t.Fatal("bot commits cannot be signed with the host key")
+	}
+	if gid.CredentialHelperURL != "" || gid.RemoteHTTPSURL != "" || gid.GitHubOwner != "" || gid.GitHubRepo != "" {
+		t.Fatalf("broker-routed identity wired a credential path: %+v", gid)
+	}
+	if n := calls.Load(); n != 0 {
+		t.Fatalf("raw Bot token requested %d times", n)
+	}
+}
+
+// A repo in neither the local nor the server map still fails closed for
+// another user's task.
+func TestRepoCheckoutHandlerBrokerRoutedBotServerMapStillBlocksUnknownRepo(t *testing.T) {
+	var calls atomic.Int32
+	srv := serverRepoIDsOnlyServer(t, &calls, map[string]int64{"acme/else": 9})
+	cache := &recordingRepoCache{lookupPath: t.TempDir()}
+	d := newBrokerRefusalTestDaemon(t, srv.URL, true)
+	d.cfg.Broker = &BrokerConfig{AppID: "1", InstallationID: 2, TokenSource: "server", RepoIDs: map[string]int64{"acme/other": 7}}
+	d.repoCache = cache
+	rec := postBotCheckout(t, d, activeRepoCheckoutTask{
+		WorkspaceID:          "ws-1",
+		TaskID:               "task-1",
+		AgentName:            "Emacs",
+		WorkDir:              t.TempDir(),
+		RuntimeOwnerID:       "owner-1",
+		InitiatorID:          "other-user-2",
+		AgentGitIdentityMode: "bot",
+	})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403; body = %s", rec.Code, rec.Body.String())
+	}
+	if len(cache.params) != 0 {
+		t.Fatalf("worktree created for blocked checkout: %d", len(cache.params))
+	}
+}

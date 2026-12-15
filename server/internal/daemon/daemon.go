@@ -4077,14 +4077,22 @@ func (d *Daemon) botGitIdentityBrokerRouted() bool {
 	return d != nil && d.cfg.Broker != nil
 }
 
-// brokerKnowsRepo reports whether the broker config has a GitHub repository ID
-// for repoURL, i.e. the repository is connected for brokered pushes.
-func (d *Daemon) brokerKnowsRepo(repoURL string) bool {
+// brokerKnowsRepo reports whether the broker has a GitHub repository ID for
+// repoURL, i.e. the repository is connected for brokered pushes. It resolves
+// the same owner/repo to ID map the run broker pins against
+// (resolveBrokerConfig): with the server token source that is the server's
+// workspace map overlaid by the local repo_ids, so a repository known only to
+// the server keeps bot attribution (CHE-12616).
+func (d *Daemon) brokerKnowsRepo(ctx context.Context, workspaceID, repoURL string) bool {
 	if !d.botGitIdentityBrokerRouted() {
 		return false
 	}
+	cfg := d.resolveBrokerConfig(ctx, workspaceID)
+	if cfg == nil {
+		return false
+	}
 	slug, ok := strings.CutPrefix(repocache.RepoIdentity(repoURL), "github.com/")
-	id, known := d.cfg.Broker.RepoIDs[slug]
+	id, known := cfg.RepoIDs[slug]
 	return ok && known && id > 0
 }
 
