@@ -6,6 +6,7 @@ export const githubKeys = {
   all: (wsId: string) => ["github", wsId] as const,
   pullRequestsAll: () => ["github", "pull-requests"] as const,
   rateLimit: (wsId: string) => [...githubKeys.all(wsId), "rate-limit"] as const,
+  repoBindings: (wsId: string) => [...githubKeys.all(wsId), "repo-bindings"] as const,
   installations: (wsId: string) => [...githubKeys.all(wsId), "installations"] as const,
   repositories: (wsId: string, installationId: string) =>
     [...githubKeys.all(wsId), "installations", installationId, "repositories"] as const,
@@ -30,6 +31,14 @@ export const githubRateLimitOptions = (wsId: string) =>
     queryFn: () => api.getGitHubRateLimit(wsId),
     enabled: !!wsId,
     refetchInterval: 30_000,
+  });
+
+/** Per-repository GitHub repository ID binding state (CHE-12428). */
+export const githubRepoBindingsOptions = (wsId: string) =>
+  queryOptions({
+    queryKey: githubKeys.repoBindings(wsId),
+    queryFn: () => api.listGitHubRepoBindings(wsId),
+    enabled: !!wsId,
   });
 
 export const githubInstallationRepositoriesOptions = (

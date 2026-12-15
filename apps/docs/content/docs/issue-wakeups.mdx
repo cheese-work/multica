@@ -268,6 +268,10 @@ A `blocked` issue wakes once when the runtime it was waiting on recovers: the cr
 
 When a run's push or PR call is refused because GitHub's rate limit is used up, the server records when the limit resets. It wakes the issue's assignee once, 15 to 45 seconds after that time (never more than 70 minutes out), and the issue keeps its status and owner. Nobody is asked and the issue is not set to `blocked`. One pending wake exists per issue: a repeat report keeps the later time. The issue is skipped while its project is paused, under a stop-marker line or a stopped parent, with an open decision request or unmet blockers; a run that is still active holds the wake until it ends. The issue list and the issue header show `Waiting for GitHub rate limit reset (HH:MM)` while the wake is pending, and the timeline records the wake.
 
+## Liveness reconciler [#liveness-reconciler]
+
+Every 5 minutes the server looks for issues owned by an agent in `todo`, `in_progress` or `agent_review` that nothing will continue: no active run, no enabled wakeup, no open decision request, no person to wait on, no unmet blocker, no stop-marker line or stopped parent, and a project that is not paused. After the issue has sat that way for the orphan window (10 minutes by default, 1 to 1440 in Settings), `active` mode starts one run for the assignee through the normal run limits. After 3 such runs in a row with no status change, the issue moves to `blocked` with a system comment and the `liveness-reconcile-no-progress` reason. `shadow` mode, the default, only logs each candidate; `off` stops the scan. An owner sets the mode and window in **Settings → Workspace → Liveness reconciler**, or with the `liveness_reconciler` workspace setting.
+
 ## Wakeups and autopilots [#vs-autopilots]
 
 An [autopilot](/autopilots) starts new work again and again from a schedule or webhook, and can create a new issue each time. A wakeup belongs to one existing issue: it brings an agent back to that issue after a set time or event, and ends when the issue does.

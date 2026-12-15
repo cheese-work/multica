@@ -87,6 +87,33 @@ func waitTaskSupplement(ctx context.Context, wakeup <-chan struct{}, delay time.
 	}
 }
 
+// waitTaskSupplementPoll waits after an empty claim until a hint or a WS
+// reconnect (reconcile) arrives, or the next claim is due. The server sends
+// daemon:task_supplement_available for every addition, so while a WebSocket is
+// attached a tick only claims once the hinted interval has passed. Ticks keep
+// the base cadence, so when the connection drops the loop is back on the base
+// interval within one tick.
+func (d *Daemon) waitTaskSupplementPoll(ctx context.Context, wakeup, reconcile <-chan struct{}) bool {
+	idleSince := time.Now()
+	base := d.effectiveTaskSupplementPollInterval()
+	ticker := time.NewTicker(base)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-wakeup:
+			return true
+		case <-reconcile:
+			return true
+		case <-ticker.C:
+			if !d.wsRPC.connected() || hintedPollDue(time.Since(idleSince), base, d.effectiveHintedTaskSupplementPollInterval()) {
+				return true
+			}
+		}
+	}
+}
+
 func formatTaskSupplementInstruction(authorType, authorName, content string, attachments []TaskSupplementAttachment) string {
 	authorName = strings.Join(strings.Fields(authorName), " ")
 	if authorType == "agent" {
@@ -191,8 +218,8 @@ func taskSupplementFailureReason(ctx context.Context, err error) string {
 
 // runTaskSupplementLoop serially claims and acknowledges durable additions for
 // one negotiated run. It performs no HTTP request until the provider confirms a live
-// turn, wakes immediately on a content-free WebSocket hint, and otherwise uses
-// the same five-second cadence as task cancellation polling.
+// turn, wakes immediately on a content-free WebSocket hint, and otherwise polls
+// on the cadence of waitTaskSupplementPoll.
 func (d *Daemon) runTaskSupplementLoop(ctx context.Context, session *agent.Session, taskID string, wakeup <-chan struct{}, taskLog *slog.Logger) {
 	if session == nil || session.Supplement == nil || session.SupplementReady == nil {
 		return
@@ -211,7 +238,16 @@ func (d *Daemon) runTaskSupplementLoop(ctx context.Context, session *agent.Sessi
 			continue
 		}
 
+		// Snapshot the reconcile broadcaster before claiming: a WS reconnect
+		// during or after these claims then ends the idle wait below (hints
+		// sent while the socket was down are lost), and one before it is
+		// covered by the claims themselves.
+		var reconcileCh <-chan struct{}
+		if d.reconcile != nil {
+			reconcileCh = d.reconcile.notify()
+		}
 		delivered := false
+		claimFailed := false
 		if members {
 			claimCtx, cancelClaim := context.WithTimeout(ctx, 3*time.Second)
 			supplement, claimErr := d.client.ClaimTaskSupplement(claimCtx, taskID)
@@ -224,6 +260,7 @@ func (d *Daemon) runTaskSupplementLoop(ctx context.Context, session *agent.Sessi
 				members = false
 			case claimErr != nil:
 				taskLog.Debug("additional message claim failed", "error", claimErr)
+				claimFailed = true
 			}
 		}
 		if !delivered && prEvents {
@@ -238,15 +275,26 @@ func (d *Daemon) runTaskSupplementLoop(ctx context.Context, session *agent.Sessi
 				prEvents = false
 			case claimErr != nil:
 				taskLog.Debug("PR event claim failed", "error", claimErr)
+				claimFailed = true
 			}
 		}
 		if delivered {
+			// Do not sleep after a claim: drain already-ordered pending rows
+			// one at a time.
 			continue
 		}
 		if !members && !prEvents {
 			return
 		}
-		if !waitTaskSupplement(ctx, wakeup, d.effectiveTaskSupplementPollInterval()) {
+		if claimFailed {
+			// A failed claim may have consumed the hint, so retry on the base
+			// cadence rather than the hinted one.
+			if !waitTaskSupplement(ctx, wakeup, d.effectiveTaskSupplementPollInterval()) {
+				return
+			}
+			continue
+		}
+		if !d.waitTaskSupplementPoll(ctx, wakeup, reconcileCh) {
 			return
 		}
 	}

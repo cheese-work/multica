@@ -74,6 +74,12 @@ func TestSingletonEnvironmentWorker(t *testing.T) {
 	if action == "stop" {
 		body = `{"name":"web"}`
 	}
+	if os.Getenv("SINGLETON_ENV_PRODUCTION") == "1" {
+		// Exercise the handlers a supervised worker serves to task CLIs.
+		handler = map[string]http.HandlerFunc{
+			"start": d.environmentStartHandler(), "stop": d.environmentStopHandler(), "list": d.environmentListHandler(),
+		}[action]
+	}
 	rec := doEnvironmentRequest(handler, "/environments/"+action, os.Getenv("SINGLETON_ENV_TOKEN"), body)
 	result := environmentWorkerResult{Status: rec.Code}
 	if rec.Code == http.StatusOK {
@@ -182,6 +188,12 @@ func TestSingletonEnvironmentAcrossWorkerExit(t *testing.T) {
 	restarted := call("old", "start", "mat_valid")
 	if restarted.Status != http.StatusOK || restarted.Body.Environment == nil || restarted.Body.Environment.ExpiresAt == nil {
 		t.Fatalf("restart: %+v", restarted)
+	}
+	// The production-handler variant stops here: the real-time expiry wait below runs once, in
+	// TestSingletonEnvironmentAcrossWorkerExit, because expiry belongs to the supervisor service,
+	// not to the worker handlers. Running it twice added about 77s to the package under -race.
+	if os.Getenv("SINGLETON_ENV_PRODUCTION") == "1" {
+		return
 	}
 	// Expiry must happen without a worker or the test driving the manager's Tick.
 	if delay := time.Until(*restarted.Body.Environment.ExpiresAt) + 100*time.Millisecond; delay > 0 {

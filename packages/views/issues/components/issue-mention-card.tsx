@@ -28,19 +28,20 @@ interface IssueMentionCardProps {
   issueId: string;
   /** Fallback text when issue is not in store (e.g. "MUL-7") */
   fallbackLabel?: string;
-  /** Pin the chip to its cap width. See `IssueChip`. */
-  stableWidth?: boolean;
 }
 
-function CurrentIssueChipContent({ identifier }: { identifier: string }) {
+function CurrentIssueChipContent({ identifier, title }: { identifier: string; title?: string }) {
   const { t } = useT("issues");
 
   return (
-    <span className="font-medium text-muted-foreground shrink-0">
-      <span>{t(($) => $.detail.current_issue)}</span>{" "}
-      <span className="text-muted-foreground">·</span>{" "}
-      <span translate="no">{identifier}</span>
-    </span>
+    <>
+      <span className="font-medium text-muted-foreground shrink-0">
+        <span>{t(($) => $.detail.current_issue)}</span>{" "}
+        <span className="text-muted-foreground">·</span>{" "}
+        <span translate="no">{identifier}</span>
+      </span>
+      {title?.trim() && <span className="min-w-0 truncate text-foreground">{title}</span>}
+    </>
   );
 }
 
@@ -68,21 +69,20 @@ function CurrentIssueChipContent({ identifier }: { identifier: string }) {
  * loaded. Its provider sits outside the hover card, so the open menu does not
  * count as hovering the chip.
  */
-export function IssueMentionCard({ issueId, fallbackLabel, stableWidth }: IssueMentionCardProps) {
+export function IssueMentionCard({ issueId, fallbackLabel }: IssueMentionCardProps) {
   return (
     <IssueContextMenuProvider variant="sidebar">
       <IssueHoverCard issueId={issueId} fallbackLabel={fallbackLabel}>
         <IssueMentionLink
           issueId={issueId}
           fallbackLabel={fallbackLabel}
-          stableWidth={stableWidth}
         />
       </IssueHoverCard>
     </IssueContextMenuProvider>
   );
 }
 
-function IssueMentionLink({ issueId, fallbackLabel, stableWidth }: IssueMentionCardProps) {
+function IssueMentionLink({ issueId, fallbackLabel }: IssueMentionCardProps) {
   const p = useWorkspacePaths();
   const currentIssue = useCurrentIssueRenderContext();
   const peek = useIssuePeekActions();
@@ -131,7 +131,6 @@ function IssueMentionLink({ issueId, fallbackLabel, stableWidth }: IssueMentionC
       <IssueChip
         issueId={issueId}
         fallbackLabel={fallbackLabel}
-        stableWidth={stableWidth}
         className={
           peeked
             ? "cursor-pointer border-brand/45 bg-brand/8 ring-3 ring-brand/12 transition-colors"
@@ -139,7 +138,7 @@ function IssueMentionLink({ issueId, fallbackLabel, stableWidth }: IssueMentionC
         }
       >
         {currentIdentifier ? (
-          <CurrentIssueChipContent identifier={currentIdentifier} />
+          <CurrentIssueChipContent identifier={currentIdentifier} title={issue?.title} />
         ) : undefined}
       </IssueChip>
     </AppLink>

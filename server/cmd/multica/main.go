@@ -15,6 +15,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/daemon/supervisor"
 	"github.com/multica-ai/multica/server/pkg/agent"
 	"github.com/multica-ai/multica/server/pkg/credentialexec"
+	"github.com/multica-ai/multica/server/pkg/httptransport"
 )
 
 var (
@@ -52,6 +53,11 @@ func init() {
 	rootCmd.PersistentFlags().String("profile", "", "Configuration profile name (e.g. dev) — isolates config, daemon state, and workspaces")
 	rootCmd.PersistentFlags().BoolVar(&debugFlag, "debug", false, "Print full error details on failure (env: MULTICA_DEBUG)")
 
+	// An initializer rather than a PersistentPreRun: cobra runs only the
+	// nearest PersistentPreRun, so a subcommand defining its own would
+	// silently skip this.
+	cobra.OnInitialize(applyPersistedTLSSettings)
+
 	// Core commands
 	issueCmd.GroupID = groupCore
 	inboxCmd.GroupID = groupCore
@@ -78,6 +84,7 @@ func init() {
 	runtimeCmd.GroupID = groupRuntime
 	environmentCmd.GroupID = groupRuntime
 	browserCmd.GroupID = groupRuntime
+	mcpCmd.GroupID = groupRuntime
 
 	// Additional commands
 	authCmd.GroupID = groupAdditional
@@ -117,6 +124,7 @@ func init() {
 	rootCmd.AddCommand(chatCmd)
 	rootCmd.AddCommand(daemonCmd)
 	rootCmd.AddCommand(runtimeCmd)
+	rootCmd.AddCommand(mcpCmd)
 	rootCmd.AddCommand(authCmd)
 	rootCmd.AddCommand(userCmd)
 	rootCmd.AddCommand(loginCmd)
@@ -132,6 +140,19 @@ func init() {
 	rootCmd.AddCommand(browserCmd)
 
 	initHelp(rootCmd)
+}
+
+// applyPersistedTLSSettings turns the profile's disable_tls_mlkem into
+// GODEBUG=tlsmlkem=0 before the command dials the server. It runs for every
+// command, so a daemon that launchd, systemd, or the Windows Run key starts
+// at login honors the setting without an environment variable (GH #11239).
+// A config that cannot be read is left for the command itself to report.
+func applyPersistedTLSSettings() {
+	profile, _ := rootCmd.PersistentFlags().GetString("profile")
+	cfg, err := cli.LoadCLIConfigForProfile(profile)
+	if err == nil && cfg.DisableTLSMLKEM {
+		httptransport.DisableMLKEM()
+	}
 }
 
 func main() {

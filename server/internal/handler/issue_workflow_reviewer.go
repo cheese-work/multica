@@ -53,6 +53,13 @@ type ReviewIndependenceError struct {
 	// refusal is that the table lists no qualified one.
 	ReviewerValue string
 	ReviewerID    string
+	// Fingerprint digests the selector snapshot (route config, breaker state,
+	// candidate evidence) behind a breaker-exhaustion cause, so a changed
+	// exhaustion is told from an unchanged retry.
+	Fingerprint string
+	// failover is the selector decision behind a breaker-exhaustion cause, kept
+	// to persist with the blocked move (CHE-11539).
+	failover *service.FailoverDecision
 }
 
 func (e *ReviewIndependenceError) Error() string {
@@ -86,6 +93,19 @@ type reviewerGuard struct {
 	authorIDs    map[string]bool
 	authorValues []string
 	evidence     map[string][]string
+	// issueID and snapshot feed the failover selector's evidence check.
+	issueID  pgtype.UUID
+	snapshot *service.ExternalPREvidenceSnapshot
+	// failover is the last recordable selector decision of this guard's
+	// reviewer picks; nil when the last pick left the baseline untouched.
+	failover *service.FailoverDecision
+	// admit, when set, narrows the reviewers a pick may return to those it
+	// accepts. Only continuation recovery sets it, to drop reviewers that are
+	// unhealthy or just failed; every other caller leaves it nil.
+	admit func(ctx context.Context, agent db.Agent) bool
+	// enforceScope applies agent_role_scope to the routing entry's own
+	// reviewers too, not only to the cross-entry fallbacks. Recovery sets it.
+	enforceScope bool
 }
 
 func (g *reviewerGuard) refusal(reason string) *ReviewIndependenceError {
@@ -129,6 +149,7 @@ func (h *Handler) loadReviewerGuardWithCaller(ctx context.Context, q *db.Queries
 	}
 	rv := service.ReviewValuesFromSettings(ws.Settings)
 	var commits []reviewindependence.PRCommit
+	var snapshot *service.ExternalPREvidenceSnapshot
 	if caller.prSnapshotOnly {
 		if err := service.ValidatePRHeadBindingsLocked(ctx, q, issue.WorkspaceID, issueID, caller.prSnapshot); err != nil {
 			if errors.Is(err, service.ErrExternalEvidenceMissing) || errors.Is(err, service.ErrExternalEvidenceChanged) {
@@ -137,6 +158,7 @@ func (h *Handler) loadReviewerGuardWithCaller(ctx context.Context, q *db.Queries
 			return nil, err
 		}
 		commits = caller.prSnapshot.Commits
+		snapshot = caller.prSnapshot
 	} else {
 		snap := caller.prSnapshot
 		if snap == nil {
@@ -149,12 +171,13 @@ func (h *Handler) loadReviewerGuardWithCaller(ctx context.Context, q *db.Queries
 			}
 		}
 		commits = snap.Commits
+		snapshot = snap
 	}
 	set, err := rv.IssueAuthorSet(ctx, q, issueID, commits)
 	if err != nil {
 		return nil, err
 	}
-	g := &reviewerGuard{values: rv, authorIDs: set.AgentIDs, authorValues: set.Values, evidence: map[string][]string{}}
+	g := &reviewerGuard{values: rv, authorIDs: set.AgentIDs, authorValues: set.Values, evidence: map[string][]string{}, issueID: issueID, snapshot: snapshot}
 	for value, evidence := range set.Evidence {
 		for _, e := range evidence {
 			addEvidence(g.evidence, value, e)
@@ -202,6 +225,21 @@ func (g *reviewerGuard) check(ctx context.Context, q *db.Queries, agent db.Agent
 // the issue's review class. found is false with a refusal that names the
 // blocker when the workspace lists no reviewer for it or none qualifies.
 func (h *Handler) pickReviewer(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID, title string, parentID pgtype.UUID, g *reviewerGuard) (id pgtype.UUID, found bool, refusal error) {
+	id, found, refusal = h.pickReviewerBaseline(ctx, q, workspaceID, title, parentID, g)
+	if !found || refusal != nil {
+		return id, found, refusal
+	}
+	final, exhausted, err := h.failoverReviewerFinal(ctx, q, workspaceID, title, parentID, g, id)
+	switch {
+	case err != nil:
+		return pgtype.UUID{}, false, err
+	case exhausted != nil:
+		return pgtype.UUID{}, false, exhausted
+	}
+	return final, true, nil
+}
+
+func (h *Handler) pickReviewerBaseline(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID, title string, parentID pgtype.UUID, g *reviewerGuard) (id pgtype.UUID, found bool, refusal error) {
 	typ, _ := issueworkflow.TitleType(title)
 	ws, err := q.GetWorkspace(ctx, workspaceID)
 	if err != nil {
@@ -213,6 +251,18 @@ func (h *Handler) pickReviewer(ctx context.Context, q *db.Queries, workspaceID p
 	entry, listed := table.For(typ)
 	if !listed {
 		return pgtype.UUID{}, false, g.refusal(fmt.Sprintf("blocker: the workspace routes no reviewer for type %q and has no %q routing entry", typ, capabilityrouting.DefaultKey))
+	}
+	// A type with its own workflow (workflow_by_type) and no routing entry of its
+	// own never falls into the reviewers of unrelated types or of the "default"
+	// entry (CHE-12408): they are code reviewers and lack the specialized step's
+	// tools. It fails closed and names the missing entry instead.
+	_, hasOwnEntry := table[typ]
+	specialized := typ != "" && typ != capabilityrouting.DefaultKey && !hasOwnEntry &&
+		slices.Contains(issueworkflow.WorkflowTypeKeys(ws.Settings), typ)
+	missingEntry := ""
+	if specialized {
+		entry = capabilityrouting.Entry{}
+		missingEntry = fmt.Sprintf("; list a capability_routing entry for type %q: it has its own workflow and does not fall back to other types' reviewers", typ)
 	}
 	var first *ReviewIndependenceError
 	seen := make(map[string]bool, len(entry.Reviewers))
@@ -250,6 +300,9 @@ func (h *Handler) pickReviewer(ctx context.Context, q *db.Queries, workspaceID p
 				return pgtype.UUID{}, false
 			}
 		}
+		if g.admit != nil && !g.admit(ctx, agent) {
+			return pgtype.UUID{}, false
+		}
 		refused := g.check(ctx, q, agent)
 		if refused == nil {
 			return agentID, true
@@ -260,14 +313,14 @@ func (h *Handler) pickReviewer(ctx context.Context, q *db.Queries, workspaceID p
 		return pgtype.UUID{}, false
 	}
 	for _, candidate := range entry.Reviewers {
-		if agentID, ok := tryCandidate(candidate, false); ok {
+		if agentID, ok := tryCandidate(candidate, g.enforceScope); ok {
 			return agentID, true, nil
 		}
 	}
 	// Cross-entry fallback (CHE-11315): when a stacked/merged PR combines two
 	// author labs and exhausts this type's configured reviewers, route to an
 	// eligible configured reviewer from another lab in capability_routing.
-	if typ != "" && typ != capabilityrouting.DefaultKey {
+	if typ != "" && typ != capabilityrouting.DefaultKey && !specialized {
 		if defEntry, ok := table[capabilityrouting.DefaultKey]; ok {
 			for _, candidate := range defEntry.Reviewers {
 				if agentID, ok := tryCandidate(candidate, true); ok {
@@ -277,6 +330,9 @@ func (h *Handler) pickReviewer(ctx context.Context, q *db.Queries, workspaceID p
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(table)) {
+		if specialized {
+			break
+		}
 		if key == typ || key == capabilityrouting.DefaultKey {
 			continue
 		}
@@ -287,7 +343,7 @@ func (h *Handler) pickReviewer(ctx context.Context, q *db.Queries, workspaceID p
 		}
 	}
 	if first != nil {
-		first.Reason = fmt.Sprintf("blocker: no reachable reviewer of another %s is listed for type %q; first candidate refused: %s", g.values.Attribute(), typ, first.Reason)
+		first.Reason = fmt.Sprintf("blocker: no reachable reviewer of another %s is listed for type %q%s; first candidate refused: %s", g.values.Attribute(), typ, missingEntry, first.Reason)
 		if g.allValuesContributed(ctx, q, workspaceID) {
 			first.ReasonCode = reasonCodeAllLabsContributed
 			first.Reason += " (" + reasonCodeAllLabsContributed + ")"
@@ -297,7 +353,7 @@ func (h *Handler) pickReviewer(ctx context.Context, q *db.Queries, workspaceID p
 		}
 		return pgtype.UUID{}, false, first
 	}
-	refused := g.refusal(fmt.Sprintf("blocker: no reachable reviewer of another %s is listed for type %q", g.values.Attribute(), typ))
+	refused := g.refusal(fmt.Sprintf("blocker: no reachable reviewer of another %s is listed for type %q%s", g.values.Attribute(), typ, missingEntry))
 	if g.allValuesContributed(ctx, q, workspaceID) {
 		refused.ReasonCode = reasonCodeAllLabsContributed
 		refused.Reason += " (" + reasonCodeAllLabsContributed + ")"

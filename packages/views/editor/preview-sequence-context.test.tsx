@@ -66,6 +66,7 @@ const STRINGS: Record<string, Record<string, string>> = {
     zoom_actual: "Actual size",
   },
   attachment: {
+    preview: "Preview",
     close: "Close",
     preview_unsupported: "This file type can't be previewed.",
     open_in_new_tab: "Open in new tab",
@@ -823,6 +824,34 @@ describe("body images with no attachment record", () => {
     });
     expectCounter("2 / 2");
     expect(screen.getByRole("dialog").querySelector("img")).not.toBeNull();
+  });
+});
+
+describe("URL-referenced text file cards with no attachment record (CHE-12460)", () => {
+  const ID = "01a26533-882a-769c-becb-8b2461c07153";
+  const url = `/api/attachments/${ID}/download`;
+
+  it("collects a card whose URL names an attachment; an external .md stays out", () => {
+    const content = `!file[synthesis.md](${url})\n\n!file[notes.md](https://example.com/notes.md)`;
+    const items = collectPreviewSequence([{ content, attachments: [] }]);
+    expect(items.map((i) => i.key)).toEqual([url]);
+  });
+
+  it("opens the shared viewer from the Eye button", () => {
+    const content = `!file[synthesis.md](${url})`;
+    render(
+      <AttachmentDownloadProvider attachments={[]}>
+        <PreviewSequenceProvider items={collectPreviewSequence([{ content, attachments: [] }])}>
+          <InlineAttachment
+            attachment={{ kind: "url", url, filename: "synthesis.md" }}
+          />
+        </PreviewSequenceProvider>
+      </AttachmentDownloadProvider>,
+    );
+    act(() => {
+      fireEvent.mouseDown(screen.getByRole("button", { name: "Preview" }));
+    });
+    expect(screen.getByRole("dialog")).toBeTruthy();
   });
 });
 

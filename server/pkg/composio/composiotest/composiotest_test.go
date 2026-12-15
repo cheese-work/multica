@@ -68,13 +68,93 @@ func TestCheckRejectsFieldsComposioDoesNotReturn(t *testing.T) {
 func TestCheckReportsTypesRequiredFieldsAndEnums(t *testing.T) {
 	body := composiotest.Example(t, "GET /connected_accounts", nil)
 	account := body["items"].([]any)[0].(map[string]any)
-	delete(account, "user_id")
+	delete(account, "id")
 	account["status"] = "CONNECTED"
 	account["is_disabled"] = "no"
 	err := composiotest.Check("GET /connected_accounts", 200, body)
-	wantProblem(t, err, "$.items[0]: misses required field user_id")
+	wantProblem(t, err, "$.items[0]: misses required field id")
 	wantProblem(t, err, `$.items[0].status: "CONNECTED" is not one of`)
 	wantProblem(t, err, "$.items[0].is_disabled: is string, the spec says boolean")
+}
+
+// Composio's spec makes a connected account's user_id optional but keeps id
+// required, so the check must accept the first and reject the second.
+func TestCheckTreatsListItemUserIDAsOptionalAndIDAsRequired(t *testing.T) {
+	body := composiotest.Example(t, "GET /connected_accounts", nil)
+	account := body["items"].([]any)[0].(map[string]any)
+	if _, ok := account["user_id"].(string); !ok {
+		t.Fatalf("example has no string user_id: %v", account)
+	}
+	delete(account, "user_id")
+	if err := composiotest.Check("GET /connected_accounts", 200, body); err != nil {
+		t.Errorf("an account without user_id is rejected: %v", err)
+	}
+	account["user_id"] = 7
+	wantProblem(t, composiotest.Check("GET /connected_accounts", 200, body), "$.items[0].user_id: is integer, the spec says string")
+}
+
+// all_scopes is required on every auth_config_details entry, and may be null.
+func TestCheckHoldsAuthConfigDetailsToAllScopes(t *testing.T) {
+	const op = "GET /toolkits/{slug}"
+	entry := func(body map[string]any) map[string]any {
+		return body["auth_config_details"].([]any)[0].(map[string]any)
+	}
+	for name, tc := range map[string]struct {
+		set     func(map[string]any)
+		problem string
+	}{
+		"omitted":    {set: func(e map[string]any) { delete(e, "all_scopes") }, problem: "$.auth_config_details[0]: misses required field all_scopes"},
+		"wrong item": {set: func(e map[string]any) { e["all_scopes"] = []any{1} }, problem: "$.auth_config_details[0].all_scopes[0]: is integer, the spec says string"},
+		"not array":  {set: func(e map[string]any) { e["all_scopes"] = "Mail.Read" }, problem: "$.auth_config_details[0].all_scopes: is string, the spec says array"},
+		"null":       {set: func(e map[string]any) { e["all_scopes"] = nil }},
+		"empty":      {set: func(e map[string]any) { e["all_scopes"] = []any{} }},
+		"strings":    {set: func(e map[string]any) { e["all_scopes"] = []any{"Mail.Read", "Mail.Read.Shared"} }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := composiotest.Example(t, op, nil)
+			tc.set(entry(body))
+			err := composiotest.Check(op, 200, body)
+			if tc.problem == "" {
+				if err != nil {
+					t.Errorf("rejected: %v", err)
+				}
+				return
+			}
+			wantProblem(t, err, tc.problem)
+		})
+	}
+}
+
+// The allowed and not-allowed user lists of a shared account's ACL are
+// deprecated and optional; allow_all_users is not.
+func TestCheckTreatsACLUserListsAsOptional(t *testing.T) {
+	setACL := func(op string, body map[string]any, acl map[string]any) {
+		target := body
+		if op == "GET /connected_accounts" {
+			target = body["items"].([]any)[0].(map[string]any)
+		}
+		target["experimental"] = map[string]any{"account_type": "SHARED", "acl_config_for_shared": acl}
+	}
+	for _, op := range []string{"POST /connected_accounts/link", "GET /connected_accounts"} {
+		status, err := composiotest.SuccessStatus(op)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check := func(acl map[string]any) error {
+			body := composiotest.Example(t, op, nil)
+			setACL(op, body, acl)
+			return composiotest.Check(op, status, body)
+		}
+		if err := check(map[string]any{"allow_all_users": true}); err != nil {
+			t.Errorf("%s: lists are optional: %v", op, err)
+		}
+		if err := check(map[string]any{"allow_all_users": false, "allowed_user_ids": []any{"u_1"}, "not_allowed_user_ids": []any{}}); err != nil {
+			t.Errorf("%s: supplied lists rejected: %v", op, err)
+		}
+		wantProblem(t, check(map[string]any{"allowed_user_ids": []any{"u_1"}}), "misses required field allow_all_users")
+		wantProblem(t, check(map[string]any{"allow_all_users": true, "allowed_user_ids": []any{7}}), "allowed_user_ids[0]: is integer, the spec says string")
+		wantProblem(t, check(map[string]any{"allow_all_users": true, "not_allowed_user_ids": "u_1"}), "not_allowed_user_ids: is string, the spec says array")
+	}
 }
 
 func TestCheckFieldsSkipsUnsetGoFields(t *testing.T) {

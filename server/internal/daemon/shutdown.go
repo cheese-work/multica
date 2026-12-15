@@ -19,7 +19,7 @@ func (d *Daemon) waitForTaskCleanup(tasks *sync.WaitGroup, timeout time.Duration
 	select {
 	case <-done:
 	case <-timer.C:
-		d.cleanupUnconfirmed.Store(true)
+		d.markCleanupUnconfirmed()
 		d.logger.Warn("timed out waiting for in-flight tasks")
 	}
 }

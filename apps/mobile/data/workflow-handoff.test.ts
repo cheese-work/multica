@@ -72,7 +72,8 @@ describe("planStatusChange", () => {
     if (plan.kind !== "confirm") throw new Error("expected a confirmation");
     expect(plan.preview).toBe(HANDOFF);
     const handoff_preview = { previous_assignee_type: "agent", previous_assignee_id: "forge", handler_type: "agent", handler_id: "sentinel" };
-    expect(plan.request(false)).toEqual({ status: "in_review", handoff_preview });
+    // The server stops the previous runs when the field is omitted, so a kept run is explicit.
+    expect(plan.request(false)).toEqual({ status: "in_review", handoff_preview, stop_previous_assignee_runs: false });
     expect(plan.request(true)).toEqual({ status: "in_review", handoff_preview, stop_previous_assignee_runs: true });
   });
 
