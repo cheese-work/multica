@@ -262,7 +262,7 @@ func edgeMoveCause(source string) string {
 		return "ci_advance"
 	case "run_budget":
 		return "run_budget"
-	case "idle_started_guard":
+	case "idle_started_guard", livenessMoveSource:
 		return "watchdog"
 	case edgeSourceIdleGuardRecovery:
 		return edgeSourceIdleGuardRecovery
