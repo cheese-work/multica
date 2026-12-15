@@ -163,12 +163,13 @@ func TestRouterDecisionResume_RefusesVisiblyWithoutAuthor(t *testing.T) {
 	if n := dbfx.Count(t, `SELECT count(*) FROM comment WHERE issue_id = $1 AND type = 'system' AND content LIKE '%resume to%refused%'`, issueID); n != 1 {
 		t.Fatalf("refusal comments = %d, want 1", n)
 	}
-	// One outcome: the issue moved to blocked, so the comment must not also say
-	// it keeps its status (CHE-12670).
+	// One outcome: the issue is already in blocked when the answer lands, so the
+	// comment says it stays there and says nothing about a move or about keeping
+	// a status it does not hold (CHE-12670).
 	var content string
 	dbfx.QueryRow(t, `SELECT content FROM comment WHERE issue_id = $1 AND type = 'system' AND content LIKE '%resume to%refused%'`, issueID).Scan(&content)
-	if !strings.Contains(content, "moves to `blocked`") || strings.Contains(content, "keeps its status") || strings.Contains(content, "stays in") {
-		t.Fatalf("refusal comment must state only the move to blocked, got %q", content)
+	if !strings.Contains(content, "stays in `blocked`") || strings.Contains(content, "moves to") || strings.Contains(content, "keeps its status") {
+		t.Fatalf("refusal comment must state only that the issue stays in blocked, got %q", content)
 	}
 }
 
