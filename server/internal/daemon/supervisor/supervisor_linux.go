@@ -56,6 +56,21 @@ type Config struct {
 	// ServiceGenerationDone runs after a worker generation's service socket
 	// closes, so profile-owned services can release state it held.
 	ServiceGenerationDone func(genID string)
+
+	// AttemptTimeout is the single budget Quiesce and Activate share for one
+	// handover attempt. Zero means 4 seconds.
+	AttemptTimeout time.Duration
+	// DrainStallAfter is when a drainer is reported as stalled. It is never
+	// killed for it. Zero means 30 minutes.
+	DrainStallAfter time.Duration
+	// LogPath receives every worker's stdout and stderr, one tagged line each.
+	// Empty discards worker output.
+	LogPath string
+	// LogMaxMegabytes, LogMaxBackups and LogMaxLineBytes bound LogPath. Zero
+	// means 50 MB, 3 backups and 16 KiB.
+	LogMaxMegabytes int
+	LogMaxBackups   int
+	LogMaxLineBytes int
 }
 
 type WorkerInfo struct {
@@ -74,6 +89,16 @@ type Snapshot struct {
 	HealthPort   int         `json:"health_port"`
 	Epoch        uint64      `json:"epoch"`
 	ActiveWorker *WorkerInfo `json:"active_worker,omitempty"`
+	// Candidate is the unused worker being prepared or activated.
+	Candidate *WorkerInfo `json:"candidate,omitempty"`
+	// Drainer is the previous active worker finishing its tasks.
+	Drainer *WorkerInfo `json:"drainer,omitempty"`
+	// PendingTarget is the latest requested target not yet started.
+	PendingTarget *Target `json:"pending_target,omitempty"`
+	// Maintenance is true while a maintenance hold blocks activation.
+	Maintenance bool `json:"maintenance,omitempty"`
+	// Handovers lists settled attempts, oldest first.
+	Handovers []HandoverReceipt `json:"handovers,omitempty"`
 }
 
 type controlOp int
