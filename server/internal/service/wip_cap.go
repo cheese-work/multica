@@ -98,6 +98,9 @@ type wipAdmission struct {
 	// unlockedProjects are the capped projects this claim holds no admission
 	// lock for; the claim SQL leaves their runs of unstarted issues queued.
 	unlockedProjects []pgtype.UUID
+	// projectLimits are the limits of every capped project of the workspace, so
+	// a bypass into an unlocked project can still be audited against its cap.
+	projectLimits map[pgtype.UUID]int32
 	// gated is true when any cap is on; the claim SQL then applies admission.
 	gated bool
 }
@@ -141,7 +144,10 @@ func wipAdmissionFor(ctx context.Context, q *db.Queries, workspaceID, agentID, r
 	if !cap.enabled() && len(projects) == 0 {
 		return wipAdmission{cap: cap}, nil
 	}
-	adm := wipAdmission{cap: cap, gated: true}
+	adm := wipAdmission{cap: cap, gated: true, projectLimits: make(map[pgtype.UUID]int32, len(projects))}
+	for _, p := range projects {
+		adm.projectLimits[p.ID] = p.WipLimit
+	}
 	var lockedProjects []db.ListWIPCappedProjectsRow
 	for _, p := range projects {
 		if !p.HasQueuedStart {
@@ -202,15 +208,17 @@ func wipAfterClaim(ctx context.Context, q *db.Queries, adm wipAdmission, agent d
 			return err
 		}
 	}
-	if !adm.anyBlocked() {
+	if !adm.gated {
 		return nil
 	}
-	if err := q.MarkWIPHeldTasks(ctx, db.MarkWIPHeldTasksParams{
-		OwnerBlocked: adm.blocked(), WipLimit: int32(adm.cap.Limit), InFlight: adm.inFlight,
-		AgentID: agent.ID, RuntimeID: runtimeID, UrgentBypass: adm.cap.UrgentBypass,
-		BlockedProjectIds: adm.blockedProjects,
-	}); err != nil {
-		return fmt.Errorf("mark wip held tasks: %w", err)
+	if adm.anyBlocked() {
+		if err := q.MarkWIPHeldTasks(ctx, db.MarkWIPHeldTasksParams{
+			OwnerBlocked: adm.blocked(), WipLimit: int32(adm.cap.Limit), InFlight: adm.inFlight,
+			AgentID: agent.ID, RuntimeID: runtimeID, UrgentBypass: adm.cap.UrgentBypass,
+			BlockedProjectIds: adm.blockedProjects,
+		}); err != nil {
+			return fmt.Errorf("mark wip held tasks: %w", err)
+		}
 	}
 	if claimed == nil || !claimed.IssueID.Valid {
 		return nil
@@ -222,7 +230,20 @@ func wipAfterClaim(ctx context.Context, q *db.Queries, adm wipAdmission, agent d
 	if issuestatus.Category(ctx, q, issue.WorkspaceID, issue.Status) != issuestatus.CategoryUnstarted {
 		return nil
 	}
-	if !adm.blocked() && !adm.projectBlocked(issue.ProjectID) {
+	full := adm.blocked() || adm.projectBlocked(issue.ProjectID)
+	if !full {
+		// The project's lock was not held, so it was not counted: bypasses stay
+		// nonblocking, and their audit reads the occupancy without the run just
+		// dispatched.
+		if limit, capped := adm.projectLimits[issue.ProjectID]; capped && issue.ProjectID.Valid {
+			n, err := countWIPInFlight(ctx, q, issue.WorkspaceID, pgtype.UUID{}, issue.ProjectID, adm.cap, true)
+			if err != nil {
+				return err
+			}
+			full = n-1 >= int64(limit)
+		}
+	}
+	if !full {
 		return nil
 	}
 	// A run of an unstarted issue claimed past a full cap is audited when it is

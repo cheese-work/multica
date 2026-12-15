@@ -570,3 +570,83 @@ func TestWIPCapProjectLockOnlyHoldsStartsIntoThatProject(t *testing.T) {
 		t.Fatalf("claimed %q after the lock was released, want %s", got, into)
 	}
 }
+
+// holdWIPProjectLock holds a capped project's admission lock from another
+// transaction until the test ends, as a concurrent claim would.
+func (f *wipFixture) holdWIPProjectLock(t *testing.T, project string) {
+	t.Helper()
+	ctx := context.Background()
+	holder, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(ctx) })
+	if _, err := holder.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('wip-project:' || $1::text, 0))`, project); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Bypasses stay nonblocking: with another claim holding the project's lock the
+// urgent run and the run that unblocks the owner's started work are still
+// admitted, and each is audited exactly once when the project is full and not
+// at all when it has a spare slot.
+func TestWIPCapBypassIsAuditedWhileTheProjectLockIsHeld(t *testing.T) {
+	type bypass struct {
+		name   string
+		reason string
+		setup  func(t *testing.T, f *wipFixture, project string) (issue string, task string)
+	}
+	bypasses := []bypass{
+		{"urgent", "urgent", func(t *testing.T, f *wipFixture, project string) (string, string) {
+			issue := f.owned(t, "urgent start", testutil.Cols{"status": "todo", "project_id": project})
+			return issue, f.task(t, issue, "queued", 4)
+		}},
+		{"unblocks owner work", "unblocks_owner_wip", func(t *testing.T, f *wipFixture, project string) (string, string) {
+			prereq := f.owned(t, "prerequisite", testutil.Cols{"status": "todo", "project_id": project})
+			started := f.owned(t, "started work", testutil.Cols{"status": "in_progress"})
+			f.fx.Exec(t, `INSERT INTO issue_blocker (workspace_id, issue_id, blocker_issue_id, created_by_type, created_by_id)
+				VALUES ($1, $2, $3, 'member', $1)`, f.fx.WorkspaceID, started, prereq)
+			return prereq, f.task(t, prereq, "queued", 2)
+		}},
+	}
+	for _, b := range bypasses {
+		for _, full := range []bool{true, false} {
+			name := b.name + "/spare slot"
+			limit := 5
+			if full {
+				name, limit = b.name+"/full project", 1
+			}
+			t.Run(name, func(t *testing.T) {
+				f := newWIPFixture(t, `{}`)
+				project := f.fx.Project(t, "capped", testutil.Cols{"wip_limit": limit})
+				if full {
+					f.owned(t, "fills the project", testutil.Cols{"status": "in_progress", "project_id": project})
+				}
+				issue, task := b.setup(t, f, project)
+				f.holdWIPProjectLock(t, project)
+
+				if got := wipWait(t, f.claimAsync(f.runtimeID), "bypass claim").id; got != task {
+					t.Fatalf("claimed %q with the project lock held, want the bypass run %s", got, task)
+				}
+				want := 0
+				if full {
+					want = 1
+				}
+				if n := f.activityCount(t, issue, "wip_cap_bypass"); n != want {
+					t.Fatalf("wip_cap_bypass rows = %d, want %d", n, want)
+				}
+				if full {
+					var details map[string]any
+					var raw []byte
+					if err := f.pool.QueryRow(context.Background(), `SELECT details FROM activity_log WHERE issue_id = $1 AND action = 'wip_cap_bypass'`, issue).Scan(&raw); err != nil {
+						t.Fatal(err)
+					}
+					_ = json.Unmarshal(raw, &details)
+					if details["reason"] != b.reason {
+						t.Fatalf("bypass reason = %v, want %s", details["reason"], b.reason)
+					}
+				}
+			})
+		}
+	}
+}
