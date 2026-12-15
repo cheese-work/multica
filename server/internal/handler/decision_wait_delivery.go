@@ -676,6 +676,13 @@ func (handler *Handler) deliverDecisionEpisode(ctx context.Context, snapshot dec
 		if heldSkip, err = intakeHoldSkips(ctx, transaction, uuidToString(snapshot.issue.ID), "decision_episode"); err != nil {
 			return false, err
 		}
+		// An episode that holds only expired cards of a paused or parked issue
+		// resumes nobody: the card stays expired and the question is not asked again.
+		if !heldSkip {
+			if heldSkip, err = episodeExpiredOnInactiveIssue(ctx, queries, snapshot); err != nil {
+				return false, err
+			}
+		}
 	}
 	for _, answer := range snapshot.answers {
 		if episodeLiveAnswer(answer) && !heldSkip {
@@ -739,4 +746,18 @@ func (handler *Handler) deliverDecisionEpisode(ctx context.Context, snapshot dec
 		}
 	}
 	return false, nil
+}
+
+// episodeExpiredOnInactiveIssue reports whether every request of the episode
+// expired unanswered, no answer is live, and the issue is paused or parked.
+func episodeExpiredOnInactiveIssue(ctx context.Context, queries *db.Queries, snapshot decisionWakeSnapshot) (bool, error) {
+	if len(snapshot.requests) == 0 || slices.ContainsFunc(snapshot.answers, episodeLiveAnswer) {
+		return false, nil
+	}
+	for _, request := range snapshot.requests {
+		if request.Status != "cancelled" || request.CancelReason.String != "expired" {
+			return false, nil
+		}
+	}
+	return queries.IsDecisionIssueInactive(ctx, db.IsDecisionIssueInactiveParams{WorkspaceID: snapshot.issue.WorkspaceID, IssueID: snapshot.issue.ID})
 }

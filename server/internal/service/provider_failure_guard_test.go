@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -871,4 +872,72 @@ func TestAutopilotScheduleSkipsWhenProbeAnswers502AndFailureIsRecent(t *testing.
 	autopilotID, triggerID, _ := seedAutopilotProviderFailure(t, f, ownerID, "2 hours")
 	f.svc.TaskSvc.ProviderFailureProbe = &providerFailureProbeStub{evidence: ProviderFailureProbeEvidence{CheckedAt: time.Now().UTC(), StatusCode: http.StatusBadGateway}}
 	requireCooldownSkip(t, f, autopilotID, triggerID, "probe 502, recent failure")
+}
+
+// CHE-12421: a gateway whose /v1/models is healthy while the provider behind it
+// fails must not look recovered. ProbeProvider exercises the provider itself,
+// authenticated, and only 2xx is healthy.
+func TestHTTPProviderRecoveryProbeJudgesTheProviderNotTheGateway(t *testing.T) {
+	var messagesStatus int
+	var gotAuth, gotMethod, gotPath, gotBody string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			w.WriteHeader(http.StatusOK) // the gateway is up
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		gotAuth, gotMethod, gotPath, gotBody = r.Header.Get("Authorization"), r.Method, r.URL.Path, string(b)
+		w.WriteHeader(messagesStatus)
+	}))
+	defer server.Close()
+
+	plain, err := NewHTTPProviderFailureProbe(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.SupportsProvider("anthropic") {
+		t.Fatal("a probe with no model and token must not claim to judge anthropic")
+	}
+	if probe := providerScopedProbe(plain, "anthropic"); probe != nil {
+		t.Fatalf("scoped probe = %v without an inference configuration", probe)
+	}
+	if plain.WithRecoveryInference("claude-x", "").SupportsProvider("anthropic") || plain.WithRecoveryInference("", "tok").SupportsProvider("anthropic") {
+		t.Fatal("inference probe needs both a model and a token")
+	}
+	probe := plain.WithRecoveryInference("claude-x", "tok")
+	if probe.SupportsProvider("openai") || providerScopedProbe(probe, "openai") != nil {
+		t.Fatal("the inference probe judges anthropic only")
+	}
+	if providerScopedProbe(probe, "anthropic") == nil {
+		t.Fatal("configured probe should judge anthropic")
+	}
+
+	evidence, err := probe.Probe(context.Background())
+	if err != nil || evidence.StatusCode != http.StatusOK {
+		t.Fatalf("gateway probe = %+v, %v", evidence, err)
+	}
+	for status, healthy := range map[int]bool{200: true, 401: false, 403: false, 429: false, 502: false} {
+		messagesStatus = status
+		e, err := probe.ProbeProvider(context.Background(), "anthropic")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := providerProbeHealthy(e, nil); got != healthy {
+			t.Fatalf("HTTP %d from the provider route: healthy = %v, want %v (gateway /v1/models stays 200)", status, got, healthy)
+		}
+	}
+	if gotMethod != http.MethodPost || gotPath != "/v1/messages" || gotAuth != "Bearer tok" || !strings.Contains(gotBody, `"max_tokens":1`) || !strings.Contains(gotBody, `"model":"claude-x"`) {
+		t.Fatalf("inference request = %s %s auth %q body %s", gotMethod, gotPath, gotAuth, gotBody)
+	}
+	if _, err := probe.ProbeProvider(context.Background(), "openai"); !errors.Is(err, errProviderRecoveryProbeNotConfigured) {
+		t.Fatalf("unsupported provider err = %v", err)
+	}
+	// The unauthenticated gateway check never carries the inference token.
+	var modelsAuth string
+	server2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { modelsAuth = r.Header.Get("Authorization") }))
+	defer server2.Close()
+	p2, _ := NewHTTPProviderFailureProbe(server2.URL)
+	if _, err := p2.WithRecoveryInference("m", "tok").Probe(context.Background()); err != nil || modelsAuth != "" {
+		t.Fatalf("gateway probe auth %q err %v, want none", modelsAuth, err)
+	}
 }

@@ -8,3 +8,13 @@
 98c53df049b687cefd238b648d960c484c70d5d2:server/internal/daemon/commit_diff_test.go:private-key:297
 # CHE-9429: synthetic token-masking test fixture from upstream #11143 (v0.12.2 range); value is "0123456789abcdef".repeat(2)+"01234567", not a secret. Needs Cheese risk acceptance.
 b385c8c5e12abc40bc2a6868ace6142d7e4adda7:packages/core/security/redact-secrets.test.ts:generic-api-key:6
+# CHE-12509: accepted false positives in the upstream v0.15.0 merge (owner decision 078e46e3, 12 Dec 2026 ICT).
+# Scope: exactly these 4 findings. No change to upstream test files. New findings are not covered.
+# Synthetic MCP call-log token prefix "mul_abc12345" in upstream #12478 (not a secret).
+876eed03ecd963943076f60d951aed11399adbdb:server/internal/publicmcp/logging_test.go:generic-api-key:113
+# Synthetic MCP call-log token prefix "mul_ro123456" in upstream #12478 (not a secret).
+876eed03ecd963943076f60d951aed11399adbdb:server/internal/publicmcp/logging_test.go:generic-api-key:150
+# Synthetic OAuth access token "moa_" + "0123456789abcdef" x2 in upstream #12468 (not a secret).
+0f3faeaa32d6ae407e530c6083b60528810e6851:server/internal/middleware/mcp_auth_test.go:generic-api-key:195
+# Synthetic scoped-PAT token prefix "mul_rw123456" in upstream #12395 (not a secret).
+a66ffeafa9695275befb7815497d95ede12b63d6:server/internal/publicmcp/server_test.go:generic-api-key:478

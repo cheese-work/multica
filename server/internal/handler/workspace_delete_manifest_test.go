@@ -57,6 +57,7 @@ func TestWorkspaceKeyedNoFKTablesHaveExplicitTeardown(t *testing.T) {
 		"issue_handoff_dispatch", "issue_step_assignee", "issue_step_watchdog_action",
 		"merge_receipt_fact", "merge_veto", "merge_veto_deadline", "decision_backing_lane", "guard_decision",
 		"weekly_run_guard_allowance", "weekly_run_guard_refusal",
+		"github_rate_limit_resume", "workspace_github_repo",
 	} {
 		if workspaceDeletionManifest[table] != workspaceDelete {
 			t.Errorf("%s must be classified workspaceDelete", table)
@@ -81,6 +82,8 @@ const (
 // teardown. Adding a table requires an explicit ownership decision here; the
 // handler deletion graph must then implement that decision before CI passes.
 var workspaceDeletionManifest = map[string]workspaceDeleteAction{
+	"github_rate_limit_resume":           workspaceDelete,
+	"workspace_github_repo":              workspaceDelete,
 	"cloud_agent_connection":             workspaceDelete,
 	"merge_queue_intake":                 workspaceDelete,
 	"merge_queue_epoch":                  workspaceDelete,
@@ -289,11 +292,16 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"wakeup_aggregate_budget":            workspaceDelete,
 	"wakeup_aggregate_reservation":       workspaceDelete,
 	"wakeup_scoped_event":                workspaceDelete,
+	"mcp_oauth_auth_code":                workspaceDelete,
+	"mcp_oauth_client":                   workspaceDeleteKeep, // Global OAuth DCR client registrations, not workspace-owned.
+	"mcp_oauth_grant":                    workspaceDelete,
+	"mcp_oauth_token":                    workspaceDelete,
+	"mcp_call_log":                       workspaceDelete,
 	"workspace_mcp_server":               workspaceDelete,
 	"notification_channel_preference":    workspaceDelete,
 	"workspace_object_purge":             workspaceDeleteSettle, // Durable purge intent for the deleted workspace's stored objects.
 	"notification_preference":            workspaceDelete,
-	"personal_access_token":              workspaceDeleteKeep,
+	"personal_access_token":              workspaceDelete, // workspace-bound PATs are deleted; global PATs (workspace_id IS NULL) stay
 	"passkey_assertion_challenge":        workspaceDeleteKeep,
 	"passkey_enroll_ceremony":            workspaceDeleteKeep,
 	"passkey_enroll_limit":               workspaceDeleteKeep,
@@ -374,6 +382,8 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"account_deletion":                   workspaceDeleteKeep, // Account-scoped deletion audit, not workspace-owned.
 	"verification_code_lockout":          workspaceDeleteKeep,
 	"webhook_delivery":                   workspaceDelete,
+	"workflow_dispatch_decision":         workspaceDelete, // CHE-11539 failover decisions; no FK.
+	"workflow_gate_evaluation":           workspaceDelete, // CHE-10255 gate evidence; no FK.
 	"workflow_webhook_endpoint":          workspaceDelete, // CHE-2031 inbound webhook guard; no FK.
 	"workflow_webhook_event":             workspaceDelete, // CHE-2031
 	"workflow_webhook_nonce":             workspaceDelete, // CHE-2031 no workspace_id; deleted through its endpoint.

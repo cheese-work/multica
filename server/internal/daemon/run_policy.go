@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
+	"github.com/multica-ai/multica/server/internal/daemon/execenv"
 	"github.com/multica-ai/multica/server/internal/daemon/sandbox"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
@@ -27,6 +30,12 @@ type resolvedRunSandboxPolicy struct {
 	BrokerSnapshot      protocol.DaemonSandboxState
 	ServerAckedScoped   bool
 	ContainmentConflict bool
+
+	// ScopedResume, when non-nil, means session resume is allowed only after
+	// verifyScopedResumeBinding proves the prior env was built by this same
+	// runtime, profile, sandbox mode and provider (CHE-12814). Nil for runs
+	// that are not under a selected scoped profile.
+	ScopedResume *execenv.ScopedResumeBinding
 }
 
 func effectiveDaemonSandboxMode(mode sandbox.Mode) sandbox.Mode {
@@ -49,6 +58,16 @@ func parseProfileSandboxMode(raw string) (sandbox.Mode, error) {
 
 func isSandboxSupportedProvider(provider string) bool {
 	return provider == "claude" || provider == "codex"
+}
+
+// sandboxUnsupportedProviderReason returns why a built-in provider cannot run
+// under the daemon's sandbox mode, or "" when it can. Only enforcement on
+// refuses a provider (see requireSandboxLaunch); off and audit launch anything.
+func (d *Daemon) sandboxUnsupportedProviderReason(provider string) string {
+	if d.cfg.SandboxMode != sandbox.ModeOn || isSandboxSupportedProvider(provider) {
+		return ""
+	}
+	return fmt.Sprintf("sandbox enforcement is on and supports only claude and codex runs; provider %q cannot launch, so its runtime is not registered", provider)
 }
 
 func requiresEnforcedLauncher(cfg Config) bool {
@@ -232,14 +251,18 @@ func (d *Daemon) resolveRunSandboxPolicy(ctx context.Context, task Task, provide
 	}
 
 	policy := resolvedRunSandboxPolicy{
-		Mode:               mode,
-		RuntimeID:          task.RuntimeID,
-		WorkspaceID:        task.WorkspaceID,
-		ProfileID:          profileID,
-		SelectedProfile:    selectedProfile,
-		RestrictedEnv:      mode == sandbox.ModeOn,
-		AllowWarmPool:      !(selectedProfile && mode != sandbox.ModeOff),
-		AllowSessionResume: !(selectedProfile && mode != sandbox.ModeOff),
+		Mode:            mode,
+		RuntimeID:       task.RuntimeID,
+		WorkspaceID:     task.WorkspaceID,
+		ProfileID:       profileID,
+		SelectedProfile: selectedProfile,
+		RestrictedEnv:   mode == sandbox.ModeOn,
+		AllowWarmPool:   !(selectedProfile && mode != sandbox.ModeOff),
+		// Resume stays on for scoped runs, but only behind ScopedResume: the
+		// session lives under the prior run's per-run HOME, so it is reachable
+		// only through that env, and only once its binding matches (fail closed).
+		AllowSessionResume: true,
+		ScopedResume:       scopedResumeBindingFor(resolvedRunSandboxPolicy{Mode: mode, SelectedProfile: selectedProfile, RuntimeID: task.RuntimeID, ProfileID: profileID}, provider),
 		Launcher:           d.launcher,
 		ServerAckedScoped:  ws != nil && ws.scopedSandboxAck,
 	}
@@ -315,4 +338,106 @@ func isSandboxPolicyReservedEnvKey(key string) bool {
 		return true
 	}
 	return false
+}
+
+// scopedResumeBindingFor returns the identity a selected scoped-sandbox run
+// stamps on its env and demands from any env it resumes. Runs outside a
+// selected audit/on profile return nil and keep the ordinary resume path.
+func scopedResumeBindingFor(policy resolvedRunSandboxPolicy, provider string) *execenv.ScopedResumeBinding {
+	if !policy.SelectedProfile || policy.Mode == sandbox.ModeOff {
+		return nil
+	}
+	return &execenv.ScopedResumeBinding{
+		RuntimeID: policy.RuntimeID,
+		ProfileID: policy.ProfileID,
+		Mode:      string(policy.Mode),
+		Provider:  provider,
+	}
+}
+
+// scopedResumeProbe carries what verifyScopedResumeBinding needs beyond the
+// binding itself: which Claude store layout this run will use, and the session
+// to prove. SessionID "" checks the binding and HOME only (the early pre-filter,
+// before the canonical env root is claimed).
+type scopedResumeProbe struct {
+	// ManagedClaude is true when the run sets CLAUDE_CONFIG_DIR to the env's
+	// claude-home (managed harness profile); otherwise Claude keeps sessions
+	// under the per-run HOME.
+	ManagedClaude bool
+	SessionID     string
+	// Cwd is the directory the run launches Claude in, which keys the
+	// transcript. It differs from the env workdir under a stable cwd. "" means
+	// the prior workdir.
+	Cwd string
+}
+
+// claudeScopedSessionStore returns the projects directory the claude CLI writes
+// transcripts to for a scoped `on` run built in root.
+func claudeScopedSessionStore(root string, managed bool) string {
+	if managed {
+		return filepath.Join(root, "claude-home", "projects")
+	}
+	return filepath.Join(root, "home", ".claude", "projects")
+}
+
+// verifyScopedResumeBinding decides whether a scoped run may resume the session
+// kept in priorWorkDir's env. It returns "" when resume is allowed, else a short
+// reason; any doubt (missing, unreadable or mismatched state) refuses, so the
+// run starts a fresh session instead of inheriting another scope's state.
+func verifyScopedResumeBinding(want *execenv.ScopedResumeBinding, priorWorkDir string, probe scopedResumeProbe) string {
+	if want == nil {
+		return ""
+	}
+	if priorWorkDir == "" {
+		return "no_prior_env"
+	}
+	root := filepath.Dir(filepath.Clean(priorWorkDir))
+	prov, err := execenv.ReadManagedEnvProvenance(root)
+	if err != nil {
+		return "provenance_unreadable"
+	}
+	got := prov.ScopedResume
+	switch {
+	case got == nil:
+		return "unbound_env"
+	case got.RuntimeID != want.RuntimeID:
+		return "runtime_mismatch"
+	case got.ProfileID != want.ProfileID:
+		return "profile_mismatch"
+	case got.Mode != want.Mode:
+		return "mode_mismatch"
+	case got.Provider != want.Provider:
+		return "provider_mismatch"
+	}
+	if want.Mode != string(sandbox.ModeOn) {
+		return ""
+	}
+	// Under on the run gets a per-run HOME inside the env root.
+	home := filepath.Join(root, "home")
+	info, err := os.Lstat(home)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return "home_invalid"
+	}
+	if want.Provider != "claude" {
+		return ""
+	}
+	store := claudeScopedSessionStore(root, probe.ManagedClaude)
+	if st, err := os.Lstat(store); err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
+		return "session_store_missing"
+	}
+	if probe.SessionID == "" {
+		return ""
+	}
+	if probe.SessionID == "." || probe.SessionID == ".." || strings.ContainsAny(probe.SessionID, "/\\:\x00") {
+		return "session_id_invalid"
+	}
+	cwd := probe.Cwd
+	if cwd == "" {
+		cwd = priorWorkDir
+	}
+	transcript := filepath.Join(store, encodeTranscriptCwd(filepath.Clean(cwd)), probe.SessionID+".jsonl")
+	if st, err := os.Lstat(transcript); err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+		return "transcript_missing"
+	}
+	return ""
 }

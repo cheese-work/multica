@@ -480,6 +480,24 @@ describe("ApiClient pull-request response schema", () => {
     });
   });
 
+  it("keeps the blocked reason of an all_merged decision", async () => {
+    stubPullRequests({
+      pull_requests: [validPR],
+      auto_complete: {
+        state: "all_merged",
+        pull_request_ids: ["pr-1"],
+        issue_disabled: false,
+        workspace_enabled: true,
+        target_status: "merged",
+        blocked_reason: "no_edge_to_target",
+        blocked_message: "no edge into merged",
+      },
+    });
+    const result = await new ApiClient("https://api.example.test").listIssuePullRequests("issue-1");
+    expect(result.auto_complete?.blocked_reason).toBe("no_edge_to_target");
+    expect(result.auto_complete?.blocked_message).toBe("no edge into merged");
+  });
+
   it("treats a missing auto-complete block (older backend) as null", async () => {
     stubPullRequests({ pull_requests: [validPR] });
     const result = await new ApiClient("https://api.example.test").listIssuePullRequests("issue-1");
@@ -2393,6 +2411,26 @@ describe("ApiClient", () => {
         "https://api.example.test/api/tasks/task-1/cancel" +
           "?expected_status=queued&chat_session_id=session-1&queue_action=edit",
       );
+    });
+
+    it("forwards X-Workspace-ID when cancelling a task from another workspace", async () => {
+      const fetchMock = vi.fn().mockResolvedValue(
+        new Response(JSON.stringify(taskResponse), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      const client = new ApiClient("https://api.example.test");
+      await client.cancelTaskById("task-cross-ws", {
+        workspace: { workspaceId: "ws-other" },
+      });
+
+      const init = fetchMock.mock.calls[0]?.[1] as { headers: Record<string, string> };
+      expect(init.headers["X-Workspace-ID"]).toBe("ws-other");
+      expect(init.headers["X-Workspace-Slug"]).toBe("");
+      expect(init.headers["X-Client-Capabilities"]).toBe(CHAT_DRAFT_RESTORE_CAPABILITY);
     });
 
     it("treats a null cancelled chat message as absent", async () => {

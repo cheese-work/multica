@@ -50,13 +50,13 @@ func (b *Broker) record(rc Receipt) {
 	b.rmu.Lock()
 	b.receipts = append(b.receipts, rc)
 	b.rmu.Unlock()
-	if b.pin.ReceiptLog == "" {
+	if b.active.ReceiptLog == "" {
 		return
 	}
 	line, err := json.Marshal(rc)
 	if err == nil {
 		var f *os.File
-		if f, err = os.OpenFile(b.pin.ReceiptLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+		if f, err = os.OpenFile(b.active.ReceiptLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
 			_, err = f.Write(append(line, '\n'))
 			if cerr := f.Close(); err == nil {
 				err = cerr
@@ -64,7 +64,7 @@ func (b *Broker) record(rc Receipt) {
 		}
 	}
 	if err != nil {
-		b.log.Error("broker receipt log", "task", b.pin.Task, "error", err)
+		b.log.Error("broker receipt log", "task", b.active.Task, "error", err)
 	}
 }
 
@@ -73,13 +73,16 @@ var oidRe = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 func validOID(s string) bool { return oidRe.MatchString(s) }
 
 // scrub keeps the push target, which will carry a credential, out of replies.
-func (b *Broker) scrub(s string) string { return strings.ReplaceAll(s, b.pin.RemoteURL, "<remote>") }
+func (b *Broker) scrub(s string) string { return strings.ReplaceAll(s, b.active.RemoteURL, "<remote>") }
 
 // defaultBranch reads the remote's default branch ref, so the check does not
 // depend on anything the run can influence.
 func (b *Broker) defaultBranch(ctx context.Context, auth []string) (string, error) {
-	out, err := b.git(ctx, "", auth, "ls-remote", "--symref", b.pin.RemoteURL, "HEAD")
+	out, err := b.git(ctx, "", auth, "ls-remote", "--symref", b.active.RemoteURL, "HEAD")
 	if err != nil {
+		if rl, ok := rateLimitedFromGit(out, time.Now()); ok {
+			return "", notApplied{rl}
+		}
 		return "", fmt.Errorf("default branch lookup: %s", b.scrub(firstLine(out)))
 	}
 	for _, l := range strings.Split(out, "\n") {
@@ -99,14 +102,17 @@ func (b *Broker) defaultBranch(ctx context.Context, auth []string) (string, erro
 // bounded (see treewalk.go); a push over a bound is refused with 413.
 func (b *Broker) checkProtected(ctx context.Context, work, defRef, sha string, patterns []string, auth []string) (int, error) {
 	const def = "refs/multica/default"
-	if out, err := b.git(ctx, work, auth, "-c", "transfer.fsckObjects=true", "fetch", "--no-tags", "--quiet", b.pin.RemoteURL, "+"+defRef+":"+def); err != nil {
+	if out, err := b.git(ctx, work, auth, "-c", "transfer.fsckObjects=true", "fetch", "--no-tags", "--quiet", b.active.RemoteURL, "+"+defRef+":"+def); err != nil {
+		if rl, ok := rateLimitedFromGit(out, time.Now()); ok {
+			return http.StatusTooManyRequests, notApplied{rl}
+		}
 		return http.StatusServiceUnavailable, fmt.Errorf("default branch fetch: %s", b.scrub(firstLine(out)))
 	}
 	bases, err := b.git(ctx, work, nil, "merge-base", "--all", def, sha)
 	if err != nil || bases == "" {
 		return http.StatusForbidden, errors.New("the pushed branch shares no history with the default branch")
 	}
-	limit := b.pin.MaxPaths
+	limit := b.active.MaxPaths
 	if limit <= 0 {
 		limit = defaultMaxPaths
 	}
@@ -183,10 +189,10 @@ var errTooManyCommits = errors.New("push adds too many commits")
 // realBase is the commit the pushed history sits on: the real parent for a
 // synthetic-base run, the pinned base otherwise.
 func (b *Broker) realBase() string {
-	if b.pin.Synthetic != nil {
-		return b.pin.Synthetic.Parent
+	if b.active.Synthetic != nil {
+		return b.active.Synthetic.Parent
 	}
-	return b.pin.Base
+	return b.active.Base
 }
 
 // commitReceipts lists the commits the bundle added on top of the pinned base
@@ -195,7 +201,7 @@ func (b *Broker) realBase() string {
 // runSHA maps a translated commit to the SHA the run knew it by (nil without
 // translation).
 func (b *Broker) commitReceipts(ctx context.Context, work, sha string, runSHA map[string]string) ([]Commit, error) {
-	limit := b.pin.MaxCommits
+	limit := b.active.MaxCommits
 	if limit <= 0 {
 		limit = defaultMaxCommits
 	}

@@ -141,6 +141,21 @@ describe("deriveMergeStatus", () => {
     expect(deriveMergeStatus({ merge_state_status: "draft" }).kind).toBe("none");
   });
 
+  it("reads a legacy `dirty` merge state while the snapshot verdict is null or unknown", () => {
+    expect(deriveMergeStatus({ mergeable: null, merge_state_status: null, mergeable_state: "dirty" }).kind).toBe("conflicting");
+    expect(deriveMergeStatus({ mergeable: "unknown", merge_state_status: "unknown", mergeable_state: "dirty" }).kind).toBe("conflicting");
+    expect(deriveMergeStatus({ mergeable: null, merge_state_status: null, mergeable_state: "unstable" }).kind).not.toBe("conflicting");
+    // A decided snapshot verdict beats the legacy mirror.
+    expect(deriveMergeStatus({ mergeable: "mergeable", merge_state_status: "clean", mergeable_state: "dirty" }).kind).toBe("ready");
+  });
+
+  it("calls a current snapshot with a cleared verdict undecided", () => {
+    expect(deriveMergeStatus({ snapshot_available: true, mergeable: null, merge_state_status: null }).kind).toBe("undecided");
+    expect(deriveMergeStatus({ snapshot_available: true, mergeable: "unknown", merge_state_status: "unknown" }).kind).toBe("undecided");
+    // An older backend that omits the fields is not "undecided".
+    expect(deriveMergeStatus({ snapshot_available: true }).kind).toBe("none");
+  });
+
   it("renders nothing when the API snapshot feature is unavailable", () => {
     expect(
       deriveMergeStatus({
@@ -231,8 +246,55 @@ describe("derivePullRequestVerdict", () => {
 
   it("falls back to the checks verdict when GitHub has not decided mergeability", () => {
     expect(derivePullRequestVerdict({ ...open, checks_rollup: "success", checks_total: 4 })).toEqual({ kind: "passed", total: 4 });
-    expect(derivePullRequestVerdict({ ...open, checks_rollup: "success", merge_state_status: "unstable" }).kind).toBe("passed");
     expect(derivePullRequestVerdict({ ...open, checks_rollup: null }).kind).toBe("no_checks");
+  });
+
+  it("shows a conflict after a base merge cleared the verdict but the legacy state is dirty", () => {
+    expect(
+      derivePullRequestVerdict({ ...open, checks_rollup: "success", checks_total: 57, mergeable: null, merge_state_status: null, mergeable_state: "dirty" }),
+    ).toEqual({ kind: "conflicting" });
+    expect(
+      derivePullRequestVerdict({
+        ...open,
+        checks_rollup: "failure",
+        checks_total: 58,
+        checks_failed: 7,
+        mergeable: null,
+        merge_state_status: null,
+        mergeable_state: "dirty",
+      }),
+    ).toMatchObject({ kind: "failed", conflicting: true });
+  });
+
+  it("never reads passed while the merge verdict of an open PR is cleared", () => {
+    const cleared = { ...open, checks_rollup: "success" as const, checks_total: 57, mergeable: null, merge_state_status: null };
+    expect(derivePullRequestVerdict(cleared)).toEqual({ kind: "unknown" });
+    expect(derivePullRequestVerdict({ ...cleared, state: "draft" }).kind).toBe("draft");
+    // Without checks there is no positive claim to withhold.
+    expect(derivePullRequestVerdict({ ...cleared, checks_rollup: null }).kind).toBe("no_checks");
+  });
+
+  it("never reads passed when GitHub reports unstable beside passing stored checks", () => {
+    // Shared head commit: GitHub counts a failure of another PR's run (the same
+    // workflow can also be filtered from the stored rollup) and says `unstable`.
+    const unstable = { ...open, checks_rollup: "success" as const, checks_total: 57, mergeable: "mergeable" as const, merge_state_status: "unstable" as const };
+    expect(derivePullRequestVerdict(unstable)).toEqual({ kind: "unknown" });
+    expect(derivePullRequestVerdict({ ...unstable, state: "draft" }).kind).toBe("draft");
+    // A failure the rollup does show still leads.
+    expect(derivePullRequestVerdict({ ...unstable, checks_rollup: "failure", checks_failed: 1 }).kind).toBe("failed");
+    // A conflict still leads.
+    expect(derivePullRequestVerdict({ ...unstable, mergeable: "conflicting" }).kind).toBe("conflicting");
+  });
+
+  it("lists a check that two workflows both fail once", () => {
+    const verdict = derivePullRequestVerdict({
+      ...open,
+      checks_rollup: "failure",
+      checks_total: 58,
+      checks_failed: 2,
+      failed_check_names: ["guard-check / PR guard rules", "guard-check / PR guard rules", "lint"],
+    });
+    expect(verdict).toMatchObject({ kind: "failed", failed: 2, names: ["guard-check / PR guard rules", "lint"] });
   });
 
   it("says nothing when there is no current snapshot", () => {

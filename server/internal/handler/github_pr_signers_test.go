@@ -50,6 +50,13 @@ type signersTestBody struct {
 		CommentID string `json:"comment_id"`
 		VerdictAt string `json:"verdict_at"`
 	} `json:"signers"`
+	Reviewers []struct {
+		AgentID       string `json:"agent_id"`
+		LatestVerdict string `json:"latest_verdict"`
+		WithdrewPass  bool   `json:"withdrew_pass"`
+		CommentID     string `json:"comment_id"`
+		VerdictAt     string `json:"verdict_at"`
+	} `json:"reviewers"`
 }
 
 // newSignersFixture stores a PR, links it to an issue, binds an author agent to
@@ -93,7 +100,12 @@ func newSignersFixture(t *testing.T, link bool) signersTestFixture {
 
 func (f signersTestFixture) pass(t *testing.T, at time.Time) string {
 	t.Helper()
-	return dbfx.Comment(t, f.issueID, "**Verdict: PASS** — PR #"+strconv.Itoa(f.prNumber)+", head `"+signersTestHead+"`.\n\nReviewer: signers-endpoint-reviewer.", testutil.Cols{
+	return f.verdict(t, "PASS", at)
+}
+
+func (f signersTestFixture) verdict(t *testing.T, verdict string, at time.Time) string {
+	t.Helper()
+	return dbfx.Comment(t, f.issueID, "**Verdict: "+verdict+"** — PR #"+strconv.Itoa(f.prNumber)+", head `"+signersTestHead+"`.\n\nReviewer: signers-endpoint-reviewer.", testutil.Cols{
 		"author_type": "agent", "author_id": f.reviewer, "source_task_id": f.revTask, "created_at": at,
 	})
 }
@@ -132,6 +144,24 @@ func TestGetPullRequestSignersReturnsTheContractShape(t *testing.T) {
 	}
 	if len(got.AuthorLabs) == 0 || !slices.Equal(got.AuthorAgentIDs, []string{f.author}) || got.AuthorSource != "pr_author" || len(got.AuthorEvidence) == 0 {
 		t.Fatalf("author set = (labs=%v ids=%v source=%q evidence=%v), want populated pr_author set", got.AuthorLabs, got.AuthorAgentIDs, got.AuthorSource, got.AuthorEvidence)
+	}
+	if len(got.Reviewers) != 1 || got.Reviewers[0].AgentID != f.reviewer || got.Reviewers[0].LatestVerdict != "PASS" || got.Reviewers[0].WithdrewPass || got.Reviewers[0].CommentID != commentID || got.Reviewers[0].VerdictAt == "" {
+		t.Fatalf("reviewers = %+v, want the current-head PASS fact for comment %s", got.Reviewers, commentID)
+	}
+}
+
+func TestGetPullRequestSignersExposesAWithdrawnPass(t *testing.T) {
+	f := newSignersFixture(t, true)
+	f.pass(t, time.Now().Add(-2*time.Hour))
+	changesID := f.verdict(t, "CHANGES REQUESTED", time.Now().Add(-time.Hour))
+
+	var got signersTestBody
+	getSigners(t, memberSignersRequest(f.query("acme/widget", signersTestHead, f.issueID))).Want(http.StatusOK).JSON(&got)
+	if len(got.Signers) != 0 {
+		t.Fatalf("signers = %+v, want the withdrawn PASS removed", got.Signers)
+	}
+	if len(got.Reviewers) != 1 || got.Reviewers[0].LatestVerdict != "CHANGES REQUESTED" || !got.Reviewers[0].WithdrewPass || got.Reviewers[0].CommentID != changesID {
+		t.Fatalf("reviewers = %+v, want CHANGES REQUESTED with withdrew_pass=true from %s", got.Reviewers, changesID)
 	}
 }
 

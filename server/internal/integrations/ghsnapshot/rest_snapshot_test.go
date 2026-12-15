@@ -623,6 +623,21 @@ func TestFetchPRSnapshotRESTSupersededSuites(t *testing.T) {
 			want:    "FAILURE", wantNames: []string{"close-target"}, wantFetch: true,
 		},
 		{
+			// GitHub counts a shared commit's check against every PR on it:
+			// agent/two never ran the docs workflow, so agent/one's failure of
+			// it still blocks agent/two.
+			name: "failed run of another PR's workflow this PR never ran",
+			runs: []map[string]any{
+				inRun(done(1, 10, "guard-check", "failure"), 100), inRun(done(2, 20, "close-target", "success"), 200),
+			},
+			workflowRuns: []map[string]any{
+				onBranch(workflowRun(100, docs, "pull_request", 10, "completed", "failure"), "agent/one"),
+				onBranch(workflowRun(200, ci, "pull_request_target", 20, "completed", "success"), "agent/two"),
+			},
+			headRef: "agent/two",
+			want:    "FAILURE", wantNames: []string{"guard-check", "close-target"}, wantFetch: true,
+		},
+		{
 			name: "unknown provenance keeps the failure",
 			runs: []map[string]any{
 				inRun(done(1, 10, "close-target", "failure"), 100), inRun(done(2, 20, "close-target", "success"), 200),
@@ -737,6 +752,42 @@ func TestFetchPRSnapshotRESTSupersededSuites(t *testing.T) {
 			// result.
 			if (workflowCalls > 0) != tc.wantFetch {
 				t.Fatalf("workflow runs calls = %d, want fetch %v", workflowCalls, tc.wantFetch)
+			}
+		})
+	}
+}
+
+// GitHub can answer `mergeable: null` while `mergeable_state` already says
+// "dirty" (CHE-12795): the conflict stays a decided verdict.
+func TestFetchPRSnapshotKeepsDirtyWhenMergeableIsNull(t *testing.T) {
+	cases := []struct {
+		name, state, wantMergeable, wantState string
+	}{
+		{"dirty", "dirty", "CONFLICTING", "DIRTY"},
+		{"unknown state", "unknown", "UNKNOWN", "UNKNOWN"},
+		{"unstable is not a conflict", "unstable", "UNKNOWN", "UNKNOWN"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := snapshotServer(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/o/r/pulls/5":
+					writeTestPR(w, "sha1", nil, tc.state)
+				case "/repos/o/r/commits/sha1/check-runs":
+					_, _ = w.Write([]byte(`{"total_count":0,"check_runs":[]}`))
+				case "/repos/o/r/commits/sha1/status":
+					_, _ = w.Write([]byte(`{"total_count":0,"statuses":[]}`))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			})
+			defer srv.Close()
+			snap, err := FetchPRSnapshot(context.Background(), newTestClient(t, srv.URL), 1, "o", "r", 5)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if snap.Mergeable != tc.wantMergeable || snap.MergeStateStatus != tc.wantState {
+				t.Fatalf("mergeable=%q state=%q, want %q %q", snap.Mergeable, snap.MergeStateStatus, tc.wantMergeable, tc.wantState)
 			}
 		})
 	}

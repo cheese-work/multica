@@ -219,6 +219,7 @@ type runLaunchInput struct {
 	Broker                 *runBroker
 	CredentialSocket       string
 	DaemonExe              string
+	ClaudeSettingsPath     string // task-local claude --settings file, bound read-only
 }
 
 func (in runLaunchInput) sandboxInput(egressSocket string, repos []runSandboxRepo) runSandboxInput {
@@ -228,6 +229,7 @@ func (in runLaunchInput) sandboxInput(egressSocket string, repos []runSandboxRep
 		AgentExe: in.AgentExe, GuardShimDir: in.GuardShimDir, EgressSocket: egressSocket,
 		CredentialSocket: in.CredentialSocket,
 		DaemonExe:        in.DaemonExe, Repos: repos,
+		ClaudeSettingsPath: in.ClaudeSettingsPath,
 	}
 	if in.Broker != nil {
 		si.BrokerSocket, si.BrokerShimDir = in.Broker.Socket, in.Broker.ShimDir

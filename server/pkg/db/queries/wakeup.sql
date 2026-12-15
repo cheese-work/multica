@@ -560,3 +560,40 @@ WHERE id = @id AND issue_id = @issue_id AND workspace_id = @workspace_id
 -- from the rule instead.
 UPDATE issue_wakeup SET parent_comment_id=NULL
 WHERE workspace_id= @workspace_id AND parent_comment_id=ANY(@comment_ids::uuid[]);
+
+-- name: RepointReassignedWakeups :many
+-- CHE-12142: an issue moved from agent A to agent B. A's live issue-scoped
+-- wakeups follow it to B. Wakeups aimed at any other agent, system rules and
+-- waiver follow-ups are left alone. revision is not bumped: pending receipts
+-- are keyed to it.
+UPDATE issue_wakeup SET agent_id= @new_agent_id,updated_at=clock_timestamp()
+WHERE issue_id= @issue_id AND agent_id= @old_agent_id
+  AND disabled_at IS NULL AND system_rule IS NULL AND followup_instance_id IS NULL
+RETURNING id;
+-- name: CancelUnstartedReassignedTasks :many
+-- CHE-12142: the previous assignee's not-yet-started assignment runs and runs
+-- of the wakeups that moved to the new assignee. Running work, comment and
+-- mention runs are not touched, nor is an assignment run that absorbed a
+-- mention (CHE-12369: its coalesced_comment_ids are the only copy).
+-- CHE-12527: failure_reason names the cause, so a run withdrawn this way
+-- reads as superseded, not as an unexplained cancel.
+UPDATE agent_task_queue SET status='cancelled',completed_at=now(),prepare_lease_expires_at=NULL,
+  cancelled_by_type='system',cancelled_by_id=NULL,cancelled_by_name=NULL,error='Issue reassigned',
+  failure_reason='superseded_by_reassignment'
+WHERE issue_id= @issue_id AND agent_id= @old_agent_id
+  AND status IN ('queued','deferred') AND started_at IS NULL
+  AND ((trigger_evidence_kind='issue_assignment' AND COALESCE(cardinality(coalesced_comment_ids),0)=0) OR context->>'wakeup_id'=ANY(@wakeup_ids::text[]))
+RETURNING *;
+-- name: ReopenFiringsOfTasks :exec
+-- CHE-12142: a cancelled queued run never delivered its firing. Its receipts go
+-- back to the rule (even if dispatch already consumed them) and a moved rule
+-- that ended after that firing is rearmed, so the new assignee still gets it
+-- once.
+WITH r AS (
+ UPDATE issue_wakeup_receipt SET task_id=NULL,processed_at=NULL
+ WHERE task_id=ANY(@task_ids::uuid[]) RETURNING id
+)
+UPDATE issue_wakeup w SET enabled=true,paused_reason=NULL,next_fire_at=clock_timestamp(),
+ fire_count=GREATEST(w.fire_count-1,0),last_task_id=NULL,updated_at=clock_timestamp()
+WHERE w.id=ANY(@wakeup_ids::uuid[]) AND w.disabled_at IS NULL AND w.system_rule IS NULL
+ AND w.last_task_id=ANY(@task_ids::uuid[]);

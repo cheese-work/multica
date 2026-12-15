@@ -61,6 +61,9 @@ elif "/compare/" in endpoint:
         print(os.environ["STUB_LIVE_STATUS"])
     else:
         print(os.environ["STUB_MAIN_STATUS"])
+elif "/actions/runs?" in endpoint:
+    # CHE-12645: no scheduled workflow run exists for the candidate.
+    pass
 elif "/check-runs?" in endpoint:
     counter = state / "check-reads"
     index = int(counter.read_text()) if counter.exists() else 0

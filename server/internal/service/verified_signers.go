@@ -30,6 +30,14 @@ type VerifiedSigner struct {
 	VerdictAt time.Time `json:"verdict_at"`
 }
 
+type VerifiedReviewer struct {
+	VerifiedAgent
+	LatestVerdict string    `json:"latest_verdict"`
+	WithdrewPass  bool      `json:"withdrew_pass"`
+	CommentID     string    `json:"comment_id"`
+	VerdictAt     time.Time `json:"verdict_at"`
+}
+
 // VerifiedSignersResult holds facts only. Any merge rule lives in the consumer.
 type VerifiedSignersResult struct {
 	CommentProtection bool                `json:"comment_protection"`
@@ -39,6 +47,7 @@ type VerifiedSignersResult struct {
 	AuthorEvidence    map[string][]string `json:"author_evidence"`
 	AuthorSource      string              `json:"author_source"`
 	Signers           []VerifiedSigner    `json:"signers"`
+	Reviewers         []VerifiedReviewer  `json:"reviewers"`
 }
 
 // VerifiedSigners reads the distinct agents whose trusted PASS stands on c's
@@ -110,6 +119,7 @@ func verifiedSigners(ctx context.Context, tx pgx.Tx, workspaceID, issueID pgtype
 		AuthorAgentIDs: []string{},
 		AuthorEvidence: map[string][]string{},
 		Signers:        []VerifiedSigner{},
+		Reviewers:      []VerifiedReviewer{},
 	}
 	if authorID.Valid {
 		if a, found, err := agentIdentity(ctx, tx, workspaceID, authorID); err != nil {
@@ -130,9 +140,13 @@ func verifiedSigners(ctx context.Context, tx pgx.Tx, workspaceID, issueID pgtype
 		return out, err
 	}
 	type latest struct {
-		pass      bool
-		commentID pgtype.UUID
-		at        time.Time
+		verdict      string
+		pass         bool
+		passEver     bool
+		withdrewPass bool
+		commentID    pgtype.UUID
+		createdAt    time.Time
+		effectiveAt  time.Time
 	}
 	bySigner := map[pgtype.UUID]latest{}
 	for rows.Next() {
@@ -145,13 +159,16 @@ func verifiedSigners(ctx context.Context, tx pgx.Tx, workspaceID, issueID pgtype
 			rows.Close()
 			return out, err
 		}
-		if word, h, reviewer, ok := ParseVerdictAttestation(content); h == head && (word != "" && word != "PASS" || ok) {
-			bySigner[signer] = latest{pass: word == "PASS" && (reviewer == "" || reviewer == signerName) && ownTask && !edited, commentID: id, at: created}
-		} else if prev, seen := bySigner[signer]; edited && seen && prev.pass && created.After(prev.at) {
+		word, h, reviewer, ok := ParseVerdictAttestation(content)
+		if h == head && (word != "" && word != "PASS" || ok) {
+			prev := bySigner[signer]
+			pass := word == "PASS" && (reviewer == "" || reviewer == signerName) && ownTask && !edited
+			bySigner[signer] = latest{verdict: word, pass: pass, passEver: prev.passEver || pass, withdrewPass: word != "PASS" && (prev.passEver || prev.pass), commentID: id, createdAt: created, effectiveAt: effective}
+		} else if prev, seen := bySigner[signer]; edited && seen && prev.pass && created.After(prev.createdAt) {
 			// The edit store keeps no prior text, so an edited comment that no
 			// longer reads as a verdict on this head may have been a FAIL when it
 			// was posted. Written after the PASS, it withdraws it.
-			bySigner[signer] = latest{pass: false, commentID: id, at: created}
+			bySigner[signer] = latest{verdict: "", pass: false, passEver: prev.passEver || prev.pass, withdrewPass: true, commentID: id, createdAt: created, effectiveAt: effective}
 		}
 	}
 	rows.Close()
@@ -159,7 +176,7 @@ func verifiedSigners(ctx context.Context, tx pgx.Tx, workspaceID, issueID pgtype
 		return out, err
 	}
 	for signer, v := range bySigner {
-		if !v.pass || signer == authorID {
+		if signer == authorID {
 			continue
 		}
 		signerID := util.UUIDToString(signer)
@@ -180,9 +197,15 @@ func verifiedSigners(ctx context.Context, tx pgx.Tx, workspaceID, issueID pgtype
 		if !found {
 			a = VerifiedAgent{AgentID: util.UUIDToString(signer)}
 		}
-		out.Signers = append(out.Signers, VerifiedSigner{VerifiedAgent: a, CommentID: util.UUIDToString(v.commentID), VerdictAt: v.at})
+		if v.verdict != "" {
+			out.Reviewers = append(out.Reviewers, VerifiedReviewer{VerifiedAgent: a, LatestVerdict: v.verdict, WithdrewPass: v.withdrewPass, CommentID: util.UUIDToString(v.commentID), VerdictAt: v.effectiveAt})
+		}
+		if v.pass {
+			out.Signers = append(out.Signers, VerifiedSigner{VerifiedAgent: a, CommentID: util.UUIDToString(v.commentID), VerdictAt: v.createdAt})
+		}
 	}
 	sort.Slice(out.Signers, func(i, j int) bool { return out.Signers[i].AgentID < out.Signers[j].AgentID })
+	sort.Slice(out.Reviewers, func(i, j int) bool { return out.Reviewers[i].AgentID < out.Reviewers[j].AgentID })
 	return out, nil
 }
 
