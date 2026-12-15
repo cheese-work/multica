@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -40,24 +41,59 @@ func legacyGuardComments(t *testing.T, issueID string) int {
 	return dbfx.Count(t, `SELECT count(*) FROM comment WHERE issue_id = $1 AND author_type = 'system' AND content LIKE 'Idle started-issue guard:%'`, issueID)
 }
 
-// Default upgrade parity: with step recovery off the legacy scan finds the
-// same idle agent occurrence it always did, and acts on it.
-func TestStep5_OffKeepsLegacyOwnership(t *testing.T) {
-	f := setupStage2RecoveryFixture(t, true)
-	setWatchdogMode(t, "off")
-	idleGuardSetting(t, `{"mode":"act"}`)
-	f.ageSignals(t, 5*time.Hour)
+// Default upgrade parity: with step recovery absent, off or shadow the legacy
+// scan finds the same idle agent occurrence it always did, acts on it, and
+// recovery adds no row, task or comment.
+func TestStep5_NotOnKeepsLegacyOwnership(t *testing.T) {
+	for _, mode := range []string{"", "off", "shadow"} {
+		t.Run("mode="+mode, func(t *testing.T) {
+			f := setupStage2RecoveryFixture(t, true)
+			if mode == "" {
+				dbfx.Exec(t, `UPDATE workspace SET settings = settings - 'step_watchdog' WHERE id = $1`, testWorkspaceID)
+			} else {
+				setWatchdogMode(t, mode)
+			}
+			idleGuardSetting(t, `{"mode":"act"}`)
+			f.ageSignals(t, 5*time.Hour)
 
-	finding, ok := legacyFinding(t, f.issueID)
-	if !ok {
-		t.Fatal("legacy scan lost an idle occurrence while step recovery is off")
+			finding, ok := legacyFinding(t, f.issueID)
+			if !ok {
+				t.Fatal("legacy scan lost an idle occurrence while step recovery is not on")
+			}
+			_ = testHandler.actOnIdleFinding(context.Background(), finding.settings, finding)
+			if got := step5IssueStatus(t, f.issueID); got != "blocked" {
+				t.Fatalf("status = %q, want the legacy move to blocked", got)
+			}
+			if n := len(f.recoverRows(t)); n != 0 {
+				t.Fatalf("recover rows = %d, want 0 while step recovery is not on", n)
+			}
+		})
 	}
-	_ = testHandler.actOnIdleFinding(context.Background(), finding.settings, finding)
-	if got := step5IssueStatus(t, f.issueID); got != "blocked" {
-		t.Fatalf("status = %q, want the legacy move to blocked", got)
+}
+
+// Concurrent five-minute and minute slots, from several servers, claim and
+// dispatch one recovery for one occurrence.
+func TestStep5_ConcurrentSlotsDispatchOnce(t *testing.T) {
+	f := setupStage2RecoveryFixture(t, true)
+	f.ageSignals(t, 15*time.Minute)
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if i%2 == 0 {
+				_ = testHandler.SweepIdleStartedIssues(context.Background())
+			} else {
+				_ = testHandler.SweepStepWatchdogMinute(context.Background())
+			}
+		}(i)
 	}
-	if n := len(f.recoverRows(t)); n != 0 {
-		t.Fatalf("recover rows = %d, want 0 while step recovery is off", n)
+	wg.Wait()
+	if n := len(f.recoverRows(t)); n != 1 {
+		t.Fatalf("recover rows = %d, want exactly 1", n)
+	}
+	if n := f.activeTasks(t); n != 1 {
+		t.Fatalf("active tasks = %d, want exactly 1", n)
 	}
 }
 
