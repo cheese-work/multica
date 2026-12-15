@@ -18,7 +18,7 @@ import (
 // scripts/test-disk-pressure.sh mounts both volumes in a private mount
 // namespace (no root needed) and runs them:
 //
-//	MULTICA_PRESSURE_BYTES_VOLUME  tmpfs, size=5g
+//	MULTICA_PRESSURE_BYTES_VOLUME  tmpfs, size=8g
 //	MULTICA_PRESSURE_INODE_VOLUME  tmpfs, size=30g, nr_inodes=1000
 
 func realVolume(t *testing.T, env string) string {
@@ -151,9 +151,9 @@ func TestDiskPressureRealVolume_Bytes(t *testing.T) {
 	big := filepath.Join(dir, "ballast")
 	runRealScenario(t, realScenario{
 		dir: dir,
-		// 5 GiB volume: warn below 4 GiB free, trip below 2 GiB free.
-		warn: func() { fallocateFile(t, big, 1200*mib) },
-		trip: func() { fallocateFile(t, big, 3600*mib) },
+		// 8 GiB volume: warn below 3.2 GiB free, trip below 2 GiB free.
+		warn: func() { fallocateFile(t, big, 5500*mib) }, // ~2.6 GiB free
+		trip: func() { fallocateFile(t, big, 6400*mib) }, // ~1.75 GiB free
 		free: func() {
 			if err := os.Remove(big); err != nil && !os.IsNotExist(err) {
 				t.Fatal(err)

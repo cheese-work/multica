@@ -27,6 +27,8 @@ func TestClassifyFS(t *testing.T) {
 		{"trip on absolute bytes", fsOf(100, 9, 0, 0), pressureTrip},      // 9 GiB < 10 GiB clamp
 		{"small volume trip floor 2GiB", fsOf(10, 1, 0, 0), pressureTrip}, // 1 GiB < 2 GiB
 		{"small volume not tripped above floor", fsOf(20, 3, 0, 0), pressureWarn},
+		{"20 GiB warning on a 50 GiB mount", fsOf(50, 15, 0, 0), pressureWarn}, // 30%, 15 GiB < 20 GiB
+		{"above the 20 GiB warning", fsOf(50, 21, 0, 0), pressureOK},
 		{"warn on inodes", fsOf(500, 300, 1000, 99), pressureWarn}, // 9.9%
 		{"trip on inodes", fsOf(500, 300, 1000, 49), pressureTrip}, // 4.9%
 		{"inodes not reported", fsOf(500, 300, 0, 0), pressureOK},  // btrfs-style
@@ -205,5 +207,37 @@ func TestPressureMonitor_SweepOnTripEdge(t *testing.T) {
 	m.Observe(now, []fsSample{fsOf(500, 300, 0, 0)})
 	if o := m.Observe(now.Add(30*time.Second), []fsSample{fsOf(500, 10, 0, 0)}); !o.Sweep || !o.Tripped {
 		t.Fatalf("trip edge must sweep: %+v", o)
+	}
+}
+
+func TestPressureMonitor_WarnWithinSampleGapNeverCountsAsRecovery(t *testing.T) {
+	// 500 GiB disk, 13% free = healthy, 9% = band. After a trip: 13% at 30 s,
+	// 9% at 31 s, 13% at 36 s must not release the hold.
+	now := time.Unix(1_700_000_000, 0)
+	m := newPressureMonitor()
+	h := []fsSample{fsOf(500, 65, 0, 0)}
+	band := []fsSample{fsOf(500, 45, 0, 0)}
+	m.Observe(now, []fsSample{fsOf(500, 20, 0, 0)})
+	steps := []struct {
+		at time.Duration
+		s  []fsSample
+	}{{30 * time.Second, h}, {31 * time.Second, band}, {36 * time.Second, h}}
+	for _, st := range steps {
+		if o := m.Observe(now.Add(st.at), st.s); !o.Tripped {
+			t.Fatalf("hold released at +%v", st.at)
+		}
+	}
+	if o := m.Observe(now.Add(66*time.Second), h); o.Tripped || o.Edge != pressureEdgeRecover {
+		t.Fatalf("two spaced healthy samples must release: %+v", o)
+	}
+}
+
+func TestPressureMonitor_WarnInsideGapSweepsImmediately(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	m := newPressureMonitor()
+	m.Observe(now, []fsSample{fsOf(500, 300, 0, 0)})
+	o := m.Observe(now.Add(time.Second), []fsSample{fsOf(500, 70, 0, 0)}) // 14%: warn
+	if !o.Sweep || o.Level != pressureWarn {
+		t.Fatalf("warn one second after a healthy sample must sweep: %+v", o)
 	}
 }

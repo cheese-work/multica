@@ -18,7 +18,8 @@ import (
 // ENOSPC and leaves half-built workspaces behind. The breaker probes the
 // filesystems the daemon writes to and works at two levels:
 //
-//   - warn: free space or free inodes are getting low. The daemon starts an
+//   - warn: free space (under 15%, or under 20 GiB on volumes of 50 GiB and
+//     up) or free inodes (under 10%) are getting low. The daemon starts an
 //     immediate Tier-0 sweep (regenerable artifacts and sandbox HOME caches of
 //     inactive tasks, then the quota GC pass) instead of waiting for the GC
 //     ticker. Claims continue.
@@ -105,11 +106,15 @@ func tripBytes(total uint64) uint64 {
 	return b
 }
 
-// warnBytes is the absolute warn floor: twice the trip floor, at most 20 GiB.
+// warnBytes is the absolute warn floor: 20 GiB, scaled down to 40% of the
+// volume on small volumes but never below the trip floor.
 func warnBytes(total uint64) uint64 {
-	b := 2 * tripBytes(total)
+	b := total / 5 * 2
 	if b > warnBytesMax {
 		b = warnBytesMax
+	}
+	if t := tripBytes(total); b < t {
+		b = t
 	}
 	return b
 }
@@ -205,10 +210,19 @@ func (m *pressureMonitor) snapshot() pressureObservation {
 }
 
 // Observe folds one probe of every watched mount into the state.
+//
+// Only a healthy reading is throttled: it counts toward recovery when at least
+// pressureMinSampleGap has passed since the last counted reading, so claim-time
+// probes milliseconds apart cannot fake two samples. Every unhealthy reading,
+// warning or trip, is acted on at once and resets the recovery streak.
 func (m *pressureMonitor) Observe(now time.Time, samples []fsSample) pressureObservation {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if len(samples) == 0 {
+		// Nothing to watch (unsupported platform): never hold claims.
+		return m.snapshot()
+	}
 	worst := pressureOK
 	allRecovered := true
 	var reasons []string
@@ -224,46 +238,37 @@ func (m *pressureMonitor) Observe(now time.Time, samples []fsSample) pressureObs
 			allRecovered = false
 		}
 	}
-	if len(samples) == 0 {
-		// Nothing to watch (unsupported platform): never hold claims.
-		return m.snapshot()
-	}
-
-	first := !m.started
-	if !first && now.Sub(m.lastObs) < pressureMinSampleGap && worst < pressureTrip {
-		return m.snapshot()
-	}
-	if first || now.Sub(m.lastObs) >= pressureMinSampleGap {
-		m.lastObs = now
-	}
-	m.started = true
+	unhealthy := worst == pressureTrip || !allRecovered
 
 	edge := ""
 	switch {
-	case first:
+	case !m.started:
 		if worst == pressureTrip {
 			edge = pressureEdgeTrip
 		}
-		m.tripped = worst == pressureTrip || !allRecovered
+		m.tripped = unhealthy
 		m.healthy = 0
+		m.lastObs = now
 	case !m.tripped:
 		if worst == pressureTrip {
 			m.tripped = true
 			m.healthy = 0
+			m.lastObs = now
 			edge = pressureEdgeTrip
 		}
-	default:
-		if worst != pressureTrip && allRecovered {
-			m.healthy++
-			if m.healthy >= pressureRecoverSamples {
-				m.tripped = false
-				m.healthy = 0
-				edge = pressureEdgeRecover
-			}
-		} else {
+	case unhealthy:
+		m.healthy = 0
+		m.lastObs = now
+	case now.Sub(m.lastObs) >= pressureMinSampleGap:
+		m.lastObs = now
+		m.healthy++
+		if m.healthy >= pressureRecoverSamples {
+			m.tripped = false
 			m.healthy = 0
+			edge = pressureEdgeRecover
 		}
 	}
+	m.started = true
 
 	prev := m.level
 	level := worst
@@ -327,11 +332,43 @@ func (d *Daemon) checkDiskPressure(ctx context.Context) bool {
 		d.logger.Error("disk pressure: holding new issue claims", "reasons", obs.Reasons)
 	case pressureEdgeRecover:
 		d.logger.Warn("disk pressure: recovered, resuming issue claims")
+		d.resumeDeferredRepoSyncs()
 	}
 	if obs.Sweep {
 		d.requestPressureSweep(ctx, obs.Level)
 	}
 	return obs.Tripped
+}
+
+// deferRepoSyncWhileHeld parks a background repo sync while the breaker holds
+// claims. It reports whether the sync was deferred.
+func (d *Daemon) deferRepoSyncWhileHeld(ctx context.Context, workspaceID string, repos []RepoData) bool {
+	if !d.checkDiskPressure(ctx) {
+		return false
+	}
+	d.deferredSyncMu.Lock()
+	if d.deferredSyncs == nil {
+		d.deferredSyncs = map[string][]RepoData{}
+	}
+	d.deferredSyncs[workspaceID] = repos
+	d.deferredSyncMu.Unlock()
+	d.logger.Info("disk pressure: deferring background repo sync", "workspace_id", workspaceID, "repos", len(repos))
+	return true
+}
+
+// resumeDeferredRepoSyncs replays the syncs parked while the breaker held.
+func (d *Daemon) resumeDeferredRepoSyncs() {
+	d.deferredSyncMu.Lock()
+	pending := d.deferredSyncs
+	d.deferredSyncs = nil
+	d.deferredSyncMu.Unlock()
+	for id, repos := range pending {
+		d.bgSyncs.Add(1)
+		go func(id string, repos []RepoData) {
+			defer d.bgSyncs.Done()
+			d.syncWorkspaceRepos(id, repos)
+		}(id, repos)
+	}
 }
 
 // diskPressureLoop keeps the monitor fresh while the daemon is idle.

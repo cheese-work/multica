@@ -955,6 +955,8 @@ type Daemon struct {
 	pressure         *pressureMonitor
 	pressureProbe    func() []fsSample
 	pressureNow      func() time.Time
+	deferredSyncMu   sync.Mutex
+	deferredSyncs    map[string][]RepoData
 	pressureSweeping atomic.Bool
 
 	activeStoresMu   sync.Mutex
@@ -4380,6 +4382,12 @@ func (d *Daemon) waitBackgroundSyncs() {
 }
 
 func (d *Daemon) syncWorkspaceRepos(workspaceID string, repos []RepoData) {
+	// Disk pressure (CHE-12916): a clone or fetch into a nearly full volume only
+	// makes it worse. Keep the newest list per workspace and replay it when the
+	// breaker recovers. A task that needs a repo still syncs it on its own path.
+	if d.deferRepoSyncWhileHeld(context.Background(), workspaceID, repos) {
+		return
+	}
 	_ = d.syncWorkspaceReposContext(context.Background(), workspaceID, repos)
 }
 
@@ -6948,13 +6956,11 @@ func (d *Daemon) runBatchPoller(pollerCtx, parentCtx context.Context, sem chan i
 			nonDMBudget = d.nonDMClaimBudget()
 		}
 
-		// Disk-pressure breaker (CHE-12901 PR 2): while a watched filesystem is
-		// critically full, ask for chat tasks only. Heartbeats, terminal reports,
-		// chat and GC keep running; issue claims resume after the volume recovers.
-		if d.issueClaimsHeld(pollerCtx) {
-			zero := 0
-			nonDMBudget = &zero
-		}
+		// Disk-pressure breaker (CHE-12916): refresh the verdict before the claim.
+		// While held, claimTasksWSFirst sends hold_non_chat so the server returns
+		// chat tasks only and leaves every other task queued. Heartbeats, terminal
+		// reports, chat and GC keep running.
+		d.issueClaimsHeld(pollerCtx)
 
 		// Drain the runtimes woken since the last claim and force a server-side
 		// re-check for them so a stale cached "empty" verdict cannot strand their

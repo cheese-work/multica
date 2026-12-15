@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -15,7 +16,13 @@ func probeFilesystems(paths []string) []fsSample {
 	seen := map[uint64]bool{}
 	var out []fsSample
 	for _, p := range paths {
-		target := nearestExisting(p)
+		target, err := nearestExisting(p)
+		if err != nil {
+			// Anything but "does not exist yet" (permission denied, I/O error)
+			// means the daemon cannot see the volume it writes to: trip.
+			out = append(out, fsSample{Path: p, Err: err})
+			continue
+		}
 		var st syscall.Stat_t
 		if err := syscall.Stat(target, &st); err == nil {
 			dev := uint64(st.Dev)
@@ -44,16 +51,21 @@ func statfsSample(label, target string) fsSample {
 	}
 }
 
-func nearestExisting(p string) string {
-	for p != "" && p != "/" {
-		if _, err := os.Stat(p); err == nil {
-			return p
+// nearestExisting walks up from p only while the path is missing (ENOENT or
+// ENOTDIR). Any other stat error is returned to the caller.
+func nearestExisting(p string) (string, error) {
+	for {
+		_, err := os.Stat(p)
+		if err == nil {
+			return p, nil
+		}
+		if !errors.Is(err, syscall.ENOENT) && !errors.Is(err, syscall.ENOTDIR) {
+			return "", err
 		}
 		next := filepath.Dir(p)
 		if next == p {
-			break
+			return "", err
 		}
 		p = next
 	}
-	return "/"
 }

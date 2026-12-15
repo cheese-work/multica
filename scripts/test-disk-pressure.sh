@@ -19,7 +19,7 @@ cleanup() {
 trap cleanup EXIT
 mkdir -p "$work/bytes" "$work/inodes"
 
-mount -t tmpfs -o size=5g tmpfs "$work/bytes"
+mount -t tmpfs -o size=8g tmpfs "$work/bytes"
 mount -t tmpfs -o size=30g,nr_inodes=1000 tmpfs "$work/inodes"
 cd "$root/server"
 MULTICA_PRESSURE_BYTES_VOLUME="$work/bytes" \

@@ -14,12 +14,12 @@ import (
 )
 
 // pressureClaimFixture runs the real claim loop against a fake server that
-// records the max_non_dm_tasks of every claim and always replies empty.
+// records the hold_non_chat flag of every claim and always replies empty.
 type pressureClaimFixture struct {
 	d      *Daemon
 	claims atomic.Int64
 	mu     sync.Mutex
-	held   []bool // per claim: true when max_non_dm_tasks == 0 was sent
+	held   []bool // per claim: true when hold_non_chat was sent
 }
 
 func (f *pressureClaimFixture) record(held bool) {
@@ -48,10 +48,10 @@ func newPressureClaimFixture(t *testing.T, probe func() []fsSample, clock func()
 		w.Header().Set("Content-Type", "application/json")
 		if strings.HasSuffix(r.URL.Path, "/api/daemon/tasks/claim") {
 			var body struct {
-				MaxNonDM *int `json:"max_non_dm_tasks"`
+				HoldNonChat bool `json:"hold_non_chat"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			f.record(body.MaxNonDM != nil && *body.MaxNonDM == 0)
+			f.record(body.HoldNonChat)
 			f.claims.Add(1)
 			_, _ = w.Write([]byte(`{"tasks":[]}`))
 			return
@@ -116,7 +116,7 @@ func TestClaimLoop_TrippedClaimsChatOnly(t *testing.T) {
 	admissionWaitFor(t, "claims while tripped", func() bool { return f.count() >= 3 })
 	for i, held := range f.since(0) {
 		if !held {
-			t.Fatalf("claim %d asked for issue tasks while tripped", i)
+			t.Fatalf("claim %d did not send hold_non_chat while tripped", i)
 		}
 	}
 	if !f.d.pressure.Tripped() {
