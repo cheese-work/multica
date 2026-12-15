@@ -150,6 +150,34 @@ func (h *Handler) SetAgentRuntimePool(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// The primary runtime, the owner and the active pool are read before the
+	// agent row is locked, and the runtime locks are taken from that read. If
+	// any of them moved by the time the agent lock is held, the attempt rolls
+	// back and starts over from the locked row, so the validator always sees
+	// the primary and the pool that the lock covers.
+	for attempt := 0; attempt < maxPoolWriteAttempts; attempt++ {
+		next, done := h.setAgentRuntimePoolAttempt(w, r, existing, req, requested, member)
+		if done {
+			return
+		}
+		existing = *next
+	}
+	writeErrorCode(w, http.StatusConflict, "pool_conflict", "the agent changed while the pool was being written; retry")
+}
+
+// poolWriteBeforeAgentLockHook is a test seam: it runs after the runtime locks
+// and before the agent lock, the window in which a concurrent agent update can
+// move the primary runtime. It is nil in production.
+var poolWriteBeforeAgentLockHook func()
+
+// maxPoolWriteAttempts bounds the lock-and-reread loop of SetAgentRuntimePool.
+const maxPoolWriteAttempts = 3
+
+// setAgentRuntimePoolAttempt runs one transaction of SetAgentRuntimePool. It
+// reports done when a response was written. Otherwise it returns the agent as
+// locked, which the next attempt starts from.
+func (h *Handler) setAgentRuntimePoolAttempt(w http.ResponseWriter, r *http.Request, existing db.Agent, req setAgentRuntimePoolRequest, requested []pgtype.UUID, member db.Member) (next *db.Agent, done bool) {
+	done = true
 	ctx := r.Context()
 	tx, err := h.TxStarter.Begin(ctx)
 	if err != nil {
@@ -215,10 +243,25 @@ func (h *Handler) SetAgentRuntimePool(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if poolWriteBeforeAgentLockHook != nil {
+		poolWriteBeforeAgentLockHook()
+	}
 	agent, err := q.GetAgentForUpdate(ctx, existing.ID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to lock the agent")
 		return
+	}
+	if agent.ArchivedAt.Valid {
+		writeErrorCode(w, http.StatusConflict, "agent_archived", "an archived agent has no runtime pool to edit")
+		return
+	}
+	lockedRows, err := q.ListAgentRuntimePool(ctx, agent.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to read the runtime pool")
+		return
+	}
+	if agent.RuntimeID != existing.RuntimeID || agent.OwnerID != existing.OwnerID || !samePoolMembers(lockedRows, currentActive) {
+		return &agent, false
 	}
 	var poolRuntimes []db.AgentRuntime
 	for _, id := range effective {
@@ -279,6 +322,27 @@ func (h *Handler) SetAgentRuntimePool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, poolResponse(agent, rows))
+	return nil, true
+}
+
+// samePoolMembers reports whether the active members of rows are exactly ids,
+// in any order.
+func samePoolMembers(rows []db.AgentRuntimePool, ids []pgtype.UUID) bool {
+	active := map[pgtype.UUID]bool{}
+	for _, row := range rows {
+		if !row.RemovedAt.Valid {
+			active[row.RuntimeID] = true
+		}
+	}
+	if len(active) != len(ids) {
+		return false
+	}
+	for _, id := range ids {
+		if !active[id] {
+			return false
+		}
+	}
+	return true
 }
 
 func poolContainsRuntime(list []pgtype.UUID, id pgtype.UUID) bool {

@@ -15,9 +15,9 @@ import (
 // step 3): the pool table, agent.pool_mode, agent.seed_key,
 // agent_runtime.tags, and the two single-statement indexes.
 var agentRuntimePoolVersions = []string{
-	"99zzzz58_agent_runtime_pool",
-	"99zzzz59_agent_seed_key_idx",
-	"99zzzz60_agent_runtime_pool_runtime_idx",
+	"99zzzz84_agent_runtime_pool",
+	"99zzzz85_agent_seed_key_idx",
+	"99zzzz86_agent_runtime_pool_runtime_idx",
 }
 
 // schemaSnapshot reads every column, constraint and index of the scratch

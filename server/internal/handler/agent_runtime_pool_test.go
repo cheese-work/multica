@@ -270,6 +270,36 @@ func TestPoolWriteValidator(t *testing.T) {
 	})
 }
 
+// TestPoolWriteValidatesThePrimaryLockedWithTheAgent: a concurrent agent
+// update moves the primary runtime between the first read and the agent lock.
+// The write must validate the primary it locked, not the one it first read.
+func TestPoolWriteValidatesThePrimaryLockedWithTheAgent(t *testing.T) {
+	f := newPoolFixture(t)
+	setWorkspaceSettingForTest(t, "review_independence",
+		`{"attribute":"team","rule":"reviewer_value_not_in_author_values","agent_values":{"pool_prov_a/*":"one","pool_prov_b/*":"two"}}`)
+	a := newPoolAgent(t, f.ownerID, f.rtA1) // primary: provider a, value one
+
+	fired := 0
+	poolWriteBeforeAgentLockHook = func() {
+		fired++
+		if fired == 1 {
+			dbfx.Exec(t, `UPDATE agent SET runtime_id = $2 WHERE id = $1`, a, f.rtB) // value two
+		}
+	}
+	t.Cleanup(func() { poolWriteBeforeAgentLockHook = nil })
+
+	// Pool of provider a only: valid against the stale primary, multi-value
+	// against the locked one.
+	wantRefusal(t, putPool(f.ownerID, a, map[string]any{"runtime_ids": []string{f.rtA2}}),
+		http.StatusUnprocessableEntity, "pool_multi_value")
+	if fired < 2 {
+		t.Fatalf("hook fired %d times, want a retry after the primary moved", fired)
+	}
+	if got := poolMemberIDs(getPool(t, f.ownerID, a), false); len(got) != 0 {
+		t.Fatalf("refused write left members %v", got)
+	}
+}
+
 // TestPoolRemovalIsATombstone: a runtime dropped from the pool stays as a row
 // with removed_at, so enrollment can tell an admin removal from a new runtime,
 // and writing it again revives the row.
