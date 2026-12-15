@@ -123,12 +123,14 @@ WHERE i.workspace_id = sqlc.arg('workspace_id')
   AND t.id = ANY(sqlc.arg('run_ids')::uuid[]);
 
 -- name: ListIncidentRecoveredAgents :many
--- CHE-10030: the newest completed run of each agent since a time. An agent whose newest success is later than
+-- CHE-10030: the newest completed model run of each agent since a time. An agent whose newest success is later than
 -- its last failure of the class has recovered.
 SELECT t.agent_id, max(t.completed_at)::timestamptz AS last_success_at
 FROM agent_task_queue t
 JOIN agent a ON a.id = t.agent_id
 WHERE a.workspace_id = sqlc.arg('workspace_id')
   AND t.status = 'completed'
+  -- A run that applied a model: a script autopilot completes without calling one, so it proves no recovery.
+  AND COALESCE(t.applied_model, '') <> ''
   AND t.completed_at >= sqlc.arg('since')::timestamptz
 GROUP BY t.agent_id;

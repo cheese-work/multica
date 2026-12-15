@@ -25,12 +25,69 @@ type RerouteFailedRunResult struct {
 	Task    db.AgentTaskQueue
 }
 
+// incidentRetryStillValidFor reads, in the caller's transaction, whether the failed run is still the work an
+// incident may move or retry: issue open and assigned to the run's agent, the run is the agent's newest on the
+// issue, and the agent has no pending run on it.
+func incidentRetryStillValidFor(ctx context.Context, q *db.Queries, workspaceID, runID pgtype.UUID) (bool, error) {
+	run, err := q.GetAgentTask(ctx, runID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("load planned run: %w", err)
+	}
+	if run.Status != "failed" || !run.IssueID.Valid {
+		return false, nil
+	}
+	states, err := q.ListIncidentRetryState(ctx, db.ListIncidentRetryStateParams{WorkspaceID: workspaceID, RunIds: []pgtype.UUID{runID}})
+	if err != nil {
+		return false, fmt.Errorf("read incident retry state: %w", err)
+	}
+	return len(states) == 1 && states[0].IssueOpen && states[0].StillAssigned && states[0].IsLatest && !states[0].Busy, nil
+}
+
+func incidentRetryStillValid(ctx context.Context, q *db.Queries, parent db.AgentTaskQueue) (bool, error) {
+	if !parent.IssueID.Valid {
+		return false, nil
+	}
+	issue, err := q.GetIssue(ctx, parent.IssueID)
+	if err != nil {
+		return false, fmt.Errorf("load issue: %w", err)
+	}
+	return incidentRetryStillValidFor(ctx, q, issue.WorkspaceID, parent.ID)
+}
+
+// RetryFailedRunForIncident starts one more run for a failed run when its incident closes (CHE-10030). It is
+// the native retry with three differences (retryOpts.incident): any failure reason, no attempt budget or lineage
+// cap, and the shared fresh-replay admission. Under the parent lock it rechecks the assignment and successor
+// state, and the successor insert yields to any native retry or run that holds the slot, so a native retry is never
+// cancelled and no second successor is minted. It returns nil, nil when it yielded.
+func (s *TaskService) RetryFailedRunForIncident(ctx context.Context, runID pgtype.UUID) (*db.AgentTaskQueue, error) {
+	parent, err := s.Queries.GetAgentTask(ctx, runID)
+	if err != nil {
+		return nil, fmt.Errorf("load failed run: %w", err)
+	}
+	agent, err := s.Queries.GetAgent(ctx, parent.AgentID)
+	if err != nil {
+		return nil, fmt.Errorf("load agent: %w", err)
+	}
+	if _, held, herr := providerHoldBlocksAgent(ctx, s.runtimeLookup(), agent); herr != nil {
+		return nil, fmt.Errorf("check provider hold: %w", herr)
+	} else if held {
+		return nil, ErrRerunProviderHeld
+	}
+	hold := &recoveryHold{}
+	child, err := s.maybeRetryFailedTaskWith(ctx, parent, hold, retryOpts{incident: true})
+	s.finishRecoveryClaim(ctx, hold, childID(child), child != nil, err)
+	return child, err
+}
+
 // RerouteFailedIssueRun hands an issue whose latest run failed on fromAgent to
 // toAgent and queues one run there, in one transaction (CHE-10030). A queued run
 // moves with ReassignQueuedIssueTask instead. The assignee is read again under
 // the issue lock, so a person's reassignment or a native retry that won the race
 // is never overwritten.
-func (s *TaskService) RerouteFailedIssueRun(ctx context.Context, issue db.Issue, fromAgent, toAgent pgtype.UUID) (*RerouteFailedRunResult, error) {
+func (s *TaskService) RerouteFailedIssueRun(ctx context.Context, issue db.Issue, fromAgent, toAgent, plannedRun pgtype.UUID, expectStatus string) (*RerouteFailedRunResult, error) {
 	if fromAgent == toAgent {
 		return nil, ErrReassignSameAgent
 	}
@@ -50,7 +107,14 @@ func (s *TaskService) RerouteFailedIssueRun(ctx context.Context, issue db.Issue,
 		if err != nil {
 			return fmt.Errorf("lock issue: %w", err)
 		}
-		if live.AssigneeType.String != "agent" || live.AssigneeID != fromAgent {
+		if live.AssigneeType.String != "agent" || live.AssigneeID != fromAgent || live.Status != expectStatus {
+			return ErrRerouteNotApplicable
+		}
+		// The failed run the move was planned for must still be the agent's newest run on the issue, with
+		// nothing queued, deferred or running behind it (a native retry, a hold or a person's rerun).
+		if valid, err := incidentRetryStillValidFor(ctx, qtx, issue.WorkspaceID, plannedRun); err != nil {
+			return err
+		} else if !valid {
 			return ErrRerouteNotApplicable
 		}
 		active, err := qtx.ListActiveTasksByIssue(ctx, issue.ID)

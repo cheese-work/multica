@@ -141,28 +141,32 @@ func (handler *Handler) sweepIncidentWorkspace(ctx context.Context, workspaceID 
 				continue
 			}
 			resp, err := handler.planIncidentResponse(ctx, workspaceID, class, row.CreatedAt.Time.Add(-incident.Window))
-			if err == nil {
-				err = handler.applyIncidentResponse(ctx, workspaceID, row.ID, class, resp, incidentStrings(row.Metadata, incidentWaitingKey))
+			if err != nil {
+				failures = errors.Join(failures, err)
+				continue
 			}
-			failures = errors.Join(failures, err)
+			failures = errors.Join(failures, handler.executeIncidentMoves(ctx, workspaceID, resp),
+				handler.recordIncidentResponse(ctx, workspaceID, row.ID, class, resp, incidentList(row.Metadata, incidentWaitingKey)))
 		}
 	}
 	return failures
 }
 
-// openAndRespond plans the reroute first, so the one DM can say what moves and what waits, opens the
-// incident, then moves the work. A failed plan only drops the counts: the incident still opens.
+// openAndRespond plans and performs the reroute first, so the one DM states what committed (what moved and
+// what stays), then opens the incident and records the response on it. A failed plan only drops the counts:
+// the incident still opens.
 func (handler *Handler) openAndRespond(ctx context.Context, workspaceID pgtype.UUID, settings incidentSettings, step incident.Step, now time.Time) error {
 	resp, err := handler.planIncidentResponse(ctx, workspaceID, step.Class, now.Add(-incident.Window))
 	if err != nil {
 		slog.Warn("incident_response: reroute plan failed, opening the incident without it", "class", step.Class, "error", err)
 		resp = &incidentResponse{}
 	}
+	moveErr := handler.executeIncidentMoves(ctx, workspaceID, resp)
 	issueID, err := handler.openIncident(ctx, workspaceID, settings, step, resp)
 	if err != nil {
-		return err
+		return errors.Join(moveErr, err)
 	}
-	return handler.applyIncidentResponse(ctx, workspaceID, issueID, step.Class, resp, nil)
+	return errors.Join(moveErr, handler.recordIncidentResponse(ctx, workspaceID, issueID, step.Class, resp, nil))
 }
 
 // openIncident creates the urgent incident issue and sends the one DM in a single transaction,

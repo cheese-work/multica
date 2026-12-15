@@ -9,19 +9,17 @@ const (
 	SkipMoved       = "issue is no longer assigned to this agent"
 	SkipSuperseded  = "a newer run exists for this agent on the issue"
 	SkipBusy        = "a native retry, hold or run already exists for this agent on the issue"
-	SkipHold        = "quota or auth failure: held until the agent shows a successful run"
+	SkipUnrecovered = "no successful run on this lane since the failure"
 )
-
-// holdClasses are failures that waiting does not fix. They are retried only
-// after the agent shows a successful run later than its last failure.
-var holdClasses = map[string]bool{ClassQuota: true, ClassAuth: true}
 
 // FailedWork is a failed run of the incident class with the state of its issue
 // read when the incident closes.
 type FailedWork struct {
 	RunID, IssueID, AgentID string
-	FailedAt                time.Time
-	IssueOpen               bool
+	// Lane is the provider and model the agent runs on. Recovery is judged per lane.
+	Lane      string
+	FailedAt  time.Time
+	IssueOpen bool
 	// StillAssigned: the issue is still assigned to AgentID, so the work was not moved.
 	StillAssigned bool
 	// Latest: this run is the newest task of the agent on the issue.
@@ -43,12 +41,13 @@ type RetryPlan struct {
 	Skip  []Skip
 }
 
-// PlanRetry picks the failed runs to start again once, when the incident of
-// class closes. A close means 30 minutes without a new failure of the class. A
-// run that a native retry, hold or reroute already owns is never started a
-// second time. recovered lists agents with a successful run after their last
-// failure of the class.
-func PlanRetry(class string, runs []FailedWork, recovered map[string]bool) RetryPlan {
+// PlanRetry picks the failed runs to start again once, when the incident of any
+// class closes. A close means 30 minutes without a new failure of the class, which
+// is quiet, not recovered: a lane that nobody used is quiet too. So every run also
+// needs a verified recovery, a successful model run on its lane after the lane's
+// last failure. A run that a native retry, hold or reroute already owns is never
+// started a second time. recovered is keyed by lane.
+func PlanRetry(runs []FailedWork, recovered map[string]bool) RetryPlan {
 	var plan RetryPlan
 	seen := map[string]bool{}
 	for _, r := range runs {
@@ -60,12 +59,12 @@ func PlanRetry(class string, runs []FailedWork, recovered map[string]bool) Retry
 			reason = SkipIssueClosed
 		case !r.StillAssigned:
 			reason = SkipMoved
-		case !r.Latest:
-			reason = SkipSuperseded
 		case r.Busy:
 			reason = SkipBusy
-		case holdClasses[class] && !recovered[r.AgentID]:
-			reason = SkipHold
+		case !r.Latest:
+			reason = SkipSuperseded
+		case !recovered[r.Lane]:
+			reason = SkipUnrecovered
 		case seen[r.IssueID+"/"+r.AgentID]:
 			reason = SkipSuperseded
 		}

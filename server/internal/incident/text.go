@@ -67,19 +67,30 @@ func WaitNote(class, reason string) string {
 	return fmt.Sprintf("Provider incident `%s` is open. This issue's run stays queued: %s. It runs again when the incident closes.", class, reason)
 }
 
+// RetryOutcome is what the close did with the runs PlanRetry picked: committed results, not the plan.
+type RetryOutcome struct {
+	Started []FailedWork // a retry run was created
+	Yielded []FailedWork // another path owned the work by the time of the write: nothing was created
+	Failed  []string     // the retry write failed, with the reason
+	Skipped []Skip
+}
+
 // RetryReport lists what the close of an incident retried and skipped.
-func RetryReport(plan RetryPlan, failed []string) string {
+func RetryReport(out RetryOutcome) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Retried: %d.", len(plan.Retry))
-	for _, r := range plan.Retry {
+	fmt.Fprintf(&b, "Retried: %d.", len(out.Started))
+	for _, r := range out.Started {
 		fmt.Fprintf(&b, "\n- [%s](mention://issue/%s): run %s started again once", r.IssueID, r.IssueID, r.RunID)
 	}
-	for _, f := range failed {
+	for _, r := range out.Yielded {
+		fmt.Fprintf(&b, "\n- [%s](mention://issue/%s): run %s not started, a native retry or run took the work first", r.IssueID, r.IssueID, r.RunID)
+	}
+	for _, f := range out.Failed {
 		fmt.Fprintf(&b, "\n- not started: %s", oneLine(f, 200))
 	}
-	if len(plan.Skip) > 0 {
-		fmt.Fprintf(&b, "\nNot retried: %d.", len(plan.Skip))
-		for _, s := range plan.Skip {
+	if len(out.Skipped) > 0 {
+		fmt.Fprintf(&b, "\nNot retried: %d.", len(out.Skipped))
+		for _, s := range out.Skipped {
 			fmt.Fprintf(&b, "\n- [%s](mention://issue/%s): run %s, %s", s.IssueID, s.IssueID, s.RunID, s.Reason)
 		}
 	}

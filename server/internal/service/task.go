@@ -8796,6 +8796,19 @@ func childID(t *db.AgentTaskQueue) pgtype.UUID {
 }
 
 func (s *TaskService) maybeRetryFailedTask(ctx context.Context, parent db.AgentTaskQueue, hold *recoveryHold) (*db.AgentTaskQueue, error) {
+	return s.maybeRetryFailedTaskWith(ctx, parent, hold, retryOpts{})
+}
+
+// retryOpts widens the native retry for the one retry that closing a provider incident makes (CHE-10030).
+// The zero value is the native retry.
+type retryOpts struct {
+	// incident: retry a failure of any reason once, beyond the attempt budget and the lineage cap, through the
+	// shared fresh-replay admission, and only while the issue state read by incidentRetryStillValid holds
+	// under the parent lock. Everything else (successor slot, project, run gates, provider hold) is unchanged.
+	incident bool
+}
+
+func (s *TaskService) maybeRetryFailedTaskWith(ctx context.Context, parent db.AgentTaskQueue, hold *recoveryHold, opts retryOpts) (*db.AgentTaskQueue, error) {
 	if parent.Status != "failed" || taskfailure.ResponseProtectionUnavailable(parent.Error.String) {
 		return nil, nil
 	}
@@ -8803,8 +8816,11 @@ func (s *TaskService) maybeRetryFailedTask(ctx context.Context, parent db.AgentT
 	if parent.FailureReason.Valid {
 		reason = parent.FailureReason.String
 	}
-	if !retryableReasons[reason] {
+	if !retryableReasons[reason] && !opts.incident {
 		return nil, nil
+	}
+	if opts.incident && parent.MaxAttempts <= 1 {
+		return nil, nil // retry was disabled for this task: an incident does not revive it
 	}
 	// Autopilot has its own retry semantics (don't double-trigger) and a task
 	// with no issue/chat link has nowhere to report its retry — retryRoutable
@@ -8814,13 +8830,16 @@ func (s *TaskService) maybeRetryFailedTask(ctx context.Context, parent db.AgentT
 	}
 	// CHE-1773: a recovery-lineage task gets no generic retry from this entry
 	// point either; fail closed when the lineage cannot be read.
-	fence, err := s.fenceRecoveryLineage(ctx, s.Queries, parent.ID)
-	if err != nil {
-		return nil, fmt.Errorf("task auto-retry: recovery lineage check: %w", err)
-	}
-	if fence.Capped() {
-		s.notifyProviderFailureCap(ctx, s.Queries, parent.ID, fence)
-		return nil, nil
+	if !opts.incident {
+		fence, err := s.fenceRecoveryLineage(ctx, s.Queries, parent.ID)
+		if err != nil {
+			return nil, fmt.Errorf("task auto-retry: recovery lineage check: %w", err)
+		}
+		if fence.Capped() {
+			s.notifyProviderFailureCap(ctx, s.Queries, parent.ID, fence)
+			return nil, nil
+		}
+
 	}
 
 	// Use the reason-aware ceiling, not the raw max_attempts column, so an
@@ -8828,7 +8847,11 @@ func (s *TaskService) maybeRetryFailedTask(ctx context.Context, parent db.AgentT
 	// allowed its deferred 3rd attempt (retryAttemptCeiling raises the ceiling
 	// to 3). Runs after the lineage fence so a spent budget still notifies once;
 	// FailTask applies the same ceiling in the same order.
-	if parent.Attempt >= retryAttemptCeiling(reason, parent.MaxAttempts) {
+	ceiling := retryAttemptCeiling(reason, parent.MaxAttempts)
+	if opts.incident {
+		ceiling = max(parent.MaxAttempts, parent.Attempt+1)
+	}
+	if !opts.incident && parent.Attempt >= ceiling {
 		slog.Info("task auto-retry skipped: budget exhausted",
 			"task_id", util.UUIDToString(parent.ID),
 			"attempt", parent.Attempt,
@@ -8863,7 +8886,7 @@ func (s *TaskService) maybeRetryFailedTask(ctx context.Context, parent db.AgentT
 	// NULL for an immediate child), and write the reason-aware ceiling into the
 	// child's max_attempts so the retry chain stays self-consistent.
 	var retryFireAt pgtype.Timestamptz
-	if delay := retryDelayForFailure(reason, parent.Error.String, parent.Attempt); delay > 0 {
+	if delay := retryDelayForFailure(reason, parent.Error.String, parent.Attempt); delay > 0 && !opts.incident {
 		retryFireAt = pgtype.Timestamptz{Time: time.Now().Add(delay), Valid: true}
 	}
 	// Same advisory slot check as FailTask's path, for the same reason: skip the
@@ -8899,6 +8922,13 @@ func (s *TaskService) maybeRetryFailedTask(ctx context.Context, parent db.AgentT
 	} else if !allowed {
 		return nil, nil
 	}
+	if opts.incident {
+		if valid, verr := incidentRetryStillValid(ctx, qtx, parent); verr != nil {
+			return nil, fmt.Errorf("task auto-retry: recheck incident retry: %w", verr)
+		} else if !valid {
+			return nil, nil
+		}
+	}
 	if revoked, rerr := compactionRetryRevoked(ctx, qtx, parent); rerr != nil {
 		return nil, fmt.Errorf("task auto-retry: check compaction authority: %w", rerr)
 	} else if revoked {
@@ -8923,7 +8953,11 @@ func (s *TaskService) maybeRetryFailedTask(ctx context.Context, parent db.AgentT
 	}
 	// CHE-4568: claim through the shared store, after every gate that can
 	// decline and just before the mint, so a declined retry leaves no claim.
-	if admitted, cerr := s.claimRecovery(ctx, qtx, hold, parent.IssueID, parent.ID, RecoveryModeNativeResume, int(retryAttemptCeiling(reason, parent.MaxAttempts))); cerr != nil {
+	claimMode := RecoveryModeNativeResume
+	if opts.incident {
+		claimMode = RecoveryModeFreshReplay
+	}
+	if admitted, cerr := s.claimRecovery(ctx, qtx, hold, parent.IssueID, parent.ID, claimMode, int(ceiling)); cerr != nil {
 		return nil, fmt.Errorf("task auto-retry: recovery claim: %w", cerr)
 	} else if !admitted || !s.fenceRecoveryClaim(ctx, hold, qtx.Conn()) {
 		return nil, nil
@@ -8935,7 +8969,7 @@ func (s *TaskService) maybeRetryFailedTask(ctx context.Context, parent db.AgentT
 			NewTaskID:            dbid.NewV7(),
 			ID:                   parent.ID,
 			FireAt:               retryFireAt,
-			MaxAttempts:          pgtype.Int4{Int32: retryAttemptCeiling(reason, parent.MaxAttempts), Valid: true},
+			MaxAttempts:          pgtype.Int4{Int32: ceiling, Valid: true},
 			RuntimeMcpOverlay:    runtimeMCPOverlay.Overlay,
 			RuntimeConnectedApps: runtimeMCPOverlay.ConnectedApps,
 		})

@@ -248,6 +248,8 @@ FROM agent_task_queue t
 JOIN agent a ON a.id = t.agent_id
 WHERE a.workspace_id = $1
   AND t.status = 'completed'
+  -- A run that applied a model: a script autopilot completes without calling one, so it proves no recovery.
+  AND COALESCE(t.applied_model, '') <> ''
   AND t.completed_at >= $2::timestamptz
 GROUP BY t.agent_id
 `
@@ -262,7 +264,7 @@ type ListIncidentRecoveredAgentsRow struct {
 	LastSuccessAt pgtype.Timestamptz `json:"last_success_at"`
 }
 
-// CHE-10030: the newest completed run of each agent since a time. An agent whose newest success is later than
+// CHE-10030: the newest completed model run of each agent since a time. An agent whose newest success is later than
 // its last failure of the class has recovered.
 func (q *Queries) ListIncidentRecoveredAgents(ctx context.Context, arg ListIncidentRecoveredAgentsParams) ([]ListIncidentRecoveredAgentsRow, error) {
 	rows, err := q.db.Query(ctx, listIncidentRecoveredAgents, arg.WorkspaceID, arg.Since)

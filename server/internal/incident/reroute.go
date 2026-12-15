@@ -41,6 +41,8 @@ type Work struct {
 	IssueID string
 	AgentID string // the affected agent that holds the work
 	Role    string
+	// Status is the issue step the plan was made for. The move runs only while the issue is still there.
+	Status string
 	// Skills the holder has. A candidate must have all of them.
 	Skills []string
 	// OwnerID is the holder's owner, used for private candidates.

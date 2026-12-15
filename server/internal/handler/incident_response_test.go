@@ -2,12 +2,14 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/multica-ai/multica/server/internal/incident"
+	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/testutil"
 )
 
@@ -257,28 +259,46 @@ func TestSweepIncidentsKeepsWorkWhenNoHealthyAgent(t *testing.T) {
 	}
 }
 
-// When the incident closes, a failed run that nothing else owns is started once, a run that a native retry
-// already replaced is left alone, and a second sweep retries nothing more.
-func TestSweepIncidentsRetriesFailedRunOnceAtClose(t *testing.T) {
+// closeRerouteIncident runs the sweep that opens the incident with the healthy agent paused (the work stays),
+// ages the failures, and optionally gives the failing lane a later successful model run. It then sweeps twice.
+func closeRerouteIncident(t *testing.T, recovered bool) (fx incidentFixture, authorIssue, reviewIssue string) {
+	t.Helper()
 	fx, healthyID, authorIssue, reviewIssue := incidentRerouteFixture(t)
-	dbfx.Exec(t, `UPDATE agent SET scheduling_paused_at = now() WHERE id = $1`, healthyID) // no reroute: the work stays
+	dbfx.Exec(t, `UPDATE agent SET scheduling_paused_at = now() WHERE id = $1`, healthyID)
 	if err := testHandler.SweepIncidents(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	// A native retry already owns the review issue: a queued successor of the failed run.
 	dbfx.Task(t, fx.agentID, testutil.Cols{"runtime_id": handlerTestRuntimeID(t), "issue_id": reviewIssue, "status": "queued"})
-	dbfx.Exec(t, `UPDATE agent_task_queue SET completed_at = now() - interval '2 hours' WHERE status = 'failed' AND issue_id IN (SELECT id FROM issue WHERE workspace_id = $1 AND title LIKE 'incident victim %')`, testWorkspaceID)
-	dbfx.Exec(t, `UPDATE issue SET metadata = metadata || jsonb_build_object('incident_last_failure_at', to_char(now() - interval '2 hours', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))
+	dbfx.Exec(t, `UPDATE agent_task_queue SET completed_at = now() - interval '2 hours', created_at = now() - interval '2 hours 30 minutes'
+		WHERE status = 'failed' AND issue_id IN (SELECT id FROM issue WHERE workspace_id = $1 AND title LIKE 'incident victim %')`, testWorkspaceID)
+	dbfx.Exec(t, `UPDATE issue SET created_at = now() - interval '3 hours',
+		metadata = metadata || jsonb_build_object('incident_last_failure_at', to_char(now() - interval '2 hours', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))
 		WHERE workspace_id = $1 AND metadata ->> 'incident_class' = 'concurrency_limit'`, testWorkspaceID)
-	// Run history is read from the incident's own start, so move that back as well.
-	dbfx.Exec(t, `UPDATE issue SET created_at = now() - interval '3 hours' WHERE workspace_id = $1 AND metadata ->> 'incident_class' = 'concurrency_limit'`, testWorkspaceID)
-	dbfx.Exec(t, `UPDATE agent_task_queue SET created_at = now() - interval '2 hours 30 minutes' WHERE status = 'failed' AND issue_id IN (SELECT id FROM issue WHERE workspace_id = $1 AND title LIKE 'incident victim %')`, testWorkspaceID)
-
+	if recovered {
+		other := dbfx.Issue(t, "incident recovery proof")
+		dbfx.Task(t, fx.agentID, testutil.Cols{"runtime_id": handlerTestRuntimeID(t), "issue_id": other, "status": "completed",
+			"applied_model": "recovery-proof-model", "completed_at": testutil.Raw("now() - interval '1 hour'")})
+	}
 	for sweep := 1; sweep <= 2; sweep++ {
 		if err := testHandler.SweepIncidents(context.Background()); err != nil {
 			t.Fatalf("sweep %d: %v", sweep, err)
 		}
 	}
+	return fx, authorIssue, reviewIssue
+}
+
+func closingReport(t *testing.T) (report string) {
+	t.Helper()
+	dbfx.QueryRow(t, `SELECT c.content FROM comment c JOIN issue i ON i.id = c.issue_id
+		WHERE i.metadata ->> 'incident_class' = 'concurrency_limit' AND c.content LIKE 'Closed:%'`).Scan(&report)
+	return report
+}
+
+// When the incident closes and the lane has recovered, a failed run that nothing else owns is started once, a
+// run that a native retry already replaced is left alone, and a second sweep retries nothing more.
+func TestSweepIncidentsRetriesFailedRunOnceAtClose(t *testing.T) {
+	fx, authorIssue, reviewIssue := closeRerouteIncident(t, true)
 	var started int
 	dbfx.QueryRow(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 AND status = 'queued'`, authorIssue, fx.agentID).Scan(&started)
 	if started != 1 {
@@ -288,10 +308,94 @@ func TestSweepIncidentsRetriesFailedRunOnceAtClose(t *testing.T) {
 	if started != 1 {
 		t.Fatalf("the review issue has %d queued runs, want only the native retry", started)
 	}
-	var report string
-	dbfx.QueryRow(t, `SELECT content FROM comment c JOIN issue i ON i.id = c.issue_id
-		WHERE i.metadata ->> 'incident_class' = 'concurrency_limit' AND c.content LIKE 'Closed:%'`).Scan(&report)
+	report := closingReport(t)
 	if !strings.Contains(report, "Retried: 1.") || !strings.Contains(report, incident.SkipBusy) {
 		t.Fatalf("close comment does not say what was retried and skipped:\n%s", report)
+	}
+}
+
+// A quiet lane is not a recovered lane: with no successful model run after the failures, nothing is retried.
+func TestSweepIncidentsDoesNotRetryAnUnrecoveredLane(t *testing.T) {
+	fx, authorIssue, _ := closeRerouteIncident(t, false)
+	var queued int
+	dbfx.QueryRow(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 AND status = 'queued'`, authorIssue, fx.agentID).Scan(&queued)
+	if queued != 0 {
+		t.Fatalf("the author issue has %d queued runs, want none: the lane never recovered", queued)
+	}
+	if report := closingReport(t); !strings.Contains(report, "Retried: 0.") || !strings.Contains(report, incident.SkipUnrecovered) {
+		t.Fatalf("close comment must name the unrecovered lane:\n%s", report)
+	}
+}
+
+// The incident metadata holds primitive values only: the lists the sweep keeps are strings.
+func TestSweepIncidentsKeepsMetadataPrimitive(t *testing.T) {
+	_, _, _, reviewIssue := incidentRerouteFixture(t)
+	if err := testHandler.SweepIncidents(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var waiting string
+	dbfx.QueryRow(t, `SELECT COALESCE(metadata ->> 'incident_waiting', '') FROM issue WHERE workspace_id = $1 AND metadata ->> 'incident_class' = 'concurrency_limit'`, testWorkspaceID).Scan(&waiting)
+	if waiting != reviewIssue {
+		t.Fatalf("incident_waiting = %q, want the waiting review issue %q", waiting, reviewIssue)
+	}
+}
+
+// A move that cannot commit is not reported as done: the DM counts committed moves only.
+func TestSweepIncidentsDMCountsCommittedMovesOnly(t *testing.T) {
+	fx, healthyID, authorIssue, _ := incidentRerouteFixture(t)
+	// The healthy agent already has a queued run on the author issue, so the move cannot take the slot.
+	dbfx.Task(t, healthyID, testutil.Cols{"runtime_id": handlerTestRuntimeID(t), "issue_id": authorIssue, "status": "queued"})
+	if err := testHandler.SweepIncidents(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := issueAssignee(t, authorIssue); got != fx.agentID {
+		t.Fatalf("the author issue moved to %s although its slot was taken", got)
+	}
+	var dm string
+	dbfx.QueryRow(t, `SELECT m.content FROM chat_message m JOIN chat_session s ON s.id = m.chat_session_id
+		WHERE s.workspace_id = $1 AND s.creator_id = $2 AND m.sent_via = 'system'`, testWorkspaceID, fx.notifyUserID).Scan(&dm)
+	if !strings.Contains(dm, "Rerouted to healthy agents: 0 issues") {
+		t.Fatalf("the DM reports a move that did not commit:\n%s", dm)
+	}
+}
+
+// A move planned in an author step is not applied once the issue has moved on to review under the same assignee.
+func TestRerouteRevalidatesTheStepUnderLock(t *testing.T) {
+	fx, healthyID, authorIssue, _ := incidentRerouteFixture(t)
+	issueUUID, agentUUID, healthyUUID := parseUUID(authorIssue), parseUUID(fx.agentID), parseUUID(healthyID)
+	var failedRun string
+	dbfx.QueryRow(t, `SELECT id FROM agent_task_queue WHERE issue_id = $1 AND status = 'failed'`, authorIssue).Scan(&failedRun)
+	dbfx.Exec(t, `UPDATE issue SET status = 'agent_review' WHERE id = $1`, authorIssue)
+	issue, err := testHandler.Queries.GetIssue(context.Background(), issueUUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = testHandler.TaskService.RerouteFailedIssueRun(context.Background(), issue, agentUUID, healthyUUID, parseUUID(failedRun), "in_progress")
+	if !errors.Is(err, service.ErrRerouteNotApplicable) {
+		t.Fatalf("err = %v, want ErrRerouteNotApplicable", err)
+	}
+	if got := issueAssignee(t, authorIssue); got != fx.agentID {
+		t.Fatalf("the issue moved to %s after it left the author step", got)
+	}
+}
+
+// The close retry yields to a native retry that was queued after the plan was read: the native run is not
+// cancelled and no second successor is made.
+func TestRetryFailedRunForIncidentYieldsToNativeRetry(t *testing.T) {
+	fx, _, authorIssue, _ := incidentRerouteFixture(t)
+	var failedRun string
+	dbfx.QueryRow(t, `SELECT id FROM agent_task_queue WHERE issue_id = $1 AND status = 'failed'`, authorIssue).Scan(&failedRun)
+	dbfx.Task(t, fx.agentID, testutil.Cols{"runtime_id": handlerTestRuntimeID(t), "issue_id": authorIssue, "status": "queued", "parent_task_id": failedRun, "retry_of_task_id": failedRun})
+	child, err := testHandler.TaskService.RetryFailedRunForIncident(context.Background(), parseUUID(failedRun))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if child != nil {
+		t.Fatalf("the incident retry minted run %v next to a native retry", child.ID)
+	}
+	var queued int
+	dbfx.QueryRow(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND status = 'queued'`, authorIssue).Scan(&queued)
+	if queued != 1 {
+		t.Fatalf("%d queued runs, want only the native retry", queued)
 	}
 }

@@ -84,6 +84,32 @@ func (s *TaskService) ReassignQueuedIssueTask(
 	cancelledBy TaskCancellationActor,
 	canInvoke func(agent db.Agent) bool,
 ) (*ReassignQueuedTaskResult, error) {
+	return s.reassignQueuedIssueTask(ctx, issue, sourceTaskID, targetAgentID, actorUserID, cancelledBy, canInvoke, "")
+}
+
+// ReassignQueuedIssueTaskAtStep is ReassignQueuedIssueTask for a move planned at an issue step: under the
+// issue lock the issue must still be at expectStatus, or ErrRerouteNotApplicable is returned and nothing moves.
+func (s *TaskService) ReassignQueuedIssueTaskAtStep(
+	ctx context.Context,
+	issue db.Issue,
+	sourceTaskID pgtype.UUID,
+	targetAgentID pgtype.UUID,
+	cancelledBy TaskCancellationActor,
+	expectStatus string,
+) (*ReassignQueuedTaskResult, error) {
+	return s.reassignQueuedIssueTask(ctx, issue, sourceTaskID, targetAgentID, pgtype.UUID{}, cancelledBy, nil, expectStatus)
+}
+
+func (s *TaskService) reassignQueuedIssueTask(
+	ctx context.Context,
+	issue db.Issue,
+	sourceTaskID pgtype.UUID,
+	targetAgentID pgtype.UUID,
+	actorUserID pgtype.UUID,
+	cancelledBy TaskCancellationActor,
+	canInvoke func(agent db.Agent) bool,
+	expectStatus string,
+) (*ReassignQueuedTaskResult, error) {
 	source, err := s.Queries.GetAgentTask(ctx, sourceTaskID)
 	if err != nil {
 		return nil, fmt.Errorf("load source task: %w", err)
@@ -195,6 +221,15 @@ func (s *TaskService) ReassignQueuedIssueTask(
 		}
 		if lockedSource.AgentID == targetAgentID {
 			return ErrReassignSameAgent
+		}
+		if expectStatus != "" {
+			liveIssue, err := qtx.LockIssueForAssigneeReassign(ctx, db.LockIssueForAssigneeReassignParams{ID: issue.ID, WorkspaceID: issue.WorkspaceID})
+			if err != nil {
+				return fmt.Errorf("lock issue for step check: %w", err)
+			}
+			if liveIssue.Status != expectStatus {
+				return ErrRerouteNotApplicable
+			}
 		}
 
 		// Re-union any comments that may have coalesced into the source task
