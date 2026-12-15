@@ -3168,7 +3168,31 @@
     "scope_org": "Organisation {{target}}",
     "scope_repo": "Dépôt {{target}}",
     "scope_path": "Chemin {{target}}",
-    "shared_counts": "Les compteurs sont partagés par tous les plugins de même nom."
+    "shared_counts": "Les compteurs sont partagés par tous les plugins de même nom.",
+    "protected_paths": {
+      "title": "Chemins protégés",
+      "description": "Chemins que le broker de push refuse de modifier. Seule la politique nommée default est appliquée ; une modification s'applique au prochain push.",
+      "loading": "Chargement des chemins protégés...",
+      "load_error": "Impossible de charger les chemins protégés.",
+      "cli_footer": "CLI :",
+      "invalid": "Utilisez un chemin relatif sans \"..\", par exemple docs/**.",
+      "duplicate": "Ce motif est déjà dans la politique.",
+      "limit_reached": "Une politique contient au plus {{max}} motifs.",
+      "save_error": "Impossible d'enregistrer la politique.",
+      "source_workspace": "Espace de travail",
+      "source_initial": "Intégrée",
+      "not_enforced": "Enregistrée, non appliquée",
+      "patterns_label": "Motifs de la politique {{name}}",
+      "last_pattern": "Une politique exige au moins un motif. Utilisez Réinitialiser pour revenir à la politique intégrée.",
+      "remove_pattern": "Retirer {{pattern}}",
+      "remove": "Retirer",
+      "add_label": "Ajouter un motif à la politique {{name}}",
+      "add": "Ajouter",
+      "reset": "Revenir à l'intégrée",
+      "reset_confirm": "Supprimer cette politique et utiliser la politique intégrée ?",
+      "reset_yes": "Réinitialiser",
+      "reset_cancel": "Annuler"
+    }
   },
   "ci_watch": {
     "title": "Surveillance CI",

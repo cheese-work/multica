@@ -3284,6 +3284,30 @@
     "scope_org": "Organización {{target}}",
     "scope_repo": "Repositorio {{target}}",
     "scope_path": "Ruta {{target}}",
-    "shared_counts": "Los recuentos se comparten entre todos los plugins con este nombre."
+    "shared_counts": "Los recuentos se comparten entre todos los plugins con este nombre.",
+    "protected_paths": {
+      "title": "Rutas protegidas",
+      "description": "Rutas que el broker de push se niega a modificar. Solo se aplica la política llamada default; un cambio se aplica en el siguiente push.",
+      "loading": "Cargando rutas protegidas...",
+      "load_error": "No se pudieron cargar las rutas protegidas.",
+      "cli_footer": "CLI:",
+      "invalid": "Usa una ruta relativa sin \"..\", por ejemplo docs/**.",
+      "duplicate": "Este patrón ya está en la política.",
+      "limit_reached": "Una política admite como máximo {{max}} patrones.",
+      "save_error": "No se pudo guardar la política.",
+      "source_workspace": "Espacio de trabajo",
+      "source_initial": "Integrada",
+      "not_enforced": "Guardada, no aplicada",
+      "patterns_label": "Patrones de la política {{name}}",
+      "last_pattern": "Una política necesita al menos un patrón. Usa Restablecer para volver a la política integrada.",
+      "remove_pattern": "Quitar {{pattern}}",
+      "remove": "Quitar",
+      "add_label": "Añadir un patrón a la política {{name}}",
+      "add": "Añadir",
+      "reset": "Restablecer a la integrada",
+      "reset_confirm": "¿Eliminar esta política y usar la integrada?",
+      "reset_yes": "Restablecer",
+      "reset_cancel": "Cancelar"
+    }
   }
 }

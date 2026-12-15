@@ -3141,7 +3141,31 @@
     "scope_org": "組織 {{target}}",
     "scope_repo": "リポジトリ {{target}}",
     "scope_path": "パス {{target}}",
-    "shared_counts": "件数は同名のプラグイン全体で共有されます。"
+    "shared_counts": "件数は同名のプラグイン全体で共有されます。",
+    "protected_paths": {
+      "title": "保護パス",
+      "description": "プッシュブローカーが変更を拒否するパスです。適用されるのは default という名前のポリシーのみで、変更は次のプッシュから反映されます。",
+      "loading": "保護パスを読み込み中...",
+      "load_error": "保護パスを読み込めませんでした。",
+      "cli_footer": "CLI:",
+      "invalid": "\"..\" を含まない相対パスを使ってください（例: docs/**）。",
+      "duplicate": "このパターンは既にポリシーにあります。",
+      "limit_reached": "ポリシーのパターンは最大 {{max}} 件です。",
+      "save_error": "ポリシーを保存できませんでした。",
+      "source_workspace": "ワークスペース",
+      "source_initial": "組み込み",
+      "not_enforced": "保存済み（未適用）",
+      "patterns_label": "ポリシー {{name}} のパターン",
+      "last_pattern": "ポリシーには少なくとも 1 つのパターンが必要です。組み込みポリシーに戻すには「リセット」を使ってください。",
+      "remove_pattern": "{{pattern}} を削除",
+      "remove": "削除",
+      "add_label": "ポリシー {{name}} にパターンを追加",
+      "add": "追加",
+      "reset": "組み込みに戻す",
+      "reset_confirm": "このポリシーを削除して組み込みポリシーを使いますか？",
+      "reset_yes": "リセット",
+      "reset_cancel": "キャンセル"
+    }
   },
   "ci_watch": {
     "title": "CIウォッチャー",

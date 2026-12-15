@@ -3141,7 +3141,31 @@
     "scope_org": "조직 {{target}}",
     "scope_repo": "저장소 {{target}}",
     "scope_path": "경로 {{target}}",
-    "shared_counts": "같은 이름의 모든 플러그인이 횟수를 공유합니다."
+    "shared_counts": "같은 이름의 모든 플러그인이 횟수를 공유합니다.",
+    "protected_paths": {
+      "title": "보호 경로",
+      "description": "푸시 브로커가 변경을 거부하는 경로입니다. 이름이 default인 정책만 적용되며, 변경은 다음 푸시부터 반영됩니다.",
+      "loading": "보호 경로를 불러오는 중...",
+      "load_error": "보호 경로를 불러오지 못했습니다.",
+      "cli_footer": "CLI:",
+      "invalid": "\"..\"이 없는 상대 경로를 사용하세요. 예: docs/**.",
+      "duplicate": "이 패턴은 이미 정책에 있습니다.",
+      "limit_reached": "정책에는 패턴을 최대 {{max}}개까지 넣을 수 있습니다.",
+      "save_error": "정책을 저장하지 못했습니다.",
+      "source_workspace": "워크스페이스",
+      "source_initial": "기본 제공",
+      "not_enforced": "저장됨, 적용되지 않음",
+      "patterns_label": "정책 {{name}}의 패턴",
+      "last_pattern": "정책에는 패턴이 하나 이상 필요합니다. 기본 제공 정책으로 되돌리려면 재설정을 사용하세요.",
+      "remove_pattern": "{{pattern}} 제거",
+      "remove": "제거",
+      "add_label": "정책 {{name}}에 패턴 추가",
+      "add": "추가",
+      "reset": "기본 제공으로 재설정",
+      "reset_confirm": "이 정책을 삭제하고 기본 제공 정책을 사용할까요?",
+      "reset_yes": "재설정",
+      "reset_cancel": "취소"
+    }
   },
   "ci_watch": {
     "title": "CI 감시기",

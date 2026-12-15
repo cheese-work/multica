@@ -3141,7 +3141,31 @@
     "scope_org": "組織 {{target}}",
     "scope_repo": "儲存庫 {{target}}",
     "scope_path": "路徑 {{target}}",
-    "shared_counts": "同名外掛共用這些計數。"
+    "shared_counts": "同名外掛共用這些計數。",
+    "protected_paths": {
+      "title": "受保護路徑",
+      "description": "推送代理拒絕修改的路徑。只有名為 default 的政策會生效；變更會套用到下一次推送。",
+      "loading": "正在載入受保護路徑...",
+      "load_error": "無法載入受保護路徑。",
+      "cli_footer": "命令列：",
+      "invalid": "請使用不含 \"..\" 的相對路徑，例如 docs/**。",
+      "duplicate": "此模式已在政策中。",
+      "limit_reached": "一個政策最多包含 {{max}} 個模式。",
+      "save_error": "無法儲存政策。",
+      "source_workspace": "工作區",
+      "source_initial": "內建",
+      "not_enforced": "已儲存但不生效",
+      "patterns_label": "政策 {{name}} 的模式",
+      "last_pattern": "政策至少需要一個模式。請使用「重設」還原內建政策。",
+      "remove_pattern": "移除 {{pattern}}",
+      "remove": "移除",
+      "add_label": "為政策 {{name}} 新增模式",
+      "add": "新增",
+      "reset": "重設為內建",
+      "reset_confirm": "刪除此政策並使用內建政策？",
+      "reset_yes": "重設",
+      "reset_cancel": "取消"
+    }
   },
   "ci_watch": {
     "title": "CI 監視器",

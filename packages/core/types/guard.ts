@@ -51,3 +51,12 @@ export interface GuardDecisionFilters {
   since?: string;
   limit?: number;
 }
+
+/** One protected-path policy. Only the policy named `default` affects pushes. */
+export interface ProtectedPathPolicy {
+  name: string;
+  patterns: string[];
+  /** `workspace` is a stored row; `initial` is the built-in policy a name has until it is written. */
+  source: "workspace" | "initial";
+  updated_at: string | null;
+}

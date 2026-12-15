@@ -47,10 +47,10 @@ import {
 } from "../runtimes/schema";
 import { AffectedMachinesSchema, EMPTY_AFFECTED_MACHINES } from "../runtimes/affected-machines";
 import type { ProviderBreaker } from "../types/provider-breaker";
-import type { GuardDecision, GuardDecisionFilters, GuardStats } from "../types/guard";
+import type { GuardDecision, GuardDecisionFilters, GuardStats, ProtectedPathPolicy } from "../types/guard";
 import type { GitHubRateLimitResume, IssueWakeup, IssueWakeupInput, IssueWakeupSummaryRow, PausedWakeup, SystemWakeup, WakeupRun, WorkspaceSystemWakeup } from "../types/issue-wakeup";
 import type { WorkspaceWakeupPage, WorkspaceWakeupFilters, WakeupDefinition, WakeupDefinitionConfig, WakeupDefinitionList, WakeupDefinitionScope, WakeupEffectiveRule } from "../types/issue-wakeup";
-import { GuardDecisionListSchema, GuardStatsSchema, ProviderBreakerListSchema, WorkspaceWakeupPageSchema, IssueWakeupSchema, IssueWakeupSummaryRowSchema, GitHubRateLimitResumeListSchema, PausedWakeupSchema, SystemWakeupSchema, WakeupRunSchema, WorkspaceSystemWakeupSchema, WakeupDefinitionSchema, WakeupDefinitionListSchema, WakeupEffectiveRuleSchema } from "./schemas";
+import { GuardDecisionListSchema, GuardStatsSchema, ProtectedPathPolicyListSchema, ProtectedPathPolicySchema, ProviderBreakerListSchema, WorkspaceWakeupPageSchema, IssueWakeupSchema, IssueWakeupSummaryRowSchema, GitHubRateLimitResumeListSchema, PausedWakeupSchema, SystemWakeupSchema, WakeupRunSchema, WorkspaceSystemWakeupSchema, WakeupDefinitionSchema, WakeupDefinitionListSchema, WakeupEffectiveRuleSchema } from "./schemas";
 import { archivedInboxQuery, type ArchivedInboxFilters } from "../inbox/filters";
 import type { ArchivedInboxPage, ArchivedInboxFacets } from "../types/inbox";
 import { parseRunBudget, parseRunBudgetActionResponse, type RunBudgetActionResponse } from "../run-budget/schema";
@@ -2176,6 +2176,29 @@ export class ApiClient {
     const parsed = parseWithFallback<GuardStats | null>(raw, GuardStatsSchema, null, { endpoint: "GET /api/guard/stats" });
     if (!parsed) throw new Error("Could not load guard stats");
     return parsed;
+  }
+
+  /** Every stored protected-path policy plus the effective `default`. Owner and admin only. */
+  async listProtectedPathPolicies(workspaceId: string): Promise<ProtectedPathPolicy[]> {
+    const path = `/api/workspaces/${encodeURIComponent(workspaceId)}/protected-path-policies`;
+    const raw = await this.fetch<unknown>(path);
+    const parsed = parseWithFallback<{ policies: ProtectedPathPolicy[] } | null>(raw, ProtectedPathPolicyListSchema, null, { endpoint: `GET ${path}` });
+    if (!parsed) throw new Error("Could not load protected-path policies");
+    return parsed.policies;
+  }
+
+  /** Replaces one policy with exactly these 1 to 64 patterns. */
+  async setProtectedPathPolicy(workspaceId: string, name: string, patterns: string[]): Promise<ProtectedPathPolicy> {
+    const path = `/api/workspaces/${encodeURIComponent(workspaceId)}/protected-path-policies/${encodeURIComponent(name)}`;
+    const raw: unknown = await this.fetch(path, { method: "PUT", body: JSON.stringify({ patterns }) });
+    const parsed = parseWithFallback<ProtectedPathPolicy | null>(raw, ProtectedPathPolicySchema, null, { endpoint: `PUT ${path}` });
+    if (!parsed) throw new Error("Could not save the protected-path policy");
+    return parsed;
+  }
+
+  /** Deletes the stored row; the name then serves the built-in policy again. */
+  async deleteProtectedPathPolicy(workspaceId: string, name: string): Promise<void> {
+    await this.fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/protected-path-policies/${encodeURIComponent(name)}`, { method: "DELETE" });
   }
 
   /** The stored guard policy and its digest. An edit names the digest as its base. */

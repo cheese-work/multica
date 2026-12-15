@@ -3168,7 +3168,31 @@
     "scope_org": "Organization {{target}}",
     "scope_repo": "Repository {{target}}",
     "scope_path": "Path {{target}}",
-    "shared_counts": "Counts are shared by every plugin with this name."
+    "shared_counts": "Counts are shared by every plugin with this name.",
+    "protected_paths": {
+      "title": "Protected paths",
+      "description": "Paths the push broker refuses to change. Only the policy named default is enforced; a change applies to the next push.",
+      "loading": "Loading protected paths...",
+      "load_error": "Could not load the protected paths.",
+      "cli_footer": "CLI:",
+      "invalid": "Use a relative path without \"..\", for example docs/**.",
+      "duplicate": "This pattern is already in the policy.",
+      "limit_reached": "A policy holds at most {{max}} patterns.",
+      "save_error": "Could not save the policy.",
+      "source_workspace": "Workspace",
+      "source_initial": "Built-in",
+      "not_enforced": "Stored but not enforced",
+      "patterns_label": "Patterns of policy {{name}}",
+      "last_pattern": "A policy needs at least one pattern. Use Reset to fall back to the built-in policy.",
+      "remove_pattern": "Remove {{pattern}}",
+      "remove": "Remove",
+      "add_label": "Add a pattern to policy {{name}}",
+      "add": "Add",
+      "reset": "Reset to built-in",
+      "reset_confirm": "Delete this policy and use the built-in one?",
+      "reset_yes": "Reset",
+      "reset_cancel": "Cancel"
+    }
   },
   "ci_watch": {
     "title": "CI watcher",

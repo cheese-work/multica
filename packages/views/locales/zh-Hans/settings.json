@@ -3141,7 +3141,31 @@
     "scope_org": "组织 {{target}}",
     "scope_repo": "仓库 {{target}}",
     "scope_path": "路径 {{target}}",
-    "shared_counts": "同名插件共用这些计数。"
+    "shared_counts": "同名插件共用这些计数。",
+    "protected_paths": {
+      "title": "受保护路径",
+      "description": "推送代理拒绝修改的路径。只有名为 default 的策略会生效；修改将应用于下一次推送。",
+      "loading": "正在加载受保护路径...",
+      "load_error": "无法加载受保护路径。",
+      "cli_footer": "命令行：",
+      "invalid": "请使用不含 \"..\" 的相对路径，例如 docs/**。",
+      "duplicate": "该模式已在策略中。",
+      "limit_reached": "一个策略最多包含 {{max}} 个模式。",
+      "save_error": "无法保存策略。",
+      "source_workspace": "工作区",
+      "source_initial": "内置",
+      "not_enforced": "已保存但不生效",
+      "patterns_label": "策略 {{name}} 的模式",
+      "last_pattern": "策略至少需要一个模式。请使用 \"重置\" 恢复内置策略。",
+      "remove_pattern": "移除 {{pattern}}",
+      "remove": "移除",
+      "add_label": "向策略 {{name}} 添加模式",
+      "add": "添加",
+      "reset": "重置为内置",
+      "reset_confirm": "删除此策略并使用内置策略？",
+      "reset_yes": "重置",
+      "reset_cancel": "取消"
+    }
   },
   "ci_watch": {
     "title": "CI 监视器",

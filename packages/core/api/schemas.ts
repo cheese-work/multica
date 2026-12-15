@@ -6291,6 +6291,17 @@ export const GuardStatsSchema = z.lazy(() => z.object({
     daily: z.array(GuardDayCountsSchema).nullish().transform((v) => v ?? []),
   })),
 }));
+// Protected-path policies (CHE-13047). A row with no name drops; an unknown
+// source reads as a stored policy so the editor never offers a reset it cannot do.
+export const ProtectedPathPolicySchema = z.lazy(() => z.object({
+  name: z.string(),
+  patterns: z.array(z.string()).nullish().transform((v) => v ?? []),
+  source: z.enum(["workspace", "initial"]).catch("workspace"),
+  updated_at: z.string().nullish().transform((v) => v ?? null),
+}));
+export const ProtectedPathPolicyListSchema = z.lazy(() => z.object({
+  policies: z.array(ProtectedPathPolicySchema).nullish().transform((v) => v ?? []),
+}));
 export const GuardDecisionListSchema = z.lazy(() => z.object({
   decisions: z.array(z.object({
     id: z.string(),

@@ -1,0 +1,170 @@
+"use client";
+
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { usePersistedDraft } from "@multica/core/drafts";
+import { useWorkspaceId } from "@multica/core/hooks";
+import { useCurrentMember } from "@multica/core/permissions";
+import { protectedPathPoliciesOptions } from "@multica/core/guard/queries";
+import { useResetProtectedPathPolicy, useSetProtectedPathPolicy } from "@multica/core/guard/mutations";
+import { useProtectedPathDraftStore, type SettingsFieldsDraft } from "@multica/core/settings/draft-stores";
+import type { ProtectedPathPolicy } from "@multica/core/types";
+import { Button } from "@multica/ui/components/ui/button";
+import { Input } from "@multica/ui/components/ui/input";
+import { useT } from "../../i18n";
+
+/** The push broker enforces the policy with this name; any other name is stored and ignored. */
+export const ENFORCED_POLICY = "default";
+const MAX_PATTERNS = 64;
+const LIST_COMMAND = "multica guard protected-paths list";
+const PATTERN_EXAMPLE = "docs/**";
+const EMPTY_DRAFT: SettingsFieldsDraft = {};
+
+/** The same rule the server applies: a relative path without `..`. */
+export function validPattern(p: string): boolean {
+  return p !== "" && p.length <= 256 && !p.includes("\0") && !p.startsWith("/") && !p.split("/").includes("..");
+}
+
+/**
+ * Protected Paths (Settings → Guards): the globs the push broker refuses to change.
+ * Same rows as `multica guard protected-paths`. Owner and admin only; the routes
+ * answer 403 to everyone else, so the section is not shown to them.
+ */
+export function ProtectedPathsSection() {
+  const wsId = useWorkspaceId();
+  const { role } = useCurrentMember(wsId);
+  if (role !== "owner" && role !== "admin") return null;
+  return <ProtectedPathsPanel wsId={wsId} />;
+}
+
+function ProtectedPathsPanel({ wsId }: { wsId: string }) {
+  const { t } = useT("settings");
+  const { data, isError, refetch } = useQuery(protectedPathPoliciesOptions(wsId));
+  return (
+    <section aria-labelledby="protected-paths-heading" className="space-y-3">
+      <div className="space-y-1">
+        <h3 id="protected-paths-heading" className="text-body font-medium">{t(($) => $.guard.protected_paths.title)}</h3>
+        <p className="text-caption text-muted-foreground">{t(($) => $.guard.protected_paths.description)}</p>
+      </div>
+      {isError ? (
+        <div role="alert" className="flex items-center justify-between gap-3 text-caption text-destructive">
+          <span>{t(($) => $.guard.protected_paths.load_error)}</span>
+          <Button type="button" size="sm" variant="outline" className="min-h-11 md:min-h-0" onClick={() => void refetch()}>
+            {t(($) => $.guard.retry)}
+          </Button>
+        </div>
+      ) : !data ? (
+        <p role="status" className="text-caption text-muted-foreground">{t(($) => $.guard.protected_paths.loading)}</p>
+      ) : (
+        data.map((policy) => <PolicyCard key={policy.name} wsId={wsId} policy={policy} />)
+      )}
+      <p className="text-caption text-muted-foreground">
+        {t(($) => $.guard.protected_paths.cli_footer)} <code className="rounded-sm bg-muted px-1.5 py-px font-mono text-caption">{LIST_COMMAND}</code>
+      </p>
+    </section>
+  );
+}
+
+function PolicyCard({ wsId, policy }: { wsId: string; policy: ProtectedPathPolicy }) {
+  const { t } = useT("settings");
+  const set = useSetProtectedPathPolicy(wsId);
+  const reset = useResetProtectedPathPolicy(wsId);
+  const [draft, patchDraft, clearDraft] = usePersistedDraft(useProtectedPathDraftStore, `${wsId}:${policy.name}`, EMPTY_DRAFT);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const pattern = draft.pattern ?? "";
+  const trimmed = pattern.trim();
+  const busy = set.isPending || reset.isPending;
+  const duplicate = policy.patterns.includes(trimmed);
+  const error = trimmed === "" ? null
+    : !validPattern(trimmed) ? t(($) => $.guard.protected_paths.invalid)
+    : duplicate ? t(($) => $.guard.protected_paths.duplicate)
+    : policy.patterns.length >= MAX_PATTERNS ? t(($) => $.guard.protected_paths.limit_reached, { max: MAX_PATTERNS })
+    : null;
+  const fail = (e: unknown) => toast.error(e instanceof Error ? e.message : t(($) => $.guard.protected_paths.save_error));
+
+  const save = (patterns: string[], after?: () => void) =>
+    set.mutate({ name: policy.name, patterns }, { onSuccess: after, onError: fail });
+
+  return (
+    <div className="space-y-2 rounded-lg border border-surface-border bg-card p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-mono text-label font-medium">{policy.name}</span>
+        <span className="inline-flex h-5 items-center rounded-sm bg-muted px-2 text-caption font-semibold text-muted-foreground">
+          {policy.source === "workspace" ? t(($) => $.guard.protected_paths.source_workspace) : t(($) => $.guard.protected_paths.source_initial)}
+        </span>
+        {policy.name !== ENFORCED_POLICY && (
+          <span className="text-caption text-muted-foreground">{t(($) => $.guard.protected_paths.not_enforced)}</span>
+        )}
+      </div>
+      <ul aria-label={t(($) => $.guard.protected_paths.patterns_label, { name: policy.name })} className="space-y-1">
+        {policy.patterns.map((p) => (
+          <li key={p} className="flex items-center justify-between gap-2">
+            <code className="min-w-0 break-all font-mono text-caption">{p}</code>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="min-h-11 md:min-h-0"
+              disabled={busy || policy.patterns.length <= 1}
+              title={policy.patterns.length <= 1 ? t(($) => $.guard.protected_paths.last_pattern) : undefined}
+              aria-label={t(($) => $.guard.protected_paths.remove_pattern, { pattern: p })}
+              onClick={() => save(policy.patterns.filter((x) => x !== p))}
+            >
+              {t(($) => $.guard.protected_paths.remove)}
+            </Button>
+          </li>
+        ))}
+      </ul>
+      <form
+        className="flex flex-wrap items-start gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (trimmed === "" || error) return;
+          save([...policy.patterns, trimmed], clearDraft);
+        }}
+      >
+        <div className="min-w-0 flex-1 space-y-1">
+          <Input
+            value={pattern}
+            onChange={(e) => patchDraft({ pattern: e.target.value })}
+            placeholder={PATTERN_EXAMPLE}
+            aria-label={t(($) => $.guard.protected_paths.add_label, { name: policy.name })}
+            aria-invalid={error ? true : undefined}
+            disabled={busy}
+          />
+          {error && <p role="alert" className="text-caption text-destructive">{error}</p>}
+        </div>
+        <Button type="submit" size="sm" className="min-h-11 md:min-h-0" disabled={busy || trimmed === "" || !!error}>
+          {t(($) => $.guard.protected_paths.add)}
+        </Button>
+      </form>
+      {policy.source === "workspace" && (
+        <div className="flex flex-wrap items-center gap-2">
+          {confirmReset ? (
+            <>
+              <span className="text-caption text-muted-foreground">{t(($) => $.guard.protected_paths.reset_confirm)}</span>
+              <Button
+                type="button"
+                size="sm"
+                variant="destructive"
+                className="min-h-11 md:min-h-0"
+                disabled={busy}
+                onClick={() => reset.mutate(policy.name, { onSuccess: () => setConfirmReset(false), onError: fail })}
+              >
+                {t(($) => $.guard.protected_paths.reset_yes)}
+              </Button>
+              <Button type="button" size="sm" variant="outline" className="min-h-11 md:min-h-0" onClick={() => setConfirmReset(false)}>
+                {t(($) => $.guard.protected_paths.reset_cancel)}
+              </Button>
+            </>
+          ) : (
+            <Button type="button" size="sm" variant="outline" className="min-h-11 md:min-h-0" disabled={busy} onClick={() => setConfirmReset(true)}>
+              {t(($) => $.guard.protected_paths.reset)}
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

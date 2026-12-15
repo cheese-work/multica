@@ -3168,7 +3168,31 @@
     "scope_org": "Organization {{target}}",
     "scope_repo": "Repository {{target}}",
     "scope_path": "Path {{target}}",
-    "shared_counts": "Counts are shared by every plugin with this name."
+    "shared_counts": "Counts are shared by every plugin with this name.",
+    "protected_paths": {
+      "title": "Caminhos protegidos",
+      "description": "Caminhos que o broker de push se recusa a alterar. Apenas a política chamada default é aplicada; uma alteração vale a partir do próximo push.",
+      "loading": "Carregando caminhos protegidos...",
+      "load_error": "Não foi possível carregar os caminhos protegidos.",
+      "cli_footer": "CLI:",
+      "invalid": "Use um caminho relativo sem \"..\", por exemplo docs/**.",
+      "duplicate": "Este padrão já está na política.",
+      "limit_reached": "Uma política aceita no máximo {{max}} padrões.",
+      "save_error": "Não foi possível salvar a política.",
+      "source_workspace": "Espaço de trabalho",
+      "source_initial": "Integrada",
+      "not_enforced": "Salva, não aplicada",
+      "patterns_label": "Padrões da política {{name}}",
+      "last_pattern": "Uma política precisa de pelo menos um padrão. Use Redefinir para voltar à política integrada.",
+      "remove_pattern": "Remover {{pattern}}",
+      "remove": "Remover",
+      "add_label": "Adicionar um padrão à política {{name}}",
+      "add": "Adicionar",
+      "reset": "Redefinir para a integrada",
+      "reset_confirm": "Excluir esta política e usar a integrada?",
+      "reset_yes": "Redefinir",
+      "reset_cancel": "Cancelar"
+    }
   },
   "ci_watch": {
     "title": "CI watcher",

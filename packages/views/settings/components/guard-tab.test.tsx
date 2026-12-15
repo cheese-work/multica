@@ -9,7 +9,7 @@ import { GuardTab } from "./guard-tab";
 
 vi.mock("@multica/core/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@multica/core/api")>()),
-  api: { getGuardStats: vi.fn(), listGuardDecisions: vi.fn(), getGuardPolicy: vi.fn(), challengeGuardPolicy: vi.fn(), putGuardPolicy: vi.fn() },
+  api: { getGuardStats: vi.fn(), listGuardDecisions: vi.fn(), getGuardPolicy: vi.fn(), challengeGuardPolicy: vi.fn(), putGuardPolicy: vi.fn(), listProtectedPathPolicies: vi.fn().mockResolvedValue([]) },
 }));
 vi.mock("@multica/core/auth/webauthn", () => ({ signPasskeyChallenge: vi.fn() }));
 let role: "owner" | "member" = "owner";
