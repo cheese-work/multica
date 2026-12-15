@@ -60,9 +60,11 @@ ORDER BY pr_number;
 -- name: MoveIssueFromPullRequests :one
 -- Conditional status write for the PR merge automation. It lands only if the
 -- issue is still in the status the decision saw (two merges racing move it
--- once), is not already in the target, and the linked PRs are still all merged
--- when the write runs (a PR linked between the decision and this statement
--- keeps the issue where it is). tree_checked skips that own-links guard: the
+-- once), is not already in the target, and the linked PRs still have at least
+-- one merged and none open or draft when the write runs (a PR linked between
+-- the decision and this statement keeps the issue where it is). A
+-- closed-unmerged PR beside a merged one is a superseded attempt and does not
+-- block. tree_checked skips that own-links guard: the
 -- caller already applied the include_child_prs rule over the issue and its
 -- children (CHE-5242). Repositions and clears a duplicate mark like
 -- UpdateIssueStatus does; the target is never cancelled.
@@ -86,19 +88,23 @@ WHERE i.id = $1
       sqlc.arg('tree_checked')::bool
       OR (
       EXISTS (
-          SELECT 1 FROM issue_pull_request ipr WHERE ipr.issue_id = i.id AND ipr.link_kind = 'closing'
+          SELECT 1 FROM issue_pull_request ipr
+          JOIN github_pull_request pr ON pr.id = ipr.pull_request_id
+          WHERE ipr.issue_id = i.id AND ipr.link_kind = 'closing' AND pr.state = 'merged'
           UNION ALL
-          SELECT 1 FROM issue_vcs_pull_request ipr WHERE ipr.issue_id = i.id
+          SELECT 1 FROM issue_vcs_pull_request ipr
+          JOIN vcs_pull_request pr ON pr.id = ipr.pull_request_id
+          WHERE ipr.issue_id = i.id AND pr.state = 'merged'
       )
       AND NOT EXISTS (
           SELECT 1 FROM issue_pull_request ipr
           JOIN github_pull_request pr ON pr.id = ipr.pull_request_id
-          WHERE ipr.issue_id = i.id AND ipr.link_kind = 'closing' AND pr.state <> 'merged'
+          WHERE ipr.issue_id = i.id AND ipr.link_kind = 'closing' AND pr.state IN ('open', 'draft')
       )
       AND NOT EXISTS (
           SELECT 1 FROM issue_vcs_pull_request ipr
           JOIN vcs_pull_request pr ON pr.id = ipr.pull_request_id
-          WHERE ipr.issue_id = i.id AND pr.state <> 'merged'
+          WHERE ipr.issue_id = i.id AND pr.state IN ('open', 'draft')
       )
       )
   )
@@ -106,21 +112,25 @@ RETURNING i.*;
 
 -- name: IssuePullRequestsAllMerged :one
 -- The guard of MoveIssueFromPullRequests as a read, for the workflow handoff
--- write: at least one delivery PR is linked and none is still unmerged.
+-- write: at least one delivery PR is merged and none is open or draft.
 SELECT (
     EXISTS (
-        SELECT 1 FROM issue_pull_request ipr WHERE ipr.issue_id = $1 AND ipr.link_kind = 'closing'
+        SELECT 1 FROM issue_pull_request ipr
+        JOIN github_pull_request pr ON pr.id = ipr.pull_request_id
+        WHERE ipr.issue_id = $1 AND ipr.link_kind = 'closing' AND pr.state = 'merged'
         UNION ALL
-        SELECT 1 FROM issue_vcs_pull_request ipr WHERE ipr.issue_id = $1
+        SELECT 1 FROM issue_vcs_pull_request ipr
+        JOIN vcs_pull_request pr ON pr.id = ipr.pull_request_id
+        WHERE ipr.issue_id = $1 AND pr.state = 'merged'
     )
     AND NOT EXISTS (
         SELECT 1 FROM issue_pull_request ipr
         JOIN github_pull_request pr ON pr.id = ipr.pull_request_id
-        WHERE ipr.issue_id = $1 AND ipr.link_kind = 'closing' AND pr.state <> 'merged'
+        WHERE ipr.issue_id = $1 AND ipr.link_kind = 'closing' AND pr.state IN ('open', 'draft')
     )
     AND NOT EXISTS (
         SELECT 1 FROM issue_vcs_pull_request ipr
         JOIN vcs_pull_request pr ON pr.id = ipr.pull_request_id
-        WHERE ipr.issue_id = $1 AND pr.state <> 'merged'
+        WHERE ipr.issue_id = $1 AND pr.state IN ('open', 'draft')
     )
 )::bool AS all_merged;

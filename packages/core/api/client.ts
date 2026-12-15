@@ -282,6 +282,7 @@ import type {
   IssuePullRequestSummariesResponse,
   ListGitHubInstallationsResponse,
   GitHubRateLimitResponse,
+  GitHubRepoBindingsResponse,
   ListGitHubRepositoriesResponse,
   GitHubConnectResponse,
   ListVCSConnectionsResponse,
@@ -691,6 +692,8 @@ import {
   ListGitHubInstallationsResponseSchema,
   GitHubRateLimitResponseSchema,
   EMPTY_GITHUB_RATE_LIMIT_RESPONSE,
+  GitHubRepoBindingsResponseSchema,
+  EMPTY_GITHUB_REPO_BINDINGS_RESPONSE,
   ListGitHubRepositoriesResponseSchema,
   EMPTY_GITHUB_CONNECT_RESPONSE,
   EMPTY_LIST_GITHUB_INSTALLATIONS_RESPONSE,
@@ -4423,7 +4426,7 @@ export class ApiClient {
     });
   }
 
-  async updateWorkspace(id: string, data: { name?: string; description?: string; context?: string; settings?: Record<string, unknown>; repos?: WorkspaceRepo[]; issue_prefix?: string; avatar_url?: string; compact_prompt?: string | null; wakeups_paused?: boolean; auto_compact?: { enabled?: boolean; threshold_pct?: number; threshold_tokens_200k?: number; threshold_tokens_1m?: number } | null; harness_profile?: "personal" | "managed" | null; idle_started_guard?: { mode?: "off" | "shadow" | "act"; after_hours?: number }; step_watchdog?: { mode?: "off" | "shadow" | "on"; after_minutes?: number }; github_review_members?: Record<string, string>; github_review_authors?: Record<string, string> }): Promise<Workspace> {
+  async updateWorkspace(id: string, data: { name?: string; description?: string; context?: string; settings?: Record<string, unknown>; repos?: WorkspaceRepo[]; issue_prefix?: string; avatar_url?: string; compact_prompt?: string | null; wakeups_paused?: boolean; auto_compact?: { enabled?: boolean; threshold_pct?: number; threshold_tokens_200k?: number; threshold_tokens_1m?: number } | null; harness_profile?: "personal" | "managed" | null; idle_started_guard?: { mode?: "off" | "shadow" | "act"; after_hours?: number; after_minutes?: number | null; action?: "move" | "redispatch" }; step_watchdog?: { mode?: "off" | "shadow" | "on"; after_minutes?: number }; github_review_members?: Record<string, string>; github_review_authors?: Record<string, string> }): Promise<Workspace> {
     return this.fetch(`/api/workspaces/${id}`, {
       method: "PATCH",
       body: JSON.stringify(data),
@@ -7142,6 +7145,30 @@ export class ApiClient {
       GitHubRateLimitResponseSchema,
       EMPTY_GITHUB_RATE_LIMIT_RESPONSE,
       { endpoint: "GET /api/github/rate-limit" },
+    );
+  }
+
+  async listGitHubRepoBindings(workspaceId: string): Promise<GitHubRepoBindingsResponse> {
+    const raw = await this.fetch<unknown>(`/api/workspaces/${workspaceId}/github/repo-bindings`);
+    return parseWithFallback(
+      raw,
+      GitHubRepoBindingsResponseSchema,
+      EMPTY_GITHUB_REPO_BINDINGS_RESPONSE,
+      { endpoint: "GET /api/workspaces/:id/github/repo-bindings" },
+    );
+  }
+
+  /** Re-reads the repositories the GitHub App installation(s) cover and binds each workspace repository's GitHub repository ID (owner/admin). */
+  async syncGitHubRepoBindings(workspaceId: string): Promise<GitHubRepoBindingsResponse> {
+    const raw = await this.fetch<unknown>(
+      `/api/workspaces/${workspaceId}/github/repo-bindings/sync`,
+      { method: "POST" },
+    );
+    return parseWithFallback(
+      raw,
+      GitHubRepoBindingsResponseSchema,
+      EMPTY_GITHUB_REPO_BINDINGS_RESPONSE,
+      { endpoint: "POST /api/workspaces/:id/github/repo-bindings/sync" },
     );
   }
 

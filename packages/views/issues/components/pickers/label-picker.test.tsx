@@ -1,8 +1,10 @@
-import { screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { TooltipProvider } from "@multica/ui/components/ui/tooltip";
 import { renderWithI18n } from "../../../test/i18n";
 import { LabelPicker } from "./label-picker";
+import { hover, setTruncated, tooltipPopup } from "../../../test/truncation-test-utils";
 
 const spies = vi.hoisted(() => ({
   push: vi.fn(),
@@ -95,5 +97,57 @@ describe("LabelPicker on a skill", () => {
 
     await user.click(screen.getByRole("button", { name: "Manage labels..." }));
     expect(spies.push).toHaveBeenCalledWith("/settings?tab=labels&scope=skill");
+  });
+});
+
+describe("LabelPicker chip truncation tooltip (CHE-12459)", () => {
+  const renderPicker = (open: boolean) => {
+    const view = renderWithI18n(
+      <TooltipProvider delay={0}>
+        <LabelPicker selectedIds={["bug"]} open={open} onOpenChange={() => {}} />
+      </TooltipProvider>,
+    );
+    // The chip name is the `.truncate` span inside the chip.
+    setTruncated(view.container, true);
+    return view;
+  };
+
+  it("shows the full label name on hover when the chip clips it", async () => {
+    renderPicker(false);
+    await hover(document.querySelector<HTMLElement>("[data-slot='label-chip'] .truncate")!);
+    expect(tooltipPopup()).toHaveTextContent("Bug");
+  });
+
+  it("shows the full label name on keyboard focus", async () => {
+    renderPicker(false);
+    const name = document.querySelector<HTMLElement>("[data-slot='label-chip'] .truncate")!;
+    fireEvent.focus(name);
+    await screen.findByText("Bug", { selector: "[data-slot='tooltip-content'], [data-slot='tooltip-content'] *" });
+  });
+
+  it("does not stack the chip tooltip on an explicit picker tooltip", async () => {
+    const view = renderWithI18n(
+      <TooltipProvider delay={0}>
+        <LabelPicker selectedIds={["bug"]} tooltip="Edit labels" />
+      </TooltipProvider>,
+    );
+    setTruncated(view.container, true);
+    const name = document.querySelector<HTMLElement>("[data-slot='label-chip'] .truncate")!;
+    // Keyboard focus opens the chip tooltip when nothing suppresses it (see the
+    // focus test above); with an explicit picker tooltip it must stay closed.
+    fireEvent.focus(name);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 100));
+    });
+    // The picker's own tooltip opens; the chip's "Bug" tooltip must not stack.
+    const text = Array.from(document.querySelectorAll("[data-slot='tooltip-content']"), (n) => n.textContent).join("|");
+    expect(text).toContain("Edit labels");
+    expect(text).not.toContain("Bug");
+  });
+
+  it("shows nothing while the picker popover is open", async () => {
+    renderPicker(true);
+    await hover(document.querySelector<HTMLElement>("[data-slot='label-chip'] .truncate")!);
+    expect(tooltipPopup()).toBeNull();
   });
 });

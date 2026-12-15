@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -72,7 +73,11 @@ func PushWithLease(ctx context.Context, socket, repoDir, lease string, out io.Wr
 		return err
 	}
 	var pin Pin
-	if err := getJSON(ctx, hc, "http://broker/pin", &pin); err != nil {
+	pinURL := "http://broker/pin"
+	if slug := OriginSlug(repoDir); slug != "" {
+		pinURL += "?" + url.Values{"slug": {slug}}.Encode()
+	}
+	if err := getJSON(ctx, hc, pinURL, &pin); err != nil {
 		return err
 	}
 	bundle := exec.CommandContext(ctx, "git", "-C", repoDir, "bundle", "create", "-", ref, "^"+pin.Base)
@@ -109,6 +114,26 @@ func PushWithLease(ctx context.Context, socket, repoDir, lease string, out io.Wr
 	}
 	_, err = fmt.Fprintf(out, "pushed %s\n", ref)
 	return err
+}
+
+// OriginSlug returns the owner/repo the checkout's origin remote names, or ""
+// when there is no origin or it is not a GitHub repository. The broker uses it
+// to pick the pin of the repository a push or PR is for when the run works in
+// more than one.
+func OriginSlug(repoDir string) string {
+	gitBin := os.Getenv("MULTICA_GUARD_REAL_GIT") // the shim's own git, never the shim
+	if gitBin == "" {
+		gitBin = "git"
+	}
+	out, err := exec.Command(gitBin, "-C", repoDir, "remote", "get-url", "origin").Output()
+	if err != nil {
+		return ""
+	}
+	slug, err := ParseRepoTarget(strings.TrimSpace(string(out)))
+	if err != nil {
+		return ""
+	}
+	return slug
 }
 
 func unixClient(socket string) *http.Client {
@@ -209,6 +234,11 @@ func readToken(ctx context.Context, socket, path, staleID string, payload ReadTo
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if resp.StatusCode == http.StatusTooManyRequests {
+			if secs, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); err == nil && secs >= 0 {
+				return t, &ThrottledError{RetryAfter: time.Duration(secs) * time.Second, Message: fmt.Sprintf("read token refused (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))}
+			}
+		}
 		return t, fmt.Errorf("read token refused (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
 	}
 	err = json.NewDecoder(resp.Body).Decode(&t)
@@ -276,4 +306,32 @@ func CurrentReadToken(ctx context.Context, socket string) (string, error) {
 func CurrentReadTokenRequest(ctx context.Context, socket string, req ReadTokenRequest) (string, error) {
 	t, err := readToken(ctx, socket, "/readtoken/current", "", req)
 	return t.Token, err
+}
+
+// Merge asks the broker to merge one open PR of another agent.
+func Merge(ctx context.Context, socket string, req MergeRequest) (MergeResult, error) {
+	var res MergeResult
+	body, err := json.Marshal(req)
+	if err != nil {
+		return res, err
+	}
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://broker/pr/merge", bytes.NewReader(body))
+	if err != nil {
+		return res, err
+	}
+	hreq.Header.Set("Content-Type", "application/json")
+	resp, err := unixClient(socket).Do(hreq)
+	if err != nil {
+		return res, fmt.Errorf("broker unreachable: %w", err)
+	}
+	defer resp.Body.Close()
+	if rl, ok := rateLimitedResponse(resp); ok {
+		return res, rl
+	}
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return res, fmt.Errorf("pr merge refused (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	err = json.NewDecoder(resp.Body).Decode(&res)
+	return res, err
 }

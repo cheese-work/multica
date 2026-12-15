@@ -167,7 +167,7 @@ func (step HumanStep) validate(prefix string) error {
 	}
 	for _, field := range []struct{ name, value string }{{"action", step.Action}, {"command", step.Command}} {
 		if agentOwned(field.value) {
-			return &AskError{prefix + "." + field.name, agentOwnedMessage}
+			return &AskError{prefix + "." + field.name, agentOwnedProblem(field.value)}
 		}
 	}
 	text := step.Action + "\n" + step.Command

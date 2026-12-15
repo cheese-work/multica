@@ -46,10 +46,26 @@ func TestEffectivePathUsesLegacyOnlyWhenSiblingIsAbsent(t *testing.T) {
 	if err != nil || got != Off {
 		t.Fatalf("stop-loss legacy mode = %q, %v", got, err)
 	}
+	off := []byte(`{"run_guard":{"mode":"off"},"run_guards":{"runaway":"block"}}`)
+	got, err = EffectivePath(off, "runaway", []string{"run_guard", "mode"}, Block)
+	if err != nil || got != Off {
+		t.Fatalf("explicit off must beat grouped block, got %q, %v", got, err)
+	}
+	// CHE-12636: the umbrella only lowers a sub-guard, it never raises one.
 	grouped := []byte(`{"run_guard":{"mode":"warn"},"run_guards":{"runaway":"block"}}`)
 	got, err = EffectivePath(grouped, "runaway", []string{"run_guard", "mode"}, Off)
-	if err != nil || got != Block {
-		t.Fatalf("grouped mode = %q, %v", got, err)
+	if err != nil || got != Warn {
+		t.Fatalf("block umbrella must not raise explicit warn, got %q, %v", got, err)
+	}
+	unset := []byte(`{"run_guards":{"runaway":"block"}}`)
+	got, err = EffectivePath(unset, "runaway", []string{"run_guard", "stop_loss", "mode"}, Warn)
+	if err != nil || got != Warn {
+		t.Fatalf("block umbrella must not raise an unset warn default, got %q, %v", got, err)
+	}
+	lower := []byte(`{"run_guards":{"runaway":"warn"}}`)
+	got, err = EffectivePath(lower, "runaway", []string{"run_budget", "mode"}, Block)
+	if err != nil || got != Warn {
+		t.Fatalf("warn umbrella must lower a block default, got %q, %v", got, err)
 	}
 }
 
