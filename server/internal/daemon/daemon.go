@@ -898,6 +898,9 @@ type Daemon struct {
 	// startupGate, when set, runs after startup preflight and blocks until the
 	// daemon may start its loops. Set before Run; supervised workers only.
 	startupGate func(ctx context.Context) error
+	// recoveryDeferred makes recoverOrphans a no-op until the supervised worker
+	// commits; recoverTrackedOrphans then runs what was skipped.
+	recoveryDeferred atomic.Bool
 
 	// claimMu guards pauseClaims and claimsInFlight. It is held only for the
 	// microseconds it takes to make a decision; ClaimTask itself runs without

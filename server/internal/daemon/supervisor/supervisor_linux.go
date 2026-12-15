@@ -889,10 +889,6 @@ func RunWorker(ctx context.Context, getenv func(string) string, cb WorkerCallbac
 	if err := sendWorkerEnvelope(MsgActiveAck, epochs.Current(), ActiveAckPayload{Epoch: epochs.Current()}); err != nil {
 		return fmt.Errorf("send active ack: %w", err)
 	}
-	if cb.OnServiceClient != nil {
-		cb.OnServiceClient(svcClient)
-	}
-
 	type readResult struct {
 		env     Envelope
 		err     error
@@ -925,6 +921,12 @@ func RunWorker(ctx context.Context, getenv func(string) string, cb WorkerCallbac
 			msgCh <- readResult{env: env}
 		}
 	}()
+
+	// The reader above runs before the callback, so a worker may call the
+	// supervisor from it and get the reply.
+	if cb.OnServiceClient != nil {
+		cb.OnServiceClient(svcClient)
+	}
 
 	var parentDeathOnce sync.Once
 	notifyParentDeath := func() {

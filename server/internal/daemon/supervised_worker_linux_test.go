@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -31,6 +32,11 @@ type workerServer struct {
 	dereg    map[string]int // runtime id -> deregistrations
 	// rejectRegister makes every registration fail with a server error.
 	rejectRegister atomic.Bool
+	// rejected counts registrations refused because of rejectRegister.
+	rejected atomic.Int32
+	// recovered counts recover-orphans calls, which fail the server's live
+	// tasks on the runtime.
+	recovered atomic.Int32
 }
 
 func newWorkerServer(t *testing.T) *workerServer {
@@ -50,7 +56,11 @@ func newWorkerServer(t *testing.T) *workerServer {
 		case r.URL.Path == "/api/daemon/workspaces/ws-1/runtime-profiles":
 			_ = json.NewEncoder(w).Encode(RuntimeProfilesResponse{WorkspaceID: "ws-1"})
 		case r.URL.Path == "/api/daemon/register" && s.rejectRegister.Load():
+			s.rejected.Add(1)
 			http.Error(w, "registration refused", http.StatusInternalServerError)
+		case strings.HasSuffix(r.URL.Path, "/recover-orphans"):
+			s.recovered.Add(1)
+			_, _ = w.Write([]byte(`{}`))
 		case r.URL.Path == "/api/daemon/register":
 			s.mu.Lock()
 			s.register[id]++
@@ -161,10 +171,22 @@ func writeProfileToken(t *testing.T, profile string) {
 // returns the worker side of it.
 func attachedClient(t *testing.T, gen string) *supervisor.ServiceClient {
 	t.Helper()
+	return attachedClientTo(t, newBudgetSupervisor(t), gen)
+}
+
+func newBudgetSupervisor(t *testing.T) *supervisor.Supervisor {
+	t.Helper()
 	sup, err := supervisor.New(supervisor.Config{StateDir: t.TempDir(), WorkerBinary: "/bin/true", MaxConcurrentTasks: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
+	return sup
+}
+
+// attachedClientTo is attachedClient for a supervisor that several worker
+// generations share.
+func attachedClientTo(t *testing.T, sup *supervisor.Supervisor, gen string) *supervisor.ServiceClient {
+	t.Helper()
 	parent, child, err := supervisor.NewSocketPair()
 	if err != nil {
 		t.Fatal(err)
@@ -215,6 +237,53 @@ func TestSupervisedWorkerClaimsNothingUntilCommitted(t *testing.T) {
 	waitUntil(t, "first claim after commit", 5*time.Second, func() bool { return srv.claimed("gen-a") > 0 })
 	if err := cb.OnShutdown(context.Background()); err != nil {
 		t.Fatalf("OnShutdown: %v", err)
+	}
+}
+
+// Startup recovery fails the server's live tasks on a runtime. A candidate must
+// not run it before the supervisor can say no other generation holds tasks, and
+// never while one still lives: the incumbent's tasks share the runtime IDs.
+func TestSupervisedWorkerDefersOrphanRecoveryUntilOwnershipIsKnown(t *testing.T) {
+	redirectTestHome(t, t.TempDir())
+	writeProfileToken(t, "sw-recover")
+	for _, tc := range []struct {
+		name        string
+		peer        bool
+		wantRecover bool
+	}{
+		{"cold start recovers once committed", false, true},
+		{"live incumbent is never recovered", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newWorkerServer(t)
+			sup := newBudgetSupervisor(t)
+			if tc.peer {
+				peer := attachedClientTo(t, sup, "incumbent")
+				if err := peer.PublishOwnership(context.Background(), supervisor.OwnershipFacts{Seq: 1, Complete: true}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w := NewSupervisedWorker(staticConfig(workerTestConfig(t, srv.URL, "shared", "sw-recover")), quietLogger())
+			cb := w.Callbacks()
+			if _, err := cb.OnPrepared(); err != nil {
+				t.Fatal(err)
+			}
+			if err := cb.OnActivate(context.Background(), 1); err != nil {
+				t.Fatal(err)
+			}
+			if n := srv.recovered.Load(); n != 0 {
+				t.Fatalf("candidate recovered orphans %d times before it was committed", n)
+			}
+			cb.OnServiceClient(attachedClientTo(t, sup, "candidate"))
+			waitUntil(t, "claims", 5*time.Second, func() bool { return srv.claimed("shared") > 0 })
+			time.Sleep(300 * time.Millisecond)
+			if got := srv.recovered.Load() > 0; got != tc.wantRecover {
+				t.Fatalf("recovered = %v (%d calls), want %v", got, srv.recovered.Load(), tc.wantRecover)
+			}
+			if err := cb.OnShutdown(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 
@@ -592,8 +661,13 @@ func TestSupervisedWorkerRealProcessFailedCandidateRollsBack(t *testing.T) {
 	incumbent := r.sup.Snapshot().ActiveWorker.GenerationID
 	r.srv.rejectRegister.Store(true)
 	rec := r.handoverTo("shared")
-	if rec.Outcome != supervisor.HandoverRolledBack && rec.Outcome != supervisor.HandoverAbortedPrepare {
-		t.Fatalf("handover outcome = %s (%s), want the candidate refused", rec.Outcome, rec.Reason)
+	// Rolled back, not aborted at prepare: the candidate got as far as
+	// activation and its registration was refused by the server.
+	if rec.Outcome != supervisor.HandoverRolledBack {
+		t.Fatalf("handover outcome = %s (%s), want rolled_back", rec.Outcome, rec.Reason)
+	}
+	if n := r.srv.rejected.Load(); n == 0 {
+		t.Fatal("the candidate's registration was never attempted and refused")
 	}
 	r.srv.rejectRegister.Store(false)
 	snap := r.sup.Snapshot()

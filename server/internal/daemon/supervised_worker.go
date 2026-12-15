@@ -129,6 +129,7 @@ func (w *SupervisedWorker) prepare() (supervisor.PreparedInfo, error) {
 		return supervisor.PreparedInfo{}, err
 	}
 	d.startupGate = w.holdAtGate
+	d.recoveryDeferred.Store(true)
 	w.mu.Lock()
 	w.d = d
 	w.mu.Unlock()
@@ -232,6 +233,9 @@ func (w *SupervisedWorker) attach(client *supervisor.ServiceClient) {
 	d.publishOwnership(w.runCtx)
 	w.committed.Store(true)
 	close(w.gate)
+	// Startup recovery was deferred: with the ownership client attached the
+	// supervisor can now say whether a peer generation still holds tasks.
+	go d.recoverTrackedOrphans(w.runCtx)
 }
 
 func (w *SupervisedWorker) quiesce(ctx context.Context) (supervisor.QuiescedPayload, error) {
