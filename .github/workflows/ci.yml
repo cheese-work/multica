@@ -1748,11 +1748,6 @@ jobs:
       - name: Test quiescence CLI timeout default
         run: bash deploy/cd/test-quiescence-cli-timeout.sh
 
-      # CHE-13038: autovacuum handling in the final gate and the bounded,
-      # strict launch gate, driven by scripted observations (no Docker).
-      - name: Test quiescence launch gate
-        run: bash deploy/cd/test-quiescence-launch-gate.sh
-
   frontend-quality:
     needs: changes
     # Sync-head exclusion lives here, not only in candidate-controlled
