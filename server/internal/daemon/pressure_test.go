@@ -29,9 +29,10 @@ func TestClassifyFS(t *testing.T) {
 		{"small volume not tripped above floor", fsOf(20, 3, 0, 0), pressureWarn},
 		{"20 GiB warning on a 50 GiB mount", fsOf(50, 15, 0, 0), pressureWarn}, // 30%, 15 GiB < 20 GiB
 		{"above the 20 GiB warning", fsOf(50, 21, 0, 0), pressureOK},
-		{"warn on inodes", fsOf(500, 300, 1000, 99), pressureWarn}, // 9.9%
-		{"trip on inodes", fsOf(500, 300, 1000, 49), pressureTrip}, // 4.9%
-		{"inodes not reported", fsOf(500, 300, 0, 0), pressureOK},  // btrfs-style
+		{"20 GiB warning on a 32 GiB mount", fsOf(32, 15, 0, 0), pressureWarn}, // 47%, 15 GiB < 20 GiB
+		{"warn on inodes", fsOf(500, 300, 1000, 99), pressureWarn},             // 9.9%
+		{"trip on inodes", fsOf(500, 300, 1000, 49), pressureTrip},             // 4.9%
+		{"inodes not reported", fsOf(500, 300, 0, 0), pressureOK},              // btrfs-style
 		{"probe failure trips", fsSample{Path: "/x", Err: errTestProbe}, pressureTrip},
 		{"zero total is a failure", fsSample{Path: "/x"}, pressureTrip},
 	}

@@ -18,8 +18,7 @@ import (
 // ENOSPC and leaves half-built workspaces behind. The breaker probes the
 // filesystems the daemon writes to and works at two levels:
 //
-//   - warn: free space (under 15%, or under 20 GiB on volumes of 50 GiB and
-//     up) or free inodes (under 10%) are getting low. The daemon starts an
+//   - warn: free space (under 15%, or under 20 GiB) or free inodes (under 10%) are getting low. The daemon starts an
 //     immediate Tier-0 sweep (regenerable artifacts and sandbox HOME caches of
 //     inactive tasks, then the quota GC pass) instead of waiting for the GC
 //     ticker. Claims continue.
@@ -75,11 +74,12 @@ const (
 	recoverFreePercent      = 12.0
 	recoverFreeInodePercent = 8.0
 
-	tripBytesMin  = 2 * gibBytes
-	tripBytesMax  = 10 * gibBytes
-	warnBytesMax  = 20 * gibBytes
-	gibBytes      = uint64(1) << 30
-	recoverFactor = 1.5 // recovered free bytes >= trip bytes x 1.5
+	tripBytesMin = 2 * gibBytes
+	tripBytesMax = 10 * gibBytes
+	// warnBytesFloor is the fixed 20 GiB warning, independent of the trip clamp.
+	warnBytesFloor = 20 * gibBytes
+	gibBytes       = uint64(1) << 30
+	recoverFactor  = 1.5 // recovered free bytes >= trip bytes x 1.5
 )
 
 // fsSample is one statfs reading. Files == 0 means the filesystem does not
@@ -102,19 +102,6 @@ func tripBytes(total uint64) uint64 {
 	}
 	if b > tripBytesMax {
 		b = tripBytesMax
-	}
-	return b
-}
-
-// warnBytes is the absolute warn floor: 20 GiB, scaled down to 40% of the
-// volume on small volumes but never below the trip floor.
-func warnBytes(total uint64) uint64 {
-	b := total / 5 * 2
-	if b > warnBytesMax {
-		b = warnBytesMax
-	}
-	if t := tripBytes(total); b < t {
-		b = t
 	}
 	return b
 }
@@ -144,7 +131,7 @@ func classifyFS(s fsSample) (pressureLevel, string) {
 		return pressureTrip, fmt.Sprintf("%s: %.1f%% free (%d MiB)", s.Path, free, s.Avail>>20)
 	case inodes >= 0 && inodes < tripFreeInodePercent:
 		return pressureTrip, fmt.Sprintf("%s: %.1f%% inodes free", s.Path, inodes)
-	case free < warnFreePercent || s.Avail < warnBytes(s.Total):
+	case free < warnFreePercent || s.Avail < warnBytesFloor:
 		return pressureWarn, fmt.Sprintf("%s: %.1f%% free (%d MiB)", s.Path, free, s.Avail>>20)
 	case inodes >= 0 && inodes < warnFreeInodePercent:
 		return pressureWarn, fmt.Sprintf("%s: %.1f%% inodes free", s.Path, inodes)
@@ -350,10 +337,28 @@ func (d *Daemon) deferRepoSyncWhileHeld(ctx context.Context, workspaceID string,
 	if d.deferredSyncs == nil {
 		d.deferredSyncs = map[string][]RepoData{}
 	}
-	d.deferredSyncs[workspaceID] = repos
+	// Background syncs carry partial lists (the repos one task registered), so
+	// merge by URL rather than keeping only the newest list.
+	d.deferredSyncs[workspaceID] = mergeRepoData(d.deferredSyncs[workspaceID], repos)
 	d.deferredSyncMu.Unlock()
 	d.logger.Info("disk pressure: deferring background repo sync", "workspace_id", workspaceID, "repos", len(repos))
 	return true
+}
+
+// mergeRepoData returns have plus every repo of add whose URL is not in have;
+// a repo present in both takes add's copy.
+func mergeRepoData(have, add []RepoData) []RepoData {
+	out := make([]RepoData, 0, len(have)+len(add))
+	idx := map[string]int{}
+	for _, r := range append(append([]RepoData(nil), have...), add...) {
+		if i, ok := idx[r.URL]; ok {
+			out[i] = r
+			continue
+		}
+		idx[r.URL] = len(out)
+		out = append(out, r)
+	}
+	return out
 }
 
 // resumeDeferredRepoSyncs replays the syncs parked while the breaker held.

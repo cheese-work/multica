@@ -37,3 +37,17 @@ func TestProbeFilesystems_InaccessiblePathTrips(t *testing.T) {
 		t.Fatalf("probe error classified %v, want trip", lvl)
 	}
 }
+
+func TestProbeFilesystems_FileWhereDirectoryShouldBeTrips(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "afile")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := probeFilesystems([]string{filepath.Join(file, "child")})
+	if len(got) != 1 || got[0].Err == nil {
+		t.Fatalf("a child path under a regular file must be a probe error: %+v", got)
+	}
+	if lvl, _ := classifyFS(got[0]); lvl != pressureTrip {
+		t.Fatalf("classified %v, want trip", lvl)
+	}
+}

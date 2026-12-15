@@ -51,15 +51,16 @@ func statfsSample(label, target string) fsSample {
 	}
 }
 
-// nearestExisting walks up from p only while the path is missing (ENOENT or
-// ENOTDIR). Any other stat error is returned to the caller.
+// nearestExisting walks up from p only while the path is missing (ENOENT).
+// Any other stat error, ENOTDIR (a file where a directory should be) included,
+// is returned to the caller: the daemon cannot write there.
 func nearestExisting(p string) (string, error) {
 	for {
 		_, err := os.Stat(p)
 		if err == nil {
 			return p, nil
 		}
-		if !errors.Is(err, syscall.ENOENT) && !errors.Is(err, syscall.ENOTDIR) {
+		if !errors.Is(err, syscall.ENOENT) {
 			return "", err
 		}
 		next := filepath.Dir(p)

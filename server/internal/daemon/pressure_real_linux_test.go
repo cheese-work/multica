@@ -74,7 +74,9 @@ func runRealScenario(t *testing.T, s realScenario) {
 	}
 
 	t.Logf("empty volume: total=%d avail=%d files=%d free=%d", sample().Total, sample().Avail, sample().Files, sample().FilesFree)
-	if lvl, why := classifyFS(sample()); lvl != pressureOK {
+	// An 8 GiB volume is under the fixed 20 GiB warning from the start: it
+	// claims (warn never holds) but must not begin tripped.
+	if lvl, why := classifyFS(sample()); lvl > pressureWarn {
 		t.Fatalf("fresh volume is %v (%s); the harness volume is mis-sized", lvl, why)
 	}
 
@@ -122,7 +124,9 @@ func runRealScenario(t *testing.T, s realScenario) {
 
 	// 5. Space freed while the daemon is down: a fresh daemon claims at once.
 	s.free()
-	if lvl, _ := classifyFS(sample()); lvl != pressureOK {
+	// The 8 GiB volume stays in the 20 GiB warning band when empty; it must be
+	// out of trip and fully recovered.
+	if lvl, _ := classifyFS(sample()); lvl >= pressureTrip || !recoveredFS(sample()) {
 		t.Fatalf("volume still %v after free: %+v", lvl, sample())
 	}
 	f3, stop3 := startDaemon()
@@ -151,7 +155,7 @@ func TestDiskPressureRealVolume_Bytes(t *testing.T) {
 	big := filepath.Join(dir, "ballast")
 	runRealScenario(t, realScenario{
 		dir: dir,
-		// 8 GiB volume: warn below 3.2 GiB free, trip below 2 GiB free.
+		// 8 GiB volume: always in the 20 GiB warning band, trip below 2 GiB free.
 		warn: func() { fallocateFile(t, big, 5500*mib) }, // ~2.6 GiB free
 		trip: func() { fallocateFile(t, big, 6400*mib) }, // ~1.75 GiB free
 		free: func() {

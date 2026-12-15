@@ -148,3 +148,43 @@ func TestHeldDaemonSkipsLegacyClaims(t *testing.T) {
 		t.Fatalf("held daemon made %d legacy per-runtime claims", got)
 	}
 }
+
+func TestDeferredRepoSyncsMergeByURL(t *testing.T) {
+	probe := &swappableProbe{}
+	probe.Set(fsOf(500, 10, 1000, 900))
+	clock := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	d := newPressureTestDaemon(t, probe, clock)
+	var got []string
+	d.repoCache = &recordingSyncCache{onSync: func(ws string, repos []repocache.RepoInfo) {
+		for _, r := range repos {
+			got = append(got, ws+" "+r.URL)
+		}
+	}}
+
+	a := RepoData{URL: "https://example.test/o/a.git"}
+	b := RepoData{URL: "https://example.test/o/b.git"}
+	d.syncWorkspaceRepos("ws-1", []RepoData{a})
+	d.syncWorkspaceRepos("ws-1", []RepoData{b})
+	d.syncWorkspaceRepos("ws-1", []RepoData{a}) // a repeat must not duplicate
+
+	probe.Set(fsOf(500, 300, 1000, 900))
+	for i := 0; i < pressureRecoverSamples; i++ {
+		clock.Advance(pressureProbeInterval)
+		d.checkDiskPressure(context.Background())
+	}
+	d.waitBackgroundSyncs()
+	if len(got) != 2 {
+		t.Fatalf("replayed %v, want both repos once", got)
+	}
+}
+
+// recordingSyncCache hands the synced repo list to a callback.
+type recordingSyncCache struct {
+	repoCacheBackend
+	onSync func(ws string, repos []repocache.RepoInfo)
+}
+
+func (c *recordingSyncCache) Sync(ws string, repos []repocache.RepoInfo) error {
+	c.onSync(ws, repos)
+	return nil
+}
