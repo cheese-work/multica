@@ -5265,6 +5265,20 @@ func (s *TaskService) claimTaskOutcome(ctx context.Context, agentID, runtimeID p
 			ChatOnly:         scope.chatOnly,
 			AgingStepSecs:    queueAgingStep.Seconds(),
 		}
+		// CHE-12093: at the workspace WIP cap, todo-path runs are not claimable.
+		// The workspace lock is held to commit, so claims admit one run per free slot.
+		var wip wipAdmission
+		if !scope.chatOnly {
+			if wip, err = wipAdmissionFor(ctx, qtx, agent.WorkspaceID); err != nil {
+				outcome = "error_claim"
+				return err
+			}
+			claimParams.WipGated = wip.gated
+			claimParams.WipTodoBlocked = wip.blocked()
+			claimParams.WipBlockedProjectIds = wip.blockedProjects
+			claimParams.WipWorkspaceID = agent.WorkspaceID
+			claimParams.WipUrgentBypass = wip.cap.UrgentBypass
+		}
 		if b := scope.upto; b != nil {
 			claimParams.UptoPriority = pgtype.Int4{Int32: b.priority, Valid: true}
 			claimParams.UptoWorkflowStep = b.workflowStep
@@ -5320,6 +5334,10 @@ func (s *TaskService) claimTaskOutcome(ctx context.Context, agentID, runtimeID p
 				if atCap {
 					outcome = "no_capacity"
 				}
+				if werr := wipAfterClaim(ctx, qtx, wip, agent, claimRuntimeID, nil); werr != nil {
+					outcome = "error_claim"
+					return werr
+				}
 				return nil
 			}
 			if isChatDMBusyErr(err) {
@@ -5330,6 +5348,11 @@ func (s *TaskService) claimTaskOutcome(ctx context.Context, agentID, runtimeID p
 			}
 			outcome = "error_claim"
 			return fmt.Errorf("claim task: %w", err)
+		}
+
+		if err := wipAfterClaim(ctx, qtx, wip, agent, claimRuntimeID, &task); err != nil {
+			outcome = "error_claim"
+			return err
 		}
 
 		if breakerCanary {
