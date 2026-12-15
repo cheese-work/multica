@@ -89,6 +89,10 @@ func (h *Handler) moveIssueOnEdgeTxWithRecovery(ctx context.Context, q *db.Queri
 	if err := h.guardOutcomeMove(ctx, q, issue, to); err != nil {
 		return edgeMove{}, err
 	}
+	// A PR-fact edge into a red_proof step meets that gate too (CHE-12995).
+	if err := h.guardRedProofMove(ctx, q, issue, to, source); err != nil {
+		return edgeMove{}, err
+	}
 	assigneeTouched := false
 	if recovery != nil && recovery.forceAssignee != nil {
 		if params.AssigneeType.String != recovery.forceAssignee.Type || params.AssigneeID != recovery.forceAssignee.ID {
