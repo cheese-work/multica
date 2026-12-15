@@ -168,7 +168,7 @@ func (b *Broker) mergeOp(parent context.Context, pin Pin, req MergeRequest) (res
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	g, status, err := b.mintFor(parent, repoID, map[string]string{"contents": "write", "pull_requests": "write"})
+	g, status, err := b.mintFor(parent, repoID, PRPermissions("merge"))
 	if err != nil {
 		return res, status, err
 	}

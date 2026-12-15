@@ -1076,6 +1076,18 @@ case "$command" in
 
     contract_snapshot_gate
 
+    # CHE-13038: immediately before the migrator launches, re-check with the
+    # autovacuum exemption OFF. The gate above admits a routine autovacuum
+    # worker (it cannot be drained), but that worker's snapshot and
+    # ShareUpdateExclusiveLock can stall a CREATE INDEX CONCURRENTLY. The
+    # launch gate waits for it for at most 4000ms and denies after that; the
+    # denial recovers the incumbent with no migration run. Rollback keeps the
+    # exemption (it launches no migrator).
+    echo "==> quiescence final-gate (pre-migrator launch, bounded autovacuum wait)"
+    if ! node "$script_dir/quiescence.mjs" final-gate --database-url "$database_url" --psql-via-docker-exec "$postgres_container" --launch-wait-ms 4000; then
+      recover_incumbent "quiescence launch gate denied cutover after draining $from_colour (no migration ran)"
+    fi
+
     # Run the standalone migrator exactly once, from the candidate image,
     # against the inactive colour's (stopped) service identity — never the
     # currently-serving colour's, so the one-shot container's --no-deps

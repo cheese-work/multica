@@ -121,6 +121,23 @@ terminate_all_client_backends
 sleep 1
 expect_admit "final gate admits once the incumbent's connection is drained (post-drain)" final_gate
 
+# CHE-13038: a real client session can never borrow the autovacuum exemption.
+# backend_type is assigned by the postmaster; application_name and query text
+# are client-controlled. This session claims both, holds a transaction, and
+# must still deny the (exempting) final gate and the strict launch gate.
+strict_final_gate() {
+  node deploy/cd/quiescence.mjs final-gate --database-url "$db_url" --psql-via-docker-exec "$container" --query-timeout-ms 4000 --strict-autovacuum
+}
+docker exec -d "$container" bash -c \
+  "PGAPPNAME=autovacuum psql -U $db_user -d $db_name -c \"BEGIN; SELECT 'autovacuum: ANALYZE public.issues', pg_sleep(20);\""
+sleep 1
+expect_deny "final gate denies a client backend spoofing autovacuum by application_name and query text (CHE-13038)" final_gate
+expect_deny "strict final gate denies the same spoofed client backend (CHE-13038)" strict_final_gate
+terminate_all_client_backends
+sleep 1
+expect_admit "final gate admits after the spoofed client is gone (CHE-13038)" final_gate
+expect_admit "strict final gate accepts --strict-autovacuum on a clean database (CHE-13038)" strict_final_gate
+
 echo
 echo "==> $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

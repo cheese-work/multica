@@ -94,6 +94,15 @@ case "\$1" in
       echo '{"admit":false,"decision":"denied_test"}'
       exit 1
     fi
+    # CHE-13038: the pre-migrator launch gate is the final-gate call that
+    # carries --launch-wait-ms; a scenario can deny only that call.
+    if [ "\$sub" = final-gate ] && [[ " \$* " == *" --launch-wait-ms "* ]]; then
+      echo launch-gate >>"\$control_dir/events.log"
+      if [ -f "\$control_dir/deny-launch-gate" ]; then
+        echo '{"admit":false,"decision":"final_gate_denied"}'
+        exit 1
+      fi
+    fi
     echo '{"admit":true,"decision":"admitted_test"}'
     exit 0
     ;;
@@ -1079,6 +1088,29 @@ status=$?
 set -e
 expect_exit 1 "$status" final-gate-denied
 expect_contains "$output" "quiescence final-gate denied cutover" final-gate-denied
+
+# ---------------------------------------------------------------------------
+# CHE-13038: the launch gate (strict about autovacuum, bounded wait) runs
+# right before the migrator. Its denial recovers the incumbent and the
+# migrator never runs; the normal final-gate before it is unchanged.
+# ---------------------------------------------------------------------------
+state_dir="$(fresh_scenario_dir launch-gate-denied)"
+mkdir -p "$state_dir/control"
+touch "$state_dir/control/deny-launch-gate"
+set +e
+output="$(run_cutover "$state_dir" 2>&1)"
+status=$?
+set -e
+expect_exit 1 "$status" launch-gate-denied
+expect_contains "$output" "quiescence launch gate denied cutover" launch-gate-denied
+if grep -q '^migrate-run' "$state_dir/control/events.log" 2>/dev/null; then
+  echo "scenario launch-gate-denied: the migrator ran after the launch gate denied" >&2
+  exit 1
+fi
+grep -q -- '--launch-wait-ms 4000' "$state_dir/control/quiescence-calls.log" || {
+  echo "scenario launch-gate-denied: the launch gate did not pass --launch-wait-ms 4000" >&2
+  exit 1
+}
 
 # ---------------------------------------------------------------------------
 # CHE-9367 (CHE-9223 S1): the preflight's exit status is a signal. Only a
@@ -2189,8 +2221,8 @@ if [ -z "$attempt_id" ]; then
   cat "$events" >&2 || true
   exit 1
 fi
-got_order="$(grep -E '^(final-gate|psql-copy|rename-attempt|migrate-run)' "$events" | sed 's/attempt=[0-9a-f]*/attempt=ID/')"
-want_order="$(printf '%s\n' 'final-gate' 'psql-copy n5a_alpha' 'psql-copy n5a_beta' 'rename-attempt' 'migrate-run direction=up attempt=ID passed=yes')"
+got_order="$(grep -E '^(final-gate|launch-gate|psql-copy|rename-attempt|migrate-run)' "$events" | sed 's/attempt=[0-9a-f]*/attempt=ID/')"
+want_order="$(printf '%s\n' 'final-gate' 'psql-copy n5a_alpha' 'psql-copy n5a_beta' 'rename-attempt' 'final-gate' 'launch-gate' 'migrate-run direction=up attempt=ID passed=yes')"
 if [ "$got_order" != "$want_order" ]; then
   echo "scenario n5a-contract-success: wrong order of final-gate, snapshot, attempt record and migrator" >&2
   echo "--- got ---" >&2; echo "$got_order" >&2

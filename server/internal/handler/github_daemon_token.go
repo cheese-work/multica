@@ -598,7 +598,12 @@ func daemonGitHubTokenPermissionsAllowed(permissions map[string]string) bool {
 		case "pull_requests":
 			pushSet = pushSet && level == "write"
 			readSet = readSet && level == "read"
-		case "issues", "checks", "actions":
+		case "checks":
+			// PR ready checks statusCheckRollup on the same write token it uses
+			// to mark the pull request ready for review.
+			pushSet = pushSet && level == "read"
+			readSet = readSet && level == "read"
+		case "issues", "actions":
 			pushSet = false
 			readSet = readSet && level == "read"
 		case "metadata":

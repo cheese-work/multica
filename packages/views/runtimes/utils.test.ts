@@ -407,6 +407,8 @@ describe("estimateCost", () => {
     const cases = [
       { model: "gpt-6-astra", input: 10, cacheRead: 1, cacheWrite: 12.5, output: 50, total: 73.5 },
       { model: "gpt-6.1-sol", input: 2, cacheRead: 0.1, cacheWrite: 2.5, output: 10, total: 14.6 },
+      { model: "gpt-6.2-astra", input: 8, cacheRead: 0.4, cacheWrite: 10, output: 40, total: 58.4 },
+      { model: "gpt-6.3-astra", input: 8, cacheRead: 0.4, cacheWrite: 10, output: 40, total: 58.4 },
       { model: "gpt-6.2-sol", input: 2, cacheRead: 0.1, cacheWrite: 2.5, output: 10, total: 14.6 },
       { model: "gpt-6.1-terra", input: 1, cacheRead: 0.05, cacheWrite: 1.25, output: 5, total: 7.3 },
       { model: "gpt-6-sol", input: 2, cacheRead: 0.2, cacheWrite: 2.5, output: 10, total: 14.7 },
@@ -729,6 +731,11 @@ describe("estimateCost", () => {
     expect(isModelPriced("gpt-5-6-luna")).toBe(false);
     expect(isModelPriced("gpt-5-6-sol")).toBe(false);
     expect(isModelPriced("gpt-6-astra")).toBe(true);
+    expect(isModelPriced("gpt-6.2-astra")).toBe(true);
+    expect(isModelPriced("gpt-6.3-astra")).toBe(true);
+    expect(isModelPriced("gpt-6.2-astra-pro")).toBe(false);
+    expect(isModelPriced("gpt-6.3-astra-pro")).toBe(false);
+    expect(isModelPriced("gpt-6-3-astra")).toBe(false);
     expect(isModelPriced("gpt-6-astra-pro")).toBe(false);
     expect(isModelPriced("gpt-6-sol-pro")).toBe(false);
     expect(isModelPriced("gpt-6-luna-mini")).toBe(false);

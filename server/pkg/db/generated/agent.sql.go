@@ -3633,41 +3633,34 @@ WHERE id = (
           OR atq.created_at >= now() - make_interval(secs => (atq.context->>'claim_deadline_seconds')::double precision)
       )
       AND NOT (COALESCE(atq.context, '{}'::jsonb) ? 'provider_hold')
-      -- CHE-12093: while the workspace or a project WIP cap is in play, a run
-      -- of a todo issue is claimable only when (a) neither the workspace cap nor
-      -- its project cap is full and (b) no earlier held run of the workspace
-      -- would be admitted ahead of it (FIFO across runtimes). Urgent runs and
-      -- runs that unblock open work pass (the latter audited). Every other
-      -- entry path is untouched. Held runs in a full project never block others.
+      -- CHE-12093 / CHE-12943: while the owner or a project WIP cap is in play, a
+      -- run of an unstarted issue (todo, backlog or any unstarted-category
+      -- status) is claimable only when the claiming owner is under its cap and no
+      -- project cap holds the issue's project. Urgent runs and runs of an issue
+      -- that blocks one of this owner's started issues pass (the latter
+      -- audited). Runs of started issues (reviews, mergers, decision resumes,
+      -- handoffs) are never gated. Which held run goes first is the claim order
+      -- (priority, then age).
       AND (NOT $4::boolean
           OR atq.issue_id IS NULL
           OR ($5::boolean AND atq.priority >= 4)
           OR EXISTS (SELECT 1 FROM effective_issue_blocker ub
               JOIN issue ui ON ui.id = ub.issue_id AND ui.workspace_id = ub.workspace_id
               WHERE ub.blocker_issue_id = atq.issue_id
-                AND ui.status NOT IN ('done', 'cancelled')
-                AND NOT EXISTS (SELECT 1 FROM issue_status s
-                    WHERE s.workspace_id = ui.workspace_id AND s.key = ui.status
-                      AND s.category IN ('done', 'closed')))
-          OR NOT EXISTS (SELECT 1 FROM issue wti WHERE wti.id = atq.issue_id AND wti.status = 'todo')
+                AND ui.wip_owner_id = atq.agent_id
+                AND ui.wip_started_at IS NOT NULL)
+          OR NOT EXISTS (SELECT 1 FROM issue wti WHERE wti.id = atq.issue_id
+              AND issue_wip_category(wti.workspace_id, wti.status) = 'unstarted')
+          -- A run into a capped project is claimed only while this claim holds that
+          -- project's admission lock (wip_unlocked_project_ids lists the capped
+          -- projects it does not hold), and the project has room.
           OR (NOT $6::boolean
               AND NOT EXISTS (SELECT 1 FROM issue pi
                   WHERE pi.id = atq.issue_id
                     AND pi.project_id = ANY($7::uuid[]))
-              AND NOT EXISTS (SELECT 1 FROM agent_task_queue h
-                  JOIN issue hi ON hi.id = h.issue_id
-                  WHERE h.id <> atq.id
-                    AND h.status = 'queued'
-                    AND h.context ? 'wip_hold'
-                    AND hi.workspace_id = $8
-                    AND hi.status = 'todo'
-                    -- a held run in a full project waits for its project, not us
-                    AND NOT COALESCE(hi.project_id = ANY($7::uuid[]), false)
-                    -- bounded wait: a hold older than the window no longer orders others
-                    AND (h.context->'wip_hold'->>'since')::timestamptz > now() - interval '30 minutes'
-                    AND (h.priority > atq.priority
-                         OR (h.priority = atq.priority
-                             AND (h.created_at, h.id) < (atq.created_at, atq.id))))))
+              AND NOT EXISTS (SELECT 1 FROM issue pi
+                  WHERE pi.id = atq.issue_id
+                    AND pi.project_id = ANY($8::uuid[]))))
       -- 0 for a normal claim; 4 (urgent) when the agent is at its cap and only
       -- the reserved urgent slot is left (CHE-5118).
       AND atq.priority >= $9::int
@@ -3798,22 +3791,22 @@ RETURNING id, agent_id, issue_id, status, priority, dispatched_at, started_at, c
 `
 
 type ClaimAgentTaskParams struct {
-	PrepareLeaseSecs     float64            `json:"prepare_lease_secs"`
-	AgentID              pgtype.UUID        `json:"agent_id"`
-	RuntimeID            pgtype.UUID        `json:"runtime_id"`
-	WipGated             bool               `json:"wip_gated"`
-	WipUrgentBypass      bool               `json:"wip_urgent_bypass"`
-	WipTodoBlocked       bool               `json:"wip_todo_blocked"`
-	WipBlockedProjectIds []pgtype.UUID      `json:"wip_blocked_project_ids"`
-	WipWorkspaceID       pgtype.UUID        `json:"wip_workspace_id"`
-	MinPriority          int32              `json:"min_priority"`
-	ChatOnly             bool               `json:"chat_only"`
-	ProtectedOnly        bool               `json:"protected_only"`
-	UptoPriority         pgtype.Int4        `json:"upto_priority"`
-	AgingStepSecs        float64            `json:"aging_step_secs"`
-	UptoCreatedAt        pgtype.Timestamptz `json:"upto_created_at"`
-	UptoWorkflowStep     pgtype.Text        `json:"upto_workflow_step"`
-	UptoID               pgtype.UUID        `json:"upto_id"`
+	PrepareLeaseSecs      float64            `json:"prepare_lease_secs"`
+	AgentID               pgtype.UUID        `json:"agent_id"`
+	RuntimeID             pgtype.UUID        `json:"runtime_id"`
+	WipGated              bool               `json:"wip_gated"`
+	WipUrgentBypass       bool               `json:"wip_urgent_bypass"`
+	WipOwnerBlocked       bool               `json:"wip_owner_blocked"`
+	WipBlockedProjectIds  []pgtype.UUID      `json:"wip_blocked_project_ids"`
+	WipUnlockedProjectIds []pgtype.UUID      `json:"wip_unlocked_project_ids"`
+	MinPriority           int32              `json:"min_priority"`
+	ChatOnly              bool               `json:"chat_only"`
+	ProtectedOnly         bool               `json:"protected_only"`
+	UptoPriority          pgtype.Int4        `json:"upto_priority"`
+	AgingStepSecs         float64            `json:"aging_step_secs"`
+	UptoCreatedAt         pgtype.Timestamptz `json:"upto_created_at"`
+	UptoWorkflowStep      pgtype.Text        `json:"upto_workflow_step"`
+	UptoID                pgtype.UUID        `json:"upto_id"`
 }
 
 // Claims the next queued task for an agent on one healthy runtime, enforcing
@@ -3839,9 +3832,9 @@ func (q *Queries) ClaimAgentTask(ctx context.Context, arg ClaimAgentTaskParams) 
 		arg.RuntimeID,
 		arg.WipGated,
 		arg.WipUrgentBypass,
-		arg.WipTodoBlocked,
+		arg.WipOwnerBlocked,
 		arg.WipBlockedProjectIds,
-		arg.WipWorkspaceID,
+		arg.WipUnlockedProjectIds,
 		arg.MinPriority,
 		arg.ChatOnly,
 		arg.ProtectedOnly,
