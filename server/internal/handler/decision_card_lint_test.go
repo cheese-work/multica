@@ -104,3 +104,43 @@ func TestDecisionRequestCardLintAddsMissingMention(t *testing.T) {
 		}
 	})
 }
+
+// productDirectionRequest files the ask as class product_direction.
+func (fixture requestCoreFixture) productDirectionRequest(t *testing.T, ask map[string]any) *http.Request {
+	t.Helper()
+	request := fixture.apiRequest()
+	request.Body = ioBody(mustDecisionJSON(t, map[string]any{"issue_id": fixture.issueID, "session_id": fixture.sessionID, "escalation_class": "product_direction", "ask": ask}))
+	return request
+}
+
+// CHE-13156: a product_direction card that only keeps, closes, parks or waives
+// agent-owned work is refused in block mode; a real product choice is sent.
+func TestDecisionRequestCardLintRefusesLifecycleOnlyProductDirection(t *testing.T) {
+	setCannotDo(t, "off", "")
+	setCardLint(t, "block")
+	t.Run("keep or waive with an inert default is refused", func(t *testing.T) {
+		fixture := newRequestCoreFixture(t, false)
+		ask := fixture.newShapeAsk()
+		ask["default_if_no_reply"] = "No action until you pick."
+		res := testutil.Call(t, testHandler.RequestDecision, fixture.productDirectionRequest(t, ask)).Want(http.StatusBadRequest)
+		if !strings.Contains(res.Text(), "ask.decision agent_ownable_direction:") {
+			t.Errorf("400 body lacks the code and field path: %s", res.Text())
+		}
+		fixture.assertCounts(t, 0)
+	})
+	t.Run("a genuine product choice is sent", func(t *testing.T) {
+		fixture := newRequestCoreFixture(t, false)
+		ask := fixture.newShapeAsk()
+		ask["decision"] = "Which direction should the roadmap take first?"
+		options := ask["options"].([]any)
+		options[0].(map[string]any)["label"], options[0].(map[string]any)["what_happens"] = "Mobile first", "The roadmap starts with the mobile app."
+		options[1].(map[string]any)["label"], options[1].(map[string]any)["what_happens"] = "Web first", "The roadmap starts with the web app."
+		ask["recommendation"], ask["recommended_option"] = "Mobile first", "Mobile first"
+		ask["default_if_no_reply"] = "No action until you pick."
+		testutil.Call(t, testHandler.RequestDecision, fixture.productDirectionRequest(t, ask)).Want(http.StatusCreated)
+	})
+	t.Run("the same card as class reversible is not linted by this rule", func(t *testing.T) {
+		fixture := newRequestCoreFixture(t, false)
+		testutil.Call(t, testHandler.RequestDecision, fixture.askRequest(t, fixture.newShapeAsk())).Want(http.StatusCreated)
+	})
+}

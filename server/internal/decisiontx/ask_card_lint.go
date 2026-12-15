@@ -116,6 +116,9 @@ func (ask Ask) CheckCard(mode, class string) (hints []string, err error) {
 	if boldLabels >= 0 && len(ask.Options) > 1 {
 		add(fmt.Sprintf("ask.options[%d].label", boldLabels), "option_leak", "bold on one label only marks the recommendation; bold every label or none")
 	}
+	if class == "product_direction" && ask.onlyAgentOwnableLifecycle() {
+		add("ask.decision", "agent_ownable_direction", "every option only keeps, closes, finishes, parks, waives or splits agent-owned work, which is not a product choice; do it and record it, or if a person must still pick, file class reversible with a default that names an option and an expiry of 168h")
+	}
 	if slices.Contains(escalationClasses, class) {
 		if label, ok := ask.defaultNamesOption(); ok {
 			add("ask.default_if_no_reply", "default_leak", fmt.Sprintf("names the option %q; for class %s the default is \"No action until you pick.\"", label, class))
@@ -131,6 +134,34 @@ func (ask Ask) CheckCard(mode, class string) (hints []string, err error) {
 		hints = append(hints, finding.Error())
 	}
 	return hints, nil
+}
+
+// lifecycleLabel matches an option label that only applies a lifecycle or gate
+// step an agent owns under Standing Delivery Authorization: keep, close, finish,
+// park, waive, split, cancel, defer and their Vietnamese forms. A negation
+// ("do not waive") counts. Letters outside ASCII break \b, so the end of the verb is explicit.
+var lifecycleLabel = regexp.MustCompile(`(?i)^(?:(?:do not|don't|not|no|please|không)\s+)?(?:keep|close|finish|park|waive|refuse|split|step[- ]?split|cancel|abandon|drop|defer|archive|leave|hold|pause|finali[sz]e|complete|giữ|đóng|hoàn tất|tạm dừng|hoãn|hủy|bỏ qua|chia)(?:$|[^\p{L}\p{N}])`)
+
+// productChoice marks text that names a real product decision or a class a person keeps.
+var productChoice = regexp.MustCompile(`(?i)\b(?:pricing|price|plan tiers?|tier|ux|ui|layout|copy|brand\w*|feature|roadmap|positioning|naming|onboarding|user[- ]facing|product|direction|strategy|mobile|web)\b`)
+
+// onlyAgentOwnableLifecycle reports a card whose every option label is a
+// lifecycle or gate step and whose question and options name no product topic
+// and none of the escalation classes. A single other option makes it a choice.
+func (ask Ask) onlyAgentOwnableLifecycle() bool {
+	if len(ask.Options) < 2 {
+		return false
+	}
+	text := []string{ask.Decision}
+	for _, option := range ask.Options {
+		label := strings.TrimSpace(strings.Trim(norm.NFC.String(option.Label), "*_` "))
+		if !lifecycleLabel.MatchString(label) {
+			return false
+		}
+		text = append(text, option.Label, option.WhatHappens)
+	}
+	joined := notIrreversible.ReplaceAllString(strings.Join(text, "\n"), " ")
+	return !productChoice.MatchString(joined) && !escalationClass.MatchString(joined)
 }
 
 // weak reports a con list whose every nonblank item is only the human's time or one more check.

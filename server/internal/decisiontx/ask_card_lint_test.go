@@ -189,3 +189,67 @@ func TestCardThreadOn(test *testing.T) {
 		}
 	}
 }
+
+// CHE-13156: a product_direction card whose every option is an agent-owned
+// lifecycle or gate action is refused; a real product choice and every other
+// escalation class stay untouched.
+func lifecycleCard(decision, first, second string) func(a, b map[string]any, ask map[string]any) {
+	return func(a, b map[string]any, ask map[string]any) {
+		ask["decision"] = decision
+		a["label"], b["label"] = first, second
+		a["what_happens"], b["what_happens"] = first+" is recorded on the issue.", second+" is recorded on the issue."
+		ask["default_if_no_reply"] = "No action until you pick."
+	}
+}
+
+func TestCardLintRefusesProductDirectionThatIsOnlyALifecycleChoice(test *testing.T) {
+	for name, edit := range map[string]func(a, b map[string]any, ask map[string]any){
+		"keep or close":   lifecycleCard("Keep the issue open or close it?", "Keep open", "Close it"),
+		"park or finish":  lifecycleCard("Park this work or finish it now?", "Park", "Finish"),
+		"waive":           lifecycleCard("Waive the missing red run for this test?", "Waive", "Do not waive"),
+		"split the step":  lifecycleCard("Split the step into two?", "Split the step", "Keep one step"),
+		"vietnamese keep": lifecycleCard("Giữ issue này hay đóng lại?", "Giữ lại", "Đóng lại"),
+		"keep or cancel":  lifecycleCard("Keep or cancel?", "Keep", "Cancel"),
+	} {
+		test.Run(name, func(test *testing.T) {
+			ask := lintAsk(test, edit)
+			_, err := ask.CheckCard("block", "product_direction")
+			if err == nil || !strings.HasPrefix(err.Error(), "ask.decision agent_ownable_direction:") {
+				test.Fatalf("block: err %v, want ask.decision agent_ownable_direction", err)
+			}
+			if strings.Contains(err.Error(), "\n") {
+				test.Errorf("error is more than one line: %q", err)
+			}
+			hints, err := ask.CheckCard("warn", "product_direction")
+			if err != nil || len(hints) != 1 || !strings.Contains(hints[0], "agent_ownable_direction") {
+				test.Errorf("warn: hints %v err %v", hints, err)
+			}
+			if hints, err := ask.CheckCard("off", "product_direction"); err != nil || hints != nil {
+				test.Errorf("off must check nothing: %v %v", hints, err)
+			}
+		})
+	}
+}
+
+func TestCardLintKeepsGenuineProductChoicesAndOtherClasses(test *testing.T) {
+	for name, tc := range map[string]struct {
+		class string
+		edit  func(a, b map[string]any, ask map[string]any)
+	}{
+		"lifecycle words but reversible class":   {"reversible", lifecycleCard("Keep the issue open or close it?", "Keep open", "Close it")},
+		"lifecycle words but deploy class":       {"deploy", lifecycleCard("Keep the release open or close it?", "Keep open", "Close it")},
+		"one option is a real choice":            {"product_direction", lifecycleCard("Keep the old flow or rebuild it?", "Keep", "Rewrite the onboarding flow")},
+		"names a product topic":                  {"product_direction", lifecycleCard("Keep the free pricing tier or close it?", "Keep", "Close")},
+		"names an escalation class":              {"product_direction", lifecycleCard("Keep the irreversible migration or park it?", "Keep", "Park")},
+		"two product options":                    {"product_direction", lifecycleCard("Which direction should the roadmap take?", "Mobile first", "Web first")},
+		"genuine choice with bare keep and park": {"product_direction", lifecycleCard("Which layout should the new dashboard use?", "Keep", "Park")},
+	} {
+		test.Run(name, func(test *testing.T) {
+			ask := lintAsk(test, tc.edit)
+			hints, err := ask.CheckCard("block", tc.class)
+			if err != nil || len(hints) != 0 {
+				test.Fatalf("hints %v err %v", hints, err)
+			}
+		})
+	}
+}
