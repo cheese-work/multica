@@ -106,6 +106,8 @@ type idleGuardFinding struct {
 func (handler *Handler) SweepIdleStartedIssues(ctx context.Context) error {
 	failures := handler.settleIdleGuardEpisodes(ctx)
 	failures = errors.Join(failures, handler.sweepStepWatchdogRecovery(ctx))
+	// CHE-12944: stale WIP decay shares this job; it has its own mode setting.
+	failures = errors.Join(failures, handler.SweepWIPDecay(ctx))
 	findings, err := handler.checkIdleStartedIssues(ctx)
 	failures = errors.Join(failures, err)
 	for _, finding := range findings {
