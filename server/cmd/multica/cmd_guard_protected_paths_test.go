@@ -24,6 +24,10 @@ type fakePolicyServer struct {
 	pending  map[string]fakeChange
 	status   map[string]string
 	opened   []map[string]any
+	// dropCancel makes every cancel fail with a 500, as a lost request would.
+	dropCancel bool
+	// signOnCancel makes the owner's signature land just before a cancel arrives.
+	signOnCancel bool
 }
 
 type fakeChange struct {
@@ -102,6 +106,17 @@ func newFakePolicyServer(t *testing.T, stored map[string][]string) *fakePolicySe
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "status": f.status[id]})
 		case r.Method == http.MethodPost && strings.HasSuffix(path, "/cancel"):
 			id := strings.TrimSuffix(strings.TrimPrefix(path, "/protected-path-policy-changes/"), "/cancel")
+			if f.dropCancel {
+				http.Error(w, `{"error":"unavailable"}`, http.StatusInternalServerError)
+				return
+			}
+			if f.status[id] == "pending" && f.signOnCancel {
+				c := f.pending[id]
+				f.policies[c.name], f.status[id] = c.patterns, "applied"
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": "change_applied", "status": "applied"})
+				return
+			}
 			if f.status[id] == "pending" {
 				f.status[id] = "cancelled"
 			}
@@ -338,5 +353,51 @@ func TestProtectedPathsResetWithNothingStoredOpensNoChange(t *testing.T) {
 	}
 	if len(f.opened) != 0 {
 		t.Fatalf("opened = %v, want no change", f.opened)
+	}
+}
+
+func TestProtectedPathsOpenAsksTheServerToEndTheChangeAtTheDeadline(t *testing.T) {
+	f := newFakePolicyServer(t, map[string][]string{"default": {"old/**"}})
+	cmd := protectedPathsTestCmd("default")
+	_ = cmd.Flags().Set("timeout", "90s")
+	if _, err := captureStdout(t, func() error { return runProtectedPathsSet(cmd, []string{"a/**"}) }); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.opened) != 1 || f.opened[0]["ttl_seconds"] != float64(90) {
+		t.Fatalf("opened = %v, want the change to carry the 90 s wait", f.opened)
+	}
+}
+
+// A cancel that never arrives must not read as success: the change may still be
+// signable until the server's own deadline, and the command says so.
+func TestProtectedPathsTimeoutWithADroppedCancelFailsAndSaysItMayBePending(t *testing.T) {
+	f := newFakePolicyServer(t, map[string][]string{"default": {"old/**"}})
+	f.outcome, f.dropCancel = "never", true
+	cmd := protectedPathsTestCmd("default")
+	_ = cmd.Flags().Set("timeout", "30ms")
+	_, err := captureStdout(t, func() error { return runProtectedPathsSet(cmd, []string{"a/**"}) })
+	if err == nil || !strings.Contains(err.Error(), "may still be pending") {
+		t.Fatalf("err = %v, want a failure that says the change may still be pending", err)
+	}
+	if got := f.callsTo("POST", "/cancel"); got < 2 {
+		t.Fatalf("cancel attempts = %d, want the dropped cancel retried", got)
+	}
+	if !reflect.DeepEqual(f.policies["default"], []string{"old/**"}) {
+		t.Fatalf("stored = %v, want it untouched", f.policies["default"])
+	}
+}
+
+// The owner signs just as the wait ends: the cancel loses with a 409 and the
+// command reports the applied change, not an unchanged policy.
+func TestProtectedPathsSignatureThatWinsTheRaceAgainstTheCancelIsSuccess(t *testing.T) {
+	f := newFakePolicyServer(t, map[string][]string{"default": {"old/**"}})
+	f.outcome, f.signOnCancel = "never", true
+	cmd := protectedPathsTestCmd("default")
+	_ = cmd.Flags().Set("timeout", "30ms")
+	if _, err := captureStdout(t, func() error { return runProtectedPathsSet(cmd, []string{"a/**"}) }); err != nil {
+		t.Fatalf("err = %v, want success: the owner signed before the cancel landed", err)
+	}
+	if !reflect.DeepEqual(f.policies["default"], []string{"a/**"}) {
+		t.Fatalf("stored = %v, want the signed patterns", f.policies["default"])
 	}
 }

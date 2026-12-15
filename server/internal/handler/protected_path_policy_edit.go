@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
@@ -97,6 +98,8 @@ type protectedPathPolicyBody struct {
 	Delete     bool            `json:"delete"`
 	BaseSHA256 string          `json:"base_sha256"`
 	Assertion  json.RawMessage `json:"assertion"`
+	// TTLSeconds is how long a pending change may wait (mode "open" only).
+	TTLSeconds int `json:"ttl_seconds"`
 }
 
 // protectedPathPolicyChange is one validated write: a replace with patterns, or
@@ -108,10 +111,12 @@ type protectedPathPolicyChange struct {
 	Base      string
 	After     string
 	Assertion json.RawMessage
+	// TTL is how long a pending change waits for a signature; 0 for a direct write.
+	TTL time.Duration
 }
 
 // readProtectedPathPolicyChange decodes and validates the body. mode is "put",
-// "delete" or "challenge"; only a challenge says in its body which of the two it is.
+// "delete", "challenge" or "open"; only a challenge or an open says in its body which of the two it is.
 func readProtectedPathPolicyChange(writer http.ResponseWriter, request *http.Request, workspaceID pgtype.UUID, mode string) (protectedPathPolicyChange, bool) {
 	var change protectedPathPolicyChange
 	name := chi.URLParam(request, "name")
@@ -126,9 +131,16 @@ func readProtectedPathPolicyChange(writer http.ResponseWriter, request *http.Req
 		writeError(writer, http.StatusBadRequest, "invalid request body")
 		return change, false
 	}
-	del := mode == "delete" || (mode == "challenge" && body.Delete)
+	asks := mode == "challenge" || mode == "open"
+	del := mode == "delete" || (asks && body.Delete)
 	switch {
-	case del && body.Patterns != nil, mode != "challenge" && body.Delete:
+	case mode != "open" && body.TTLSeconds != 0:
+		writeError(writer, http.StatusBadRequest, "ttl_seconds applies only to a pending change")
+		return change, false
+	case body.TTLSeconds < 0:
+		writeError(writer, http.StatusBadRequest, "ttl_seconds must be positive")
+		return change, false
+	case del && body.Patterns != nil, !asks && body.Delete:
 		writeError(writer, http.StatusBadRequest, "a delete carries no patterns")
 		return change, false
 	case !del && (len(body.Patterns) == 0 || len(body.Patterns) > maxPolicyPatterns || slices.ContainsFunc(body.Patterns, func(p string) bool { return !validPolicyPattern(p) })):
@@ -139,7 +151,7 @@ func readProtectedPathPolicyChange(writer http.ResponseWriter, request *http.Req
 		writeError(writer, http.StatusBadRequest, "base_sha256 must be the digest the page read")
 		return change, false
 	}
-	change = protectedPathPolicyChange{Name: name, Patterns: body.Patterns, Delete: del, Base: body.BaseSHA256, Assertion: body.Assertion}
+	change = protectedPathPolicyChange{Name: name, Patterns: body.Patterns, Delete: del, Base: body.BaseSHA256, Assertion: body.Assertion, TTL: time.Duration(body.TTLSeconds) * time.Second}
 	change.After = protectedPathPolicyDigest(workspaceID, name, nil)
 	if !del {
 		change.After = protectedPathPolicyDigest(workspaceID, name, body.Patterns)

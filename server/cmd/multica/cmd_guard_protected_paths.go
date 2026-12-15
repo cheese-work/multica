@@ -208,7 +208,9 @@ func requestProtectedPathChange(cmd *cobra.Command, client *cli.APIClient, name 
 	if err != nil {
 		return err
 	}
-	body := map[string]any{"base_sha256": base}
+	// The server ends the change at this deadline too, so a cancel that never
+	// arrives cannot leave it signable after the wait is over.
+	body := map[string]any{"base_sha256": base, "ttl_seconds": int((wait + time.Second - 1) / time.Second)}
 	if remove {
 		body["delete"] = true
 	} else {
@@ -227,23 +229,54 @@ func requestProtectedPathChange(cmd *cobra.Command, client *cli.APIClient, name 
 	cancelOpen()
 	fmt.Fprintf(os.Stderr, "Waiting for the workspace owner to sign this change with a passkey (up to %s):\n%s\n", wait, link)
 
-	status, err := waitForProtectedPathChange(ctx, client, change.ID, wait)
-	if status == "pending" || status == "" {
+	waitCtx, endWait := context.WithTimeout(ctx, wait)
+	status, err := waitForProtectedPathChange(waitCtx, client, change.ID)
+	endWait()
+	if status == "pending" {
 		// Interrupted, timed out or the server went away: do not leave a signable change behind.
-		endCtx, endCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer endCancel()
-		var ended protectedPathChange
-		if cancelErr := client.PostJSON(endCtx, protectedPathChangePath(client, change.ID)+"/cancel", map[string]any{}, &ended); cancelErr == nil && ended.Status == "applied" {
-			return nil
-		}
+		status = settleProtectedPathChange(context.WithoutCancel(ctx), client, change.ID)
 	}
-	if err != nil {
+	switch {
+	case status == "applied":
+		return nil // the owner signed just before the wait ended
+	case status == "pending" || status == "":
+		cause := "the change could not be confirmed ended; it expires on its own within the wait"
+		if err != nil {
+			cause = err.Error() + "; " + cause
+		}
+		return fmt.Errorf("protected-path policy %q may still be pending: %s", name, cause)
+	case err != nil && (status == "cancelled" || status == "expired"):
 		return fmt.Errorf("protected-path policy %q is unchanged: %w", name, err)
 	}
-	if status != "applied" {
-		return fmt.Errorf("protected-path policy %q is unchanged: the change ended as %s", name, protectedPathEnding(status))
+	return fmt.Errorf("protected-path policy %q is unchanged: the change ended as %s", name, protectedPathEnding(status))
+}
+
+// settleProtectedPathChange cancels a change that is still pending and returns
+// the status the server then reports. A cancel that races a signature loses with
+// a 409, and the read-back shows the change as applied. A dropped cancel is
+// retried; "pending" is returned only when the status cannot be read.
+func settleProtectedPathChange(ctx context.Context, client *cli.APIClient, id string) string {
+	status := "pending"
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			time.Sleep(protectedPathsPollEvery)
+		}
+		endCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		var ended protectedPathChange
+		if err := client.PostJSON(endCtx, protectedPathChangePath(client, id)+"/cancel", map[string]any{}, &ended); err == nil && ended.Status != "" {
+			cancel()
+			return ended.Status
+		}
+		var read protectedPathChange
+		if err := client.GetJSON(endCtx, protectedPathChangePath(client, id), &read); err == nil && read.Status != "" {
+			status = read.Status
+		}
+		cancel()
+		if status != "pending" {
+			return status
+		}
 	}
-	return nil
+	return status
 }
 
 func protectedPathChangePath(client *cli.APIClient, id string) string {
@@ -264,27 +297,31 @@ func protectedPathEnding(status string) string {
 	return status
 }
 
-// waitForProtectedPathChange polls until the change leaves "pending". It returns
-// the last status it saw, and an error when it gave up.
-func waitForProtectedPathChange(ctx context.Context, client *cli.APIClient, id string, wait time.Duration) (string, error) {
-	deadline := time.NewTimer(wait)
-	defer deadline.Stop()
+// waitForProtectedPathChange polls until the change leaves "pending" or ctx ends
+// (its deadline is the wait). It returns the last status it saw, and an error
+// when it gave up.
+func waitForProtectedPathChange(ctx context.Context, client *cli.APIClient, id string) (string, error) {
 	tick := time.NewTicker(protectedPathsPollEvery)
 	defer tick.Stop()
 	status, failures := "pending", 0
 	for {
 		select {
 		case <-ctx.Done():
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return status, errors.New("timed out waiting for a signature")
+			}
 			return status, errors.New("interrupted while waiting for a signature")
-		case <-deadline.C:
-			return status, fmt.Errorf("timed out after %s waiting for a signature", wait)
 		case <-tick.C:
 		}
+		// A poll is bounded by the wait too, so one slow request cannot outlast it.
 		pollCtx, cancel := cli.APIContext(ctx)
 		var change protectedPathChange
 		err := client.GetJSON(pollCtx, protectedPathChangePath(client, id), &change)
 		cancel()
 		if err != nil {
+			if ctx.Err() != nil {
+				continue // the deadline or an interrupt; the next pass reports it
+			}
 			var httpErr *cli.HTTPError
 			if failures++; failures >= maxPollFailures || (errors.As(err, &httpErr) && httpErr.StatusCode >= 400 && httpErr.StatusCode < 500) {
 				return status, fmt.Errorf("read the change: %w", err)

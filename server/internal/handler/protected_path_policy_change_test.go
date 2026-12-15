@@ -3,6 +3,7 @@ package handler
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/multica-ai/multica/server/internal/testutil"
 )
@@ -334,5 +335,55 @@ func TestPendingChangeAuditFailureLeavesItPendingAndThePolicyUntouched(test *tes
 	}
 	if polled := p.poll(view.ID, "pat"); polled.Status != "pending" {
 		test.Fatalf("polled status = %q, want the change still pending after the rollback", polled.Status)
+	}
+}
+
+// The CLI says how long it waits, and the server ends the change then, so a
+// cancel that never arrives cannot leave it signable (CHE-13172 review).
+func TestPendingChangeEndsAtTheWaitTheCLIAskedFor(test *testing.T) {
+	p := newPendingChange(test)
+	base := p.read("default").SHA256
+	body := map[string]any{"patterns": policyA, "base_sha256": base, "ttl_seconds": 1}
+	var view changeView
+	decodeJSON(test, p.call(p.handler.OpenProtectedPathPolicyChange, http.MethodPost, "default", "/changes", p.owner, "pat", body, http.StatusCreated), &view)
+	assertion := p.sign(0, p.challengeChange(view.ID, http.StatusOK))
+	time.Sleep(1200 * time.Millisecond)
+	// No cancel ever arrived; the change still cannot be signed.
+	p.approve(view.ID, assertion, http.StatusConflict)
+	if polled := p.poll(view.ID, "pat"); polled.Status != "expired" {
+		test.Fatalf("polled status = %q, want expired at the requested wait", polled.Status)
+	}
+	if got := p.stored("default"); got != "" {
+		test.Fatalf("stored = %q, want it untouched", got)
+	}
+}
+
+func TestPendingChangeWaitIsCappedAndOnlyForAPendingChange(test *testing.T) {
+	p := newPendingChange(test)
+	base := p.read("default").SHA256
+	var view changeView
+	body := map[string]any{"patterns": policyA, "base_sha256": base, "ttl_seconds": 86400}
+	decodeJSON(test, p.call(p.handler.OpenProtectedPathPolicyChange, http.MethodPost, "default", "/changes", p.owner, "pat", body, http.StatusCreated), &view)
+	expires, err := time.Parse(time.RFC3339, view.ExpiresAt)
+	if err != nil || time.Until(expires) > policyChangeTTL+time.Minute {
+		test.Fatalf("expires_at = %q, want at most %s ahead", view.ExpiresAt, policyChangeTTL)
+	}
+	body["ttl_seconds"] = -1
+	p.call(p.handler.OpenProtectedPathPolicyChange, http.MethodPost, "default", "/changes", p.owner, "pat", body, http.StatusBadRequest)
+	// A direct write or a challenge takes no wait.
+	body["ttl_seconds"] = 5
+	p.call(p.handler.ChallengeProtectedPathPolicy, http.MethodPost, "default", "/challenge", p.owner, "interactive_jwt", body, http.StatusBadRequest)
+	p.call(p.handler.SetProtectedPathPolicy, http.MethodPut, "default", "", p.owner, "interactive_jwt", body, http.StatusBadRequest)
+}
+
+// A cancel that loses to a signature reports how the change really ended.
+func TestPendingChangeCancelAfterApprovalReportsApplied(test *testing.T) {
+	p := newPendingChange(test)
+	view, _ := p.open("default", policyA, p.read("default").SHA256, "pat", http.StatusCreated)
+	p.signAndApprove(view.ID, http.StatusOK)
+	text := p.callChange(p.handler.CancelProtectedPathPolicyChange, http.MethodPost, view.ID, "/cancel", p.owner, "pat", nil, http.StatusConflict)
+	mustContain(test, text, `"status":"applied"`)
+	if got := p.stored("default"); got != ".github/**,skills/**" {
+		test.Fatalf("stored = %q, want the signed change kept", got)
 	}
 }

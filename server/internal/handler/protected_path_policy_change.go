@@ -36,7 +36,8 @@ const (
 	policyChangeExpired   = "expired"
 	policyChangeStale     = "stale"
 
-	// policyChangeTTL is how long a pending change waits for a signature.
+	// policyChangeTTL is the longest a pending change waits for a signature; the
+	// CLI asks for its own, shorter --timeout so a change never outlives the wait.
 	policyChangeTTL = 15 * time.Minute
 )
 
@@ -150,6 +151,14 @@ func (h *Handler) endPolicyChange(ctx context.Context, row db.ProtectedPathPolic
 	return ended
 }
 
+// policyChangeLifetime is the wait the caller asked for, capped at policyChangeTTL.
+func policyChangeLifetime(asked time.Duration) time.Duration {
+	if asked <= 0 || asked > policyChangeTTL {
+		return policyChangeTTL
+	}
+	return asked
+}
+
 // OpenProtectedPathPolicyChange stores the exact change the CLI asks for and
 // waits for the owner to sign it. It writes no policy.
 func (h *Handler) OpenProtectedPathPolicyChange(writer http.ResponseWriter, request *http.Request) {
@@ -157,7 +166,7 @@ func (h *Handler) OpenProtectedPathPolicyChange(writer http.ResponseWriter, requ
 	if !ok {
 		return
 	}
-	change, ok := readProtectedPathPolicyChange(writer, request, member.WorkspaceID, "challenge")
+	change, ok := readProtectedPathPolicyChange(writer, request, member.WorkspaceID, "open")
 	if !ok {
 		return
 	}
@@ -175,7 +184,7 @@ func (h *Handler) OpenProtectedPathPolicyChange(writer http.ResponseWriter, requ
 	}
 	row, err := h.Queries.CreateProtectedPathPolicyChange(ctx, db.CreateProtectedPathPolicyChangeParams{
 		WorkspaceID: member.WorkspaceID, Name: change.Name, DeletePolicy: change.Delete, Patterns: change.Patterns,
-		BaseSha256: change.Base, AfterSha256: change.After, RequestedByUserID: userID, TtlSeconds: policyChangeTTL.Seconds(),
+		BaseSha256: change.Base, AfterSha256: change.After, RequestedByUserID: userID, TtlSeconds: policyChangeLifetime(change.TTL).Seconds(),
 	})
 	if err != nil {
 		writeError(writer, http.StatusInternalServerError, "failed to open the policy change")

@@ -157,8 +157,9 @@ func TestProtectedPathsCLIWaitsForTheOwnerInTheBrowser(test *testing.T) {
 			test.Fatalf("CLI exited 0 after the timeout:\n%s", out)
 		}
 		mustContain(test, out.String(), "timed out")
-		if polled := p.poll(change.ID, "pat"); polled.Status != "cancelled" {
-			test.Fatalf("change status = %q, want the timed-out change cancelled", polled.Status)
+		// The server ends the change at the CLI's deadline; the CLI's cancel may land first or second.
+		if polled := p.poll(change.ID, "pat"); polled.Status != "cancelled" && polled.Status != "expired" {
+			test.Fatalf("change status = %q, want the timed-out change ended", polled.Status)
 		}
 		// A challenge issued earlier cannot be spent on the cancelled change.
 		p.challengeChange(change.ID, http.StatusConflict)
