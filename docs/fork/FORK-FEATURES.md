@@ -3,6 +3,14 @@
 This is the feature-level record for the 2026-10-23 upstream reconciliation.
 It describes the fork; it does not authorize implementation, merging or deployment.
 
+## Refresh 2026-12-14 (CHE-12848)
+
+This refresh moves the upstream sync pin from `v0.15.0` to upstream `main` `05ffe746a861175cee9ba2532cd37bd751b6d8d7` (97 commits after `v0.15.0`, including the `0.15.1` release stamp) against fork `main` `4e5461a4443ac3cfcac3ebd0a220964d98b6bd83` (CHE-12848).
+It describes the fork; it does not authorize a PR, merge or deployment.
+
+- Adopted upstream `#12670` (`route_by_instructions` / `#Step`); the fork refuses a write that sets fixed `next`/`back` routes together with `route_by_instructions`, so hard-gate routes are never cleared.
+- Upstream migrations `814..819` shifted to `99zzzz83..88`. See [UPSTREAM-OVERLAP.md](UPSTREAM-OVERLAP.md) and [FORK-MAP.md](FORK-MAP.md).
+
 ## Refresh 2026-12-12 (CHE-12509)
 
 This refresh updates the upstream sync pin from `v0.14.3` to upstream tag `v0.15.0` (`2e230d5e40549caa4ccafa71fb444274dfaccfbd`) against fork `main` `5f80f2873d5508fb1c5a390c38abdbff0e754421` (CHE-12509).
