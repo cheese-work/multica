@@ -237,7 +237,9 @@ func TestEvaluateArtifactConditionalLanguageCaches(t *testing.T) {
 			}
 
 			matcher := newArtifactMatcher([]string{tt.candidate}, nil)
-			_, eligible, err := evaluateArtifact(context.Background(), repo, candidate, matcher)
+			// evaluateArtifact takes the task root; basename patterns match only
+			// below its workdir/ (upstream v0.15.0).
+			_, eligible, err := evaluateArtifact(context.Background(), root, candidate, matcher)
 			if err != nil {
 				t.Fatalf("evaluateArtifact: %v", err)
 			}
@@ -274,7 +276,7 @@ func TestConditionalArtifactBytesMatchCleanup(t *testing.T) {
 	}
 
 	usageRepo := makeRepo(t, t.TempDir())
-	_, artifactBytes := taskSize(usageRepo, newArtifactMatcher([]string{"target"}, nil))
+	_, artifactBytes := taskSize(filepath.Dir(usageRepo), newArtifactMatcher([]string{"target"}, nil))
 	if artifactBytes != reclaimed {
 		t.Fatalf("disk usage artifact bytes=%d, cleanup reclaimed=%d", artifactBytes, reclaimed)
 	}

@@ -39,6 +39,7 @@ func Lint(def issueworkflow.Definition) []Finding { return LintWith(def, Env{}) 
 
 type linter struct {
 	def      issueworkflow.Definition
+	env      Env
 	reached  map[string]bool
 	findings []Finding
 }
@@ -57,6 +58,12 @@ func (l *linter) add(rule string, level Level, s *issueworkflow.Step, message, h
 		}
 	}
 	l.findings = append(l.findings, f)
+}
+
+// isPRMergeTarget reports whether key is the status the workspace moves an
+// issue to when its PRs merge.
+func (l *linter) isPRMergeTarget(key string) bool {
+	return l.env.PRMergeStatus != "" && l.env.PRMergeStatus != "none" && l.env.PRMergeStatus == key
 }
 
 func isTerminal(key string) bool { return key == issuestatus.Done || key == issuestatus.Cancelled }
@@ -91,7 +98,10 @@ func (l *linter) lintStep(s issueworkflow.Step) {
 	switch key {
 	case issuestatus.Backlog, issuestatus.Todo, issuestatus.Blocked:
 	default:
-		if !l.reached[key] {
+		// The workspace PR merge setting enters its target step without an edge,
+		// and the save contract refuses a pr.merged edge to it, so a waiver is
+		// never needed there (CHE-12800).
+		if !l.reached[key] && !l.isPRMergeTarget(key) {
 			l.add("WF008", LevelWarning, &s, fmt.Sprintf("No edge reaches %q.", key),
 				"Add an edge from another status to it, or remove the status.")
 		}

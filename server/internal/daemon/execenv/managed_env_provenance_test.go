@@ -99,3 +99,37 @@ func TestPrepareManagedChatEnvWritesProvenance(t *testing.T) {
 		t.Fatalf("chat provenance owner mismatch: %+v", prov)
 	}
 }
+
+// TestPrepareStampsScopedResumeBinding verifies a scoped-sandbox Prepare records
+// the runtime/profile/mode/provider that built the env, and that an ordinary
+// Prepare records none (CHE-12814).
+func TestPrepareStampsScopedResumeBinding(t *testing.T) {
+	prepare := func(binding *ScopedResumeBinding) *ManagedEnvProvenance {
+		t.Helper()
+		env, err := Prepare(PrepareParams{
+			WorkspacesRoot: t.TempDir(),
+			WorkspaceID:    "ws-scoped-1",
+			TaskID:         "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+			AgentName:      "Scoped Agent",
+			ScopedResume:   binding,
+			Task:           TaskContextForEnv{IssueID: "issue-s-1", AgentID: "agent-s-1"},
+		}, testLogger())
+		if err != nil {
+			t.Fatalf("Prepare failed: %v", err)
+		}
+		defer env.Cleanup(true)
+		prov, err := ReadManagedEnvProvenance(env.RootDir)
+		if err != nil {
+			t.Fatalf("read provenance: %v", err)
+		}
+		return prov
+	}
+
+	want := ScopedResumeBinding{RuntimeID: "rt-1", ProfileID: "prof-1", Mode: "on", Provider: "claude"}
+	if got := prepare(&want); got.ScopedResume == nil || *got.ScopedResume != want {
+		t.Fatalf("scoped binding = %+v, want %+v", got.ScopedResume, want)
+	}
+	if got := prepare(nil); got.ScopedResume != nil {
+		t.Fatalf("ordinary env must carry no scoped binding, got %+v", got.ScopedResume)
+	}
+}

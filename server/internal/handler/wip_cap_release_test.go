@@ -1,0 +1,185 @@
+package handler
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"sync"
+	"testing"
+
+	"github.com/multica-ai/multica/server/internal/testutil"
+	"github.com/multica-ai/multica/server/internal/util"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
+)
+
+// CHE-12093: every exit from in_progress wakes the runs the WIP cap holds. The
+// tests drive the real writers (handlers, service methods) against Postgres and
+// assert the runtime wake the held run's runtime receives. The wake does not
+// admit or clear the hold: the claim does.
+
+var registerWIPRelease sync.Once
+
+// wipHold sizes the workspace cap to what is in flight now, so the busy issue
+// the caller already created fills it, and queues one held run on its own
+// runtime. It returns that runtime and task id, and swaps in a recording wakeup.
+func wipHold(t *testing.T) (runtimeID, heldTask string, wakes *terminalWakeupRecorder) {
+	t.Helper()
+	registerWIPRelease.Do(func() { testHandler.RegisterWIPCapRelease(testHandler.Bus) })
+	runtimeID = dbfx.Runtime(t, "wip-release-runtime", testutil.Cols{"visibility": "public"})
+	agent := dbfx.Agent(t, "wip-release-agent", runtimeID)
+	inFlight, err := testHandler.Queries.CountWIPInFlight(context.Background(), db.CountWIPInFlightParams{WorkspaceID: util.MustParseUUID(testWorkspaceID)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbfx.Exec(t, `UPDATE workspace SET settings = settings || jsonb_build_object('wip_cap', jsonb_build_object('limit', $2::int, 'exclude_coordinators', false)) WHERE id = $1`, testWorkspaceID, inFlight)
+	t.Cleanup(func() {
+		testPool.Exec(context.Background(), `UPDATE workspace SET settings = settings - 'wip_cap' WHERE id = $1`, testWorkspaceID)
+	})
+	heldIssue := dbfx.Issue(t, "held", testutil.Cols{"status": "todo"})
+	heldTask = dbfx.Task(t, agent, testutil.Cols{
+		"runtime_id": runtimeID, "issue_id": heldIssue,
+		"context": fmt.Sprintf(`{"wip_hold": {"reason": "wip_cap", "limit": %d, "in_flight": %d}}`, inFlight, inFlight),
+	})
+	wakes = &terminalWakeupRecorder{}
+	previous := testHandler.TaskService.Wakeup
+	testHandler.TaskService.Wakeup = wakes
+	t.Cleanup(func() { testHandler.TaskService.Wakeup = previous })
+	return runtimeID, heldTask, wakes
+}
+
+func (r *terminalWakeupRecorder) wokeHeld(runtimeID, taskID string) bool {
+	for _, call := range r.calls {
+		if call.runtimeID == runtimeID && call.taskID == taskID {
+			return true
+		}
+	}
+	return false
+}
+
+func requireWIPWake(t *testing.T, wakes *terminalWakeupRecorder, runtimeID, heldTask string) {
+	t.Helper()
+	if !wakes.wokeHeld(runtimeID, heldTask) {
+		t.Fatalf("no wake for held run %s on runtime %s; wakes = %#v", heldTask, runtimeID, wakes.calls)
+	}
+	// The wake never admits or clears: only a claim does.
+	var marked bool
+	var status string
+	dbfx.QueryRow(t, `SELECT context ? 'wip_hold', status FROM agent_task_queue WHERE id = $1`, heldTask).Scan(&marked, &status)
+	if !marked || status != "queued" {
+		t.Fatalf("held run after wake: marked=%v status=%s, want marked and queued until a claim", marked, status)
+	}
+}
+
+func TestUpdateIssueLeavingInProgressWakesHeldRun(t *testing.T) {
+	busy := dbfx.Issue(t, "busy", testutil.Cols{"status": "in_progress"})
+	runtimeID, held, wakes := wipHold(t)
+
+	req := withURLParam(newRequest(http.MethodPut, "/api/issues/"+busy, map[string]any{"status": "in_review"}), "id", busy)
+	testutil.Call(t, testHandler.UpdateIssue, req).Want(http.StatusOK)
+
+	requireWIPWake(t, wakes, runtimeID, held)
+}
+
+func TestIssueMovesThatKeepInProgressDoNotWakeHeldRun(t *testing.T) {
+	busy := dbfx.Issue(t, "busy", testutil.Cols{"status": "in_progress"})
+	runtimeID, held, wakes := wipHold(t)
+
+	// Staying in_progress, and entering it from todo, free no slot.
+	req := withURLParam(newRequest(http.MethodPut, "/api/issues/"+busy, map[string]any{"title": "renamed"}), "id", busy)
+	testutil.Call(t, testHandler.UpdateIssue, req).Want(http.StatusOK)
+	idle := dbfx.Issue(t, "idle", testutil.Cols{"status": "todo"})
+	req = withURLParam(newRequest(http.MethodPut, "/api/issues/"+idle, map[string]any{"status": "in_progress"}), "id", idle)
+	testutil.Call(t, testHandler.UpdateIssue, req).Want(http.StatusOK)
+
+	if wakes.wokeHeld(runtimeID, held) {
+		t.Fatalf("held run woken without a slot freeing: %#v", wakes.calls)
+	}
+}
+
+func TestDeletingInProgressIssueWakesHeldRun(t *testing.T) {
+	busy := dbfx.Issue(t, "busy", testutil.Cols{"status": "in_progress"})
+	runtimeID, held, wakes := wipHold(t)
+
+	req := withURLParam(newRequest(http.MethodDelete, "/api/issues/"+busy, nil), "id", busy)
+	testutil.Call(t, testHandler.DeleteIssue, req).Want(http.StatusNoContent)
+
+	requireWIPWake(t, wakes, runtimeID, held)
+}
+
+// The workflow remap and quick move publish snapshots with no prev_status.
+func TestSnapshotPublishWakesHeldRun(t *testing.T) {
+	busy := dbfx.Issue(t, "busy", testutil.Cols{"status": "in_progress"})
+	runtimeID, held, wakes := wipHold(t)
+	dbfx.Exec(t, `UPDATE issue SET status = 'in_review' WHERE id = $1`, busy)
+	issue, err := testHandler.Queries.GetIssue(context.Background(), parseUUID(busy))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	testHandler.publishIssueSnapshots(context.Background(), []db.Issue{issue}, "member", testUserID)
+
+	requireWIPWake(t, wakes, runtimeID, held)
+}
+
+// A failed run resets its in_progress issue to todo in the background.
+func TestFailedTaskResetWakesHeldRun(t *testing.T) {
+	busy := dbfx.Issue(t, "busy", testutil.Cols{"status": "in_progress"})
+	runtimeID, held, wakes := wipHold(t)
+	agent := dbfx.Agent(t, "wip-release-failing-agent", runtimeID)
+	failedID := dbfx.Task(t, agent, testutil.Cols{
+		"runtime_id": runtimeID, "issue_id": busy, "status": "failed",
+		"error": "boom", "failure_reason": "agent_error.process_failure", "completed_at": "now()",
+	})
+	failed, err := testHandler.Queries.GetAgentTask(context.Background(), parseUUID(failedID))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	testHandler.TaskService.HandleFailedTasks(context.Background(), []db.AgentTaskQueue{failed})
+
+	var status string
+	dbfx.QueryRow(t, `SELECT status FROM issue WHERE id = $1`, busy).Scan(&status)
+	if status == "in_progress" {
+		t.Skipf("failed run was retried, not reset (status %s); retry keeps the slot", status)
+	}
+	requireWIPWake(t, wakes, runtimeID, held)
+}
+
+// A Qoder run's completion moves its in_progress issue to in_review.
+func TestQoderCompletionWakesHeldRun(t *testing.T) {
+	busy := dbfx.Issue(t, "busy", testutil.Cols{"status": "in_progress"})
+	runtimeID, held, wakes := wipHold(t)
+	qoderRuntime := dbfx.Runtime(t, "wip-release-qoder-runtime", testutil.Cols{"provider": "qoder_cloud", "visibility": "public"})
+	agent := dbfx.Agent(t, "wip-release-qoder-agent", qoderRuntime)
+	dbfx.Exec(t, `UPDATE issue SET assignee_type = 'agent', assignee_id = $2 WHERE id = $1`, busy, agent)
+	var revision int64
+	dbfx.QueryRow(t, `SELECT revision FROM issue WHERE id = $1`, busy).Scan(&revision)
+	running := dbfx.Task(t, agent, testutil.Cols{
+		"runtime_id": qoderRuntime, "issue_id": busy, "status": "running",
+		"context": fmt.Sprintf(`{"qoder_issue_revision": %d}`, revision),
+	})
+
+	if _, err := testHandler.TaskService.CompleteTask(context.Background(), parseUUID(running), []byte(`{"output":"done"}`), "", "", "", false, "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	var status string
+	dbfx.QueryRow(t, `SELECT status FROM issue WHERE id = $1`, busy).Scan(&status)
+	if status == "in_progress" {
+		t.Fatalf("qoder completion left the issue in_progress")
+	}
+	requireWIPWake(t, wakes, runtimeID, held)
+}
+
+// A decision request parks its in_progress issue in need_decision.
+func TestDecisionParkWakesHeldRun(t *testing.T) {
+	fixture := newParkFixture(t)
+	runtimeID, held, wakes := wipHold(t)
+
+	testutil.Call(t, testHandler.RequestDecision, fixture.apiRequest()).Want(http.StatusCreated)
+
+	if status, _, _ := fixture.state(t); status != "need_decision" {
+		t.Fatalf("status = %q, want need_decision", status)
+	}
+	requireWIPWake(t, wakes, runtimeID, held)
+}

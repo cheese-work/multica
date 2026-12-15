@@ -360,3 +360,16 @@ test("literalsOf: an apostrophe in prose opens a quote to the end of the line, s
   assert.deepEqual(literalsOf("<p>don't use c00 here</p>\n").map((l) => l.text), ["t use c00 here</p>"]);
   assert.deepEqual(literalsOf("<p>it's fine</p> <b>c00</b>\n").map((l) => l.text), ["s fine</p> <b>c00</b>"]);
 });
+
+test("--only scans just the named files, and keeps the exclude rules", () => {
+  const root = repo({
+    "server/internal/a/a.go": 'package a\n\nvar host = "c00"\n',
+    "server/internal/b/b.go": 'package b\n\nvar name = "billing"\n',
+    "server/internal/c/c_test.go": 'package c\n\nvar host = "c00"\n',
+    "docs/x.go": 'package x\n\nvar host = "c00"\n',
+  });
+  assert.equal(run(root, {}, ["--only", "server/internal/b/b.go"]).status, 0);
+  assert.equal(run(root, {}, ["--only", "server/internal/a/a.go"]).status, 1);
+  assert.equal(run(root, {}, ["--only", "server/internal/c/c_test.go", "--only", "docs/x.go"]).status, 0);
+  assert.equal(run(root).status, 1, "no --only still scans the whole tree");
+});

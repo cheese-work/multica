@@ -36,6 +36,9 @@ jobs:
     runs-on: ${{ fromJSON(vars.ADOPTION_RUNNER_LABELS || '["ubuntu-24.04"]') }}
     timeout-minutes: 15
     environment: ci-app-token
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - name: Check runner and endpoint configuration
         id: gate
@@ -95,10 +98,20 @@ jobs:
           permission-contents: read
           permission-pull-requests: read
 
+      - name: Pick GitHub read token
+        if: steps.gate.outputs.go == 'true'
+        id: pick
+        env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          FALLBACK_TOKEN: ${{ github.token }}
+          APP_TOKEN_FLOOR: "1500"
+          APP_TOKEN_HEADROOM: "100"
+        run: bash deploy/cd/pick-api-token.sh
+
       - name: Run idempotent post-deploy adoption check
         if: steps.gate.outputs.go == 'true'
         env:
-          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          GH_TOKEN: ${{ steps.pick.outputs.token }}
           C00_API_URL: ${{ steps.gate.outputs.api_url }}
           MULTICA_CLI_PATH: ${{ runner.temp }}/multica
           MULTICA_SERVER_URL: ${{ steps.gate.outputs.api_url }}

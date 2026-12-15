@@ -21,6 +21,7 @@ import { useRegenerateChatQuickActions } from "@multica/core/chat/mutations";
 import { useQuickActionsPendingTimeout } from "@multica/core/chat/use-quick-actions-pending-timeout";
 import { useQuickActionsFailureToast } from "./components/use-quick-actions-failure-toast";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { runtimeListOptions } from "@multica/core/runtimes/queries";
 import type { Agent, ChatSession } from "@multica/core/types";
 import { CollectionPageState } from "../layout/collection-page";
 import { CollapsedNavTrigger, PageHeader } from "../layout/page-header";
@@ -62,6 +63,7 @@ import { useSearchStore } from "@multica/core/command-bar";
 import { CollapsibleSlot } from "./components/collapsible-slot";
 import { IssuePeekHost } from "../issues/components/issue-peek";
 import { ChatPeekScope } from "./components/chat-peek-scope";
+import { useVisualViewportKeyboard } from "./components/use-visual-viewport-keyboard";
 
 /**
  * Chat tab — the first-class two-pane surface (thread list on the left,
@@ -104,6 +106,8 @@ export function ChatPage() {
   // can rehydrate the store before this page observes the destination URL.
   const isCurrentChatRoute = pathname === wsPaths.chat();
   const isCompact = useIsCompact();
+  const compactConversationRef = useRef<HTMLDivElement>(null);
+  const keyboard = useVisualViewportKeyboard(compactConversationRef);
 
   const isSurfaceActive = isCurrentChatRoute && getCurrentSlug() === workspaceSlug;
   const c = useChatController({
@@ -511,7 +515,14 @@ export function ChatPage() {
   const queuedTasks = c.pendingTask?.queued_tasks ?? [];
   const [trailingWakeupIds, setTrailingWakeupIds] = useState<string[]>([]);
   const autoCompact = resolveAutoCompact(workspace?.settings, c.activeAgent?.runtime_config);
-  const autoCompactTokens = autoCompactThresholdTokens(autoCompact, c.currentSession?.context_window);
+  // CHE-12790: an Antigravity DM compacts inside agy at its own limit, never at
+  // the server threshold, so no server threshold is shown for it.
+  const { data: runtimes = [] } = useQuery({ ...runtimeListOptions(c.wsId), enabled: !!c.wsId });
+  const compactsInRuntime =
+    runtimes.find((r) => r.id === c.activeAgent?.runtime_id)?.provider === "antigravity";
+  const autoCompactTokens = compactsInRuntime
+    ? null
+    : autoCompactThresholdTokens(autoCompact, c.currentSession?.context_window);
   const { quoteRequest, quote, handleQuoteApplied } = useQuoteRequest();
   const annotation = useChatAnnotations({
     sessionId: c.activeSessionId,
@@ -664,10 +675,6 @@ export function ChatPage() {
         <ChatAppRequests sessionId={c.activeSessionId} />
       </div>
 
-      <CollapsibleSlot slotKey="chat-wakeup-slot" visible={hasActiveWakeup}>
-        <ChatWakeupStrip sessionId={c.activeSessionId} wakeups={wakeups} visibleWakeupIds={trailingWakeupIds} />
-      </CollapsibleSlot>
-
       <ChatQueue
         tasks={queuedTasks}
         wakeups={wakeups}
@@ -716,6 +723,9 @@ export function ChatPage() {
         isProjectUpdating={c.isProjectUpdating}
         focusRequest={c.focusInputRequest}
         annotationScope={annotation.input}
+        composerStrip={hasActiveWakeup ? (
+          <ChatWakeupStrip sessionId={c.activeSessionId} wakeups={wakeups} visibleWakeupIds={trailingWakeupIds} />
+        ) : null}
       />
     </div>
     {dm.dialogs}
@@ -742,7 +752,14 @@ export function ChatPage() {
       // An open session carries the way back in its own header; a new chat
       // has no session header yet, so it gets a bar of its own.
       return (
-        <div className="flex flex-1 flex-col min-h-0">
+        <div
+          ref={compactConversationRef}
+          data-testid="compact-conversation"
+          // Opaque while it overlays the shell box: the pause/trial banners above
+          // the page would otherwise show through behind the session header.
+          className={cn("flex flex-1 flex-col min-h-0", keyboard && "absolute inset-x-0 bg-background")}
+          style={keyboard ? { bottom: keyboard.occludedBottom, height: keyboard.viewportHeight } : undefined}
+        >
           {!c.currentSession && (
             <div className="flex h-12 shrink-0 items-center border-b px-2">
               <Button

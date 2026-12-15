@@ -18,9 +18,10 @@ import (
 
 // RepoContextForEnv describes a workspace repo available for checkout.
 type RepoContextForEnv struct {
-	URL         string // remote URL
-	Description string // optional repo description
-	Ref         string // optional default checkout ref for this task
+	URL         string   // remote URL
+	Description string   // optional repo description
+	Ref         string   // optional default checkout ref for this task
+	SparsePaths []string // optional default cone-mode sparse-checkout directories
 }
 
 // ProjectResourceForEnv describes a single resource attached to the issue's
@@ -37,12 +38,19 @@ type ProjectResourceForEnv struct {
 
 // PrepareParams holds all inputs needed to set up an execution environment.
 type PrepareParams struct {
-	WorkspacesRoot  string // base path for all envs (e.g., ~/multica_workspaces)
-	WorkspaceID     string // workspace UUID — stable identity and path suffix
-	WorkspaceSlug   string // human-readable workspace path prefix
-	TaskID          string // task UUID — stable identity and path suffix
-	IssueIdentifier string // human-readable issue key (e.g. MUL-6063); empty for non-issue tasks
-	AgentName       string // for git branch naming only
+	// ScopedResume, when set, is stamped into the managed-env provenance so a
+	// later scoped-sandbox run can prove the env belongs to its own runtime.
+	ScopedResume *ScopedResumeBinding
+	// ClaudeStripAttribution makes the task-local Claude settings file blank
+	// Claude Code's commit and PR attribution (workspace setting
+	// claude_strip_attribution). Only the claude provider reads it.
+	ClaudeStripAttribution bool
+	WorkspacesRoot         string // base path for all envs (e.g., ~/multica_workspaces)
+	WorkspaceID            string // workspace UUID — stable identity and path suffix
+	WorkspaceSlug          string // human-readable workspace path prefix
+	TaskID                 string // task UUID — stable identity and path suffix
+	IssueIdentifier        string // human-readable issue key (e.g. MUL-6063); empty for non-issue tasks
+	AgentName              string // for git branch naming only
 	// EnvRootPreclaimed says the CALLER already holds this env root's claim
 	// (see ClaimEnvRoot) and has already reset it. Prepare then skips claiming.
 	//
@@ -336,7 +344,8 @@ type Environment struct {
 	// CodexHome is the path to the per-task CODEX_HOME directory (set only for codex provider).
 	CodexHome string
 	// ClaudeSettingsPath is a task-local --settings JSON file that applies
-	// disabled runtime-skill policy without mutating the user's Claude config.
+	// disabled runtime-skill policy and the workspace attribution setting
+	// without mutating the user's Claude config.
 	ClaudeSettingsPath string
 	// OpenclawConfigPath is the path to the per-task synthesized OpenClaw
 	// config (set only for openclaw provider). The daemon exports this as
@@ -683,6 +692,7 @@ func Prepare(params PrepareParams, logger *slog.Logger) (*Environment, error) {
 			ChatSessionID: params.Task.ChatSessionID,
 			DocID:         params.Task.DocID,
 			AgentID:       params.Task.AgentID,
+			ScopedResume:  params.ScopedResume,
 		}); err != nil && logger != nil {
 			logger.Warn("execenv: write managed env provenance failed (non-fatal); a follow-up may start a fresh session", "error", err)
 		}
@@ -706,7 +716,7 @@ func Prepare(params PrepareParams, logger *slog.Logger) (*Environment, error) {
 
 	if params.Provider == "claude" {
 		preparedTask := ApplyPreparedSkillNames(params.Task, env.PreparedSkillNames)
-		settingsPath, err := prepareClaudeSkillSettings(envRoot, params.Task.DisabledRuntimeSkills, preparedTask.AgentSkills)
+		settingsPath, err := prepareClaudeSkillSettings(envRoot, params.Task.DisabledRuntimeSkills, preparedTask.AgentSkills, params.ClaudeStripAttribution)
 		if err != nil {
 			return nil, fmt.Errorf("execenv: prepare claude skill settings: %w", err)
 		}
@@ -813,6 +823,10 @@ func Prepare(params PrepareParams, logger *slog.Logger) (*Environment, error) {
 // the per-provider knobs (CodexVersion, OpenclawBin) so callers can pass
 // the same resolved binary path on both first-run and reuse paths.
 type ReuseParams struct {
+	// ClaudeStripAttribution makes the task-local Claude settings file blank
+	// Claude Code's commit and PR attribution (workspace setting
+	// claude_strip_attribution). Only the claude provider reads it.
+	ClaudeStripAttribution bool
 	// HarnessProfile mirrors PrepareParams.HarnessProfile (CHE-3706).
 	HarnessProfile string
 	// WorkspacesRoot is the daemon-owned root under which all task envs live.
@@ -1048,7 +1062,7 @@ func Reuse(params ReuseParams, logger *slog.Logger) *Environment {
 
 	if params.Provider == "claude" && env.RootDir != "" {
 		preparedTask := ApplyPreparedSkillNames(params.Task, env.PreparedSkillNames)
-		settingsPath, err := prepareClaudeSkillSettings(env.RootDir, params.Task.DisabledRuntimeSkills, preparedTask.AgentSkills)
+		settingsPath, err := prepareClaudeSkillSettings(env.RootDir, params.Task.DisabledRuntimeSkills, preparedTask.AgentSkills, params.ClaudeStripAttribution)
 		if err != nil {
 			logger.Warn("execenv: refresh claude skill settings failed", "error", err)
 		} else {
@@ -1316,6 +1330,22 @@ type ManagedEnvProvenance struct {
 	ChatSessionID string `json:"chat_session_id,omitempty"`
 	DocID         string `json:"doc_id,omitempty"`
 	AgentID       string `json:"agent_id"`
+	// ScopedResume records which scoped-sandbox runtime built this env. It is
+	// the proof a later scoped run needs before it may resume the session kept
+	// under this env's per-run HOME (CHE-12814). Nil for envs built outside a
+	// selected scoped profile, which a scoped run therefore never resumes.
+	ScopedResume *ScopedResumeBinding `json:"scoped_resume,omitempty"`
+}
+
+// ScopedResumeBinding is the identity a scoped-sandbox run stamps on the env it
+// prepares. A scoped run resumes a prior session only when every field matches
+// the claiming run, so a session never crosses runtime, profile, sandbox mode
+// or provider boundaries.
+type ScopedResumeBinding struct {
+	RuntimeID string `json:"runtime_id"`
+	ProfileID string `json:"profile_id"`
+	Mode      string `json:"mode"`
+	Provider  string `json:"provider"`
 }
 
 // WriteManagedEnvProvenance persists the reuse-eligibility marker at the env

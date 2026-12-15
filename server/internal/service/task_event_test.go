@@ -87,7 +87,7 @@ func TestStaleReclaimWritesEvent(t *testing.T) {
 			reclaim := func() (int, error) {
 				if mode == "single" {
 					_, err := q.ReclaimStaleDispatchedTaskForRuntime(ctx, db.ReclaimStaleDispatchedTaskForRuntimeParams{
-						RuntimeID: runtimeID, PrepareLeaseSecs: 60, ClaimRecoverySecs: 30, RuntimeStaleSecs: RuntimeClaimFreshnessSeconds})
+						RuntimeID: runtimeID, PrepareLeaseSecs: 60, ClaimRecoverySecs: 30})
 					if errors.Is(err, pgx.ErrNoRows) {
 						return 0, nil
 					}
@@ -95,7 +95,7 @@ func TestStaleReclaimWritesEvent(t *testing.T) {
 				}
 				rows, err := q.ReclaimStaleDispatchedTasksForRuntimes(ctx, db.ReclaimStaleDispatchedTasksForRuntimesParams{
 					RuntimeIds: []pgtype.UUID{runtimeID}, PrepareLeaseSecs: 60, ClaimRecoverySecs: 30,
-					RuntimeStaleSecs: RuntimeClaimFreshnessSeconds, MaxTasks: 10})
+					MaxTasks: 10})
 				return len(rows), err
 			}
 			if n, err := reclaim(); err != nil || n != 1 {

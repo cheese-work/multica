@@ -128,8 +128,9 @@ describe("AttachmentList — layout (MUL-7649)", () => {
     expect(screen.getByRole("button", { name: "notes.md" })).toBeTruthy();
     expect(screen.getByText("MD · 2 KB")).toBeTruthy();
     expect(screen.getByText("CSV · 2 KB")).toBeTruthy();
-    // The row form's Eye button is gone — the whole card opens the file.
-    expect(screen.queryByRole("button", { name: "Preview" })).toBeNull();
+    // CHE-12460: the card body still opens the file, and an explicit Eye
+    // button sits beside Download so the preview action is unmistakable.
+    expect(screen.getAllByRole("button", { name: "Preview" })).toHaveLength(2);
   });
 
   // MUL-7736: several screenshots used to shrink into one row of thumbnails,

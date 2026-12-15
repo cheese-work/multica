@@ -337,10 +337,24 @@ func newRuntimeUpdateTestCmd(serverURL, output string) *cobra.Command {
 // runtimeUpdateStub answers the initiate call, then the single status poll --wait makes.
 func runtimeUpdateStub(t *testing.T, terminal map[string]any) *httptest.Server {
 	t.Helper()
+	return runtimeUpdateStubRecording(t, terminal, nil)
+}
+
+// runtimeUpdateStubRecording is runtimeUpdateStub that also hands the decoded
+// initiate request body to onInitiate.
+func runtimeUpdateStubRecording(t *testing.T, terminal map[string]any, onInitiate func(map[string]any)) *httptest.Server {
+	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/runtimes/rt-1/update":
+			if onInitiate != nil {
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Errorf("decode initiate body: %v", err)
+				}
+				onInitiate(body)
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": "upd-1", "status": "in_progress"})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/runtimes/rt-1/update/upd-1":
 			_ = json.NewEncoder(w).Encode(terminal)
@@ -429,5 +443,41 @@ func TestRuntimeUpdateWaitFailedJSONStillPrintsBody(t *testing.T) {
 	}
 	if got["status"] != "failed" || got["error"] != "mismatch" {
 		t.Fatalf("stdout = %#v, want the failed update object", got)
+	}
+}
+
+// CHE-12869: without queue_when_busy the server never offers the update as
+// deferrable, so a busy daemon refuses it instead of draining.
+func TestRuntimeUpdateRequestsQueueWhenBusy(t *testing.T) {
+	isolateRuntimeUpdateTest(t)
+	var got map[string]any
+	srv := runtimeUpdateStubRecording(t, map[string]any{"id": "upd-1", "status": "completed"}, func(body map[string]any) { got = body })
+	defer srv.Close()
+
+	if _, err := captureRuntimeStdout(t, func() error {
+		return runRuntimeUpdate(newRuntimeUpdateTestCmd(srv.URL, "table"), []string{"rt-1"})
+	}); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	if got["queue_when_busy"] != true || got["target_version"] != "9.9.9" {
+		t.Fatalf("initiate body = %v, want queue_when_busy=true and target_version=9.9.9", got)
+	}
+}
+
+func TestRuntimeUpdateWaitCancelledAndExpiredAreTerminal(t *testing.T) {
+	for _, status := range []string{"cancelled", "expired"} {
+		t.Run(status, func(t *testing.T) {
+			isolateRuntimeUpdateTest(t)
+			srv := runtimeUpdateStub(t, map[string]any{"id": "upd-1", "status": status, "error": "withdrawn"})
+			defer srv.Close()
+
+			err := runRuntimeUpdate(newRuntimeUpdateTestCmd(srv.URL, "table"), []string{"rt-1"})
+			// Exact text: the client's own timeout ("timed out waiting for
+			// update (last status: ...)") also mentions the status.
+			want := "runtime update " + status + ": withdrawn"
+			if err == nil || err.Error() != want {
+				t.Fatalf("error = %v, want %q", err, want)
+			}
+		})
 	}
 }
