@@ -12,7 +12,7 @@ import (
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
-// The intake_simple and qa_proof entry gates (CHE-7668): the facts they read
+// The intake_simple, qa_proof and red_proof entry gates (CHE-7668, CHE-12995): the facts they read
 // and the intake_call activity of each evaluation.
 
 const (
@@ -39,6 +39,9 @@ func (w *workflowWrite) loadGateFacts(ctx context.Context, q *db.Queries, issue 
 	}
 	if entryGateOn(step, issueworkflow.GuardQAProof) {
 		facts.QA = w.loadQAFacts(ctx, q, issue)
+	}
+	if entryGateOn(step, issueworkflow.GuardRedProof) {
+		facts.RED = loadREDFacts(ctx, q, issue)
 	}
 	if entryGateOn(step, issueworkflow.GuardIntakePO) {
 		facts.IntakePO = loadPOIntakeFacts(ctx, q, issue)
@@ -185,6 +188,21 @@ func (w *workflowWrite) loadQAFacts(ctx context.Context, q *db.Queries, issue db
 		if c.AuthorType == w.entry.actorType && uuidToString(c.AuthorID) == w.entry.actorID {
 			facts.Bodies = append(facts.Bodies, c.Content)
 		}
+	}
+	return facts
+}
+
+// loadREDFacts reads every comment of the issue, not only those since it
+// entered the step: a review return to the step passes once proof exists.
+func loadREDFacts(ctx context.Context, q *db.Queries, issue db.Issue) *issueworkflow.REDFacts {
+	facts := &issueworkflow.REDFacts{}
+	comments, err := commentsSince(ctx, q, issue, time.Time{})
+	if err != nil {
+		facts.Err = "the comments could not be read: " + err.Error()
+		return facts
+	}
+	for _, c := range comments {
+		facts.Bodies = append(facts.Bodies, c.Content)
 	}
 	return facts
 }
