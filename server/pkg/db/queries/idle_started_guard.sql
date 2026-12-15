@@ -11,6 +11,13 @@ WHERE COALESCE(
 SELECT id, settings FROM workspace
 WHERE settings -> 'step_watchdog' ->> 'mode' = 'on';
 
+-- name: AnyStepWatchdogOnWorkspace :one
+-- True when at least one workspace has step_watchdog.mode explicitly on. The
+-- scheduler offers the extra minute slot only then (CHE-11670).
+SELECT EXISTS (
+  SELECT 1 FROM workspace WHERE settings -> 'step_watchdog' ->> 'mode' = 'on'
+) AS any_on;
+
 -- name: ListIdleStartedGuardIssues :many
 -- Main scan. idle_since is the newest human or agent signal on the issue; system
 -- comments, system activity and metadata writes never count, so the guard's own

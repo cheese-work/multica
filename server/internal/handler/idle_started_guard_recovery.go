@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -1083,16 +1084,53 @@ func (h *Handler) recoverRouted(ctx context.Context, trigger recoveryTrigger, is
 	return nil
 }
 
+// Recovery sweep bounds (CHE-11670). A sweep handles at most
+// stepWatchdogSweepBatch candidates: the oldest stepWatchdogSweepOldest first
+// (deadline first), then a window over the rest that advances with the wall
+// clock minute. The window start comes from the clock, not from memory, so
+// every server and a restart agree and no watermark table is needed.
+const (
+	stepWatchdogSweepBatch  = 40
+	stepWatchdogSweepOldest = 20
+)
+
+// idleGuardClock is the sweep clock; tests replace it.
+var idleGuardClock = time.Now
+
+// boundStepWatchdogFindings orders findings oldest first and bounds them to one
+// sweep's batch with a rotating window over the remainder.
+func boundStepWatchdogFindings(findings []correctedStepWatchdogFinding, now time.Time) []correctedStepWatchdogFinding {
+	sort.SliceStable(findings, func(i, j int) bool {
+		if !findings[i].IdleSince.Equal(findings[j].IdleSince) {
+			return findings[i].IdleSince.Before(findings[j].IdleSince)
+		}
+		return uuidToString(findings[i].IssueID) < uuidToString(findings[j].IssueID)
+	})
+	if len(findings) <= stepWatchdogSweepBatch {
+		return findings
+	}
+	bounded := append([]correctedStepWatchdogFinding(nil), findings[:stepWatchdogSweepOldest]...)
+	rest := findings[stepWatchdogSweepOldest:]
+	window := stepWatchdogSweepBatch - stepWatchdogSweepOldest
+	start := int((now.Unix() / 60) % int64(len(rest)))
+	for i := 0; i < window; i++ {
+		bounded = append(bounded, rest[(start+i)%len(rest)])
+	}
+	return bounded
+}
+
 // sweepStepWatchdogRecovery is the T2 trigger: for every workspace with
 // step_watchdog.mode=on, recover issues that stayed idle past the threshold.
 // An occurrence that already has a recover row belongs to the recovery
-// monitor, so the sweep leaves it alone.
+// monitor, so the sweep leaves it alone. Mode is read again at claim and
+// admission, so a workspace turned off after planning gets no mutation.
 func (h *Handler) sweepStepWatchdogRecovery(ctx context.Context) error {
 	workspaces, err := h.Queries.ListStepWatchdogOnWorkspaces(ctx)
 	if err != nil {
 		return err
 	}
 	var failures error
+	var all []correctedStepWatchdogFinding
 	for _, ws := range workspaces {
 		findings, _, err := h.checkCorrectedStepWatchdogIssues(ctx, ws.ID, ws.Settings)
 		if err != nil {
@@ -1100,14 +1138,16 @@ func (h *Handler) sweepStepWatchdogRecovery(ctx context.Context) error {
 			continue
 		}
 		for _, finding := range findings {
-			if ctx.Err() != nil {
-				return errors.Join(failures, ctx.Err())
+			if finding.CanMutate {
+				all = append(all, finding)
 			}
-			if !finding.CanMutate {
-				continue
-			}
-			failures = errors.Join(failures, h.recoverIdleFinding(ctx, finding))
 		}
+	}
+	for _, finding := range boundStepWatchdogFindings(all, idleGuardClock()) {
+		if ctx.Err() != nil {
+			return errors.Join(failures, ctx.Err())
+		}
+		failures = errors.Join(failures, h.recoverIdleFinding(ctx, finding))
 	}
 	return failures
 }

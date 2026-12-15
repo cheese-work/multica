@@ -11,6 +11,21 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const anyStepWatchdogOnWorkspace = `-- name: AnyStepWatchdogOnWorkspace :one
+SELECT EXISTS (
+  SELECT 1 FROM workspace WHERE settings -> 'step_watchdog' ->> 'mode' = 'on'
+) AS any_on
+`
+
+// True when at least one workspace has step_watchdog.mode explicitly on. The
+// scheduler offers the extra minute slot only then (CHE-11670).
+func (q *Queries) AnyStepWatchdogOnWorkspace(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, anyStepWatchdogOnWorkspace)
+	var any_on bool
+	err := row.Scan(&any_on)
+	return any_on, err
+}
+
 const deleteIssueIdleGuard = `-- name: DeleteIssueIdleGuard :exec
 DELETE FROM issue_idle_guard WHERE workspace_id = $1 AND issue_id = $2
 `

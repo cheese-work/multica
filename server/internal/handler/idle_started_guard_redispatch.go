@@ -38,6 +38,9 @@ func (handler *Handler) redispatchIdleFinding(ctx context.Context, settings idle
 	if err != nil {
 		return err
 	}
+	if yields, err := idleGuardYieldsToRecovery(ctx, handler.Queries, issue); err != nil || yields {
+		return err
+	}
 	if _, kind, _, targetErr := handler.idleGuardTarget(ctx, issue); errors.Is(targetErr, errIdleGuardOpenRequest) {
 		return nil // an open decision request is the legitimate wait
 	} else if targetErr == nil && kind == idleGuardKindHumanWait {

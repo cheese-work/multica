@@ -121,6 +121,9 @@ func (handler *Handler) actOnIdleFinding(ctx context.Context, settings idleGuard
 	if err != nil {
 		return err
 	}
+	if yields, err := idleGuardYieldsToRecovery(ctx, handler.Queries, issue); err != nil || yields {
+		return err
+	}
 	idleGuardBeforeMove()
 	receipt := idleGuardReceipt{State: idleGuardMoved, From: issue.Status, IdleSince: finding.IdleSince.UTC().Format(time.RFC3339Nano)}
 	if prior.State == idleGuardRefused {
@@ -151,6 +154,12 @@ func (handler *Handler) actOnIdleFinding(ctx context.Context, settings idleGuard
 		// built from.
 		if locked.Revision != params.ExpectedRevision.Int64 {
 			return fmt.Errorf("idle guard: issue changed since it was read: %w", pgx.ErrNoRows)
+		}
+		// Recovery may have been switched on since the pre-lock check.
+		if yields, err := idleGuardYieldsToRecovery(ctx, q, locked); err != nil {
+			return err
+		} else if yields {
+			return fmt.Errorf("idle guard: step recovery owns this occurrence: %w", pgx.ErrNoRows)
 		}
 		still, err := q.ListIdleStartedGuardIssues(ctx, db.ListIdleStartedGuardIssuesParams{
 			WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, Statuses: settings.statuses(), AfterSeconds: settings.threshold().Seconds(),
@@ -260,11 +269,15 @@ func (handler *Handler) idleGuardTarget(ctx context.Context, issue db.Issue) (to
 
 // idleGuardHumanWait names the wait on a person, or returns "" when there is none.
 func (handler *Handler) idleGuardHumanWait(ctx context.Context, issue db.Issue) (string, error) {
-	wait, err := handler.Queries.IdleStartedGuardHumanWait(ctx, issue.ID)
+	return idleGuardHumanWaitQ(ctx, handler.Queries, issue)
+}
+
+func idleGuardHumanWaitQ(ctx context.Context, q *db.Queries, issue db.Issue) (string, error) {
+	wait, err := q.IdleStartedGuardHumanWait(ctx, issue.ID)
 	if err != nil || wait != "" {
 		return wait, err
 	}
-	def, _, err := issueworkflow.ForIssue(ctx, handler.Queries, issue.WorkspaceID, issue.WorkflowID, issue.ProjectID)
+	def, _, err := issueworkflow.ForIssue(ctx, q, issue.WorkspaceID, issue.WorkflowID, issue.ProjectID)
 	if err != nil || def == nil {
 		return "", err
 	}
@@ -277,6 +290,45 @@ func (handler *Handler) idleGuardHumanWait(ctx context.Context, issue db.Issue) 
 		return "workflow step " + issue.Status + " handled by a person", nil
 	}
 	return "", nil
+}
+
+// idleGuardYieldsToRecovery reports whether the legacy guard must leave issue
+// to step recovery (CHE-11670). It does when the workspace has step_watchdog
+// on at this moment, the issue is an agent in_progress or agent_review
+// occurrence inside the recovery's handler scope, and it is not a genuine wait
+// on a person: an open decision request or a member wait keeps the legacy
+// visible outcome (CHE-11662), because recovery never treats a wait as
+// dispatch permission. Exactly one branch owns each occurrence. The caller
+// reads the mode through q so a locked caller sees the current setting.
+func idleGuardYieldsToRecovery(ctx context.Context, q *db.Queries, issue db.Issue) (bool, error) {
+	if issue.Status != "in_progress" && issue.Status != "agent_review" {
+		return false, nil
+	}
+	ws, err := q.GetWorkspace(ctx, issue.WorkspaceID)
+	if err != nil {
+		return false, err
+	}
+	if !stepWatchdogPolicyFromSettings(ws.Settings).CanMutate() {
+		return false, nil
+	}
+	inScope, err := stepWatchdogAgentStepScope(ctx, q, issue)
+	if err != nil || !inScope {
+		return false, err
+	}
+	requests, err := q.ListDecisionRequestsByIssue(ctx, db.ListDecisionRequestsByIssueParams{WorkspaceID: issue.WorkspaceID, IssueID: issue.ID})
+	if err != nil {
+		return false, err
+	}
+	for _, request := range requests {
+		if request.Status == "open" {
+			return false, nil
+		}
+	}
+	wait, err := idleGuardHumanWaitQ(ctx, q, issue)
+	if err != nil {
+		return false, err
+	}
+	return wait == "", nil
 }
 
 // idleGuardStatusAvailable reports whether the issue can sit in status: its

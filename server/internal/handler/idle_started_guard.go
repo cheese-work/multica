@@ -101,11 +101,37 @@ type idleGuardFinding struct {
 	settings    idleGuardSettings
 }
 
-// SweepIdleStartedIssues is the scheduler entry point. Shadow workspaces log
-// what would move; act workspaces settle earlier episodes, then move.
+// SweepIdleStartedIssues is the five-minute scheduler slot: episode
+// settlement, the legacy scan and any explicitly enabled step recovery.
+// Shadow workspaces log what would move; act workspaces settle earlier
+// episodes, then move.
 func (handler *Handler) SweepIdleStartedIssues(ctx context.Context) error {
-	failures := handler.settleIdleGuardEpisodes(ctx)
+	return handler.sweepIdleStarted(ctx, true)
+}
+
+// SweepStepWatchdogMinute is an intermediate minute slot. It runs step
+// recovery for explicitly on workspaces only: legacy settlement, scan, action
+// and notices stay on the five-minute grid so another workspace turning on
+// never accelerates them.
+func (handler *Handler) SweepStepWatchdogMinute(ctx context.Context) error {
+	return handler.sweepIdleStarted(ctx, false)
+}
+
+// StepWatchdogOn reports whether any workspace has step_watchdog.mode on.
+func (handler *Handler) StepWatchdogOn(ctx context.Context) (bool, error) {
+	return handler.Queries.AnyStepWatchdogOnWorkspace(ctx)
+}
+
+// sweepIdleStarted is the one candidate entry point behind both slots.
+func (handler *Handler) sweepIdleStarted(ctx context.Context, legacySlot bool) error {
+	var failures error
+	if legacySlot {
+		failures = handler.settleIdleGuardEpisodes(ctx)
+	}
 	failures = errors.Join(failures, handler.sweepStepWatchdogRecovery(ctx))
+	if !legacySlot {
+		return failures
+	}
 	findings, err := handler.checkIdleStartedIssues(ctx)
 	failures = errors.Join(failures, err)
 	for _, finding := range findings {
@@ -149,7 +175,24 @@ func (handler *Handler) checkIdleStartedIssues(ctx context.Context) ([]idleGuard
 			failures = errors.Join(failures, err)
 			continue
 		}
+		stepOwned := stepWatchdogPolicyFromSettings(workspace.Settings).CanMutate()
 		for _, issue := range issues {
+			if stepOwned {
+				// An on workspace's recovery owns agent in_progress and
+				// agent_review occurrences; legacy keeps only genuine person
+				// waits, so exactly one branch owns each wait (CHE-11670).
+				full, err := handler.Queries.GetIssue(ctx, issue.ID)
+				if err == nil {
+					var yields bool
+					if yields, err = idleGuardYieldsToRecovery(ctx, handler.Queries, full); yields {
+						continue
+					}
+				}
+				if err != nil {
+					failures = errors.Join(failures, err)
+					continue
+				}
+			}
 			finding := idleGuardFinding{WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, Status: issue.Status, IdleSince: issue.IdleSince.Time, mode: mode, settings: settings}
 			findings = append(findings, finding)
 			slog.Info("idle_started_guard would_move", "mode", mode, "workspace_id", uuidToString(finding.WorkspaceID),
