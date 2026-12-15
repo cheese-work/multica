@@ -12,8 +12,8 @@ import (
 const rcWS = "00000000-0000-0000-0000-0000000000rc"
 
 const rcClaims = `{"next_cursor":"page2","claims":[
- {"id":"c1","state":"ambiguous","mode":"fresh_replay","issue_id":"i1","failed_task_id":"t1","successor_task_id":null,"claimed_at":"2026-12-10T10:00:00Z","age_seconds":3700,"stale":true,"live":false},
- {"id":"c2","state":"submitted","mode":"fresh_replay","issue_id":null,"failed_task_id":"t2","successor_task_id":"t3","claimed_at":"2026-12-10T10:00:00Z","age_seconds":90,"stale":false,"live":true}]}`
+ {"id":"c1","state":"ambiguous","mode":"fresh_replay","issue_id":"i1","failed_task_id":"t1","successor_task_id":null,"claimed_at":"2026-12-10T10:00:00Z","age_seconds":3700,"stale":true,"live":false,"paced":true},
+ {"id":"c2","state":"submitted","mode":"native_resume","issue_id":null,"failed_task_id":"t2","successor_task_id":"t3","claimed_at":"2026-12-10T10:00:00Z","age_seconds":90,"stale":false,"live":true,"paced":false}]}`
 
 const rcSecondPage = `{"next_cursor":null,"claims":[
  {"id":"c9","state":"claimed","mode":"fresh_replay","issue_id":"i9","failed_task_id":"t9","successor_task_id":null,"claimed_at":"2026-12-10T10:00:00Z","age_seconds":7200,"stale":true,"live":false}]}`
@@ -42,7 +42,11 @@ func rcServer(t *testing.T) (query *string, body *string) {
 		case r.Method == "POST" && r.URL.Path == "/api/workspaces/"+rcWS+"/recovery-claims/reconcile":
 			raw, _ := io.ReadAll(r.Body)
 			b = string(raw)
-			w.Write([]byte(`{"reconciled":2}`))
+			if strings.Contains(b, "more") {
+				w.Write([]byte(`{"reconciled":200,"more":true}`))
+				return
+			}
+			w.Write([]byte(`{"reconciled":2,"more":false}`))
 		default:
 			w.WriteHeader(404)
 		}
@@ -67,7 +71,7 @@ func TestRecoveryClaimListTable(t *testing.T) {
 	if *q != "limit=25" {
 		t.Errorf("query = %q, want limit=25", *q)
 	}
-	for _, want := range []string{"CLAIM", "ambiguous", "i1", "t1", "1h 1m", "stale", "t3", "live"} {
+	for _, want := range []string{"CLAIM", "SLOT", "paced", "exempt", "ambiguous", "i1", "t1", "1h 1m", "stale", "t3", "live"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("table missing %q:\n%s", want, out)
 		}
@@ -140,5 +144,27 @@ func TestRecoveryClaimReconcileSendsClaimID(t *testing.T) {
 	}
 	if !strings.Contains(out, `"reconciled": 2`) {
 		t.Errorf("output = %s, want reconciled count", out)
+	}
+}
+
+func TestRecoveryClaimReconcileSaysWhenMoreMayRemain(t *testing.T) {
+	rcServer(t)
+	for _, name := range []string{"claim-id", "output"} {
+		f := recoveryClaimReconcileCmd.Flags().Lookup(name)
+		_ = f.Value.Set(f.DefValue)
+		f.Changed = false
+	}
+	// The fake server answers more=true when the request names this claim.
+	if err := recoveryClaimReconcileCmd.Flags().Set("claim-id", "more"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := captureStdout(t, func() error { return recoveryClaimReconcileCmd.RunE(recoveryClaimReconcileCmd, nil) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"reconciled 200 recovery claim(s)", "More stale claims may remain", "Run reconcile again"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
 	}
 }

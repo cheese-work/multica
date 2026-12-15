@@ -3,6 +3,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { api } from "@multica/core/api";
 import type { RecoveryClaim } from "@multica/core/recovery-claims";
+import { toast } from "sonner";
 import { renderWithI18n } from "../../test/i18n";
 import { RecoveryClaimsTab, formatClaimAge } from "./recovery-claims-tab";
 
@@ -10,14 +11,14 @@ vi.mock("@multica/core/api", () => ({
   api: { listRecoveryClaims: vi.fn(), reconcileRecoveryClaims: vi.fn() },
 }));
 vi.mock("@multica/core/hooks", () => ({ useWorkspaceId: () => "ws" }));
-vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 
 const list = vi.mocked(api.listRecoveryClaims);
 const reconcile = vi.mocked(api.reconcileRecoveryClaims);
 
 const stale = {
   id: "claim-stale", state: "ambiguous", mode: "fresh_replay", issue_id: "issue-1", failed_task_id: "task-failed",
-  successor_task_id: null, claimed_at: "2026-12-10T10:00:00Z", age_seconds: 3700, stale: true, live: false,
+  successor_task_id: null, claimed_at: "2026-12-10T10:00:00Z", age_seconds: 3700, stale: true, live: false, paced: true,
 };
 const live = {
   ...stale, id: "claim-live", state: "submitted", failed_task_id: "task-live", successor_task_id: "task-running", live: true,
@@ -37,7 +38,8 @@ function mount() {
 
 beforeEach(() => {
   list.mockReset().mockResolvedValue(page([stale, live, fresh]));
-  reconcile.mockReset().mockResolvedValue({ reconciled: 1 });
+  reconcile.mockReset().mockResolvedValue({ reconciled: 1, more: false });
+  vi.mocked(toast.info).mockClear();
 });
 
 it("formats the age in the units the CLI prints", () => {
@@ -110,6 +112,26 @@ it("keeps the page action enabled while unseen pages may hold stale claims", asy
   mount();
   await screen.findByText("task-live");
   expect(screen.getByRole("button", { name: "Reconcile stale claims" })).toBeEnabled();
+});
+
+it("marks a native-resume claim as exempt from the cap and a paced one as counting", async () => {
+  const exempt = { ...stale, id: "claim-native", mode: "native_resume", failed_task_id: "task-native", paced: false };
+  list.mockResolvedValue(page([stale, exempt]));
+  mount();
+  const pacedRow = (await screen.findByText("task-failed")).closest("tr")!;
+  expect(within(pacedRow).getByText("Counts toward cap")).toBeVisible();
+  const exemptRow = screen.getByText("task-native").closest("tr")!;
+  expect(within(exemptRow).getByText("Exempt (native resume)")).toBeVisible();
+});
+
+it("tells the admin when the bounded batch may have left stale claims", async () => {
+  reconcile.mockResolvedValue({ reconciled: 200, more: true });
+  mount();
+  await screen.findByText("task-failed");
+  fireEvent.click(screen.getByRole("button", { name: "Reconcile stale claims" }));
+  const dialog = await screen.findByRole("alertdialog");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Reconcile" }));
+  await waitFor(() => expect(toast.info).toHaveBeenCalledWith(expect.stringContaining("More stale claims may remain")));
 });
 
 it("keeps the dialog open when the reconcile fails", async () => {

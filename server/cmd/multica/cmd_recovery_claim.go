@@ -31,7 +31,8 @@ var recoveryClaimListCmd = &cobra.Command{
 var recoveryClaimReconcileCmd = &cobra.Command{
 	Use:   "reconcile",
 	Short: "Free stale recovery claims that have no live task behind them (owner/admin only)",
-	Long: "Runs the reaper, then settles every stale open claim whose task is not live as reconciled.\n" +
+	Long: "Runs the reaper, then settles stale open claims whose task is not live as reconciled, one bounded batch (200) per run.\n" +
+		"When more may remain the command says so; run it again.\n" +
 		"A claim whose task is queued, dispatched or running, or whose autopilot run has not finished, is never touched.",
 	Args: cobra.NoArgs,
 	RunE: runRecoveryClaimReconcile,
@@ -60,6 +61,7 @@ type recoveryClaimRow struct {
 	AgeSeconds      int64   `json:"age_seconds"`
 	Stale           bool    `json:"stale"`
 	Live            bool    `json:"live"`
+	Paced           bool    `json:"paced"`
 }
 
 // recoveryClaimPage is one page of the list, or every page with --all.
@@ -123,10 +125,10 @@ func runRecoveryClaimList(cmd *cobra.Command, _ []string) error {
 	for _, c := range page.Claims {
 		rows = append(rows, []string{
 			c.ID, c.State, optionalCell(c.IssueID), c.FailedTaskID, optionalCell(c.SuccessorTaskID),
-			formatAge(c.AgeSeconds), recoveryClaimFlag(c),
+			formatAge(c.AgeSeconds), recoveryClaimSlot(c), recoveryClaimFlag(c),
 		})
 	}
-	cli.PrintTable(os.Stdout, []string{"CLAIM", "STATE", "ISSUE", "FAILED TASK", "SUCCESSOR TASK", "AGE", "STATUS"}, rows)
+	cli.PrintTable(os.Stdout, []string{"CLAIM", "STATE", "ISSUE", "FAILED TASK", "SUCCESSOR TASK", "AGE", "SLOT", "STATUS"}, rows)
 	if page.NextCursor != nil {
 		fmt.Fprintf(os.Stdout, "\nMore claims follow. Continue with --cursor %s, or list everything with --all.\n", *page.NextCursor)
 	}
@@ -138,6 +140,15 @@ func optionalCell(v *string) string {
 		return "-"
 	}
 	return *v
+}
+
+// recoveryClaimSlot says whether the claim counts toward wait_cap. A
+// native_resume claim is listed but exempt: reconciling it frees no slot.
+func recoveryClaimSlot(c recoveryClaimRow) string {
+	if c.Paced {
+		return "paced"
+	}
+	return "exempt"
 }
 
 // recoveryClaimFlag says whether reconcile would take the claim.
@@ -168,7 +179,8 @@ func runRecoveryClaimReconcile(cmd *cobra.Command, _ []string) error {
 	ctx, cancel := cli.APIContext(context.Background())
 	defer cancel()
 	var result struct {
-		Reconciled int `json:"reconciled"`
+		Reconciled int  `json:"reconciled"`
+		More       bool `json:"more"`
 	}
 	if err := client.PostJSON(ctx, "/api/workspaces/"+wsID+"/recovery-claims/reconcile", body, &result); err != nil {
 		return err
@@ -177,5 +189,8 @@ func runRecoveryClaimReconcile(cmd *cobra.Command, _ []string) error {
 		return cli.PrintJSON(os.Stdout, result)
 	}
 	fmt.Fprintf(os.Stdout, "reconciled %d recovery claim(s)\n", result.Reconciled)
+	if result.More {
+		fmt.Fprintln(os.Stdout, "More stale claims may remain: this run is bounded to one batch. Run reconcile again.")
+	}
 	return nil
 }

@@ -469,7 +469,7 @@ multica recovery-claim reconcile [--claim-id <id>]
 
 `list` affiche chaque réclamation ouverte avec son état, son ticket, la tâche en échec et la tâche suivante, son ancienneté, et si elle est `live`, `stale` ou `fresh`. `reconcile` lance le collecteur, puis marque comme réconciliée chaque réclamation périmée sans tâche active, ce qui libère son créneau. Une réclamation dont la tâche est en file, distribuée ou en cours, ou dont l'exécution d'autopilot n'est pas terminée, n'est jamais modifiée. Les deux commandes sont réservées aux propriétaires et administrateurs de l'espace de travail avec leur propre connexion ; les jetons d'agent liés à une exécution sont refusés. L'API est `GET /api/workspaces/{id}/recovery-claims` et `POST /api/workspaces/{id}/recovery-claims/reconcile`, et chaque réconciliation est consignée dans le journal d'audit.
 
-Dans l'application web, **Paramètres → Réclamations de reprise** affiche la même liste. Les propriétaires et administrateurs voient un bouton **Réconcilier** par réclamation périmée et un pour toutes, chacun derrière une boîte de confirmation.
+Dans l'application web, **Paramètres → Réclamations de reprise** affiche la même liste. Les propriétaires et administrateurs voient un bouton **Réconcilier** par réclamation périmée et un pour toutes, chacun derrière une boîte de confirmation. La colonne `paced` indique si la réclamation compte dans la limite ; une réclamation `native_resume` en est exemptée et la réconcilier ne libère aucun créneau. Une exécution de `reconcile` traite au plus 200 réclamations ; s'il en reste, la CLI et les Paramètres le signalent et vous la relancez.
 
 ## Dépanner un runtime hors ligne
 

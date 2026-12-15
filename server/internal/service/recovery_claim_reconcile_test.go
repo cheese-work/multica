@@ -242,3 +242,73 @@ func TestListOpenPagesPastTheFirstPage(t *testing.T) {
 		t.Fatalf("walked %d claims in %d pages, want 5 in 3", len(seen), pages)
 	}
 }
+
+// A native_resume claim is listed with the paced ones but is exempt from
+// wait_cap, so the listing must say which rows hold a slot.
+func TestListOpenMarksNativeResumeAsExemptAcrossPages(t *testing.T) {
+	o := newClaimWritersFixture(t)
+	ctx := context.Background()
+	ws := parseTestUUID(t, o.WorkspaceID)
+	store := o.svc.TaskSvc.RecoveryClaims
+	for i, mode := range []string{"fresh_replay", "native_resume", "fresh_replay"} {
+		o.Exec(t, `INSERT INTO recovery_claim (workspace_id, issue_id, failed_task_id, lineage_root_task_id, mode, state, claimed_at)
+			VALUES ($1, $2, gen_random_uuid(), gen_random_uuid(), $3, 'ambiguous', now() - ($4::int * interval '1 hour'))`,
+			o.WorkspaceID, o.issueID, mode, 3-i)
+	}
+	o.Cleanup(t, "DELETE FROM recovery_claim WHERE workspace_id=$1", o.WorkspaceID)
+
+	var paced, exempt, pages int
+	var cursor *RecoveryClaimCursor
+	for {
+		page, next, err := store.ListOpenPage(ctx, ws, 2, cursor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pages++
+		for _, c := range page {
+			if c.Paced() != (c.Mode != "native_resume") {
+				t.Fatalf("claim mode %q Paced() = %v", c.Mode, c.Paced())
+			}
+			if c.Paced() {
+				paced++
+			} else {
+				exempt++
+			}
+		}
+		if next == nil {
+			break
+		}
+		cursor = next
+	}
+	if paced != 2 || exempt != 1 || pages != 2 {
+		t.Fatalf("paced=%d exempt=%d pages=%d, want 2, 1 and 2", paced, exempt, pages)
+	}
+}
+
+// Reconcile settles one bounded batch and says so when another may remain, so
+// the CLI and Settings can tell the operator to run it again.
+func TestReconcileBoundedBatchSignalsMore(t *testing.T) {
+	o := newClaimWritersFixture(t)
+	ctx := context.Background()
+	ws := parseTestUUID(t, o.WorkspaceID)
+	store := o.svc.TaskSvc.RecoveryClaims
+	o.seedStaleClaims(t, reapBatch+1, "ambiguous")
+
+	n, err := store.ReconcileIn(ctx, o.Pool, ws, pgtype.UUID{}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != reapBatch || !ReconcileMayHaveMore(n) {
+		t.Fatalf("first reconcile = %d (more=%v), want %d with more", n, ReconcileMayHaveMore(n), reapBatch)
+	}
+	if got := o.openClaims(t); got != 1 {
+		t.Fatalf("open claims after first batch = %d, want 1", got)
+	}
+	n, err = store.ReconcileIn(ctx, o.Pool, ws, pgtype.UUID{}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 || ReconcileMayHaveMore(n) || o.openClaims(t) != 0 {
+		t.Fatalf("second reconcile = %d (more=%v), open=%d, want 1 without more and 0 open", n, ReconcileMayHaveMore(n), o.openClaims(t))
+	}
+}

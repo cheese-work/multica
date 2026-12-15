@@ -13,6 +13,8 @@ export const RecoveryClaimSchema = z.object({
   age_seconds: z.number().default(0),
   stale: z.boolean().default(false),
   live: z.boolean().default(false),
+  // An older server omits it; every claim then counts as paced.
+  paced: z.boolean().default(true),
 });
 export type RecoveryClaim = z.infer<typeof RecoveryClaimSchema>;
 
@@ -27,5 +29,9 @@ export const RecoveryClaimPageSchema = z.object({
 export type RecoveryClaimPage = z.infer<typeof RecoveryClaimPageSchema>;
 export const EMPTY_RECOVERY_CLAIM_PAGE: RecoveryClaimPage = { claims: [], next_cursor: null };
 
-export const RecoveryClaimReconcileSchema = z.object({ reconciled: z.number().default(0) });
+export const RecoveryClaimReconcileSchema = z.object({
+  reconciled: z.number().default(0),
+  // True when the server's per-run batch bound was hit and another stale claim may remain.
+  more: z.boolean().default(false),
+});
 export type RecoveryClaimReconcileResult = z.infer<typeof RecoveryClaimReconcileSchema>;

@@ -2985,6 +2985,7 @@
       "failed_task": "Tâche en échec",
       "successor_task": "Tâche suivante",
       "age": "Ancienneté",
+      "slot": "Créneau",
       "status": "Statut",
       "actions": "Actions"
     },
@@ -3008,7 +3009,12 @@
     "confirm": "Réconcilier",
     "working": "Réconciliation...",
     "success": "Réclamations réconciliées : {{count}}.",
-    "error": "Impossible de réconcilier les réclamations de reprise."
+    "error": "Impossible de réconcilier les réclamations de reprise.",
+    "slot": {
+      "paced": "Compte dans la limite",
+      "exempt": "Exempté (reprise native)"
+    },
+    "more_remaining": "Premier lot réconcilié. Il peut rester des réclamations périmées ; réconciliez à nouveau."
   },
   "process_routing": {
     "title": "Routage des demandes de processus",

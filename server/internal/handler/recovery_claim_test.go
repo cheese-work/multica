@@ -52,7 +52,7 @@ func TestListRecoveryClaims(t *testing.T) {
 		if c.ID != claimID {
 			continue
 		}
-		if c.State != "ambiguous" || c.FailedTaskID != failed || !c.Stale || c.Live || c.AgeSeconds < 3000 || c.SuccessorTaskID != nil {
+		if c.State != "ambiguous" || !c.Paced || c.FailedTaskID != failed || !c.Stale || c.Live || c.AgeSeconds < 3000 || c.SuccessorTaskID != nil {
 			t.Fatalf("claim = %+v, want a stale, not-live ambiguous claim about an hour old", c)
 		}
 		return
@@ -126,7 +126,8 @@ func TestReconcileRecoveryClaims(t *testing.T) {
 		recoveryClaimsRequest(testUserID, "POST", "/recovery-claims/reconcile", map[string]string{"claim_id": "not-a-uuid"})).Want(http.StatusBadRequest)
 
 	var out struct {
-		Reconciled int `json:"reconciled"`
+		Reconciled int  `json:"reconciled"`
+		More       bool `json:"more"`
 	}
 	testutil.Call(t, testHandler.ReconcileRecoveryClaims,
 		recoveryClaimsRequest(testUserID, "POST", "/recovery-claims/reconcile", map[string]string{"claim_id": one})).Want(http.StatusOK).JSON(&out)
@@ -137,7 +138,7 @@ func TestReconcileRecoveryClaims(t *testing.T) {
 
 	before := len(auditRowsFor(t, "workspace.recovery_claim.reconcile", testWorkspaceID))
 	testutil.Call(t, testHandler.ReconcileRecoveryClaims, recoveryClaimsRequest(testUserID, "POST", "/recovery-claims/reconcile", nil)).Want(http.StatusOK).JSON(&out)
-	if out.Reconciled < 1 || recoveryClaimState(t, other) != "reconciled" {
+	if out.Reconciled < 1 || out.More || recoveryClaimState(t, other) != "reconciled" {
 		t.Fatalf("reconciled=%d other=%q, want the remaining claim reconciled", out.Reconciled, recoveryClaimState(t, other))
 	}
 	if after := len(auditRowsFor(t, "workspace.recovery_claim.reconcile", testWorkspaceID)); after != before+1 {

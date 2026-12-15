@@ -2985,6 +2985,7 @@
       "failed_task": "Tarefa com falha",
       "successor_task": "Tarefa sucessora",
       "age": "Idade",
+      "slot": "Vaga",
       "status": "Situação",
       "actions": "Ações"
     },
@@ -3008,7 +3009,12 @@
     "confirm": "Conciliar",
     "working": "Conciliando...",
     "success": "Reivindicações conciliadas: {{count}}.",
-    "error": "Não foi possível conciliar as reivindicações de recuperação."
+    "error": "Não foi possível conciliar as reivindicações de recuperação.",
+    "slot": {
+      "paced": "Conta para o limite",
+      "exempt": "Isenta (retomada nativa)"
+    },
+    "more_remaining": "Primeiro lote conciliado. Podem restar reivindicações obsoletas; concilie novamente."
   },
   "process_routing": {
     "title": "Roteamento de pedidos de processo",

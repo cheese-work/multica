@@ -2960,6 +2960,7 @@
       "failed_task": "失敗任務",
       "successor_task": "後續任務",
       "age": "時長",
+      "slot": "名額",
       "status": "狀況",
       "actions": "操作"
     },
@@ -2983,7 +2984,12 @@
     "confirm": "對帳",
     "working": "對帳中...",
     "success": "已對帳佔位：{{count}}。",
-    "error": "無法對帳復原佔位。"
+    "error": "無法對帳復原佔位。",
+    "slot": {
+      "paced": "計入上限",
+      "exempt": "不計入（原生恢復）"
+    },
+    "more_remaining": "已處理第一批。可能還有過期占位，請再次執行。"
   },
   "process_routing": {
     "title": "流程類請求路由",

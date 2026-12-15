@@ -387,6 +387,11 @@ type RecoveryClaimOccupant struct {
 	Live bool
 }
 
+// Paced reports whether the claim counts toward wait_cap. A native_resume claim
+// is listed with the paced ones but is exempt from the cap, so reconciling it
+// frees no slot.
+func (o RecoveryClaimOccupant) Paced() bool { return o.Mode != "native_resume" }
+
 // Age is how long the claim has been open.
 func (o RecoveryClaimOccupant) Age(now time.Time) time.Duration { return now.Sub(o.ClaimedAt) }
 
@@ -440,6 +445,10 @@ func (s *RecoveryClaimStore) ListOpenPage(ctx context.Context, workspaceID pgtyp
 	last := out[limit-1]
 	return out, &RecoveryClaimCursor{ClaimedAt: last.ClaimedAt, ID: last.ID}, nil
 }
+
+// ReconcileMayHaveMore reports whether a reconcile that settled n claims hit
+// the per-statement bound, so another stale claim may remain.
+func ReconcileMayHaveMore(n int) bool { return n >= reapBatch }
 
 // ReconcileIn frees the paced slots stale claims hold that the reaper cannot
 // settle: it marks as reconciled every stale open claim whose work is not live

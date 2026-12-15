@@ -58,6 +58,7 @@ export function RecoveryClaimsTab() {
     try {
       const result = await reconcile.mutateAsync(target.kind === "one" ? target.claim.id : undefined);
       toast.success(t(($) => $.recovery_claims.success, { count: result.reconciled }));
+      if (result.more) toast.info(t(($) => $.recovery_claims.more_remaining));
       setTarget(null);
     } catch {
       toast.error(t(($) => $.recovery_claims.error));
@@ -142,6 +143,7 @@ function ClaimTable({ claims, onReconcile }: { claims: RecoveryClaim[]; onReconc
             <th className="px-4 py-2 font-medium">{t(($) => $.recovery_claims.columns.failed_task)}</th>
             <th className="px-4 py-2 font-medium">{t(($) => $.recovery_claims.columns.successor_task)}</th>
             <th className="px-4 py-2 font-medium">{t(($) => $.recovery_claims.columns.age)}</th>
+            <th className="px-4 py-2 font-medium">{t(($) => $.recovery_claims.columns.slot)}</th>
             <th className="px-4 py-2 font-medium">{t(($) => $.recovery_claims.columns.status)}</th>
             <th className="px-4 py-2 font-medium">
               <span className="sr-only">{t(($) => $.recovery_claims.columns.actions)}</span>
@@ -158,6 +160,9 @@ function ClaimTable({ claims, onReconcile }: { claims: RecoveryClaim[]; onReconc
               <td className="px-4 py-2 font-mono text-caption">{c.failed_task_id}</td>
               <td className="px-4 py-2 font-mono text-caption">{c.successor_task_id ?? none}</td>
               <td className="px-4 py-2 tabular-nums">{formatClaimAge(c.age_seconds)}</td>
+              <td className="px-4 py-2">
+                {c.paced ? t(($) => $.recovery_claims.slot.paced) : t(($) => $.recovery_claims.slot.exempt)}
+              </td>
               <td className={`px-4 py-2 ${c.live ? "text-success" : c.stale ? "text-warning" : ""}`}>
                 {c.live
                   ? t(($) => $.recovery_claims.status.live)

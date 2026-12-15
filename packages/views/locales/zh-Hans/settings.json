@@ -2960,6 +2960,7 @@
       "failed_task": "失败任务",
       "successor_task": "后继任务",
       "age": "时长",
+      "slot": "名额",
       "status": "状况",
       "actions": "操作"
     },
@@ -2983,7 +2984,12 @@
     "confirm": "对账",
     "working": "对账中...",
     "success": "已对账占位：{{count}}。",
-    "error": "无法对账恢复占位。"
+    "error": "无法对账恢复占位。",
+    "slot": {
+      "paced": "计入上限",
+      "exempt": "不计入（原生恢复）"
+    },
+    "more_remaining": "已处理第一批。可能还有过期占位，请再次执行。"
   },
   "process_routing": {
     "title": "流程类请求路由",

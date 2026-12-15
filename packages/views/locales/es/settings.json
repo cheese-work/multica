@@ -2985,6 +2985,7 @@
       "failed_task": "Tarea fallida",
       "successor_task": "Tarea sucesora",
       "age": "Antigüedad",
+      "slot": "Ranura",
       "status": "Situación",
       "actions": "Acciones"
     },
@@ -3008,7 +3009,12 @@
     "confirm": "Conciliar",
     "working": "Conciliando...",
     "success": "Reclamaciones conciliadas: {{count}}.",
-    "error": "No se pudieron conciliar las reclamaciones de recuperación."
+    "error": "No se pudieron conciliar las reclamaciones de recuperación.",
+    "slot": {
+      "paced": "Cuenta para el límite",
+      "exempt": "Exenta (reanudación nativa)"
+    },
+    "more_remaining": "Se conciliaron las primeras. Pueden quedar más reclamos obsoletos; concilia de nuevo."
   },
   "process_routing": {
     "title": "Enrutamiento de solicitudes de proceso",

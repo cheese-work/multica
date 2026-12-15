@@ -42,6 +42,9 @@ type RecoveryClaimResponse struct {
 	// run; a live claim is never reconciled.
 	Stale bool `json:"stale"`
 	Live  bool `json:"live"`
+	// Paced: the claim counts toward wait_cap. A native_resume claim is
+	// listed but exempt, so reconciling it frees no slot.
+	Paced bool `json:"paced"`
 }
 
 func optionalUUID(u pgtype.UUID) *string {
@@ -139,7 +142,7 @@ func (h *Handler) ListRecoveryClaims(w http.ResponseWriter, r *http.Request) {
 			SuccessorTaskID: optionalUUID(c.SuccessorTaskID),
 			ClaimedAt:       c.ClaimedAt.UTC().Format(time.RFC3339),
 			AgeSeconds:      int64(c.Age(now).Seconds()),
-			Stale:           c.Stale(now), Live: c.Live,
+			Stale:           c.Stale(now), Live: c.Live, Paced: c.Paced(),
 		}
 	}
 	var nextCursor *string
@@ -152,7 +155,8 @@ func (h *Handler) ListRecoveryClaims(w http.ResponseWriter, r *http.Request) {
 
 // ReconcileRecoveryClaims answers POST /api/workspaces/{id}/recovery-claims/reconcile.
 // Body: {"claim_id": "<uuid>"} narrows it to one claim; an empty body settles
-// every stale claim with no live work. The reaper runs first, so a claim with a
+// every stale claim with no live work, up to one bounded batch (200); the
+// response's "more" is true when another batch may remain. The reaper runs first, so a claim with a
 // finished task settles by that task's outcome; the rest settle as reconciled,
 // with an audit row in the same transaction.
 func (h *Handler) ReconcileRecoveryClaims(w http.ResponseWriter, r *http.Request) {
@@ -224,5 +228,6 @@ func (h *Handler) ReconcileRecoveryClaims(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusInternalServerError, "failed to reconcile recovery claims")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]int{"reconciled": n})
+	// more: the batch bound was hit, so another stale claim may remain.
+	writeJSON(w, http.StatusOK, map[string]any{"reconciled": n, "more": service.ReconcileMayHaveMore(n)})
 }

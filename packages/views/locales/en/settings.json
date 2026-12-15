@@ -2985,6 +2985,7 @@
       "failed_task": "Failed task",
       "successor_task": "Successor task",
       "age": "Age",
+      "slot": "Slot",
       "status": "Status",
       "actions": "Actions"
     },
@@ -3008,7 +3009,12 @@
     "confirm": "Reconcile",
     "working": "Reconciling...",
     "success": "Claims reconciled: {{count}}.",
-    "error": "Could not reconcile recovery claims."
+    "error": "Could not reconcile recovery claims.",
+    "slot": {
+      "paced": "Counts toward cap",
+      "exempt": "Exempt (native resume)"
+    },
+    "more_remaining": "Reconciled the first batch. More stale claims may remain; reconcile again."
   },
   "process_routing": {
     "title": "Process-ask routing",
