@@ -20,8 +20,8 @@ vi.mock("@multica/core/hooks", () => ({
 }));
 
 const agents = [
-  { id: "agent-1", name: "Tofu", archived_at: null, wip: { count: 2, limit: 3, enabled: true } },
-  { id: "agent-2", name: "Miso", archived_at: null },
+  { id: "agent-1", name: "Alpha Agent", archived_at: null, wip: { count: 2, limit: 3, enabled: true } },
+  { id: "agent-2", name: "Beta Agent", archived_at: null },
   { id: "agent-3", name: "Retired", archived_at: "2026-01-01T00:00:00Z" },
 ];
 
@@ -61,11 +61,11 @@ describe("WIP owner filter (CHE-12945)", () => {
     fireEvent.click(await screen.findByRole("menuitem", { name: /^WIP owner/ }));
     expect(screen.queryByRole("menuitemcheckbox", { name: "Retired" })).toBeNull();
     // The owner's slots in use sit next to the name when the cap is on.
-    const tofu = await screen.findByRole("menuitemcheckbox", { name: /Tofu/ });
-    expect(tofu).toHaveTextContent("2/3");
-    fireEvent.click(tofu);
+    const alpha = await screen.findByRole("menuitemcheckbox", { name: /Alpha Agent/ });
+    expect(alpha).toHaveTextContent("2/3");
+    fireEvent.click(alpha);
     await waitFor(() => expect(store.getState().wipOwnerFilter).toBe("agent-1"));
-    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Miso" }));
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Beta Agent" }));
     await waitFor(() => expect(store.getState().wipOwnerFilter).toBe("agent-2"));
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: "Any owner" }));
     await waitFor(() => expect(store.getState().wipOwnerFilter).toBeNull());
@@ -73,7 +73,7 @@ describe("WIP owner filter (CHE-12945)", () => {
 
   it("shows a chip named after the owner that removes the filter", async () => {
     const store = render(() => <FilterChipsBar />, { wipOwnerFilter: "agent-1" });
-    expect(await screen.findByText("Tofu")).toBeInTheDocument();
+    expect(await screen.findByText("Alpha Agent")).toBeInTheDocument();
     expect(screen.getByText("WIP owner")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Remove.*WIP owner|WIP owner/ }));
     await waitFor(() => expect(store.getState().wipOwnerFilter).toBeNull());
