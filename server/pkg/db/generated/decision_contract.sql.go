@@ -140,56 +140,8 @@ func (q *Queries) GetDecisionAnswerReference(ctx context.Context, arg GetDecisio
 	return i, err
 }
 
-const hasDMDecisionBannerForOpenCardRoom = `-- name: HasDMDecisionBannerForOpenCardRoom :one
-SELECT EXISTS (
-    SELECT 1
-    FROM decision_request r
-    JOIN chat_message m ON m.chat_session_id = $1
-      AND m.role = 'assistant'
-      AND m.message_kind = 'decision_reference'
-      AND position('session=' || r.chat_session_id::text IN m.content) > 0
-    WHERE r.authority = 'human' AND r.workspace_id = $2 AND r.issue_id = $3
-      AND r.status = 'open' AND r.id <> $4
-      AND r.chat_session_id = $5
-)::boolean
-`
-
-type HasDMDecisionBannerForOpenCardRoomParams struct {
-	ChatSessionID    pgtype.UUID `json:"chat_session_id"`
-	WorkspaceID      pgtype.UUID `json:"workspace_id"`
-	IssueID          pgtype.UUID `json:"issue_id"`
-	ExcludeRequestID pgtype.UUID `json:"exclude_request_id"`
-	CardSessionID    pgtype.UUID `json:"card_session_id"`
-}
-
-// True when the DM already carries a "Decision needed" banner whose link opens
-// the room of another still-open card of this issue that lives in the same room
-// as the new card (card_session_id). That banner already reaches the new card, so
-// a second line adds nothing; a card in another room has no such banner and gets
-// its own (CHE-12589).
-func (q *Queries) HasDMDecisionBannerForOpenCardRoom(ctx context.Context, arg HasDMDecisionBannerForOpenCardRoomParams) (bool, error) {
-	row := q.db.QueryRow(ctx, hasDMDecisionBannerForOpenCardRoom,
-		arg.ChatSessionID,
-		arg.WorkspaceID,
-		arg.IssueID,
-		arg.ExcludeRequestID,
-		arg.CardSessionID,
-	)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const listActiveDMFollowSessionsForIssue = `-- name: ListActiveDMFollowSessionsForIssue :many
 WITH RECURSIVE seed_sessions AS (
-    SELECT f.lineage_id AS session_id
-    FROM dm_progress_follow f
-    WHERE f.workspace_id = $1
-      AND f.issue_id = $4
-      AND f.owner_user_id = $2
-      AND f.state = 'active'
-      AND f.muted_at IS NULL
-    UNION
     SELECT t.chat_session_id AS session_id
     FROM issue i
     JOIN agent_task_queue t ON t.id = i.origin_id
@@ -236,9 +188,10 @@ type ListActiveDMFollowSessionsForIssueRow struct {
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 }
 
-// Active native DMs of human_user_id that follow issue_id (unmuted dm_progress_follow)
-// or originated issue_id from a DM task, excluding exclude_session_id so the card's
-// own DM never receives a duplicate link banner.
+// Active native DMs of human_user_id that originated issue_id from a DM task,
+// excluding exclude_session_id so the card's own DM never receives a duplicate
+// link banner. A DM that merely follows the issue gets no mirror of a card that
+// lives in another session (CHE-12589).
 func (q *Queries) ListActiveDMFollowSessionsForIssue(ctx context.Context, arg ListActiveDMFollowSessionsForIssueParams) ([]ListActiveDMFollowSessionsForIssueRow, error) {
 	rows, err := q.db.Query(ctx, listActiveDMFollowSessionsForIssue,
 		arg.WorkspaceID,

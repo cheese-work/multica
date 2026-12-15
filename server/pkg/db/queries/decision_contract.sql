@@ -33,18 +33,11 @@ WHERE authority = 'human' AND workspace_id = sqlc.arg('workspace_id') AND id = s
 RETURNING *;
 
 -- name: ListActiveDMFollowSessionsForIssue :many
--- Active native DMs of human_user_id that follow issue_id (unmuted dm_progress_follow)
--- or originated issue_id from a DM task, excluding exclude_session_id so the card's
--- own DM never receives a duplicate link banner.
+-- Active native DMs of human_user_id that originated issue_id from a DM task,
+-- excluding exclude_session_id so the card's own DM never receives a duplicate
+-- link banner. A DM that merely follows the issue gets no mirror of a card that
+-- lives in another session (CHE-12589).
 WITH RECURSIVE seed_sessions AS (
-    SELECT f.lineage_id AS session_id
-    FROM dm_progress_follow f
-    WHERE f.workspace_id = sqlc.arg('workspace_id')
-      AND f.issue_id = sqlc.arg('issue_id')
-      AND f.owner_user_id = sqlc.arg('human_user_id')
-      AND f.state = 'active'
-      AND f.muted_at IS NULL
-    UNION
     SELECT t.chat_session_id AS session_id
     FROM issue i
     JOIN agent_task_queue t ON t.id = i.origin_id
@@ -84,21 +77,3 @@ JOIN chat_session session ON session.id = message.chat_session_id
 WHERE session.workspace_id = sqlc.arg('workspace_id') AND message.decision_answer_id = sqlc.arg('answer_id')
   AND message.message_kind = 'decision_reference'
 ORDER BY message.created_at, message.id LIMIT 1;
-
--- name: HasDMDecisionBannerForOpenCardRoom :one
--- True when the DM already carries a "Decision needed" banner whose link opens
--- the room of another still-open card of this issue that lives in the same room
--- as the new card (card_session_id). That banner already reaches the new card, so
--- a second line adds nothing; a card in another room has no such banner and gets
--- its own (CHE-12589).
-SELECT EXISTS (
-    SELECT 1
-    FROM decision_request r
-    JOIN chat_message m ON m.chat_session_id = sqlc.arg('chat_session_id')
-      AND m.role = 'assistant'
-      AND m.message_kind = 'decision_reference'
-      AND position('session=' || r.chat_session_id::text IN m.content) > 0
-    WHERE r.authority = 'human' AND r.workspace_id = sqlc.arg('workspace_id') AND r.issue_id = sqlc.arg('issue_id')
-      AND r.status = 'open' AND r.id <> sqlc.arg('exclude_request_id')
-      AND r.chat_session_id = sqlc.arg('card_session_id')
-)::boolean;

@@ -128,8 +128,11 @@ func requireNoDuplicateParentDecision(ctx context.Context, queries *db.Queries, 
 }
 
 // surfaceActiveDMDecisionLinks posts a concise 1-tap clickable card link banner
-// into each active DM of the target human that follows or originated the issue,
-// when the decision card itself was opened in a different session (CHE-11088).
+// into each active DM of the target human that originated the issue, when the
+// decision card itself was opened in a different session (CHE-11088). A DM that
+// only follows the issue gets no mirror: the card already lives in another
+// session, and each mirror line was noise (CHE-12589). Every card keeps its own
+// banner, so each open card stays one tap away.
 func surfaceActiveDMDecisionLinks(ctx context.Context, queries *db.Queries, issue db.Issue, created db.DecisionRequest, cardSession db.ChatSession, commentID pgtype.UUID, appURL, slug string, backingLane bool) ([]db.ChatMessage, error) {
 	sessions, err := queries.ListActiveDMFollowSessionsForIssue(ctx, db.ListActiveDMFollowSessionsForIssueParams{
 		WorkspaceID:      issue.WorkspaceID,
@@ -168,21 +171,6 @@ func surfaceActiveDMDecisionLinks(ctx context.Context, queries *db.Queries, issu
 	}
 	notices := make([]db.ChatMessage, 0, len(sessions))
 	for _, dm := range sessions {
-		// A card in the same room as an open sibling is already reachable from
-		// the sibling's banner (the link opens the room), so a DM gets one line
-		// per room, not one per card. Comment-thread cards link per comment, so
-		// each keeps its own line (CHE-12589).
-		if !backingLane {
-			covered, err := queries.HasDMDecisionBannerForOpenCardRoom(ctx, db.HasDMDecisionBannerForOpenCardRoomParams{
-				ChatSessionID: dm.ID, WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, ExcludeRequestID: created.ID, CardSessionID: cardSession.ID,
-			})
-			if err != nil {
-				return nil, err
-			}
-			if covered {
-				continue
-			}
-		}
 		msg, err := queries.CreateChatMessage(ctx, db.CreateChatMessageParams{
 			ID:            dbid.NewV7(),
 			ChatSessionID: dm.ID,
