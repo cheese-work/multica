@@ -186,6 +186,7 @@ function getActiveFilterCount(
     dateFilter?: IssueDateFilter | null;
     agentRunningFilter?: boolean;
     agentIdleFilter?: boolean;
+    wipOwnerFilter?: string | null;
     unreadFilter?: boolean;
   },
   // Inside a saved view only the user's additions on top of the view's own
@@ -243,6 +244,7 @@ function getActiveFilterCount(
   if (state.dateFilter && !sameIssueDateFilter(state.dateFilter, baseline?.date ?? null)) count++;
   if (state.agentRunningFilter && !baseline?.agentRunning) count++;
   if (state.agentIdleFilter && !baseline?.agentIdle) count++;
+  if (state.wipOwnerFilter) count++;
   if (state.unreadFilter && !baseline?.unread) count++;
   return count;
 }
@@ -746,6 +748,54 @@ function WorkflowSubContent({
   );
 }
 
+// WIP owner sub-menu content (CHE-12945): the issues holding one agent's WIP
+// slots. A single choice; picking the checked agent clears it. The server
+// answers the filter, since the slots live there.
+function WipOwnerSubContent({
+  wsId,
+  selected,
+  onSelect,
+}: {
+  wsId: string;
+  selected: string | null;
+  onSelect: (agentId: string | null) => void;
+}) {
+  const { t } = useT("issues");
+  const { data: agents = [] } = useQuery(agentListOptions(wsId));
+  const owners = agents.filter((agent) => !agent.archived_at);
+  return (
+    <div className="p-1">
+      <DropdownMenuCheckboxItem
+        checked={selected === null}
+        onCheckedChange={() => onSelect(null)}
+        className={FILTER_ITEM_CLASS}
+      >
+        <HoverCheck checked={selected === null} />
+        {t(($) => $.wip.filter_clear)}
+      </DropdownMenuCheckboxItem>
+      {owners.map((agent) => {
+        const checked = selected === agent.id;
+        return (
+          <DropdownMenuCheckboxItem
+            key={agent.id}
+            checked={checked}
+            onCheckedChange={() => onSelect(checked ? null : agent.id)}
+            className={FILTER_ITEM_CLASS}
+          >
+            <HoverCheck checked={checked} />
+            <span className="min-w-0 flex-1 truncate">{agent.name}</span>
+            {agent.wip?.enabled ? (
+              <span className="text-caption tabular-nums text-muted-foreground">
+                {agent.wip.count}/{agent.wip.limit}
+              </span>
+            ) : null}
+          </DropdownMenuCheckboxItem>
+        );
+      })}
+    </div>
+  );
+}
+
 // Label sub-menu content
 
 export function LabelSubContent({
@@ -1159,6 +1209,7 @@ export function IssueFilterMenu({
   const propertyFilters = useViewStore((s) => s.propertyFilters);
   const agentRunningFilter = useViewStore((s) => s.agentRunningFilter);
   const agentIdleFilter = useViewStore((s) => s.agentIdleFilter);
+  const wipOwnerFilter = useViewStore((s) => s.wipOwnerFilter);
   const unreadFilter = useViewStore((s) => s.unreadFilter);
   const viewStoreApi = useViewStoreApi();
   const act = viewStoreApi.getState();
@@ -1246,6 +1297,7 @@ export function IssueFilterMenu({
   const currentActiveKeys = () => {
     const keys = new Set(chipByKey.keys());
     if (workflowFilters.length > 0) keys.add("workflow");
+    if (wipOwnerFilter) keys.add("wipOwner");
     return keys;
   };
   const [activeAtOpen, setActiveAtOpen] = useState<ReadonlySet<string> | null>(null);
@@ -1281,6 +1333,8 @@ export function IssueFilterMenu({
         ? `${t(($) => $.filters.section_agent_status)} ${t(($) => $.filters.agent_status_running)} ${t(($) => $.filters.agent_status_idle)}`
         : key === "workflow"
           ? t(($) => $.filters.section_workflow)
+          : key === "wipOwner"
+            ? t(($) => $.wip.filter_label)
           : key === "unread"
             ? `${t(($) => $.filters.section_read_state)} ${t(($) => $.filters.read_state_unread)}`
             : key.startsWith("property:")
@@ -1660,6 +1714,26 @@ export function IssueFilterMenu({
                   onToggle={act.toggleWorkflowFilter}
                   fixedIds={viewBaseline?.workflow}
                   fixedTitle={fixedTitle}
+                />
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            )}
+
+            {/* WIP owner (CHE-12945) — the issues holding one agent's WIP slots */}
+            {show("wipOwner") && (
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>
+                <Bot className="size-3.5" />
+                <span className="flex-1">{t(($) => $.wip.filter_label)}</span>
+                {wipOwnerFilter && (
+                  <span className="text-caption text-primary font-medium">1</span>
+                )}
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="w-auto min-w-52 p-0">
+                <WipOwnerSubContent
+                  wsId={wsId}
+                  selected={wipOwnerFilter}
+                  onSelect={act.setWipOwnerFilter}
                 />
               </DropdownMenuSubContent>
             </DropdownMenuSub>
@@ -2055,6 +2129,7 @@ export function IssueDisplayControls({
   const negatedFilters = useViewStore((s) => s.negatedFilters);
   const agentRunningFilter = useViewStore((s) => s.agentRunningFilter);
   const agentIdleFilter = useViewStore((s) => s.agentIdleFilter);
+  const wipOwnerFilter = useViewStore((s) => s.wipOwnerFilter);
   const unreadFilter = useViewStore((s) => s.unreadFilter);
   const cardPropertyIds = useViewStore((s) => s.cardPropertyIds);
   const sortBy = useViewStore((s) => s.sortBy);
@@ -2139,6 +2214,7 @@ export function IssueDisplayControls({
       dateFilter: showDateFilter ? dateFilter : null,
       agentRunningFilter,
       agentIdleFilter,
+      wipOwnerFilter,
       unreadFilter,
     },
     viewBaseline,

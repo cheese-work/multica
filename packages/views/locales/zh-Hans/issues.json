@@ -911,7 +911,9 @@
     "commented": "发表了评论",
     "commented_preview": "评论了：{{preview}}",
     "replied": "回复了评论",
-    "replied_preview": "回复了：{{preview}}"
+    "replied_preview": "回复了：{{preview}}",
+    "wip_parked": "被衰减搁置",
+    "wip_parked_from": "被衰减搁置（原状态：{{from}}）"
   },
   "comment": {
     "show_full": "显示完整评论",
@@ -2525,5 +2527,23 @@
     "project_updated": "项目已更新",
     "issue_moved": "任务已移动",
     "issue_updated": "任务已更新"
+  },
+  "wip": {
+    "chip": "WIP {{used}}/{{limit}}",
+    "chip_title": "已开始事项的 {{limit}} 个名额中已用 {{used}} 个",
+    "held_owner": "已暂缓：负责人 WIP 已满（{{used}}/{{limit}}），自 {{time}}",
+    "held_owner_unnumbered": "已暂缓：负责人 WIP 已满，自 {{time}}",
+    "held_project": "已暂缓：项目 WIP 已满（{{used}}/{{limit}}），自 {{time}}",
+    "held_project_unnumbered": "已暂缓：项目 WIP 已满，自 {{time}}",
+    "parked_badge": "已被衰减搁置",
+    "parked_detail": "已从 {{from}} 退回待办池：自 {{idle}} 起闲置（时限 {{hours}} 小时）。恢复会重新开始，并计入负责人的上限。",
+    "parked_detail_short": "已从 {{from}} 退回待办池。恢复会重新开始，并计入负责人的上限。",
+    "resume": "恢复",
+    "resume_done": "事项已恢复。",
+    "resume_wip_full": "负责人已达 WIP 上限。请先完成或搁置一个已开始的事项，再恢复。",
+    "resume_not_parked": "此事项已不在搁置状态。",
+    "resume_failed": "无法恢复该事项。",
+    "filter_label": "WIP 负责人",
+    "filter_clear": "任意负责人"
   }
 }

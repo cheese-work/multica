@@ -280,6 +280,7 @@ export function useIssueSurfaceController({
   const propertyFilters = useViewStore((s) => s.propertyFilters);
   const agentRunningFilter = useViewStore((s) => s.agentRunningFilter);
   const agentIdleFilter = useViewStore((s) => s.agentIdleFilter);
+  const wipOwnerFilter = useViewStore((s) => s.wipOwnerFilter);
   const unreadFilter = useViewStore((s) => s.unreadFilter);
   const showSubIssues = useViewStore((s) => s.showSubIssues);
   const ganttShowCompleted = useViewStore((s) => s.ganttShowCompleted);
@@ -702,6 +703,7 @@ export function useIssueSurfaceController({
           ? { working_issue_ids: [...workingIssueIDs] }
           : {}),
         ...(agentIdleFilter ? { idle_only: true } : {}),
+        ...(wipOwnerFilter ? { wip_owner: wipOwnerFilter } : {}),
         ...(unreadFilter && !unreadFilterUnresolved
           ? { unread_issue_ids: [...unreadIssueIDs].sort() }
           : {}),
@@ -741,6 +743,7 @@ export function useIssueSurfaceController({
     unreadIssueIDs,
     viewIncludeNoProject,
     viewProjectFilters,
+    wipOwnerFilter,
     workingFilterUnresolved,
     workingIssueIDs,
     workflowFilters,

@@ -1774,6 +1774,26 @@ describe("useIssueSurfaceController", () => {
     for (const [request] of chipRequests) expect(request.query.filters.idle_only).toBeUndefined();
   });
 
+  // CHE-12945: the owner's WIP slots live on the server, so the filter rides
+  // the table query as `wip_owner`, never a client-side match.
+  it("sends the WIP owner filter with the table query and drops it when cleared", async () => {
+    mockListByStatus({ todo: [makeIssue({ id: "todo-1", status: "todo" })] });
+    const store = getIssueSurfaceViewStore("project:p1");
+    store.getState().setWipOwnerFilter("agent-1");
+    const { result } = renderHook(
+      () => useIssueSurfaceController({ scope: { type: "project", projectId: "p1" }, modes: ["list"] }),
+      { wrapper: makeWrapper(qc) },
+    );
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.tableQuerySpec.filters).toMatchObject({ wip_owner: "agent-1" });
+    expect(listIssueTableRows).toHaveBeenCalledWith(expect.objectContaining({
+      query: expect.objectContaining({ filters: expect.objectContaining({ wip_owner: "agent-1" }) }),
+    }));
+
+    act(() => store.getState().setWipOwnerFilter(null));
+    await waitFor(() => expect(result.current.tableQuerySpec.filters.wip_owner).toBeUndefined());
+  });
+
   it("retries a failed Idle snapshot instead of claiming everything is idle", async () => {
     mockListByStatus({ todo: [makeIssue({ id: "todo-1", status: "todo" })] });
     getIssueSurfaceViewStore("project:p1").getState().toggleAgentIdleFilter();
