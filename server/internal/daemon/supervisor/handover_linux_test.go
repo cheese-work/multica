@@ -212,8 +212,11 @@ func (e *hoEnvT) workerEnv(label string, extra ...string) []string {
 	return append(env, extra...)
 }
 
+// target resets every behaviour knob the incumbent was given, so a candidate
+// only misbehaves when the test says so.
 func (e *hoEnvT) target(label string, extra ...string) Target {
-	return Target{WorkerBinary: e.exe, ExpectedHash: e.digest, WorkerEnv: e.workerEnv(label, extra...)}
+	reset := []string{hoPrepareEnv + "=", hoQuiesceEnv + "=", hoActivateEnv + "=", hoHoldTaskEnv + "=", hoFloodEnv + "="}
+	return Target{WorkerBinary: e.exe, ExpectedHash: e.digest, WorkerEnv: e.workerEnv(label, append(reset, extra...)...)}
 }
 
 func (e *hoEnvT) config(label string, extra ...string) Config {
@@ -791,7 +794,8 @@ func TestHandoverStopCleansActiveWorkerAndTaskBearingDrainer(t *testing.T) {
 
 func hoLogFiles(t *testing.T, logPath string) []string {
 	t.Helper()
-	files, err := filepath.Glob(logPath + "*")
+	// lumberjack names backups <name>-<timestamp><ext>.
+	files, err := filepath.Glob(strings.TrimSuffix(logPath, filepath.Ext(logPath)) + "*")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -886,17 +890,19 @@ func TestHandoverLogFanInRetainsBothStreamsAndBoundsOverload(t *testing.T) {
 		t.Fatal("flooding worker was blocked by log fan-in and never finished writing")
 	}
 
+	// lumberjack trims old backups asynchronously after each rotation, so the
+	// bound holds once it settles.
+	limit := int64(3<<20) + 64<<10
 	var total int64
-	for _, f := range hoLogFiles(t, logPath) {
-		st, err := os.Stat(f)
-		if err != nil {
-			t.Fatal(err)
+	hoWait(t, 15*time.Second, "retained log within its bound", func() bool {
+		total = 0
+		for _, f := range hoLogFiles(t, logPath) {
+			if st, err := os.Stat(f); err == nil {
+				total += st.Size()
+			}
 		}
-		total += st.Size()
-	}
-	if limit := int64(3<<20) + 64<<10; total > limit {
-		t.Fatalf("retained log = %d bytes, want <= %d (1 MB x (2 backups + live))", total, limit)
-	}
+		return total <= limit
+	})
 	for _, line := range hoReadLog(t, logPath) {
 		if len(line) > 4096+512 {
 			t.Fatalf("retained a %d byte line, want truncation near 4096", len(line))

@@ -64,6 +64,7 @@ type Snapshot struct {
 	PendingTarget *Target           `json:"pending_target,omitempty"`
 	Maintenance   bool              `json:"maintenance,omitempty"`
 	Handovers     []HandoverReceipt `json:"handovers,omitempty"`
+	DrainStalled  bool              `json:"drain_stalled,omitempty"`
 }
 
 type WorkerCallbacks struct {
