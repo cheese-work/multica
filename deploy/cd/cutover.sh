@@ -398,24 +398,60 @@ stop_confirmed() {
   fi
 }
 
-# start_slot_containers COLOUR: resume the exact stopped backend/frontend
-# containers of one colour with `compose start`, then prove the pre-A/B base
-# `backend` and `frontend` services did not come along. `compose start` has no
-# --no-deps and follows depends_on, so any dependency edge that points at a base
-# service would resurrect a dormant pre-A/B container (the cause of the
-# base-service preflight abort; docker-compose.ab.yml now overrides the
-# inherited frontend depends_on). If a base service is running anyway it is
-# stopped and the start is reported as failed, so no caller carries on with a
-# base container running on the router's port.
+# start_slot_containers COLOUR: resume the one stopped backend and the one
+# stopped frontend container of a colour by container ID (`docker start <id>
+# <id>`), never by service name. `compose start` follows depends_on and has no
+# --no-deps, so a dependency edge to a base service would revive a dormant
+# pre-A/B container (the cause of the base-service preflight abort); starting
+# the IDs cannot start anything else. Then it proves the base `backend` and
+# `frontend` services are not running. It fails, and says why, when:
+#   - the containers cannot be listed, or a service has not exactly one;
+#   - the start fails (partway, one container may already be up);
+#   - the base services' state cannot be read, or one is running.
+# After any failure past the listing it stops the colour's containers again,
+# and the base services if they are up, and confirms both. On return 1 it sets:
+#   start_slot_error  what went wrong
+#   start_slot_note   what state both colours are in, for the outage alert
+start_slot_error=""
+start_slot_note=""
 start_slot_containers() {
-  local colour=$1 base_started
-  compose start "backend-${colour}" "frontend-${colour}" || return 1
-  base_started="$(compose ps --status running --format '{{.Service}}' backend frontend 2>/dev/null || true)"
-  if [ -n "$base_started" ]; then
-    echo "!! compose start of ${colour} also started base (pre-A/B) service(s): ${base_started//$'\n'/ } — stopping them" >&2
-    stop_confirmed backend frontend || true
-    return 1
+  local colour=$1 service cids count base_running cleanup_ok=1
+  local -a ids=()
+  start_slot_error=""
+  start_slot_note=""
+  for service in backend frontend; do
+    if ! cids="$(compose ps --all -q "${service}-${colour}" 2>/dev/null)"; then
+      start_slot_error="cannot list the ${service}-${colour} containers"
+      start_slot_note="nothing was started; both colours are stopped"
+      return 1
+    fi
+    count="$(printf '%s' "$cids" | grep -c . || true)"
+    if [ "$count" -ne 1 ]; then
+      start_slot_error="${service}-${colour} has $count containers (want exactly one)"
+      start_slot_note="nothing was started; both colours are stopped"
+      return 1
+    fi
+    ids+=("$cids")
+  done
+
+  if ! docker start "${ids[@]}" >/dev/null 2>&1; then
+    start_slot_error="docker start of the ${colour} containers failed"
+  elif ! base_running="$(compose ps --status running --format '{{.Service}}' backend frontend 2>/dev/null)"; then
+    start_slot_error="cannot read whether the base (pre-A/B) services are running"
+  elif [ -n "$base_running" ]; then
+    start_slot_error="base (pre-A/B) service(s) running after the ${colour} start: ${base_running//$'\n'/ }"
+    stop_confirmed backend frontend || cleanup_ok=0
+  else
+    return 0
   fi
+  echo "!! $start_slot_error" >&2
+  stop_confirmed "backend-${colour}" "frontend-${colour}" || cleanup_ok=0
+  if [ "$cleanup_ok" -eq 1 ]; then
+    start_slot_note="the ${colour} containers were stopped again; both colours are stopped"
+  else
+    start_slot_note="stopping the ${colour} containers or the base services again was NOT confirmed; they may still be running"
+  fi
+  return 1
 }
 
 # container_image_id: the image ID the service's RUNNING container was
@@ -510,7 +546,7 @@ recover_incumbent() {
       ;;
   esac
   if ! start_slot_containers "$from_colour" >/dev/null; then
-    alert_outage "$reason; restarting $from_colour failed; both colours are stopped"
+    alert_outage "$reason; restarting $from_colour failed ($start_slot_error); $start_slot_note"
     exit 1
   fi
   if [ "$(container_image_id "backend-${from_colour}" || true)" != "$incumbent_backend_image_id" ] ||
@@ -1229,7 +1265,7 @@ case "$command" in
       # A contract is applied: start the proven stopped containers themselves.
       # `compose up` could recreate them from a re-pointed tag.
       if ! start_slot_containers "$to_colour"; then
-        echo "!! failed to start retained predecessor colour=$to_colour — MANUAL INTERVENTION REQUIRED" >&2
+        alert_outage "rollback failed to start retained predecessor colour=$to_colour ($start_slot_error); $start_slot_note"
         exit 1
       fi
       started_backend_id="$(container_image_id "backend-${to_colour}" || true)"
