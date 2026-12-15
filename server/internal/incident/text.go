@@ -73,6 +73,18 @@ type RetryOutcome struct {
 	Yielded []FailedWork // another path owned the work by the time of the write: nothing was created
 	Failed  []string     // the retry write failed, with the reason
 	Skipped []Skip
+	// Done: every run has a final outcome. A paced run is not final: it stays out of the outcome and out of the
+	// retried list, and the incident stays open until a later sweep admits it.
+	Done bool
+}
+
+// Merge adds the outcomes of a later pass: Started, Yielded and Failed accumulate, Skipped is the latest pass's.
+func (o RetryOutcome) Merge(next RetryOutcome) RetryOutcome {
+	o.Started = append(o.Started, next.Started...)
+	o.Yielded = append(o.Yielded, next.Yielded...)
+	o.Failed = append(o.Failed, next.Failed...)
+	o.Skipped, o.Done = next.Skipped, next.Done
+	return o
 }
 
 // RetryReport lists what the close of an incident retried and skipped.

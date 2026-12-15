@@ -7,13 +7,13 @@ import (
 )
 
 func fw(run, issue, agent string) FailedWork {
-	return FailedWork{RunID: run, IssueID: issue, AgentID: agent, Lane: "lane-" + agent, IssueOpen: true, StillAssigned: true, Latest: true}
+	return FailedWork{RunID: run, IssueID: issue, AgentID: agent, RecoveryKey: "codex|lane-" + agent, IssueOpen: true, StillAssigned: true, Latest: true}
 }
 
 func allRecovered(runs ...FailedWork) map[string]bool {
 	out := map[string]bool{}
 	for _, r := range runs {
-		out[r.Lane] = true
+		out[r.RecoveryKey] = true
 	}
 	return out
 }
@@ -48,7 +48,7 @@ func TestPlanRetry(t *testing.T) {
 // Quiet is not recovered: every class needs a successful run on the lane after the failure.
 func TestPlanRetryNeedsVerifiedRecovery(t *testing.T) {
 	runs := []FailedWork{fw("r1", "i1", "a"), fw("r2", "i2", "b")}
-	plan := PlanRetry(runs, map[string]bool{"lane-b": true})
+	plan := PlanRetry(runs, map[string]bool{"codex|lane-b": true})
 	if len(plan.Retry) != 1 || plan.Retry[0].RunID != "r2" {
 		t.Errorf("retry = %+v, want only the recovered lane's run", plan.Retry)
 	}
@@ -70,5 +70,48 @@ func TestRetryReportStatesCommittedOutcomes(t *testing.T) {
 	}
 	if strings.Contains(got, "run r2 started") || strings.Contains(got, "run r3 started") {
 		t.Errorf("report claims a run started that did not:\n%s", got)
+	}
+}
+
+func TestPlanRetrySkipsARunThatRecordedNoModel(t *testing.T) {
+	r := fw("r1", "i1", "a")
+	r.RecoveryKey = RecoveryKey(ClassConcurrency, "a", "codex", "")
+	plan := PlanRetry([]FailedWork{r}, map[string]bool{"": true, "codex|": true})
+	if len(plan.Retry) != 0 || plan.Skip[0].Reason != SkipNoModel {
+		t.Fatalf("a run with no recorded model cannot be matched to a recovery: %+v", plan)
+	}
+}
+
+// The key comes from the provider and model recorded on the runs. After a preset change the agent that
+// failed on Astra runs Sol, and a Sol success must not release the Astra failure.
+func TestRecoveryKeyKeepsModelsApart(t *testing.T) {
+	astra := RecoveryKey(ClassReconnect, "x", "codex", "astra")
+	sol := RecoveryKey(ClassReconnect, "y", "codex", "sol")
+	if astra == sol {
+		t.Fatal("two models share a recovery key")
+	}
+	run := fw("r1", "i1", "x")
+	run.RecoveryKey = astra
+	if p := PlanRetry([]FailedWork{run}, map[string]bool{sol: true}); len(p.Retry) != 0 {
+		t.Fatalf("a Sol success released an Astra failure: %+v", p)
+	}
+	if p := PlanRetry([]FailedWork{run}, map[string]bool{astra: true}); len(p.Retry) != 1 {
+		t.Fatalf("an Astra success must release it: %+v", p)
+	}
+	// Quota and auth belong to one agent's credential: another agent's success on the same model is not evidence.
+	if RecoveryKey(ClassQuota, "x", "codex", "astra") == RecoveryKey(ClassQuota, "y", "codex", "astra") {
+		t.Error("a quota failure shares recovery evidence across agents")
+	}
+	if RecoveryKey(ClassAuth, "x", "codex", "astra") == RecoveryKey(ClassReconnect, "x", "codex", "astra") {
+		t.Error("an auth failure shares a key with a lane-level class")
+	}
+}
+
+func TestRetryOutcomeMergeKeepsCommittedResults(t *testing.T) {
+	first := RetryOutcome{Started: []FailedWork{fw("r1", "i1", "a")}, Skipped: []Skip{{FailedWork: fw("r9", "i9", "a"), Reason: SkipBusy}}}
+	next := RetryOutcome{Started: []FailedWork{fw("r2", "i2", "a")}, Failed: []string{"i3: no"}, Done: true}
+	got := first.Merge(next)
+	if len(got.Started) != 2 || len(got.Failed) != 1 || len(got.Skipped) != 0 || !got.Done {
+		t.Fatalf("merge lost or kept the wrong results: %+v", got)
 	}
 }

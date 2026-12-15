@@ -157,9 +157,11 @@ func (q *Queries) ListIncidentFailedRuns(ctx context.Context, arg ListIncidentFa
 }
 
 const listIncidentFailedRunsSince = `-- name: ListIncidentFailedRunsSince :many
-SELECT t.id, t.issue_id, t.agent_id, t.completed_at, t.error
+SELECT t.id, t.issue_id, t.agent_id, t.completed_at, t.error,
+       COALESCE(r.provider, '')::text AS provider, COALESCE(t.applied_model, '')::text AS model
 FROM agent_task_queue t
 JOIN issue i ON i.id = t.issue_id
+LEFT JOIN agent_runtime r ON r.id = t.runtime_id
 WHERE i.workspace_id = $1
   AND t.status = 'failed'
   AND t.error IS NOT NULL
@@ -178,10 +180,14 @@ type ListIncidentFailedRunsSinceRow struct {
 	AgentID     pgtype.UUID        `json:"agent_id"`
 	CompletedAt pgtype.Timestamptz `json:"completed_at"`
 	Error       pgtype.Text        `json:"error"`
+	Provider    string             `json:"provider"`
+	Model       string             `json:"model"`
 }
 
 // CHE-10030: failed runs of one workspace since a time. An open incident reads its own history, which is
 // older than the sweep window once the incident has lasted a while. The caller classifies the error.
+// The provider and model are the ones recorded on the run: the runtime that ran it and the model the daemon applied.
+// A run that failed before launch recorded no model.
 func (q *Queries) ListIncidentFailedRunsSince(ctx context.Context, arg ListIncidentFailedRunsSinceParams) ([]ListIncidentFailedRunsSinceRow, error) {
 	rows, err := q.db.Query(ctx, listIncidentFailedRunsSince, arg.WorkspaceID, arg.Since)
 	if err != nil {
@@ -197,6 +203,8 @@ func (q *Queries) ListIncidentFailedRunsSince(ctx context.Context, arg ListIncid
 			&i.AgentID,
 			&i.CompletedAt,
 			&i.Error,
+			&i.Provider,
+			&i.Model,
 		); err != nil {
 			return nil, err
 		}
@@ -232,50 +240,6 @@ func (q *Queries) ListIncidentPendingDMs(ctx context.Context, workspaceID pgtype
 	for rows.Next() {
 		var i ListIncidentPendingDMsRow
 		if err := rows.Scan(&i.ID, &i.DmText); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listIncidentRecoveredAgents = `-- name: ListIncidentRecoveredAgents :many
-SELECT t.agent_id, max(t.completed_at)::timestamptz AS last_success_at
-FROM agent_task_queue t
-JOIN agent a ON a.id = t.agent_id
-WHERE a.workspace_id = $1
-  AND t.status = 'completed'
-  -- A run that applied a model: a script autopilot completes without calling one, so it proves no recovery.
-  AND COALESCE(t.applied_model, '') <> ''
-  AND t.completed_at >= $2::timestamptz
-GROUP BY t.agent_id
-`
-
-type ListIncidentRecoveredAgentsParams struct {
-	WorkspaceID pgtype.UUID        `json:"workspace_id"`
-	Since       pgtype.Timestamptz `json:"since"`
-}
-
-type ListIncidentRecoveredAgentsRow struct {
-	AgentID       pgtype.UUID        `json:"agent_id"`
-	LastSuccessAt pgtype.Timestamptz `json:"last_success_at"`
-}
-
-// CHE-10030: the newest completed model run of each agent since a time. An agent whose newest success is later than
-// its last failure of the class has recovered.
-func (q *Queries) ListIncidentRecoveredAgents(ctx context.Context, arg ListIncidentRecoveredAgentsParams) ([]ListIncidentRecoveredAgentsRow, error) {
-	rows, err := q.db.Query(ctx, listIncidentRecoveredAgents, arg.WorkspaceID, arg.Since)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListIncidentRecoveredAgentsRow{}
-	for rows.Next() {
-		var i ListIncidentRecoveredAgentsRow
-		if err := rows.Scan(&i.AgentID, &i.LastSuccessAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -338,6 +302,60 @@ func (q *Queries) ListIncidentRetryState(ctx context.Context, arg ListIncidentRe
 			&i.StillAssigned,
 			&i.IsLatest,
 			&i.Busy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listIncidentSuccesses = `-- name: ListIncidentSuccesses :many
+SELECT t.agent_id, COALESCE(r.provider, '')::text AS provider, t.applied_model::text AS model,
+       max(t.completed_at)::timestamptz AS last_success_at
+FROM agent_task_queue t
+JOIN agent a ON a.id = t.agent_id
+LEFT JOIN agent_runtime r ON r.id = t.runtime_id
+WHERE a.workspace_id = $1
+  AND t.status = 'completed'
+  -- A run that applied a model: a script autopilot completes without calling one, so it proves no recovery.
+  AND COALESCE(t.applied_model, '') <> ''
+  AND t.completed_at >= $2::timestamptz
+GROUP BY t.agent_id, r.provider, t.applied_model
+`
+
+type ListIncidentSuccessesParams struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	Since       pgtype.Timestamptz `json:"since"`
+}
+
+type ListIncidentSuccessesRow struct {
+	AgentID       pgtype.UUID        `json:"agent_id"`
+	Provider      string             `json:"provider"`
+	Model         string             `json:"model"`
+	LastSuccessAt pgtype.Timestamptz `json:"last_success_at"`
+}
+
+// CHE-10030: the newest completed model run per agent, provider and model since a time. The provider and model
+// are the ones recorded on the run, not the agent's current settings. A recovery is a success on the same
+// provider and model as the failed run, and for quota and auth failures by the same agent.
+func (q *Queries) ListIncidentSuccesses(ctx context.Context, arg ListIncidentSuccessesParams) ([]ListIncidentSuccessesRow, error) {
+	rows, err := q.db.Query(ctx, listIncidentSuccesses, arg.WorkspaceID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListIncidentSuccessesRow{}
+	for rows.Next() {
+		var i ListIncidentSuccessesRow
+		if err := rows.Scan(
+			&i.AgentID,
+			&i.Provider,
+			&i.Model,
+			&i.LastSuccessAt,
 		); err != nil {
 			return nil, err
 		}

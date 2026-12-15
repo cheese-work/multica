@@ -38,6 +38,7 @@ func TestReplay15DecAstra(t *testing.T) {
 	for i, issue := range []string{"i1", "i2", "i3", "i4"} {
 		add("rc"+issue, issue, "e5-reviewer", i, astraReconnect)
 	}
+	add("rca", "i2", "astra", 4, astraReconnect) // the author's own reconnect failure
 	add("p1", "i5", "astra", 5, astraPool429)
 	add("p2", "i6", "astra", 6, astraPool429)
 	add("p3", "i7", "terra", 7, astraPool429)
@@ -54,12 +55,11 @@ func TestReplay15DecAstra(t *testing.T) {
 			t.Fatalf("class %s did not open an incident: %v", class, got)
 		}
 	}
-	if len(got) != 3 || len(got[ClassReconnect].Runs) != 4 || len(got[ClassRateLimit].Runs) != 3 || len(got[ClassQuota].Runs) != 3 {
+	if len(got) != 3 || len(got[ClassReconnect].Runs) != 5 || len(got[ClassRateLimit].Runs) != 3 || len(got[ClassQuota].Runs) != 3 {
 		t.Fatalf("classes are mixed: %+v", got)
 	}
 
-	in := got[ClassReconnect]
-	in.Agents = []string{"e5-reviewer", "astra"}
+	in := got[ClassReconnect] // the detector's own result goes into planning, agents included
 	plan := PlanReroute([]Work{
 		{IssueID: "i1", AgentID: "e5-reviewer", Role: RoleReview, Status: "agent_review", Queued: true, TaskID: "t1"},
 		{IssueID: "i2", AgentID: "astra", Role: RoleAuthor, Status: "in_progress", Queued: false},
@@ -72,11 +72,12 @@ func TestReplay15DecAstra(t *testing.T) {
 	}
 
 	// A quiet but unrecovered lane: no successful run on it since the failures, so no retry.
-	quiet := FailedWork{RunID: "rci2", IssueID: "i2", AgentID: "astra", Lane: "codex|astra", IssueOpen: true, StillAssigned: true, Latest: true}
-	if p := PlanRetry([]FailedWork{quiet}, map[string]bool{"codex|sol": true}); len(p.Retry) != 0 || p.Skip[0].Reason != SkipUnrecovered {
-		t.Errorf("an unrecovered lane must not be retried: %+v", p)
+	key := RecoveryKey(ClassReconnect, "astra", "codex", "gpt-6.3-astra")
+	quiet := FailedWork{RunID: "rca", IssueID: "i2", AgentID: "astra", RecoveryKey: key, IssueOpen: true, StillAssigned: true, Latest: true}
+	if p := PlanRetry([]FailedWork{quiet}, map[string]bool{RecoveryKey(ClassReconnect, "sol", "codex", "gpt-6.1-sol"): true}); len(p.Retry) != 0 || p.Skip[0].Reason != SkipUnrecovered {
+		t.Errorf("a Sol success must not release an Astra failure: %+v", p)
 	}
-	if p := PlanRetry([]FailedWork{quiet}, map[string]bool{"codex|astra": true}); len(p.Retry) != 1 {
+	if p := PlanRetry([]FailedWork{quiet}, map[string]bool{key: true}); len(p.Retry) != 1 {
 		t.Errorf("a recovered lane is retried once: %+v", p)
 	}
 }

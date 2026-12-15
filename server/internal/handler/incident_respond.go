@@ -24,26 +24,27 @@ import (
 // at close is RerunIssue, started only when no native retry, provider hold or run owns the work.
 
 const (
-	incidentWaitingKey = "incident_waiting"      // issue IDs already told that their run waits
-	incidentRetriedKey = "incident_retried"      // run IDs the close already retried
-	incidentReportKey  = "incident_retry_report" // the retry report, kept until the close comment
+	incidentWaitingKey = "incident_waiting"       // issue IDs already told that their run waits
+	incidentRetriedKey = "incident_retried"       // run IDs whose close retry has a final outcome
+	incidentOutcomeKey = "incident_retry_outcome" // JSON string of incident.RetryOutcome, kept until the close comment
+	incidentMovedKey   = "incident_moved"         // number of issues moved so far, written after each committed move
+	incidentDMDueKey   = "incident_dm_due"        // the one DM has not been composed and sent yet
+	// incidentRetryPatience is how long a close retry may wait for the shared admission to stop pacing it.
+	incidentRetryPatience = 6 * time.Hour
 )
 
 // incidentResponse is the read-only plan for one incident class, then what the moves committed.
 type incidentResponse struct {
-	plan incident.ReroutePlan
+	// affected is the detector's view of the class: the failed runs, issues and agents the plan was made for.
+	affected incident.Incident
+	plan     incident.ReroutePlan
 	// moved are the moves that committed. failed holds the moves that errored: their work stays where it was.
 	moved  []incident.Move
 	failed []string
 }
 
-// counts reports committed outcomes: issues that moved, and issues that stay put (waits and failed moves).
-func (r *incidentResponse) counts() (moved, waiting int) {
-	if r == nil {
-		return 0, 0
-	}
-	return len(r.moved), len(r.plan.Waits) + len(r.failed)
-}
+// staying counts the issues that stay put: planned waits and moves that failed.
+func (r *incidentResponse) staying() int { return len(r.plan.Waits) + len(r.failed) }
 
 // planIncidentResponse reads the failed runs of the class since `since`, the work that sits on the
 // agents behind them and the agents that could take it, and plans the reroute. It writes nothing.
@@ -68,9 +69,17 @@ func (handler *Handler) planIncidentResponse(ctx context.Context, workspaceID pg
 		}
 	}
 	if len(runs) == 0 {
-		return &incidentResponse{}, nil
+		return &incidentResponse{affected: incident.Incident{Class: class}}, nil
 	}
 	affected := incident.Incident{Class: class, Runs: runs}
+	issueSeen := map[string]bool{}
+	for _, r := range runs {
+		if !issueSeen[r.IssueID] {
+			issueSeen[r.IssueID] = true
+			affected.Issues = append(affected.Issues, r.IssueID)
+		}
+	}
+	slices.Sort(affected.Issues)
 	for id := range agentSet {
 		affected.Agents = append(affected.Agents, id)
 	}
@@ -132,13 +141,13 @@ func (handler *Handler) planIncidentResponse(ctx context.Context, workspaceID pg
 			Skills: holder.Skills, OwnerID: uuidToString(holder.OwnerID), Queued: queued, TaskID: uuidToString(row.TaskID),
 		})
 	}
-	return &incidentResponse{plan: incident.PlanReroute(work, candidates, affected, affectedLabs)}, nil
+	return &incidentResponse{affected: affected, plan: incident.PlanReroute(work, candidates, affected, affectedLabs)}, nil
 }
 
 // executeIncidentMoves performs the planned moves and keeps what committed in resp. A move that lost a race
 // (another path owns the work now) is neither moved nor failed. The one DM and the incident comment report
 // these outcomes, not the plan.
-func (handler *Handler) executeIncidentMoves(ctx context.Context, workspaceID pgtype.UUID, resp *incidentResponse) error {
+func (handler *Handler) executeIncidentMoves(ctx context.Context, workspaceID, incidentID pgtype.UUID, resp *incidentResponse) error {
 	if resp == nil {
 		return nil
 	}
@@ -153,9 +162,24 @@ func (handler *Handler) executeIncidentMoves(ctx context.Context, workspaceID pg
 		}
 		if ok {
 			resp.moved = append(resp.moved, move)
+			// Kept on the incident right away: the DM states committed moves, and a later sweep must still know them.
+			failures = errors.Join(failures, handler.countIncidentMove(ctx, incidentID))
 		}
 	}
 	return failures
+}
+
+// countIncidentMove adds one committed move to the incident issue's counter, as a number (primitive metadata).
+func (handler *Handler) countIncidentMove(ctx context.Context, incidentID pgtype.UUID) error {
+	tx, err := handler.TxStarter.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `UPDATE issue SET metadata = metadata || jsonb_build_object($2::text, COALESCE((metadata ->> $2::text)::int, 0) + 1) WHERE id = $1`, incidentID, incidentMovedKey); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // recordIncidentResponse tells each newly waiting issue once and writes what committed on the incident issue.
@@ -267,13 +291,29 @@ func (handler *Handler) createIncidentComment(ctx context.Context, workspaceID, 
 	return nil
 }
 
-// incidentList reads a comma-separated list from issue metadata, which holds primitive values only.
-func incidentList(metadata []byte, key string) []string {
+// incidentScalar reads a string value from issue metadata, which holds primitive values only.
+func incidentScalar(metadata []byte, key string) string {
 	var m map[string]any
 	if json.Unmarshal(metadata, &m) != nil {
-		return nil
+		return ""
 	}
-	raw, _ := m[key].(string)
+	v, _ := m[key].(string)
+	return v
+}
+
+// incidentNumber reads a number value from issue metadata.
+func incidentNumber(metadata []byte, key string) int {
+	var m map[string]any
+	if json.Unmarshal(metadata, &m) != nil {
+		return 0
+	}
+	v, _ := m[key].(float64)
+	return int(v)
+}
+
+// incidentList reads a comma-separated list of IDs from issue metadata.
+func incidentList(metadata []byte, key string) []string {
+	raw := incidentScalar(metadata, key)
 	if raw == "" {
 		return nil
 	}
@@ -282,114 +322,141 @@ func incidentList(metadata []byte, key string) []string {
 
 func incidentJoin(items []string) string { return strings.Join(items, ",") }
 
-// incidentReportMax bounds the stored retry report; the full report is posted in the closing comment.
-const incidentReportMax = 4000
-
 // retryOnIncidentClose starts each failed run of the class once more, through the native retry path with the
 // incident options (RetryFailedRunForIncident), and returns the report for the close comment. A run is retried
-// only after a verified recovery of its lane and only while nothing else owns its work (incident.PlanRetry).
-// The service rechecks that state under the parent lock and yields to a native retry. The runs are recorded
-// before they start, so a run is never retried twice. The report states what committed.
-func (handler *Handler) retryOnIncidentClose(ctx context.Context, workspaceID pgtype.UUID, issue db.Issue, class string) (string, error) {
-	if report := incidentList(issue.Metadata, incidentReportKey); len(report) == 1 {
-		return report[0], nil // an earlier close wrote the report and its move to done failed
+// only after a verified recovery on the provider and model recorded on the run, and only while nothing else owns its
+// work (incident.PlanRetry). The service rechecks that state under the parent lock and yields to a native retry.
+//
+// A run the shared admission only paces is left pending: done is false, the incident stays open, and a later
+// sweep asks again. Final outcomes are saved on the incident as they are reached, so a retried close neither
+// repeats a run nor loses the report.
+func (handler *Handler) retryOnIncidentClose(ctx context.Context, workspaceID pgtype.UUID, issue db.Issue, class string) (report string, done bool, err error) {
+	var prior incident.RetryOutcome
+	if raw := incidentScalar(issue.Metadata, incidentOutcomeKey); raw != "" {
+		_ = json.Unmarshal([]byte(raw), &prior)
+	}
+	if prior.Done {
+		return incident.RetryReport(prior), true, nil
 	}
 	since := issue.CreatedAt.Time.Add(-incident.Window)
 	rows, err := handler.Queries.ListIncidentFailedRunsSince(ctx, db.ListIncidentFailedRunsSinceParams{
 		WorkspaceID: workspaceID, Since: pgtype.Timestamptz{Time: since, Valid: true},
 	})
 	if err != nil {
-		return "", err
-	}
-	agents, err := handler.Queries.ListIncidentAgents(ctx, workspaceID)
-	if err != nil {
-		return "", err
-	}
-	laneOf := map[string]string{}
-	for _, a := range agents {
-		laneOf[uuidToString(a.ID)] = a.Provider + "|" + a.Model
+		return "", false, err
 	}
 	var runIDs []pgtype.UUID
+	keyOf := map[string]string{}
 	failedAt := map[string]time.Time{}
-	lastByLane := map[string]time.Time{}
+	lastFailure := map[string]time.Time{}
+	var newest time.Time
 	for _, row := range rows {
 		if incident.Classify(row.Error.String) != class {
 			continue
 		}
+		id := uuidToString(row.ID)
+		key := incident.RecoveryKey(class, uuidToString(row.AgentID), row.Provider, row.Model)
 		runIDs = append(runIDs, row.ID)
-		failedAt[uuidToString(row.ID)] = row.CompletedAt.Time
-		if lane := laneOf[uuidToString(row.AgentID)]; row.CompletedAt.Time.After(lastByLane[lane]) {
-			lastByLane[lane] = row.CompletedAt.Time
+		keyOf[id], failedAt[id] = key, row.CompletedAt.Time
+		if row.CompletedAt.Time.After(lastFailure[key]) {
+			lastFailure[key] = row.CompletedAt.Time
+		}
+		if row.CompletedAt.Time.After(newest) {
+			newest = row.CompletedAt.Time
 		}
 	}
 	if len(runIDs) == 0 {
-		return "", nil
+		return "", true, nil
 	}
 	states, err := handler.Queries.ListIncidentRetryState(ctx, db.ListIncidentRetryStateParams{WorkspaceID: workspaceID, RunIds: runIDs})
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	successes, err := handler.Queries.ListIncidentRecoveredAgents(ctx, db.ListIncidentRecoveredAgentsParams{
+	successes, err := handler.Queries.ListIncidentSuccesses(ctx, db.ListIncidentSuccessesParams{
 		WorkspaceID: workspaceID, Since: pgtype.Timestamptz{Time: since, Valid: true},
 	})
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	// A lane has recovered when any agent on it finished a model run after the lane's last failure of the class.
-	recovered := map[string]bool{}
+	// A success is evidence on both key forms: the provider and model, and the same with its agent.
+	successAt := map[string]time.Time{}
 	for _, s := range successes {
-		if lane := laneOf[uuidToString(s.AgentID)]; s.LastSuccessAt.Time.After(lastByLane[lane]) {
-			recovered[lane] = true
+		agent := uuidToString(s.AgentID)
+		for _, form := range []string{"", incident.ClassQuota} {
+			if key := incident.RecoveryKey(form, agent, s.Provider, s.Model); s.LastSuccessAt.Time.After(successAt[key]) {
+				successAt[key] = s.LastSuccessAt.Time
+			}
 		}
 	}
-	done := incidentList(issue.Metadata, incidentRetriedKey)
+	recovered := map[string]bool{}
+	for key, failed := range lastFailure {
+		recovered[key] = key != "" && successAt[key].After(failed)
+	}
+	finals := incidentList(issue.Metadata, incidentRetriedKey)
 	work := make([]incident.FailedWork, 0, len(states))
 	for _, s := range states {
 		id := uuidToString(s.RunID)
 		work = append(work, incident.FailedWork{
-			RunID: id, IssueID: uuidToString(s.IssueID), AgentID: uuidToString(s.AgentID), Lane: laneOf[uuidToString(s.AgentID)],
+			RunID: id, IssueID: uuidToString(s.IssueID), AgentID: uuidToString(s.AgentID), RecoveryKey: keyOf[id],
 			FailedAt: failedAt[id], IssueOpen: s.IssueOpen, StillAssigned: s.StillAssigned, Latest: s.IsLatest,
-			Busy: s.Busy, Retried: slices.Contains(done, id),
+			Busy: s.Busy, Retried: slices.Contains(finals, id),
 		})
 	}
 	slices.SortFunc(work, func(a, b incident.FailedWork) int { return a.FailedAt.Compare(b.FailedAt) })
 	plan := incident.PlanRetry(work, recovered)
 
-	retried := slices.Clone(done)
-	for _, r := range plan.Retry {
-		retried = append(retried, r.RunID)
+	out := incident.RetryOutcome{}
+	for _, sk := range plan.Skip {
+		if sk.Reason != incident.SkipRetried { // those already have their outcome in prior
+			out.Skipped = append(out.Skipped, sk)
+		}
 	}
-	if err := handler.writeIncidentMetadata(ctx, issue.ID, map[string]any{incidentRetriedKey: incidentJoin(retried)}); err != nil {
-		return "", err
-	}
-	out := incident.RetryOutcome{Skipped: plan.Skip}
+	var paced []incident.FailedWork
 	for _, r := range plan.Retry {
-		runID, err := util.ParseUUID(r.RunID)
-		if err != nil {
-			out.Failed = append(out.Failed, fmt.Sprintf("%s run %s: %v", r.IssueID, r.RunID, err))
+		runID, perr := util.ParseUUID(r.RunID)
+		if perr != nil {
+			out.Failed = append(out.Failed, fmt.Sprintf("%s run %s: %v", r.IssueID, r.RunID, perr))
+			finals = append(finals, r.RunID)
 			continue
 		}
-		child, err := handler.TaskService.RetryFailedRunForIncident(ctx, runID)
+		_, result, detail, rerr := handler.TaskService.RetryFailedRunForIncident(ctx, runID)
 		switch {
-		case err != nil:
-			slog.Warn("incident_response: retry failed", "issue_id", r.IssueID, "run_id", r.RunID, "error", err)
-			out.Failed = append(out.Failed, fmt.Sprintf("%s run %s: %v", r.IssueID, r.RunID, err))
-		case child == nil:
-			out.Yielded = append(out.Yielded, r)
-		default:
+		case rerr != nil:
+			slog.Warn("incident_response: retry failed", "issue_id", r.IssueID, "run_id", r.RunID, "error", rerr)
+			out.Failed = append(out.Failed, fmt.Sprintf("%s run %s: %v", r.IssueID, r.RunID, rerr))
+		case result == service.IncidentRetryStarted:
 			out.Started = append(out.Started, r)
+		case result == service.IncidentRetryYielded:
+			out.Yielded = append(out.Yielded, r)
+		case result == service.IncidentRetryRefused:
+			out.Failed = append(out.Failed, fmt.Sprintf("%s run %s: the shared recovery admission refused it (%s)", r.IssueID, r.RunID, detail))
+		default: // paced: nothing was decided
+			paced = append(paced, r)
+			continue
 		}
+		finals = append(finals, r.RunID)
 	}
-	report := incident.RetryReport(out)
-	stored := report
-	if len(stored) > incidentReportMax {
-		stored = stored[:incidentReportMax]
+	if len(paced) > 0 && time.Since(newest) > incidentRetryPatience {
+		for _, r := range paced {
+			out.Failed = append(out.Failed, fmt.Sprintf("%s run %s: the shared recovery admission still paced it after %d hours", r.IssueID, r.RunID, int(incidentRetryPatience.Hours())))
+			finals = append(finals, r.RunID)
+		}
+		paced = nil
 	}
-	// A failed write of the report is not fatal: the runs are recorded, and the close comment still carries it.
-	if err := handler.writeIncidentMetadata(ctx, issue.ID, map[string]any{incidentReportKey: stored}); err != nil {
-		slog.Warn("incident_response: retry report not stored", "issue_id", uuidToString(issue.ID), "error", err)
+	out.Done = len(paced) == 0
+	merged := prior.Merge(out)
+	raw, merr := json.Marshal(merged)
+	if merr != nil {
+		return "", false, merr
 	}
-	return report, nil
+	// Saved before the close moves the issue, so a failed move keeps the committed outcomes.
+	if err := handler.writeIncidentMetadata(ctx, issue.ID, map[string]any{incidentRetriedKey: incidentJoin(finals), incidentOutcomeKey: string(raw)}); err != nil {
+		return "", false, err
+	}
+	if len(paced) > 0 {
+		slog.Info("incident_response: close retry paced, the incident stays open", "issue_id", uuidToString(issue.ID), "paced", len(paced))
+	}
+	return incident.RetryReport(merged), merged.Done, nil
 }
 
 // writeIncidentMetadata merges primitive values into the incident issue's metadata in one transaction.

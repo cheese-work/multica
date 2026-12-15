@@ -57,29 +57,53 @@ func incidentRetryStillValid(ctx context.Context, q *db.Queries, parent db.Agent
 	return incidentRetryStillValidFor(ctx, q, issue.WorkspaceID, parent.ID)
 }
 
+// IncidentRetryResult is what RetryFailedRunForIncident decided.
+type IncidentRetryResult string
+
+const (
+	// IncidentRetryStarted: a successor run was created.
+	IncidentRetryStarted IncidentRetryResult = "started"
+	// IncidentRetryYielded: another path owns the work (a native retry, a hold, a person), so nothing was created.
+	IncidentRetryYielded IncidentRetryResult = "yielded"
+	// IncidentRetryPaced: the shared admission refused for now (pacing). Nothing was decided; ask again later.
+	IncidentRetryPaced IncidentRetryResult = "paced"
+	// IncidentRetryRefused: the shared admission refused for good (the issue's replay allowance or the lineage ceiling is spent).
+	IncidentRetryRefused IncidentRetryResult = "refused"
+)
+
 // RetryFailedRunForIncident starts one more run for a failed run when its incident closes (CHE-10030). It is
 // the native retry with three differences (retryOpts.incident): any failure reason, no attempt budget or lineage
 // cap, and the shared fresh-replay admission. Under the parent lock it rechecks the assignment and successor
 // state, and the successor insert yields to any native retry or run that holds the slot, so a native retry is never
-// cancelled and no second successor is minted. It returns nil, nil when it yielded.
-func (s *TaskService) RetryFailedRunForIncident(ctx context.Context, runID pgtype.UUID) (*db.AgentTaskQueue, error) {
+// cancelled and no second successor is minted. detail names the refusal for IncidentRetryRefused.
+func (s *TaskService) RetryFailedRunForIncident(ctx context.Context, runID pgtype.UUID) (child *db.AgentTaskQueue, result IncidentRetryResult, detail string, err error) {
 	parent, err := s.Queries.GetAgentTask(ctx, runID)
 	if err != nil {
-		return nil, fmt.Errorf("load failed run: %w", err)
+		return nil, "", "", fmt.Errorf("load failed run: %w", err)
 	}
 	agent, err := s.Queries.GetAgent(ctx, parent.AgentID)
 	if err != nil {
-		return nil, fmt.Errorf("load agent: %w", err)
+		return nil, "", "", fmt.Errorf("load agent: %w", err)
 	}
 	if _, held, herr := providerHoldBlocksAgent(ctx, s.runtimeLookup(), agent); herr != nil {
-		return nil, fmt.Errorf("check provider hold: %w", herr)
+		return nil, "", "", fmt.Errorf("check provider hold: %w", herr)
 	} else if held {
-		return nil, ErrRerunProviderHeld
+		return nil, "", "", ErrRerunProviderHeld
 	}
 	hold := &recoveryHold{}
-	child, err := s.maybeRetryFailedTaskWith(ctx, parent, hold, retryOpts{incident: true})
+	child, err = s.maybeRetryFailedTaskWith(ctx, parent, hold, retryOpts{incident: true})
 	s.finishRecoveryClaim(ctx, hold, childID(child), child != nil, err)
-	return child, err
+	switch {
+	case err != nil:
+		return nil, "", "", err
+	case child != nil:
+		return child, IncidentRetryStarted, "", nil
+	case hold.refusal == RecoveryWaitCap || hold.refusal == RecoveryWaitSpacing:
+		return nil, IncidentRetryPaced, string(hold.refusal), nil
+	case hold.refusal != "" && hold.refusal != RecoveryDuplicate:
+		return nil, IncidentRetryRefused, string(hold.refusal), nil
+	}
+	return nil, IncidentRetryYielded, "", nil
 }
 
 // RerouteFailedIssueRun hands an issue whose latest run failed on fromAgent to

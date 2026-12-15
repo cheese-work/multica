@@ -49,9 +49,13 @@ ORDER BY created_at;
 -- name: ListIncidentFailedRunsSince :many
 -- CHE-10030: failed runs of one workspace since a time. An open incident reads its own history, which is
 -- older than the sweep window once the incident has lasted a while. The caller classifies the error.
-SELECT t.id, t.issue_id, t.agent_id, t.completed_at, t.error
+-- The provider and model are the ones recorded on the run: the runtime that ran it and the model the daemon applied.
+-- A run that failed before launch recorded no model.
+SELECT t.id, t.issue_id, t.agent_id, t.completed_at, t.error,
+       COALESCE(r.provider, '')::text AS provider, COALESCE(t.applied_model, '')::text AS model
 FROM agent_task_queue t
 JOIN issue i ON i.id = t.issue_id
+LEFT JOIN agent_runtime r ON r.id = t.runtime_id
 WHERE i.workspace_id = sqlc.arg('workspace_id')
   AND t.status = 'failed'
   AND t.error IS NOT NULL
@@ -122,15 +126,18 @@ JOIN issue i ON i.id = t.issue_id
 WHERE i.workspace_id = sqlc.arg('workspace_id')
   AND t.id = ANY(sqlc.arg('run_ids')::uuid[]);
 
--- name: ListIncidentRecoveredAgents :many
--- CHE-10030: the newest completed model run of each agent since a time. An agent whose newest success is later than
--- its last failure of the class has recovered.
-SELECT t.agent_id, max(t.completed_at)::timestamptz AS last_success_at
+-- name: ListIncidentSuccesses :many
+-- CHE-10030: the newest completed model run per agent, provider and model since a time. The provider and model
+-- are the ones recorded on the run, not the agent's current settings. A recovery is a success on the same
+-- provider and model as the failed run, and for quota and auth failures by the same agent.
+SELECT t.agent_id, COALESCE(r.provider, '')::text AS provider, t.applied_model::text AS model,
+       max(t.completed_at)::timestamptz AS last_success_at
 FROM agent_task_queue t
 JOIN agent a ON a.id = t.agent_id
+LEFT JOIN agent_runtime r ON r.id = t.runtime_id
 WHERE a.workspace_id = sqlc.arg('workspace_id')
   AND t.status = 'completed'
   -- A run that applied a model: a script autopilot completes without calling one, so it proves no recovery.
   AND COALESCE(t.applied_model, '') <> ''
   AND t.completed_at >= sqlc.arg('since')::timestamptz
-GROUP BY t.agent_id;
+GROUP BY t.agent_id, r.provider, t.applied_model;

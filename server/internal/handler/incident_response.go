@@ -124,7 +124,7 @@ func (handler *Handler) sweepIncidentWorkspace(ctx context.Context, workspaceID 
 		var err error
 		switch step.Kind {
 		case incident.StepOpen:
-			err = handler.openAndRespond(ctx, workspaceID, settings, step, now)
+			err = handler.openAndRespond(ctx, workspaceID, settings, step)
 		case incident.StepComment:
 			err = handler.commentIncident(ctx, workspaceID, issues[step.Class], step)
 		case incident.StepClose:
@@ -140,38 +140,84 @@ func (handler *Handler) sweepIncidentWorkspace(ctx context.Context, workspaceID 
 			if closing[class] || ctx.Err() != nil {
 				continue
 			}
-			resp, err := handler.planIncidentResponse(ctx, workspaceID, class, row.CreatedAt.Time.Add(-incident.Window))
-			if err != nil {
-				failures = errors.Join(failures, err)
-				continue
-			}
-			failures = errors.Join(failures, handler.executeIncidentMoves(ctx, workspaceID, resp),
-				handler.recordIncidentResponse(ctx, workspaceID, row.ID, class, resp, incidentList(row.Metadata, incidentWaitingKey)))
+			failures = errors.Join(failures, handler.respondToIncident(ctx, workspaceID, settings, row.ID, class))
 		}
 	}
 	return failures
 }
 
-// openAndRespond plans and performs the reroute first, so the one DM states what committed (what moved and
-// what stays), then opens the incident and records the response on it. A failed plan only drops the counts:
-// the incident still opens.
-func (handler *Handler) openAndRespond(ctx context.Context, workspaceID pgtype.UUID, settings incidentSettings, step incident.Step, now time.Time) error {
-	resp, err := handler.planIncidentResponse(ctx, workspaceID, step.Class, now.Add(-incident.Window))
+// openAndRespond opens the incident first, so the record exists before any work moves, then responds to it.
+func (handler *Handler) openAndRespond(ctx context.Context, workspaceID pgtype.UUID, settings incidentSettings, step incident.Step) error {
+	issueID, err := handler.openIncident(ctx, workspaceID, settings, step)
 	if err != nil {
-		slog.Warn("incident_response: reroute plan failed, opening the incident without it", "class", step.Class, "error", err)
-		resp = &incidentResponse{}
+		return err
 	}
-	moveErr := handler.executeIncidentMoves(ctx, workspaceID, resp)
-	issueID, err := handler.openIncident(ctx, workspaceID, settings, step, resp)
-	if err != nil {
-		return errors.Join(moveErr, err)
-	}
-	return errors.Join(moveErr, handler.recordIncidentResponse(ctx, workspaceID, issueID, step.Class, resp, nil))
+	return handler.respondToIncident(ctx, workspaceID, settings, issueID, step.Class)
 }
 
-// openIncident creates the urgent incident issue and sends the one DM in a single transaction,
-// so a failed DM leaves no issue behind and the next sweep retries both.
-func (handler *Handler) openIncident(ctx context.Context, workspaceID pgtype.UUID, settings incidentSettings, step incident.Step, resp *incidentResponse) (pgtype.UUID, error) {
+// respondToIncident plans and performs the reroute for one open incident, records what committed on it, and,
+// when the one DM is still due, sends it with the committed counts. The DM stays due until it is sent or held for
+// a member with no DM yet, so a failure here is retried by the next sweep and the DM is never sent twice.
+func (handler *Handler) respondToIncident(ctx context.Context, workspaceID pgtype.UUID, settings incidentSettings, incidentID pgtype.UUID, class string) error {
+	issue, err := handler.Queries.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{WorkspaceID: workspaceID, ID: incidentID})
+	if err != nil {
+		return err
+	}
+	resp, err := handler.planIncidentResponse(ctx, workspaceID, class, issue.CreatedAt.Time.Add(-incident.Window))
+	if err != nil {
+		return err
+	}
+	failures := handler.executeIncidentMoves(ctx, workspaceID, incidentID, resp)
+	failures = errors.Join(failures, handler.recordIncidentResponse(ctx, workspaceID, incidentID, class, resp, incidentList(issue.Metadata, incidentWaitingKey)))
+	if incidentScalar(issue.Metadata, incidentDMDueKey) == "1" {
+		failures = errors.Join(failures, handler.finishIncidentDM(ctx, workspaceID, settings, incidentID, resp))
+	}
+	return failures
+}
+
+// finishIncidentDM composes the one DM from the moves the incident issue counted and the work that stays, sends
+// it, and clears the due marker in the same transaction. A member with no active DM gets the text held on the
+// incident, delivered by the first sweep after a DM exists.
+func (handler *Handler) finishIncidentDM(ctx context.Context, workspaceID pgtype.UUID, settings incidentSettings, incidentID pgtype.UUID, resp *incidentResponse) error {
+	cfg := settings.Incident
+	notifyUser, err := util.ParseUUID(cfg.NotifyUserID)
+	if err != nil {
+		return fmt.Errorf("incident_response.notify_user_id: %w", err)
+	}
+	tx, err := handler.TxStarter.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	q := handler.Queries.WithTx(tx)
+	issue, err := q.GetIssue(ctx, incidentID) // after the moves: the counter is committed
+	if err != nil {
+		return err
+	}
+	link := fmt.Sprintf("[%s-%d](mention://issue/%s)", handler.getIssuePrefix(ctx, workspaceID), issue.Number, uuidToString(incidentID))
+	text := incident.DMText(resp.affected, link, incidentNumber(issue.Metadata, incidentMovedKey), resp.staying())
+	message, session, err := sendIncidentDM(ctx, q, workspaceID, notifyUser, text)
+	if err != nil {
+		return err
+	}
+	if message == nil {
+		if err := writeIssueMetadata(ctx, tx, incidentID, map[string]any{incidentDMTextKey: text}); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(ctx, `UPDATE issue SET metadata = metadata - $2::text WHERE id = $1`, incidentID, incidentDMDueKey); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	handler.publishIncidentDM(workspaceID, cfg.NotifyUserID, message, session)
+	return nil
+}
+
+// openIncident creates the urgent incident issue, marked as owing its one DM. The DM is composed and sent by
+// respondToIncident after the work has moved, so it states what committed.
+func (handler *Handler) openIncident(ctx context.Context, workspaceID pgtype.UUID, settings incidentSettings, step incident.Step) (pgtype.UUID, error) {
 	cfg := settings.Incident
 	tx, err := handler.TxStarter.Begin(ctx)
 	if err != nil {
@@ -181,7 +227,10 @@ func (handler *Handler) openIncident(ctx context.Context, workspaceID pgtype.UUI
 	issueID, err := ciWatchDest{h: handler}.CreateIssue(ctx, tx, ciwatch.IssueSpec{
 		WorkspaceID: uuidToString(workspaceID), Title: incident.Title(step.Class), Body: incident.Body(step.Incident), Priority: "urgent",
 		CreatorID: cfg.NotifyUserID,
-		Metadata:  map[string]any{"incident_class": step.Class, "incident_last_failure_at": step.LastFailure.UTC().Format(time.RFC3339Nano)},
+		Metadata: map[string]any{
+			"incident_class": step.Class, "incident_last_failure_at": step.LastFailure.UTC().Format(time.RFC3339Nano),
+			incidentDMDueKey: "1",
+		},
 	})
 	if err != nil {
 		return pgtype.UUID{}, err
@@ -195,34 +244,15 @@ func (handler *Handler) openIncident(ctx context.Context, workspaceID pgtype.UUI
 			return pgtype.UUID{}, err
 		}
 	}
-	q := handler.Queries.WithTx(tx)
-	issue, err := q.GetIssue(ctx, id)
+	issue, err := handler.Queries.WithTx(tx).GetIssue(ctx, id)
 	if err != nil {
 		return pgtype.UUID{}, err
-	}
-	notifyUser, err := util.ParseUUID(cfg.NotifyUserID)
-	if err != nil {
-		return pgtype.UUID{}, fmt.Errorf("incident_response.notify_user_id: %w", err)
-	}
-	link := fmt.Sprintf("[%s-%d](mention://issue/%s)", handler.getIssuePrefix(ctx, workspaceID), issue.Number, issueID)
-	moved, waiting := resp.counts()
-	text := incident.DMText(step.Incident, link, moved, waiting)
-	message, session, err := sendIncidentDM(ctx, q, workspaceID, notifyUser, text)
-	if err != nil {
-		return pgtype.UUID{}, err
-	}
-	if message == nil {
-		// No active DM yet: keep the text on the incident so each sweep retries until it is delivered.
-		if err := writeIssueMetadata(ctx, tx, id, map[string]any{incidentDMTextKey: text}); err != nil {
-			return pgtype.UUID{}, err
-		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return pgtype.UUID{}, err
 	}
 	pctx := context.WithoutCancel(ctx)
 	handler.publish(protocol.EventIssueCreated, uuidToString(workspaceID), "member", cfg.NotifyUserID, map[string]any{"issue": issueToResponse(issue, handler.getIssuePrefix(pctx, workspaceID))})
-	handler.publishIncidentDM(workspaceID, cfg.NotifyUserID, message, session)
 	return id, nil
 }
 
@@ -330,9 +360,10 @@ func (handler *Handler) closeIncident(ctx context.Context, workspaceID, issueID 
 	if err != nil {
 		return err
 	}
-	// The retry runs before the move, and records itself, so a failed move does not retry twice.
-	report, err := handler.retryOnIncidentClose(ctx, workspaceID, issue, step.Class)
-	if err != nil {
+	// The retry runs before the move and saves its outcomes on the incident, so a failed move repeats nothing and
+	// keeps the report. A run the shared admission only paces keeps the incident open for a later sweep.
+	report, done, err := handler.retryOnIncidentClose(ctx, workspaceID, issue, step.Class)
+	if err != nil || !done {
 		return err
 	}
 	moved, _, err := handler.tryMoveIssueOnEdge(ctx, issue, "done", "incident_response", map[string]any{"class": step.Class}, false)
