@@ -40,7 +40,7 @@ export function WorkflowHandoffModal({
         updateIssue({
           id: issueId,
           status,
-          ...(stopPreviousRuns ? { stop_previous_assignee_runs: true } : {}),
+          stop_previous_assignee_runs: stopPreviousRuns,
           ...(preview ? { handoff_preview: preview } : {}),
         }).catch(
           (err) => toast.error(err instanceof Error && err.message ? err.message : t(($) => $.detail.update_failed)),

@@ -268,3 +268,44 @@ func TestGitPRGHArgs(t *testing.T) {
 	}
 	resetPRFlags()
 }
+
+// A run that works in several repositories: `multica git pr` run from a
+// checkout tells the broker that checkout's repository, and an explicit -R wins.
+func TestGitPRSendsCheckoutRepository(t *testing.T) {
+	got := fakeBrokerPR(t)
+	dir := t.TempDir()
+	for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", "https://github.com/o/b.git"}} {
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	prev, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chdir(prev) })
+	gitPRCmd.SetOut(&bytes.Buffer{})
+	gitPRCmd.SetContext(context.Background())
+	t.Cleanup(resetPRFlags)
+
+	resetPRFlags()
+	if err := gitPRCmd.ParseFlags([]string{"--gh-args"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runGitPR(gitPRCmd, []string{"pr", "comment", "7", "--body", "x"}); err != nil {
+		t.Fatalf("comment from the checkout: %v", err)
+	}
+	if got.Repo != "o/b" {
+		t.Fatalf("broker saw repo %q, want the checkout's o/b", got.Repo)
+	}
+	*got = broker.PRRequest{}
+	if err := runGitPR(gitPRCmd, []string{"pr", "comment", "7", "--body", "x", "-R", "o/r"}); err != nil {
+		t.Fatalf("comment with -R: %v", err)
+	}
+	if got.Repo != "o/r" {
+		t.Fatalf("broker saw repo %q, want the explicit o/r", got.Repo)
+	}
+}

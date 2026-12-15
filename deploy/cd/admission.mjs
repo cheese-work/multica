@@ -126,6 +126,11 @@ function verify(args) {
 
 function verifyChecks(checks, sourceSha) {
   if (checks.sha !== sourceSha) fail("checks were recorded for a different source SHA");
+  // A rerun of only the failed jobs replays this file instead of re-recording
+  // it, so say when it was taken and how to refresh it (CHE-12645).
+  const staleHint = checks.recorded_at
+    ? ` (recorded ${checks.recorded_at}; if CI changed since, re-run the whole cd-deploy workflow, not only its failed jobs)`
+    : "";
   for (const name of requiredChecks) {
     const conclusion = checks.contexts?.[name];
     if (conclusion === "success") continue;
@@ -135,8 +140,8 @@ function verifyChecks(checks, sourceSha) {
     if (conclusion === undefined && isExcludedByPathFilter(name, checks)) continue;
     // The recorder waits for pending checks, so reaching this means it gave
     // up waiting. Say so rather than calling a running check a failure.
-    if (conclusion === null) fail(`required check ${name} has not completed`);
-    fail(`required check ${name} is not success`);
+    if (conclusion === null) fail(`required check ${name} has not completed${staleHint}`);
+    fail(`required check ${name} is not success${staleHint}`);
   }
 }
 

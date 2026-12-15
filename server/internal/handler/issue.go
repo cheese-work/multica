@@ -173,6 +173,9 @@ type IssueResponse struct {
 	// RunOutcome is set only on the response to the caller's own update
 	// (#10845); see IssueRunOutcome.
 	RunOutcome *IssueRunOutcome `json:"run_outcome,omitempty"`
+	// StoppedRunIDs lists the previous assignee's runs this update cancelled
+	// (CHE-12534). Set only on the response to the caller's own update.
+	StoppedRunIDs []string `json:"stopped_run_ids,omitempty"`
 	// duplicateOfIssueID is the raw mark, kept off the wire; see DuplicateOf.
 	duplicateOfIssueID pgtype.UUID
 }
@@ -436,7 +439,12 @@ func (h *Handler) writeIssueLocked(ctx context.Context, q *db.Queries, workspace
 	if err := wf.recordLeft(ctx, q, issue); err != nil {
 		return issue, current, cancelledWakeups, err
 	}
-	return issue, current, cancelledWakeups, wf.recordStepAssignee(ctx, q, issue)
+	if err := wf.recordStepAssignee(ctx, q, issue); err != nil {
+		return issue, current, cancelledWakeups, err
+	}
+	// Last: the decision belongs to the revision this write committed.
+	issue, err = wf.recordFailover(ctx, q, issue)
+	return issue, current, cancelledWakeups, err
 }
 
 // updateIssueStoppingWakeups writes params and, when the write moves the issue
@@ -5176,7 +5184,7 @@ func (h *Handler) postGuardedComment(r *http.Request, issue db.Issue, authorType
 		task = &t
 	}
 	sink := &discardResponse{header: http.Header{}}
-	if !h.askGuardAllowsComment(sink, r, issue, authorType, task, nil, content) ||
+	if !h.askGuardAllowsComment(sink, r, issue, authorType, task, nil, content, "", false) ||
 		!h.askGuardAllowsWaitingComment(sink, r, issue, authorType, task, nil, CreateCommentRequest{Content: content}) {
 		slog.Warn("quick-create discovery: comment guard refused the note", append(logger.RequestAttrs(r), "issue_id", uuidToString(issue.ID))...)
 		return
@@ -5654,6 +5662,7 @@ func (h *Handler) CreateIssue(w http.ResponseWriter, r *http.Request) {
 		WorkspaceID:            wsUUID,
 		HandoffResolver:        handoffResolver,
 		AssigneeNamed:          req.AssigneeType != nil || req.AssigneeID != nil,
+		KeepNamedAuthor:        h.namedAuthorEligible(wsUUID),
 		MarkedWriter:           markedWriter,
 		EntryGate:              h.createEntryGate(wsUUID, creatorType, actualCreatorID),
 		FromMachine:            isMachineCredentialActor(r),
@@ -5870,11 +5879,11 @@ type UpdateIssueRequest struct {
 	// predate the handoff UI removal. It is consumed only when this write starts
 	// a run and is never stored on the issue itself.
 	HandoffNote string `json:"handoff_note,omitempty"`
-	// StopPreviousAssigneeRuns, when a status change hands the issue off to a
-	// project workflow step's handler, cancels the active runs of the agent or
-	// squad it was taken from. Ignored when the write does not hand off.
-	// (MUL-7420)
-	StopPreviousAssigneeRuns bool `json:"stop_previous_assignee_runs,omitempty"`
+	// StopPreviousAssigneeRuns, when the write changes the issue's assignee
+	// (a reassignment, an unassign, or a workflow handoff), cancels the active
+	// runs of the agent or squad it was taken from. Omitted means true; an
+	// explicit false keeps them. (MUL-7420, CHE-12534)
+	StopPreviousAssigneeRuns *bool `json:"stop_previous_assignee_runs,omitempty"`
 	// HandoffPreview is what the handoff confirmation showed. When the write
 	// hands off, it is refused with 409 stale_preview unless the issue's
 	// assignee and the resolved handler still match it. A binding with a null
@@ -5902,6 +5911,10 @@ type UpdateIssueRequest struct {
 	// issue_blocked_on.go. Refused on any other status. Not accepted by batch
 	// updates.
 	BlockedOn *string `json:"blocked_on,omitempty"`
+	// DecisionRequestID cites an answered human decision request whose chosen
+	// option accepts moving from a human_by_role step to approved (CHE-12434).
+	// Not accepted by batch updates.
+	DecisionRequestID *string `json:"decision_request_id,omitempty"`
 }
 
 func mergeIssueChannelMediaDescription(current, incoming string, base *string, attachments []db.Attachment) string {
@@ -6134,6 +6147,9 @@ func (h *Handler) updateIssueAtomically(ctx context.Context, workspaceID pgtype.
 	}
 	if err := wf.recordStepAssignee(ctx, qtx, issue); err != nil {
 		return db.Issue{}, current, false, fmt.Errorf("record step assignee: %w", err)
+	}
+	if issue, err = wf.recordFailover(ctx, qtx, issue); err != nil {
+		return db.Issue{}, current, false, fmt.Errorf("record failover decision: %w", err)
 	}
 	if issue.DescriptionRevision != current.DescriptionRevision {
 		if err := recordIssueDescriptionRevision(ctx, qtx, current, issue); err != nil {
@@ -6522,12 +6538,20 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		}
 		req.EntryGateOverrideReason = &reason
 	}
+	var decisionRequestID pgtype.UUID
+	if req.DecisionRequestID != nil && strings.TrimSpace(*req.DecisionRequestID) != "" {
+		parsed, ok := parseUUIDOrBadRequest(w, strings.TrimSpace(*req.DecisionRequestID), "decision_request_id")
+		if !ok {
+			return
+		}
+		decisionRequestID = parsed
+	}
 	callerRun := h.agentRunOnIssue(r, actorType, prevIssue)
 	handoffAssignee, ok := parseHandoffAssignee(w, req.HandoffAssignee)
 	if !ok {
 		return
 	}
-	handoff, workflowWrite, err := h.decideIssueWorkflow(r.Context(), prevIssue, &params, req.Status != nil, touchedType || touchedID, req.EnterWorkflowStep, workflowCaller{run: callerRun, agent: actorType == "agent", findings: req.ReviewFindings, handoffAssignee: handoffAssignee, keepForStep: req.KeepForStep})
+	handoff, workflowWrite, err := h.decideIssueWorkflow(r.Context(), prevIssue, &params, req.Status != nil, touchedType || touchedID, req.EnterWorkflowStep, workflowCaller{run: callerRun, agent: actorType == "agent", actorType: actorType, actorID: actorID, originator: h.invokeOriginatorFromRequest(r, actorType, actorID), findings: req.ReviewFindings, handoffAssignee: handoffAssignee, keepForStep: req.KeepForStep, decisionRequestID: decisionRequestID})
 	// A write that does not touch status, assignment, or workflow entry has no
 	// workflow decision to revalidate. In particular, a concurrent project move
 	// must not reject an unrelated field update after it has waited on the row.
@@ -6536,14 +6560,14 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	if workflowWrite != nil {
 		workflowWrite.preview = req.HandoffPreview
-		workflowWrite.stopPrevious = req.StopPreviousAssigneeRuns
+		workflowWrite.stopPrevious = stopPreviousRequested(req.StopPreviousAssigneeRuns)
 		workflowWrite.entry = entryWrite{actorType: actorType, actorID: actorID, human: actorType == "member" && !isMachineCredentialActor(r)}
 		if req.EntryGateOverrideReason != nil {
 			workflowWrite.entry.overrideReason = *req.EntryGateOverrideReason
 		}
 	}
 	if err != nil {
-		if writeIssueWorkflowError(r.Context(), w, err) {
+		if writeAgentIssueStatusError(w, err) || writeIssueWorkflowError(r.Context(), w, err) {
 			return
 		}
 		slog.Error("update issue: resolve project workflow", append(logger.RequestAttrs(r), "error", err)...)
@@ -6635,7 +6659,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	noStart, noStartReason := h.noStartForHandoff(r.Context(), callerRun, prevIssue, params, handoff, req.SuppressRun)
 	suppressRun := noStart || chained || (handoff != nil && handoff.suppressRun)
 	writeCtx, handed := withWakeupHandedTo(r.Context(), h.handedToAgentIfRun(r, actorType, actorID, prevIssue, params, assigneeSupplied, handoff != nil, suppressRun))
-	writeCtx = withQuickMoveCard(withBudgetActor(writeCtx, r), r)
+	writeCtx = withDecisionRequestID(withQuickMoveCard(withBudgetActor(writeCtx, r), r), decisionRequestID)
 	// The handoff comment rides to the run as context. A run that will start
 	// refuses a comment that is not a live comment of this issue; a move that
 	// starts no run keeps the lenient drop-and-mark of the status history.
@@ -6860,9 +6884,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	// The previous assignee's runs stop before the enqueue decision: a pending
 	// run of theirs that is also the new handler's would otherwise suppress the
 	// handler's run and then be cancelled, leaving no run at all.
-	if handoff != nil && req.StopPreviousAssigneeRuns {
-		h.stopPreviousAssigneeRuns(r.Context(), workflowWrite, issue, actorType, actorID)
-	}
+	resp.StoppedRunIDs = h.stopPreviousAssigneeRuns(r.Context(), workflowWrite, issue, actorType, actorID)
 	trigger, willRun := h.IssueService.WillEnqueueRun(r.Context(),
 		service.IssueTriggerInput{
 			Issue:              issue,
@@ -6995,14 +7017,14 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	// WillEnqueueRun predicate, shared verbatim with the preview endpoint so
 	// the two never drift (MUL-3375).
 	//
-	// A reassignment intentionally does NOT cancel existing tasks on the issue
-	// (#4963 / MUL-4113). The previous "cancel every active task on the issue"
-	// was too coarse: it silently dropped unrelated in-flight work (a
-	// mention-triggered run for another agent, a squad task) with no requeue,
-	// and it self-cancelled a run that reassigned the issue from inside itself.
-	// Ownership handoff no longer implies interruption; the new assignee's run,
-	// if any, is enqueued by WillEnqueueRun below and runs alongside whatever
-	// was already in flight. No status change — not even → cancelled — cancels
+	// A reassignment does NOT cancel every task on the issue (#4963 /
+	// MUL-4113): that was too coarse. It silently dropped unrelated in-flight
+	// work (a mention-triggered run for another agent) with no requeue, and it
+	// self-cancelled a run that reassigned the issue from inside itself. Since
+	// CHE-12534 it cancels only the previous assignee's own unfinished runs,
+	// never the caller's, unless the request sets stop_previous_assignee_runs
+	// to false. The new assignee's run, if any, is enqueued by WillEnqueueRun
+	// below and runs alongside whatever else was already in flight. No status change — not even → cancelled — cancels
 	// active tasks: a user clicking "cancel" on an issue has no expectation that
 	// it stops in-flight agent runs, so that implicit coupling is gone
 	// (MUL-4465). Deleting an issue still cancels its tasks (see DeleteIssue),
@@ -7011,6 +7033,11 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	// A workflow handoff counts as a fresh assignment even when the step's
 	// handler already owns the issue: entering the step is the handler's cue
 	// to work on it, with the step's brief as the handoff note. (MUL-7420)
+	// The previous owner's still-queued runs go with the reassignment (CHE-12369).
+	// Only queued ones: a running writer and the new owner's run are untouched.
+	if assigneeChanged && !isOwnStepHandoff(callerRun, prevIssue, statusChanged) {
+		h.TaskService.CancelQueuedPriorAssigneeRuns(r.Context(), issue, prevIssue.AssigneeType.String, prevIssue.AssigneeID)
+	}
 	if willRun && handoff != nil && !trigger.WorkflowHandoff {
 		h.IssueService.CancelStaleStepRuns(r.Context(), issue, trigger.AgentID)
 	}
@@ -7516,6 +7543,11 @@ func (h *Handler) publishIssueSnapshots(ctx context.Context, issues []db.Issue, 
 		h.fillStatusCategory(ctx, issue.WorkspaceID, projectaccess.Hidden{}, &response)
 		h.publish(protocol.EventIssueUpdated, uuidToString(issue.WorkspaceID), actorType, actorID, map[string]any{"issue": response})
 	}
+	// A snapshot carries no prev_status, and the workflow remap and quick move
+	// that publish it can take issues out of in_progress, so wake held WIP runs.
+	if len(issues) > 0 {
+		h.wakeWIPHeld(uuidToString(issues[0].WorkspaceID))
+	}
 }
 
 // publishClearedDuplicates broadcasts issue:updated for duplicates whose
@@ -7589,6 +7621,10 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, ok := rawUpdates["duplicate_of_issue_id"]; ok {
 		writeError(w, http.StatusBadRequest, "duplicate_of_issue_id is not supported in batch updates")
+		return
+	}
+	if req.Updates.DecisionRequestID != nil && strings.TrimSpace(*req.Updates.DecisionRequestID) != "" {
+		writeError(w, http.StatusBadRequest, "decision_request_id is not supported in batch updates")
 		return
 	}
 
@@ -7927,12 +7963,12 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 			// not list the batch status is skipped like the other per-item guards;
 			// entering a handoff step reassigns this issue to the step's handler.
 			callerRun = h.agentRunOnIssue(r, actorType, prevIssue)
-			handoff, workflowWrite, err = h.decideIssueWorkflow(r.Context(), prevIssue, &params, req.Updates.Status != nil, batchTouchedType || batchTouchedID, false, workflowCaller{run: callerRun, agent: actorType == "agent"})
+			handoff, workflowWrite, err = h.decideIssueWorkflow(r.Context(), prevIssue, &params, req.Updates.Status != nil, batchTouchedType || batchTouchedID, false, workflowCaller{run: callerRun, agent: actorType == "agent", actorType: actorType, actorID: actorID, originator: h.invokeOriginatorFromRequest(r, actorType, actorID)})
 			if err != nil {
 				skip(issueID, identifier, "workflow_rejected", err.Error())
 				continue
 			}
-			workflowWrite.stopPrevious = req.Updates.StopPreviousAssigneeRuns
+			workflowWrite.stopPrevious = stopPreviousRequested(req.Updates.StopPreviousAssigneeRuns)
 			workflowWrite.entry = entryWrite{actorType: actorType, actorID: actorID, human: actorType == "member" && !isMachineCredentialActor(r)}
 			// The client previewed no handoff for this batch. An issue that would
 			// hand off now is skipped: nobody confirmed it. verify checks again under
@@ -8060,6 +8096,7 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 			issue, labelsChanged, propertiesChanged = written.issue, written.labelsChanged, written.propertiesChanged
 			batchAddedLabels, batchRemovedLabels, batchPropertyChanges = written.addedLabels, written.removedLabels, written.propertyChanges
 		}
+		h.flushGateEvaluations(writeCtx, workflowWrite, err)
 		if err != nil {
 			releaseMove()
 			if message, ok := issueBlockerConflict(err); ok {
@@ -8147,9 +8184,7 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 			batchHandoffNote := req.Updates.HandoffNote
 			// Stop the previous assignee's runs before deciding whether to enqueue;
 			// see UpdateIssue.
-			if handoff != nil && req.Updates.StopPreviousAssigneeRuns {
-				h.stopPreviousAssigneeRuns(r.Context(), workflowWrite, issue, actorType, actorID)
-			}
+			h.stopPreviousAssigneeRuns(r.Context(), workflowWrite, issue, actorType, actorID)
 			trigger, willRun := h.IssueService.WillEnqueueRun(r.Context(),
 				service.IssueTriggerInput{
 					Issue:              issue,
@@ -8220,6 +8255,9 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 			// Same single predicate as UpdateIssue — batch must not grow its own
 			// copy of the enqueue rule (the historical source of four-entry-point
 			// drift, MUL-3375). suppress_run applies batch-wide.
+			if assigneeChanged && !isOwnStepHandoff(callerRun, prevIssue, statusChanged) {
+				h.TaskService.CancelQueuedPriorAssigneeRuns(r.Context(), issue, prevIssue.AssigneeType.String, prevIssue.AssigneeID)
+			}
 			if willRun && handoff != nil && !trigger.WorkflowHandoff {
 				h.IssueService.CancelStaleStepRuns(r.Context(), issue, trigger.AgentID)
 			}
@@ -8424,4 +8462,16 @@ func (h *Handler) BatchDeleteIssues(w http.ResponseWriter, r *http.Request) {
 
 	slog.Info("batch delete issues", append(logger.RequestAttrs(r), "count", deleted)...)
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted, "results": results})
+}
+
+// isOwnStepHandoff reports whether the previous owner moved this issue to a new
+// step from inside its own run on this issue. Its queued duplicates are then
+// settled when that run completes (superseded_by_completed_step, CHE-11873), so
+// the prior-owner cancel leaves them alone. callerRun is the caller's run when
+// it belongs to this issue (agentRunOnIssue), so an owner running on issue A who
+// hands off issue B is not exempt: completing A settles only A. A reassignment
+// without a status change is not a step transition either: nothing settles those
+// duplicates later, so they are stale and the cancel applies (CHE-12369).
+func isOwnStepHandoff(callerRun *db.AgentTaskQueue, prev db.Issue, statusChanged bool) bool {
+	return statusChanged && callerRun != nil && prev.AssigneeType.String == "agent" && callerRun.AgentID == prev.AssigneeID
 }

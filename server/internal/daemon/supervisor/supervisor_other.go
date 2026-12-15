@@ -18,23 +18,24 @@ const (
 )
 
 type Config struct {
-	Profile            string
-	StateDir           string
-	WorkerBinary       string
-	ExpectedHash       string
-	WorkerArgs         []string
-	WorkerEnv          []string
-	HealthPort         int
-	CLIVersion         string
-	CLICommit          string
-	PrepareTimeout     time.Duration
-	ShutdownTimeout    time.Duration
-	MaxConcurrentTasks int
-	ReservedChatSlots  int
-	MemoryBudget       int64
-	RDefault           int64
-	ServiceHandler     func(string, ServiceRequestPayload) ServiceResponsePayload
-	StartServices      func(context.Context) (func(), error)
+	Profile               string
+	StateDir              string
+	WorkerBinary          string
+	ExpectedHash          string
+	WorkerArgs            []string
+	WorkerEnv             []string
+	HealthPort            int
+	CLIVersion            string
+	CLICommit             string
+	PrepareTimeout        time.Duration
+	ShutdownTimeout       time.Duration
+	MaxConcurrentTasks    int
+	ReservedChatSlots     int
+	MemoryBudget          int64
+	RDefault              int64
+	ServiceHandler        func(string, ServiceRequestPayload) ServiceResponsePayload
+	StartServices         func(context.Context) (func(), error)
+	ServiceGenerationDone func(string)
 }
 
 type WorkerInfo struct {

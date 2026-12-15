@@ -62,10 +62,8 @@ func (s *supervisorReportService) handle(_ string, req supervisor.ServiceRequest
 }
 
 func (d *Daemon) enqueueSupervisorReport(ctx context.Context, report terminalTaskReport) error {
-	client, ok := d.cfg.BudgetClient.(interface {
-		Call(context.Context, supervisor.ServiceRequestPayload) (supervisor.ServiceResponsePayload, error)
-	})
-	if !ok {
+	client := d.supervisorCaller()
+	if client == nil {
 		return errors.New("supervisor report service unavailable")
 	}
 	record, err := persistedTerminalReport(report, time.Now())

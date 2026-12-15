@@ -48,6 +48,10 @@ if [[ " $* " == *' --include '* ]]; then
   printf 'HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n'
 fi
 case "$2" in
+  */actions/runs*)
+    # Check suite 1 is the push CI, suite 2 the nightly `schedule` CI.
+    printf '%s\n' '{"suite":1,"event":"push"}' '{"suite":2,"event":"schedule"}'
+    ;;
   */check-runs*)
     count=$(( $(cat "$STUB_DIR/polls") + 1 ))
     echo "$count" >"$STUB_DIR/polls"
@@ -61,6 +65,8 @@ chmod +x "$stub_dir/gh"
 
 # $1 = case name; remaining args = one poll response each, as `name=conclusion`
 # pairs (conclusion `null` means still running; a missing name means no run).
+# A pair may end in `@schedule` to come from the nightly CI's check suite; ids
+# rise in the order given, so a later pair is the newer check run.
 replay() {
   local name=$1 i=0
   shift
@@ -69,10 +75,13 @@ replay() {
   for poll in "$@"; do
     i=$(( i + 1 ))
     : >"$stub_dir/poll-$i"
+    local id=0
     for pair in $poll; do
-      local conclusion="${pair#*=}"
+      id=$(( id + 1 ))
+      local conclusion="${pair#*=}" suite=1
+      if [[ "$conclusion" == *@schedule ]]; then conclusion="${conclusion%@schedule}"; suite=2; fi
       [ "$conclusion" = null ] || conclusion="\"$conclusion\""
-      echo "{\"name\":\"${pair%%=*}\",\"conclusion\":$conclusion}" >>"$stub_dir/poll-$i"
+      echo "{\"name\":\"${pair%%=*}\",\"conclusion\":$conclusion,\"id\":$id,\"suite\":$suite}" >>"$stub_dir/poll-$i"
     done
   done
   PATH="$stub_dir:$PATH" STUB_DIR="$stub_dir" GITHUB_REPOSITORY=cheese-work/multica \
@@ -108,6 +117,31 @@ replay backend-failed \
   "cd-qualification=success frontend=success backend=failure" \
   "cd-qualification=success frontend=success backend=success"
 expect backend-failed backend failure 1
+
+# CHE-12645: a flaky nightly run on an already-green push SHA writes a newer
+# check run with a failure. The push gate result must stay the recorded one,
+# whichever order the runs were created in.
+replay schedule-after-push \
+  "cd-qualification=success backend=success frontend=success frontend=failure@schedule"
+expect schedule-after-push frontend success 1
+replay schedule-before-push \
+  "cd-qualification=success backend=success frontend=failure@schedule frontend=success"
+expect schedule-before-push frontend success 1
+
+# The push gate failing still fails, even with a newer green nightly run.
+replay push-failed-schedule-green \
+  "cd-qualification=success backend=success frontend=failure frontend=success@schedule"
+expect push-failed-schedule-green frontend failure 1
+
+# A push rerun (newer id, same suite) still replaces the older push failure.
+replay push-rerun \
+  "cd-qualification=success backend=success frontend=failure frontend=success"
+expect push-rerun frontend success 1
+
+# A name with only nightly runs takes the newest of them: no push result exists
+# to protect, and the nightly failure is not hidden.
+replay schedule-only "cd-qualification=success backend=success frontend=success@schedule frontend=failure@schedule"
+expect schedule-only frontend failure 1
 
 # `mobile` is path-excluded for a server-only commit, so its absence does not
 # hold the wait open.

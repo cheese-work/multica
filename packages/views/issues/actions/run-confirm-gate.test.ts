@@ -92,6 +92,22 @@ describe("runConfirmIntent — assign", () => {
     ).not.toBeNull();
   });
 
+  it.each([false, true])("carries an explicit stop choice (%s) of an assign into the dialog", (stop) => {
+    expect(
+      runConfirmIntent(
+        issue({ status: "todo" }),
+        { assignee_type: "agent", assignee_id: "a-2", stop_previous_assignee_runs: stop },
+        CATALOG,
+      ),
+    ).toEqual({
+      issueIds: ["issue-1"],
+      mode: "assign",
+      assigneeType: "agent",
+      assigneeId: "a-2",
+      stopPreviousAssigneeRuns: stop,
+    });
+  });
+
   it("applies directly for a member assignee", () => {
     expect(
       runConfirmIntent(issue({ status: "todo" }), { assignee_type: "member", assignee_id: "u-1" }, CATALOG),
@@ -146,6 +162,16 @@ describe("runConfirmIntent — confirmed handoff", () => {
     handler_type: "agent",
     handler_id: "agent-1",
   };
+
+  it("carries an explicit keep-the-runs choice through a promotion", () => {
+    expect(
+      runConfirmIntent(
+        issue({ status: "backlog" }),
+        { status: "qa", stop_previous_assignee_runs: false, handoff_preview: binding },
+        CATALOG,
+      ),
+    ).toMatchObject({ mode: "promote", stopPreviousAssigneeRuns: false });
+  });
 
   it("carries the stop choice and the binding through a promotion", () => {
     expect(

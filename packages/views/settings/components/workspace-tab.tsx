@@ -75,6 +75,7 @@ import {
   type SettingsSaveStatus,
 } from "./settings-layout";
 import { IdleGuardRows } from "./idle-guard-rows";
+import { RunGuardsEffectiveRow } from "./run-guards-effective-row";
 import { WorkspaceSchedulingRow } from "./workspace-scheduling-row";
 import { RuntimeProfileRow } from "./runtime-profile-row";
 import { useAutoSave } from "./use-auto-save";
@@ -688,6 +689,7 @@ export function WorkspaceTab() {
 
           {isOwner ? <AgentDecisionsRow wsId={workspace.id} /> : null}
           <IdleGuardRows workspace={workspace} canEdit={isOwner} />
+          <RunGuardsEffectiveRow workspace={workspace} />
           <WorkspaceSchedulingRow workspace={workspace} canManage={canManageWorkspace} />
 
           <SettingsRow

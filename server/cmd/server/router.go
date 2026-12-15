@@ -528,6 +528,8 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		LLMMaxRetries:                  opts.LLMMaxRetries,
 		LLMDisableThinking:             opts.LLMDisableThinking,
 		ProviderRecoveryBaseURL:        strings.TrimSpace(os.Getenv("MULTICA_PROVIDER_RECOVERY_BASE_URL")),
+		ProviderRecoveryProbeModel:     strings.TrimSpace(os.Getenv("MULTICA_PROVIDER_RECOVERY_PROBE_MODEL")),
+		ProviderRecoveryProbeToken:     providerRecoveryProbeToken(),
 		ServerVersion:                  serverVersion,
 		ServerBuild:                    serverBuild,
 		ServerCommit:                   serverCommit,
@@ -1937,6 +1939,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		r.Post("/tasks/{taskId}/wait-local-directory", h.MarkTaskWaitingLocalDirectory)
 		r.Post("/tasks/{taskId}/progress", h.ReportTaskProgress)
 		r.Post("/tasks/{taskId}/github-rate-limit", h.ReportTaskGitHubRateLimit)
+		r.Get("/tasks/{taskId}/pr-authors", h.GetDaemonTaskPRAuthors)
 		r.Post("/tasks/{taskId}/external-read", h.MarkTaskExternalRead)
 		r.Post("/tasks/{taskId}/complete", h.CompleteTask)
 		r.Post("/tasks/{taskId}/fail", h.FailTask)
@@ -2190,6 +2193,8 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					// the handler strips the management handle and adds a
 					// can_manage hint so the UI can gate connect/disconnect.
 					r.Get("/github/installations", h.ListGitHubInstallations)
+					// Per-repository GitHub repository ID binding state (CHE-12428).
+					r.Get("/github/repo-bindings", h.ListWorkspaceGitHubRepoBindings)
 					// VCS connections (Forgejo / Gitea / GitLab) — member-visible
 					// for the same reason as GitHub installations; connect /
 					// disconnect are admin-gated in the group below.
@@ -2350,6 +2355,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					// and webhooks; only a human does that.
 					r.Use(handler.RequireHumanActor)
 					r.Get("/github/connect", h.GitHubConnect)
+					r.Post("/github/repo-bindings/sync", h.SyncWorkspaceGitHubRepoBindings)
 					r.Get("/github/installations/{installationId}/repositories", h.ListGitHubInstallationRepositories)
 					r.Delete("/github/installations/{installationId}", h.DeleteGitHubInstallation)
 					// VCS connect / disconnect / webhook regeneration (admin-only).
@@ -2877,8 +2883,11 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Post("/webhooks", h.CreateWorkflowWebhook)
 					r.Post("/webhooks/{endpointId}/rotate", h.RotateWorkflowWebhook)
 					r.Post("/webhooks/{endpointId}/disable", h.DisableWorkflowWebhook)
+					r.Get("/gate-evaluations", h.ListWorkflowGateEvaluations)
 				})
 			})
+			// The same read under the name CHE-9779 gave it.
+			r.Get("/api/workflows/{id}/gate-evaluations", h.ListWorkflowGateEvaluations)
 
 			// Commercial (server/ee) workspace routes; none in an open-source build.
 			extension.MountWorkspaceRoutes(r, h)
@@ -3874,4 +3883,17 @@ func loadBrowserClass3Deny() *browserlease.Class3Deny {
 		return nil
 	}
 	return d
+}
+
+// providerRecoveryProbeToken reads the credential for the provider-scoped
+// recovery probe (the same MULTICA_PROVIDER_PROBE_CREDENTIAL[_FILE] the
+// heartbeat monitor uses). An unreadable credential leaves the probe off, so
+// the single-task canary stays in force.
+func providerRecoveryProbeToken() string {
+	token, err := service.LoadProviderProbeCredential(os.Getenv("MULTICA_PROVIDER_PROBE_CREDENTIAL"), os.Getenv("MULTICA_PROVIDER_PROBE_CREDENTIAL_FILE"))
+	if err != nil {
+		slog.Error("provider recovery probe credential is unreadable; keeping the canary", "error", err)
+		return ""
+	}
+	return token
 }

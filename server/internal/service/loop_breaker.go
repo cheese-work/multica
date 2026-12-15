@@ -25,12 +25,20 @@ import (
 // never reaches it, and chat tasks have no issue.
 
 const (
-	loopBreakerMaxRunsEnv = "MULTICA_LOOP_BREAKER_MAX_RUNS"
-	loopBreakerWindowEnv  = "MULTICA_LOOP_BREAKER_WINDOW"
+	loopBreakerMaxRunsEnv     = "MULTICA_LOOP_BREAKER_MAX_RUNS"
+	loopBreakerWindowEnv      = "MULTICA_LOOP_BREAKER_WINDOW"
+	loopBreakerMaxCyclesEnv   = "MULTICA_LOOP_BREAKER_MAX_CYCLES"
+	loopBreakerCycleWindowEnv = "MULTICA_LOOP_BREAKER_CYCLE_WINDOW"
 	// DefaultLoopBreakerMaxRuns is the run that is refused: the 6th in the window.
 	DefaultLoopBreakerMaxRuns = 6
 	// DefaultLoopBreakerWindow is how far back the breaker counts.
 	DefaultLoopBreakerWindow = 30 * time.Minute
+	// DefaultLoopBreakerMaxCycles is the number of in_progress -> blocked
+	// cycles on one issue, on an unchanged PR head, that holds the issue
+	// (CHE-12369).
+	DefaultLoopBreakerMaxCycles = 3
+	// DefaultLoopBreakerCycleWindow is how far back cycles are counted.
+	DefaultLoopBreakerCycleWindow = 60 * time.Minute
 )
 
 // ErrLoopBreaker is returned when the breaker refuses a run. It wraps
@@ -39,20 +47,36 @@ var ErrLoopBreaker = fmt.Errorf("loop breaker: the agent started too many runs o
 
 // LoopBreakerConfig is the breaker's limit: refuse the MaxRuns-th run an agent
 // starts on one issue within Window. MaxRuns <= 0 turns the breaker off.
+//
+// MaxCycles and CycleWindow are the second limit, per issue and not per agent:
+// MaxCycles in_progress -> blocked moves within CycleWindow, with no PR head
+// change in between, is a ping-pong between two owners that no single agent's
+// run count shows. MaxCycles <= 0 turns that limit off.
 type LoopBreakerConfig struct {
-	MaxRuns int
-	Window  time.Duration
+	MaxRuns     int
+	Window      time.Duration
+	MaxCycles   int
+	CycleWindow time.Duration
 }
 
 // LoopBreakerSettings reads the limits from the environment, falling back to
 // the defaults for an unset or invalid value.
 func LoopBreakerSettings() LoopBreakerConfig {
-	cfg := LoopBreakerConfig{MaxRuns: DefaultLoopBreakerMaxRuns, Window: DefaultLoopBreakerWindow}
+	cfg := LoopBreakerConfig{
+		MaxRuns: DefaultLoopBreakerMaxRuns, Window: DefaultLoopBreakerWindow,
+		MaxCycles: DefaultLoopBreakerMaxCycles, CycleWindow: DefaultLoopBreakerCycleWindow,
+	}
 	if v, err := strconv.Atoi(os.Getenv(loopBreakerMaxRunsEnv)); err == nil {
 		cfg.MaxRuns = v
 	}
 	if d, err := time.ParseDuration(os.Getenv(loopBreakerWindowEnv)); err == nil && d > 0 {
 		cfg.Window = d
+	}
+	if v, err := strconv.Atoi(os.Getenv(loopBreakerMaxCyclesEnv)); err == nil {
+		cfg.MaxCycles = v
+	}
+	if d, err := time.ParseDuration(os.Getenv(loopBreakerCycleWindowEnv)); err == nil && d > 0 {
+		cfg.CycleWindow = d
 	}
 	return cfg
 }
@@ -73,6 +97,13 @@ type LoopBreakerTripped struct {
 	Deferred bool
 	// Warn marks a would-be refusal when run_guards.runaway is "warn".
 	Warn bool
+	// Infra marks a hold for an in_progress <-> blocked ping-pong on an
+	// unchanged PR head (CHE-12369) rather than for too many runs of one agent.
+	// Cycles is the number of in_progress -> blocked moves it counted and
+	// CycleWindow how far back it looked.
+	Infra       bool
+	Cycles      int64
+	CycleWindow time.Duration
 }
 
 // LoopBreakerModeFromSettings reads run_guards.runaway for the loop breaker.
@@ -113,20 +144,45 @@ func SetOnLoopBreakerTripped(fn func(context.Context, LoopBreakerTripped)) {
 	onLoopBreakerTripped.Store(&fn)
 }
 
+// loopBreakerTrips says whether a run is refused: the agent already started
+// MaxRuns-1 runs in the window, or the issue already went through MaxCycles
+// in_progress -> blocked cycles on one PR head (CHE-12369). A limit <= 0 is off.
+func loopBreakerTrips(cfg LoopBreakerConfig, runs, cycles int64) (byRuns, byCycles bool) {
+	byRuns = cfg.MaxRuns > 0 && runs >= int64(cfg.MaxRuns-1)
+	byCycles = cfg.MaxCycles > 0 && cycles >= int64(cfg.MaxCycles)
+	return byRuns, byCycles
+}
+
 // guardLoopBreaker refuses the run when the agent already started MaxRuns-1
-// runs on the issue in the window. The count reads the task table through q,
-// so it sees the enqueue transaction's own earlier inserts.
+// runs on the issue in the window, or when the issue went through MaxCycles
+// in_progress -> blocked cycles in the cycle window with no PR head change
+// between them. The count reads the task table through q, so it sees the
+// enqueue transaction's own earlier inserts.
 func guardLoopBreaker(ctx context.Context, q *db.Queries, issueID pgtype.UUID, target RunTarget) error {
 	cfg := LoopBreakerSettings()
-	if cfg.MaxRuns <= 0 || !target.AgentID.Valid {
+	if (cfg.MaxRuns <= 0 && cfg.MaxCycles <= 0) || !target.AgentID.Valid {
 		return nil
 	}
 	since := pgtype.Timestamptz{Time: time.Now().Add(-cfg.Window), Valid: true}
-	runs, err := q.CountAgentIssueRunsSince(ctx, db.CountAgentIssueRunsSinceParams{IssueID: issueID, AgentID: target.AgentID, CreatedAt: since})
-	if err != nil {
-		return fmt.Errorf("loop breaker: %w", err)
+	var runs, cycles int64
+	if cfg.MaxRuns > 0 {
+		var err error
+		runs, err = q.CountAgentIssueRunsSince(ctx, db.CountAgentIssueRunsSinceParams{IssueID: issueID, AgentID: target.AgentID, CreatedAt: since})
+		if err != nil {
+			return fmt.Errorf("loop breaker: %w", err)
+		}
 	}
-	if runs < int64(cfg.MaxRuns-1) {
+	if cfg.MaxCycles > 0 && cfg.CycleWindow > 0 {
+		var err error
+		cycles, err = q.CountIssueBlockedCyclesSince(ctx, db.CountIssueBlockedCyclesSinceParams{
+			IssueID: issueID, Since: pgtype.Timestamptz{Time: time.Now().Add(-cfg.CycleWindow), Valid: true},
+		})
+		if err != nil {
+			return fmt.Errorf("loop breaker: count blocked cycles: %w", err)
+		}
+	}
+	byRuns, byCycles := loopBreakerTrips(cfg, runs, cycles)
+	if !byRuns && !byCycles {
 		return nil
 	}
 	mode := loopBreakerMode(ctx, q, issueID)
@@ -154,11 +210,16 @@ func guardLoopBreaker(ctx context.Context, q *db.Queries, issueID pgtype.UUID, t
 	}
 	if hook := onLoopBreakerTripped.Load(); hook != nil {
 		event := LoopBreakerTripped{IssueID: issueID, AgentID: target.AgentID, Runs: runs, Window: cfg.Window, Triggers: []string{target.Trigger}, Deferred: deferred != nil, Warn: warn}
+		if byCycles {
+			event.Infra, event.Cycles, event.CycleWindow = true, cycles, cfg.CycleWindow
+		}
 		// Best effort: the alert loses its trigger list, never the refusal.
-		if kinds, err := q.ListAgentIssueRunTriggersSince(ctx, db.ListAgentIssueRunTriggersSinceParams{
-			IssueID: issueID, AgentID: target.AgentID, CreatedAt: since, Limit: int32(cfg.MaxRuns - 1),
-		}); err == nil {
-			event.Triggers = append(event.Triggers, kinds...)
+		if cfg.MaxRuns > 1 {
+			if kinds, err := q.ListAgentIssueRunTriggersSince(ctx, db.ListAgentIssueRunTriggersSinceParams{
+				IssueID: issueID, AgentID: target.AgentID, CreatedAt: since, Limit: int32(cfg.MaxRuns - 1),
+			}); err == nil {
+				event.Triggers = append(event.Triggers, kinds...)
+			}
 		}
 		if issue, err := q.GetIssue(ctx, issueID); err == nil {
 			event.Status = issue.Status

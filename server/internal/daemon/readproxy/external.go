@@ -161,7 +161,7 @@ func (p *Proxy) readCommit(ctx context.Context, repo, sha string, ask bool) (Res
 func (p *Proxy) externalRoutes(mux *http.ServeMux) {
 	serve := func(w http.ResponseWriter, res Result, err error) {
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway) // no upstream bytes in an error
+			writeReadError(w, err) // no upstream bytes in an error
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
