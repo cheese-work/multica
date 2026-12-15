@@ -1034,7 +1034,20 @@ func TestMaintainRepoCache_DefersWhilePendingEnvRootMarkActive(t *testing.T) {
 	runGitForGC(t, "", "-C", barePath, "branch", "agent/stale/87654321", "HEAD")
 
 	markerPath := filepath.Join(barePath, repoMaintenanceMarker)
-	markerExists := func() bool { _, err := os.Stat(markerPath); return err == nil }
+	// markerExists fails the test on any Stat error other than "not exist", so
+	// an unreadable marker cannot pass as a completed maintenance run.
+	markerExists := func() bool {
+		_, err := os.Stat(markerPath)
+		switch {
+		case err == nil:
+			return true
+		case os.IsNotExist(err):
+			return false
+		default:
+			t.Fatalf("stat %s: %v", markerPath, err)
+			return false
+		}
+	}
 
 	d.pendingEnvRootMarks.Store(1)
 	retryRepoMaintenance(t, "heavy maintenance should defer while pendingEnvRootMarks > 0",
