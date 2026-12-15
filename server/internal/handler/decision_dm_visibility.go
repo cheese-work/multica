@@ -64,23 +64,42 @@ func storedDecisionScopeKey(row db.DecisionRequest) string {
 }
 
 // findOpenSameIssueScopeCard returns the open card on this very issue that
-// already asks (from another agent) the same person the same (escalation_class, scope_key), so a
-// different agent's ask replays it instead of opening a duplicate card. Root and
-// child issues alike. The caller holds LockDecisionIssue.
-func findOpenSameIssueScopeCard(ctx context.Context, queries *db.Queries, issue db.Issue, agentID, humanID pgtype.UUID, escalationClass, scopeKey string) (db.DecisionRequest, bool, error) {
+// already asks the same person the same (escalation_class, scope_key), so a
+// later ask replays it instead of opening a duplicate card and a second
+// "Decision needed" banner. The asker does not matter: another agent's ask and
+// a later run of the same agent both replay it, whatever the prose, for as long
+// as the card is open (CHE-12570). A different question has a different derived
+// scope_key (decisiontx.SubjectKey: decision, subject, topic). Root and child
+// issues alike.
+//
+// recovering is true when the ask answers an ask-guard event (--recovers). The
+// person already answered that scope when the issue has an answered card for
+// it, so the recovery ask replays the latest such card and opens nothing: the
+// ask reached them. A plain ask with no event is a new question and may open a
+// card again. The caller holds LockDecisionIssue.
+func findOpenSameIssueScopeCard(ctx context.Context, queries *db.Queries, issue db.Issue, agentID, humanID pgtype.UUID, escalationClass, scopeKey string, recovering bool) (db.DecisionRequest, bool, error) {
 	if scopeKey == "" {
 		return db.DecisionRequest{}, false, nil
 	}
-	openCards, err := queries.ListOpenDecisionRequestsByIssueAndClass(ctx, db.ListOpenDecisionRequestsByIssueAndClassParams{
-		WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, EscalationClass: escalationClass,
-	})
+	cards, err := queries.ListDecisionRequestsByIssue(ctx, db.ListDecisionRequestsByIssueParams{WorkspaceID: issue.WorkspaceID, IssueID: issue.ID})
 	if err != nil {
 		return db.DecisionRequest{}, false, err
 	}
-	for _, open := range openCards {
-		if open.HumanUserID == humanID && open.AskingAgentID != agentID && !open.ProposalFingerprint.Valid && !open.BatchID.Valid && storedDecisionScopeKey(open) == scopeKey {
-			return open, true, nil
+	var answered db.DecisionRequest
+	foundAnswered := false
+	for _, card := range cards { // oldest first, so the last answered match is the latest
+		if card.HumanUserID != humanID || card.EscalationClass != escalationClass || card.ProposalFingerprint.Valid || card.BatchID.Valid || storedDecisionScopeKey(card) != scopeKey {
+			continue
 		}
+		switch card.Status {
+		case "open":
+			return card, true, nil
+		case "answered":
+			answered, foundAnswered = card, true
+		}
+	}
+	if recovering && foundAnswered {
+		return answered, true, nil
 	}
 	return db.DecisionRequest{}, false, nil
 }
@@ -128,8 +147,11 @@ func requireNoDuplicateParentDecision(ctx context.Context, queries *db.Queries, 
 }
 
 // surfaceActiveDMDecisionLinks posts a concise 1-tap clickable card link banner
-// into each active DM of the target human that follows or originated the issue,
-// when the decision card itself was opened in a different session (CHE-11088).
+// into each active DM of the target human that originated the issue, when the
+// decision card itself was opened in a different session (CHE-11088). A DM that
+// only follows the issue gets no mirror: the card already lives in another
+// session, and each mirror line was noise (CHE-12589). Every card keeps its own
+// banner, so each open card stays one tap away.
 func surfaceActiveDMDecisionLinks(ctx context.Context, queries *db.Queries, issue db.Issue, created db.DecisionRequest, cardSession db.ChatSession, commentID pgtype.UUID, appURL, slug string, backingLane bool) ([]db.ChatMessage, error) {
 	sessions, err := queries.ListActiveDMFollowSessionsForIssue(ctx, db.ListActiveDMFollowSessionsForIssueParams{
 		WorkspaceID:      issue.WorkspaceID,

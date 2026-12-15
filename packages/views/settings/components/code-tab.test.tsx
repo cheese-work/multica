@@ -87,6 +87,13 @@ vi.mock("./pr-merge-status-row", () => ({
   ),
 }));
 
+// The repository ID rows have their own test; here only the wiring matters.
+vi.mock("./github-repo-binding-rows", () => ({
+  GitHubRepoBindingRows: ({ canManage }: { canManage: boolean }) => (
+    <div>{canManage ? "repo ids syncable" : "repo ids read-only"}</div>
+  ),
+}));
+
 import { CodeTab } from "./code-tab";
 
 const TEST_RESOURCES = { en: { common: enCommon, settings: enSettings } };
@@ -452,6 +459,16 @@ describe("CodeTab — pull requests", () => {
     expect(screen.getByText("merge rule read-only")).toBeInTheDocument();
   });
 
+  it("shows repository ID bindings only once GitHub is connected, with sync for managers", () => {
+    const { unmount } = render(<CodeTab />, { wrapper: Wrapper });
+    expect(screen.queryByText(/repo ids/)).toBeNull();
+    unmount();
+
+    connect();
+    render(<CodeTab />, { wrapper: Wrapper });
+    expect(screen.getByText("repo ids syncable")).toBeInTheDocument();
+  });
+
   it("lists self-hosted Git only where the deployment supports it", () => {
     const { unmount } = render(<CodeTab />, { wrapper: Wrapper });
     expect(screen.queryByText("VCS rows")).toBeNull();
@@ -514,5 +531,54 @@ describe("CodeTab — pull requests", () => {
 
     expect(screen.getByRole("radio", { name: /Managed Bot identity/i })).toBeDisabled();
     expect(screen.getByRole("radio", { name: /Runtime host Git identity/i })).toBeDisabled();
+  });
+});
+
+describe("CodeTab — Claude commit attribution", () => {
+  const LABEL = "Remove the Claude footer from commits and PRs";
+
+  it("is off by default and saves the opt-in into the workspace settings", async () => {
+    const user = userEvent.setup();
+    render(<CodeTab />, { wrapper: Wrapper });
+
+    const toggle = screen.getByRole("switch", { name: LABEL });
+    expect(toggle).not.toBeChecked();
+    await user.click(toggle);
+
+    await waitFor(() => {
+      expect(mockUpdateWorkspace).toHaveBeenCalledWith("workspace-1", {
+        settings: { pr_merge_status: "done", claude_strip_attribution: true },
+      });
+    });
+  });
+
+  it("shows the stored opt-in and turns it back off", async () => {
+    workspaceRef.current.settings = { pr_merge_status: "done", claude_strip_attribution: true };
+    const user = userEvent.setup();
+    render(<CodeTab />, { wrapper: Wrapper });
+
+    const toggle = screen.getByRole("switch", { name: LABEL });
+    expect(toggle).toBeChecked();
+    await user.click(toggle);
+
+    await waitFor(() => {
+      expect(mockUpdateWorkspace).toHaveBeenCalledWith("workspace-1", {
+        settings: { pr_merge_status: "done", claude_strip_attribution: false },
+      });
+    });
+  });
+
+  it("is read-only for a member", () => {
+    roleRef.current = "member";
+    render(<CodeTab />, { wrapper: Wrapper });
+    expect(screen.getByRole("switch", { name: LABEL })).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("reports a failed save", async () => {
+    mockUpdateWorkspace.mockRejectedValueOnce(new Error("boom"));
+    const user = userEvent.setup();
+    render(<CodeTab />, { wrapper: Wrapper });
+    await user.click(screen.getByRole("switch", { name: LABEL }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("boom"));
   });
 });

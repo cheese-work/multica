@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, waitFor } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { I18nProvider } from "@multica/core/i18n/react";
 import enRuntimes from "../locales/en/runtimes.json";
@@ -56,6 +56,7 @@ vi.mock("@multica/core/api", async (importOriginal) => ({
 }));
 
 import { DashboardLayout } from "./dashboard-layout";
+import { AppShellSkeleton } from "./workspace-loader";
 
 function renderShell() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -78,6 +79,14 @@ describe("DashboardLayout member-only requests", () => {
     listRuntimes.mockResolvedValue([]);
     listAffected.mockResolvedValue([]);
     listOpen.mockResolvedValue([]);
+  });
+
+  it("uses the dynamic viewport for the shell and its loading skeleton", () => {
+    listMembers.mockResolvedValue([]);
+    renderShell();
+    expect(document.querySelector("[data-app-shell]")).toHaveClass("h-dvh", "min-h-0", "overflow-hidden", "has-data-[keyboard-open]:pb-0");
+    render(<AppShellSkeleton label="Loading workspace" />);
+    expect(screen.getByRole("status", { name: "Loading workspace" })).toHaveClass("h-dvh");
   });
 
   it("sends neither request for a guest, not even while the member list loads", async () => {

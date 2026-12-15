@@ -228,5 +228,7 @@ func (d *Daemon) heartbeatRequest(rid string) protocol.DaemonHeartbeatRequestPay
 	if d.hostSampler != nil {
 		req.HostSample = d.hostSampler.Latest()
 	}
+	req.DiskPressure = d.pressure.Tripped()
+	req.Hygiene = d.HygieneStatus().Protocol()
 	return req
 }

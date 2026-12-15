@@ -1985,8 +1985,18 @@ func (s *TaskService) prepareIssueTaskWithQueriesAndOverlay(ctx context.Context,
 	}
 	attrSource, attrDelegatedFrom, attrEvidenceKind, attrEvidenceRef := attributionCreateParams(attr)
 	inheritedSquadID := s.resolveInheritedSquadID(ctx, issue, issue.AssigneeID, pgtype.UUID{}, attrDelegatedFrom)
+	// Failover provenance (CHE-11539): only an assignment or status handoff run
+	// can belong to the handoff's decision, and only at the revision and for the
+	// identity the decision selected.
+	var failoverCtx []byte
+	if !triggerCommentID.Valid || triggerKind.String == TriggerKindStatusHandoff {
+		if failoverCtx, err = failoverContextForHandoff(ctx, queries, issue, issue.AssigneeID); err != nil {
+			return db.CreateAgentTaskParams{}, attribution.Result{}, err
+		}
+	}
 	return db.CreateAgentTaskParams{
 		ID:                   dbid.NewV7(),
+		WorkflowFailover:     failoverCtx,
 		AgentID:              issue.AssigneeID,
 		RuntimeID:            agent.RuntimeID,
 		IssueID:              issue.ID,
@@ -2066,6 +2076,7 @@ func (s *TaskService) insertPreparedIssueTask(ctx context.Context, queries *db.Q
 			RerunOfTaskID:        createParams.RerunOfTaskID,
 			TriggerEvidenceKind:  createParams.TriggerEvidenceKind,
 			TriggerEvidenceRefID: createParams.TriggerEvidenceRefID,
+			WorkflowFailover:     createParams.WorkflowFailover,
 			FireAt:               fireAt,
 		})
 		if err == nil {
@@ -5166,7 +5177,7 @@ func (s *TaskService) claimTaskOutcome(ctx context.Context, agentID, runtimeID p
 		// Provider breaker: an open or half_open breaker that is not yet due
 		// skips the claim (the task stays queued). A due breaker lets exactly
 		// one task through as the canary, bound after the claim below.
-		breakerProvider, breakerHeld, breakerCanary, berr := providerBreakerClaimGate(ctx, qtx, agent)
+		breakerProvider, breakerHeld, breakerCanary, berr := providerBreakerClaimGate(ctx, qtx, agent, s.ProviderFailureProbe)
 		if berr != nil {
 			outcome = "error_provider_breaker_check"
 			return fmt.Errorf("check provider breaker for claim: %w", berr)
@@ -5252,7 +5263,23 @@ func (s *TaskService) claimTaskOutcome(ctx context.Context, agentID, runtimeID p
 			PrepareLeaseSecs: prepareLeaseDuration.Seconds(),
 			MinPriority:      minPriority,
 			ChatOnly:         scope.chatOnly,
+			HoldNonChat:      scope.holdNonChat,
 			AgingStepSecs:    queueAgingStep.Seconds(),
+		}
+		// CHE-12093 / CHE-12943: at the owner's WIP cap, runs of unstarted issues
+		// are not claimable. The agent row lock taken above is held to commit, so
+		// the claims of one owner admit one run per free slot.
+		var wip wipAdmission
+		if !scope.chatOnly && !scope.holdNonChat {
+			if wip, err = wipAdmissionFor(ctx, qtx, agent.WorkspaceID, agent.ID, claimRuntimeID); err != nil {
+				outcome = "error_claim"
+				return err
+			}
+			claimParams.WipGated = wip.gated
+			claimParams.WipOwnerBlocked = wip.blocked()
+			claimParams.WipBlockedProjectIds = wip.blockedProjects
+			claimParams.WipUnlockedProjectIds = wip.unlockedProjects
+			claimParams.WipUrgentBypass = wip.cap.UrgentBypass
 		}
 		if b := scope.upto; b != nil {
 			claimParams.UptoPriority = pgtype.Int4{Int32: b.priority, Valid: true}
@@ -5309,6 +5336,10 @@ func (s *TaskService) claimTaskOutcome(ctx context.Context, agentID, runtimeID p
 				if atCap {
 					outcome = "no_capacity"
 				}
+				if werr := wipAfterClaim(ctx, qtx, wip, agent, claimRuntimeID, nil); werr != nil {
+					outcome = "error_claim"
+					return werr
+				}
 				return nil
 			}
 			if isChatDMBusyErr(err) {
@@ -5319,6 +5350,11 @@ func (s *TaskService) claimTaskOutcome(ctx context.Context, agentID, runtimeID p
 			}
 			outcome = "error_claim"
 			return fmt.Errorf("claim task: %w", err)
+		}
+
+		if err := wipAfterClaim(ctx, qtx, wip, agent, claimRuntimeID, &task); err != nil {
+			outcome = "error_claim"
+			return err
 		}
 
 		if breakerCanary {
@@ -5945,6 +5981,18 @@ func (s *TaskService) ClaimTasksForRuntimesWithRecovery(ctx context.Context, run
 // ClaimTasksForRuntimesWithNonDMLimitAndRecovery combines reserved_chat_slots
 // limiting with immediate undelivered-claim recovery.
 func (s *TaskService) ClaimTasksForRuntimesWithNonDMLimitAndRecovery(ctx context.Context, runtimeIDs []pgtype.UUID, maxTasks int, maxNonDMTasks *int, recovery *UndeliveredClaimRecovery, forceRecheckRuntimeIDs ...pgtype.UUID) (polled []db.AgentTaskQueue, forceRechecked []string, pollErr error) {
+	return s.claimTasksForRuntimes(ctx, runtimeIDs, maxTasks, maxNonDMTasks, false, recovery, forceRecheckRuntimeIDs...)
+}
+
+// ClaimTasksForRuntimesHoldingNonChat is the batch claim of a daemon whose disk
+// is critically full (CHE-12916). With holdNonChat set it hands out chat tasks
+// only, DM and group alike, and it also keeps every other queued, redelivered
+// or reclaimed task in the queue, so a held daemon never starts new issue work.
+func (s *TaskService) ClaimTasksForRuntimesHoldingNonChat(ctx context.Context, runtimeIDs []pgtype.UUID, maxTasks int, maxNonDMTasks *int, holdNonChat bool, recovery *UndeliveredClaimRecovery, forceRecheckRuntimeIDs ...pgtype.UUID) (polled []db.AgentTaskQueue, forceRechecked []string, pollErr error) {
+	return s.claimTasksForRuntimes(ctx, runtimeIDs, maxTasks, maxNonDMTasks, holdNonChat, recovery, forceRecheckRuntimeIDs...)
+}
+
+func (s *TaskService) claimTasksForRuntimes(ctx context.Context, runtimeIDs []pgtype.UUID, maxTasks int, maxNonDMTasks *int, holdNonChat bool, recovery *UndeliveredClaimRecovery, forceRecheckRuntimeIDs ...pgtype.UUID) (polled []db.AgentTaskQueue, forceRechecked []string, pollErr error) {
 	if len(runtimeIDs) == 0 || maxTasks <= 0 {
 		return nil, nil, nil
 	}
@@ -6024,6 +6072,7 @@ func (s *TaskService) ClaimTasksForRuntimesWithNonDMLimitAndRecovery(ctx context
 		recovered, err := s.Queries.RecoverUndeliveredDispatchedTasks(ctx, db.RecoverUndeliveredDispatchedTasksParams{
 			RuntimeIds:         recovery.RuntimeIDs,
 			HeldTaskIds:        recovery.HeldTaskIDs,
+			HoldNonChat:        holdNonChat,
 			PrepareLeaseSecs:   prepareLeaseDuration.Seconds(),
 			DeliveryWindowSecs: DispatchDeliveryWindow.Seconds(),
 			MaxTasks:           int32(maxTasks),
@@ -6067,6 +6116,7 @@ func (s *TaskService) ClaimTasksForRuntimesWithNonDMLimitAndRecovery(ctx context
 		reclaimedRows, err := s.Queries.ReclaimStaleDispatchedTasksForRuntimes(ctx, db.ReclaimStaleDispatchedTasksForRuntimesParams{
 			RuntimeIds:         uniqueIDs,
 			ExcludeTaskIds:     heldTaskIDs,
+			HoldNonChat:        holdNonChat,
 			ClaimRecoverySecs:  claimResponseRecoveryWindow.Seconds(),
 			PrepareLeaseSecs:   prepareLeaseDuration.Seconds(),
 			DeliveryWindowSecs: DispatchDeliveryWindow.Seconds(),
@@ -6231,6 +6281,10 @@ func (s *TaskService) ClaimTasksForRuntimesWithNonDMLimitAndRecovery(ctx context
 	}()
 	for i := 0; i < len(candidates); {
 		nonDMBudgetSpent := maxNonDMTasks != nil && nonDMClaimed >= *maxNonDMTasks
+		if holdNonChat && !candidates[i].ChatSessionID.Valid {
+			i++
+			continue
+		}
 		if nonDMBudgetSpent && !candidates[i].ChatSessionID.Valid {
 			// Not marked skipped: the same agent's chat task may follow.
 			i++
@@ -6258,11 +6312,12 @@ func (s *TaskService) ClaimTasksForRuntimesWithNonDMLimitAndRecovery(ctx context
 		attempts++
 
 		task, claimOutcome, err := s.claimTaskOutcome(ctx, group.AgentID, group.RuntimeID, claimScope{
-			claimPath:  claimPathBatch,
-			candidates: candidatesByAgent[agentKey],
-			tally:      tally,
-			chatOnly:   nonDMBudgetSpent,
-			upto:       claimBoundOf(last),
+			claimPath:   claimPathBatch,
+			candidates:  candidatesByAgent[agentKey],
+			tally:       tally,
+			chatOnly:    nonDMBudgetSpent,
+			holdNonChat: holdNonChat,
+			upto:        claimBoundOf(last),
 		})
 		if err != nil {
 			// Each scoped claim commits in its own transaction, so earlier
@@ -6904,6 +6959,7 @@ func (s *TaskService) CompleteTaskWithRunContext(ctx context.Context, taskID pgt
 	s.publishRequeuedChatTasks(ctx, queuedChat)
 	slog.Info("task completed", "task_id", util.UUIDToString(task.ID), "issue_id", util.UUIDToString(task.IssueID))
 	s.captureTaskCompleted(ctx, task)
+	s.refreshStickyAuthor(ctx, task)
 	for _, cancelled := range superseded {
 		slog.Info("task cancelled: superseded by completed step",
 			"task_id", util.UUIDToString(cancelled.ID),

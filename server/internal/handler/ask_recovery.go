@@ -36,6 +36,9 @@ const (
 	askRecoveryNoAccess      = "recipient_no_access"
 	askRecoveryNoAgent       = "agent_unavailable"
 	askRecoveryLaneNotUsable = "lane_unavailable"
+	// askRecoveryAgentOwned: the stored ask hands a person a step an agent owns
+	// (CHE-12607). No notice is sent; the event waits for repair.
+	askRecoveryAgentOwned = "agent_owned_step"
 )
 
 // deliverAskRecoveries sends one recovery notice per open block event whose
@@ -113,6 +116,11 @@ func (handler *Handler) deliverAskRecovery(ctx context.Context, listed db.AskGua
 	}
 	if source == "" {
 		return repair(askRecoveryNoSource)
+	}
+	// The same check as a card or a comment, before any notice reaches a person.
+	if problem, refused := decisiontx.AgentOwnedAsk(source); refused {
+		slog.Info("ask recovery withheld: agent-owned step", "event_id", uuidToString(event.ID), "problem", problem)
+		return repair(askRecoveryAgentOwned)
 	}
 	issue, err := queries.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{WorkspaceID: event.WorkspaceID, ID: event.IssueID})
 	if errors.Is(err, pgx.ErrNoRows) {

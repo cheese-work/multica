@@ -183,6 +183,26 @@ func (t *Tokens) mint(ctx context.Context, repoID int64, perms map[string]string
 // server token endpoint when resolving the App bot identity.
 var identityReadPerms = map[string]string{"metadata": "read"}
 
+// TokenPermissionSets returns every permission set the broker requests from a
+// token source so cross-package contract tests catch server/broker drift.
+func TokenPermissionSets() map[string]map[string]string {
+	clone := func(in map[string]string) map[string]string {
+		out := make(map[string]string, len(in))
+		for k, v := range in {
+			out[k] = v
+		}
+		return out
+	}
+	return map[string]map[string]string{
+		"push":     {"contents": "write"},
+		"pr-write": PRPermissions("edit"),
+		"pr-ready": PRPermissions("ready"),
+		"merge":    PRPermissions("merge"),
+		"read":     clone(readPerms),
+		"identity": clone(identityReadPerms),
+	}
+}
+
 // GitIdentity mints and immediately revokes a least-privilege read token to
 // obtain the server-selected App identity before the agent can create commits.
 // Local token sources have no server identity and return the zero value.
@@ -402,7 +422,7 @@ func (b *Broker) handleReadToken(w http.ResponseWriter, r *http.Request) {
 		b.pending--
 		b.rdmu.Unlock()
 		b.log.Warn("broker read token", "task", b.task, "repo", repoID, "status", status, "error", err)
-		http.Error(w, err.Error(), status)
+		writeMintError(w, err, status)
 		return
 	}
 	b.rdmu.Lock()
@@ -521,7 +541,7 @@ func (b *Broker) refreshRead(w http.ResponseWriter, r *http.Request, repoID int6
 	if err != nil {
 		b.rdmu.Unlock()
 		b.log.Warn("broker read token refresh", "task", b.task, "repo", repoID, "status", status, "error", err)
-		http.Error(w, err.Error(), status)
+		writeMintError(w, err, status)
 		return
 	}
 	var old *grant

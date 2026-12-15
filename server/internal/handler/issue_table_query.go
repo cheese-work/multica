@@ -107,7 +107,10 @@ type issueTableFiltersRequest struct {
 	// WorkflowIDs matches the issue's own workflow override (`issue.workflow_id`);
 	// an issue that follows its project never matches.
 	WorkflowIDs []string `json:"workflow_ids,omitempty"`
-	LabelIDs    []string `json:"label_ids,omitempty"`
+	// WIPOwner narrows to the issues holding one owner's (agent id) WIP slots,
+	// as `wip_owner` does on the issue list (CHE-13096).
+	WIPOwner string   `json:"wip_owner,omitempty"`
+	LabelIDs []string `json:"label_ids,omitempty"`
 	// Relations narrows by how the requesting user relates to the issue
 	// (`issueTableRelations`), OR within the list.
 	Relations []string `json:"relations,omitempty"`
@@ -816,6 +819,14 @@ func (h *Handler) compileIssueTableQuery(w http.ResponseWriter, r *http.Request,
 	}
 	if len(workflowIDs) > 0 {
 		where = append(where, fmt.Sprintf("i.workflow_id = ANY(%s::uuid[])", addArg(workflowIDs)))
+	}
+
+	if spec.Filters.WIPOwner != "" {
+		owners, ok := parseIssueTableUUIDList(w, []string{spec.Filters.WIPOwner}, "filters.wip_owner")
+		if !ok {
+			return issueTableSQL{}, false
+		}
+		where = append(where, fmt.Sprintf("i.wip_owner_id = %s::uuid", addArg(owners[0])))
 	}
 
 	labelIDs, ok := parseIssueTableUUIDList(w, spec.Filters.LabelIDs, "filters.label_ids")

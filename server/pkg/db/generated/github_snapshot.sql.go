@@ -463,7 +463,7 @@ WHERE installation_id = $1
   AND state IN ('open', 'draft')
   AND pr_number <> $5
   AND (snapshot_base_ref = $6 OR snapshot_base_ref = $7 OR snapshot_base_ref IS NULL)
-RETURNING installation_id, repo_owner, repo_name, pr_number
+RETURNING id, workspace_id, installation_id, repo_owner, repo_name, pr_number
 `
 
 type InvalidateOpenGitHubPRMergeStateOnBaseParams struct {
@@ -477,10 +477,12 @@ type InvalidateOpenGitHubPRMergeStateOnBaseParams struct {
 }
 
 type InvalidateOpenGitHubPRMergeStateOnBaseRow struct {
-	InstallationID int64  `json:"installation_id"`
-	RepoOwner      string `json:"repo_owner"`
-	RepoName       string `json:"repo_name"`
-	PrNumber       int32  `json:"pr_number"`
+	ID             pgtype.UUID `json:"id"`
+	WorkspaceID    pgtype.UUID `json:"workspace_id"`
+	InstallationID int64       `json:"installation_id"`
+	RepoOwner      string      `json:"repo_owner"`
+	RepoName       string      `json:"repo_name"`
+	PrNumber       int32       `json:"pr_number"`
 }
 
 // CHE-1417: a merge moves its base branch, which can make other open PRs on
@@ -510,6 +512,8 @@ func (q *Queries) InvalidateOpenGitHubPRMergeStateOnBase(ctx context.Context, ar
 	for rows.Next() {
 		var i InvalidateOpenGitHubPRMergeStateOnBaseRow
 		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
 			&i.InstallationID,
 			&i.RepoOwner,
 			&i.RepoName,

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/multica-ai/multica/server/internal/daemon/broker"
 	"github.com/multica-ai/multica/server/internal/daemon/initctx"
 	"github.com/multica-ai/multica/server/internal/daemon/localenv"
 	"github.com/multica-ai/multica/server/pkg/agent"
@@ -31,6 +32,9 @@ type requestError struct {
 	Path       string
 	StatusCode int
 	Body       string
+	// RetryAfter is the response's Retry-After header, kept so a throttle
+	// reaches the caller that has to wait.
+	RetryAfter string
 }
 
 func (e *requestError) Error() string {
@@ -1067,6 +1071,39 @@ func (c *Client) BrokerPolicy(workspaceID string) func(context.Context) ([]strin
 	}
 }
 
+// BrokerExceptions returns the push broker's Exceptions source for one task: it
+// reads the task's live one-time protected-path exceptions (CHE-13084) from the
+// server on every call, so a revoke applies to the next push. A failed read is
+// an error and the broker then covers nothing. An exception with an unreadable
+// end time, or no repository, is dropped: one without an end or a repository is no exception.
+func (c *Client) BrokerExceptions(taskID string) func(context.Context) ([]broker.Exception, error) {
+	path := fmt.Sprintf("/api/daemon/tasks/%s/protected-path-exceptions", taskID)
+	return func(ctx context.Context) ([]broker.Exception, error) {
+		var resp struct {
+			Exceptions []struct {
+				ID        string   `json:"id"`
+				RepoID    string   `json:"repo_id"`
+				Branch    string   `json:"branch"`
+				HeadSHA   string   `json:"head_sha"`
+				Paths     []string `json:"paths"`
+				ExpiresAt string   `json:"expires_at"`
+			} `json:"exceptions"`
+		}
+		if err := c.getJSON(ctx, path, &resp); err != nil {
+			return nil, err
+		}
+		out := make([]broker.Exception, 0, len(resp.Exceptions))
+		for _, e := range resp.Exceptions {
+			exp, err := time.Parse(time.RFC3339, e.ExpiresAt)
+			if err != nil || e.Branch == "" || e.RepoID == "" {
+				continue
+			}
+			out = append(out, broker.Exception{ID: e.ID, Repo: e.RepoID, Ref: "refs/heads/" + e.Branch, SHA: e.HeadSHA, Paths: e.Paths, ExpiresAt: exp})
+		}
+		return out, nil
+	}
+}
+
 // GitHubRateLimitReporter returns the broker hook that tells the server a task's
 // run hit a GitHub rate limit that resets at the given time, so the server can
 // wake the issue then (CHE-12263). It returns at once; the report is best-effort
@@ -1459,6 +1496,10 @@ type WorkspaceReposResponse struct {
 	// CACerts is the server's extra CA certificates (PEM) for git; see
 	// applyGitCACerts.
 	CACerts string `json:"ca_certs,omitempty"`
+	// GitHubRepoIDs maps lower-case owner/repo to the numeric GitHub repository
+	// ID the server resolved from the workspace's GitHub App installation. The
+	// broker reads it for repositories the host's local repo_ids does not name.
+	GitHubRepoIDs map[string]int64 `json:"github_repo_ids,omitempty"`
 }
 
 func (c *Client) GetWorkspaceRepos(ctx context.Context, workspaceID string) (*WorkspaceReposResponse, error) {
@@ -1781,7 +1822,7 @@ func (c *Client) postJSONWithToken(ctx context.Context, path, token string, reqB
 
 	if resp.StatusCode >= 400 {
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return &requestError{Method: http.MethodPost, Path: path, StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(data))}
+		return &requestError{Method: http.MethodPost, Path: path, StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(data)), RetryAfter: resp.Header.Get("Retry-After")}
 	}
 	if respBody == nil {
 		io.Copy(io.Discard, resp.Body)

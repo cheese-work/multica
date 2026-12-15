@@ -93,6 +93,25 @@ multica audit list [--kind agent.] [--target <agent name or id>] [--actor <id>] 
   `--output json` carries `next_cursor`. `--all` follows the cursor to the end.
 - Redacted fields show the stored `"changed"` marker, never the value.
 
+## Recovery claims
+
+```bash
+multica recovery-claim list [--limit N] [--cursor <token> | --all] --output json|table
+multica recovery-claim reconcile [--claim-id <id>] --output json|table
+```
+
+- Open recovery claims hold the paced slots automatic retries wait on
+  (`wait_cap`). `list` shows state, issue, failed and successor task, age and
+  `live`, `stale` or `fresh`, oldest first. It returns one page; `--cursor`
+  continues from the printed token and `--all` follows every page, so older
+  live claims never hide the stale ones behind them.
+- `reconcile` runs the reaper, then marks stale claims with no live task as
+  `reconciled`. A claim whose task is queued, dispatched or running, or whose
+  autopilot run has not finished, is never changed. It is audited as
+  `workspace.recovery_claim.reconcile`.
+- Owner or admin with a personal login only; a task token is refused (403), so
+  an agent run asks a human to run it.
+
 ## Capability routing
 
 `multica workspace capability-routing [workspace-id|slug|prefix]` prints the
@@ -138,7 +157,8 @@ removes the server from every agent that had it.
 ## Repository registry
 
 ```bash
-multica repo list
+multica repo list                                  # JSON rows carry github_repo_id (null while unbound)
+multica repo sync                                  # owner/admin: refresh GitHub repo IDs from the GitHub App
 multica repo add <url>... [--description "..."]   # description only with one URL
 multica repo remove <url>...
 ```
