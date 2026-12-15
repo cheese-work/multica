@@ -215,11 +215,17 @@ const (
 // coalesceAskRepair (CHE-11131) decides, for an ask of an earlier run, whether
 // it still needs its own repair run. The person is the event's member, or the
 // one member its source mentions; an ask with no single person proceeds as
-// before. A card to the person on the issue, opened after the ask and
-// answered, supersedes it: the server clears the ask. An open card to the
-// person, or another admitted repair run for the same person on the issue,
-// holds it: a second run would send a second card. A transaction lock per
-// issue keeps two passes from admitting two asks of one person at once.
+// before. A card that carries this very ask (its intent or its comment;
+// CHE-12522) settles it when it is open or was answered inside the re-ask
+// window: the server clears the ask. A card for another question never settles
+// the ask, even one the same run opened or one answered later: an open one
+// holds the ask, an answered one lets it proceed, so a genuine ask is never
+// dropped. The one exception is the answered card of a repair run that
+// recovered another ask of the person: repair runs merge a person's stale asks
+// into one card (CHE-11131), so its answer serves the later asks. Another admitted repair run for
+// the same person on the issue holds it: a second run would send a second
+// card. A transaction lock per issue keeps two passes from admitting two asks
+// of one person at once.
 func coalesceAskRepair(ctx context.Context, transaction pgx.Tx, queries *db.Queries, event db.AskGuardEvent) (askRepairCoalesce, error) {
 	person := askRepairPerson(event.MemberID, event.SourceText.String)
 	if !person.Valid {
@@ -228,13 +234,30 @@ func coalesceAskRepair(ctx context.Context, transaction pgx.Tx, queries *db.Quer
 	if _, err := transaction.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('ask-repair:' || $1::text, 0))`, uuidToString(event.IssueID)); err != nil {
 		return askRepairProceed, err
 	}
-	card, err := queries.GetAnsweredAskCardSince(ctx, db.GetAnsweredAskCardSinceParams{WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, HumanUserID: person, AskedAt: event.CreatedAt})
-	if err == nil {
+	supersede := func(card pgtype.UUID, why string) (askRepairCoalesce, error) {
 		if err := queries.ClearSupersededAskGuardEvent(ctx, db.ClearSupersededAskGuardEventParams{ID: event.ID, WorkspaceID: event.WorkspaceID}); err != nil {
 			return askRepairProceed, err
 		}
-		slog.Info("ask repair superseded by an answered card", "event_id", uuidToString(event.ID), "request_id", uuidToString(card))
+		slog.Info("ask repair superseded by "+why, "event_id", uuidToString(event.ID), "request_id", uuidToString(card))
 		return askRepairSuperseded, nil
+	}
+	// A card of this ask, answered inside the re-ask window or open, supersedes
+	// it even when it opened before the ask: the server would refuse a repair
+	// run's request as a re-ask, so the run could only end in a failure.
+	card, status, err := relatedAskCard(ctx, queries, event, person)
+	if err != nil {
+		return askRepairProceed, err
+	}
+	if card.Valid {
+		return supersede(card, "its own "+status+" card")
+	}
+	// The card of a repair run that recovered another ask of this person, once
+	// answered, serves the later asks: repair runs merge a person's stale asks
+	// into one card (CHE-11131). A plain answered card of another question does
+	// not (CHE-12522).
+	card, err = queries.GetAnsweredRecoveryCardSince(ctx, db.GetAnsweredRecoveryCardSinceParams{WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, HumanUserID: person, AskedAt: event.CreatedAt})
+	if err == nil {
+		return supersede(card, "an answered recovery card")
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return askRepairProceed, err
@@ -253,6 +276,26 @@ func coalesceAskRepair(ctx context.Context, transaction pgx.Tx, queries *db.Quer
 		}
 	}
 	return askRepairProceed, nil
+}
+
+// relatedAskCard is a card of the person that carries this very ask and can
+// settle it: open, or answered inside the re-ask window before the ask. The
+// card matches by the ask's intent or comment, never by issue and person alone.
+// It returns no card (invalid id) when none matches.
+func relatedAskCard(ctx context.Context, queries *db.Queries, event db.AskGuardEvent, person pgtype.UUID) (pgtype.UUID, string, error) {
+	window := event.CreatedAt
+	window.Time = window.Time.Add(-decisionReaskWindow)
+	for _, status := range []string{"answered", "open"} {
+		card, err := queries.GetRelatedAskCard(ctx, db.GetRelatedAskCardParams{WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, HumanUserID: person,
+			Status: status, Since: window, IntentID: event.IntentID, CommentID: event.CommentID})
+		if err == nil {
+			return card, status, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return pgtype.UUID{}, "", err
+		}
+	}
+	return pgtype.UUID{}, "", nil
 }
 
 // askRepairPerson is the person an ask is for: the event's member, else the
@@ -276,13 +319,15 @@ func askRepairPerson(member pgtype.UUID, source string) pgtype.UUID {
 // why the ask did not reach the person. It carries no source text, so a run for
 // an event whose recipient lost access learns nothing the recipient could not read.
 func askRepairMessage(event db.AskGuardEvent, issue db.Issue) string {
-	person := "<person-user-id>"
+	// Without a named person the request command omits --for: the server asks
+	// the issue's requester, else the workspace owner.
+	person := ""
 	if event.MemberID.Valid {
-		person = uuidToString(event.MemberID)
+		person = " --for " + uuidToString(event.MemberID)
 	}
 	return fmt.Sprintf("Ask recovery: an ask from your earlier run on issue %s did not reach a person (reason: %s). "+
 		"Ask the person now with one decision request, one question in a file: "+
-		"`multica decision request --issue %s --for %s --class <reversible|spend|deploy|publish|irreversible|product_direction> --recovers %s --ask-file <ask.json>`. "+
+		"`multica decision request --issue %s%s --class <reversible|spend|deploy|publish|irreversible|product_direction> --recovers %s --ask-file <ask.json>`. "+
 		"If you make no matching request, the ask counts as failed and the failure stays with you. "+
 		"This message grants no decision, merge or deploy authority.",
 		uuidToString(issue.ID), event.RepairReason.String, uuidToString(issue.ID), person, uuidToString(event.ID))
@@ -359,6 +404,8 @@ func (handler *Handler) failAskRepairRoot(ctx context.Context, queries *db.Queri
 	if err != nil {
 		return err
 	}
+	// The one record of why recovery stopped: a failed root is never retried.
+	slog.Warn("ask recovery failed", "root_id", uuidToString(failed.ID), "issue_id", uuidToString(failed.IssueID), "reason", reason, "detail", askRepairFailureText[reason])
 	name := uuidToString(failed.AgentID)
 	if agent, err := queries.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{WorkspaceID: failed.WorkspaceID, ID: failed.AgentID}); err == nil {
 		name = agent.Name

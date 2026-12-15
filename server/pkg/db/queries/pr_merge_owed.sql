@@ -25,6 +25,12 @@ RETURNING id, revision;
 SELECT id, revision, fire_count FROM issue_wakeup
 WHERE issue_id = sqlc.arg('issue_id')::uuid AND system_rule = 'pr_merge_owed';
 
+-- name: GetPRMergeOwedLastError :one
+-- The failure the last attempt of an unsettled owed decision recorded, for the
+-- issue page. No row, or no failure recorded, reads as no rows or "".
+SELECT COALESCE(last_error, '')::text AS last_error FROM issue_wakeup
+WHERE issue_id = sqlc.arg('issue_id')::uuid AND system_rule = 'pr_merge_owed';
+
 -- name: DeletePRMergeOwedGeneration :execrows
 -- READ COMMITTED re-checks this predicate after a lock wait, so a delete that
 -- waited behind a revision bump matches nothing.

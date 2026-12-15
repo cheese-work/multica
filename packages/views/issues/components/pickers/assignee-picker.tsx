@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { Lock, UserMinus } from "@multica/ui/icons";
+import { Checkbox } from "@multica/ui/components/ui/checkbox";
 import type { Agent, IssueAssigneeType, MemberRole, MemberWithUser, Squad, UpdateIssueRequest } from "@multica/core/types";
 import { useQuery } from "@tanstack/react-query";
 import { useAuthStore } from "@multica/core/auth";
@@ -147,6 +148,7 @@ function AssigneePickerImpl({
       onSearchChange={setFilter}
       triggerRender={triggerRender}
       tooltip={tooltip}
+      truncationTooltip={assigneeType && assigneeId && !customTrigger ? triggerLabel : undefined}
       trigger={
         customTrigger ? customTrigger : assigneeType && assigneeId ? (
           <>
@@ -331,6 +333,13 @@ function AssigneeOptions({
   const { t } = useT("issues");
   const { recent, filteredMembers, filteredAgents, filteredSquads } = choices;
   const recordPick = useRecordAssigneePick();
+  // Taking the issue from an agent or squad stops that assignee's active runs
+  // unless this box is cleared (CHE-12534). Nothing to stop for a member, an
+  // unassigned issue, or a batch whose assignees differ.
+  const [stopRuns, setStopRuns] = useState(true);
+  const canStopRuns = !mixed && (assigneeType === "agent" || assigneeType === "squad") && !!assigneeId;
+  const withStopChoice = (updates: Partial<UpdateIssueRequest>): Partial<UpdateIssueRequest> =>
+    canStopRuns && !stopRuns ? { ...updates, stop_previous_assignee_runs: false } : updates;
 
   const isSelected = (type: string, id: string) =>
     assigneeType === type && assigneeId === id;
@@ -339,7 +348,7 @@ function AssigneeOptions({
   // assignee changes nothing, so it does not count.
   const pickActor = (type: IssueAssigneeType, id: string) => {
     if (recordPicks && !isSelected(type, id)) recordPick(type, id);
-    onPick({ assignee_type: type, assignee_id: id });
+    onPick(withStopChoice({ assignee_type: type, assignee_id: id }));
   };
 
   // Shared by Recent and the per-type groups so selection and the private
@@ -389,7 +398,7 @@ function AssigneeOptions({
       <PickerItem
         emptyValue
         selected={!mixed && !assigneeType && !assigneeId}
-        onClick={() => onPick({ assignee_type: null, assignee_id: null })}
+        onClick={() => onPick(withStopChoice({ assignee_type: null, assignee_id: null }))}
       >
         <UserMinus className="h-3.5 w-3.5 text-muted-foreground" />
         <span className="text-muted-foreground">{t(($) => $.pickers.assignee.trigger_unassigned)}</span>
@@ -433,6 +442,13 @@ function AssigneeOptions({
         filteredAgents.length === 0 &&
         filteredSquads.length === 0 &&
         filter && <PickerEmpty />}
+
+      {canStopRuns && (
+        <label className="mt-1 flex cursor-pointer items-center gap-2 border-t px-2 pt-2 pb-1 text-caption text-muted-foreground">
+          <Checkbox checked={stopRuns} onCheckedChange={(v) => setStopRuns(v === true)} />
+          {t(($) => $.pickers.assignee.stop_runs_label)}
+        </label>
+      )}
     </>
   );
 }

@@ -252,7 +252,7 @@ function ActionButton({
       style={{ width }}
       onClick={() => onRun(action)}
       className={cn(
-        "flex min-h-11 min-w-11 flex-col items-center justify-center gap-0.5 text-xs font-semibold outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        "flex min-h-11 min-w-11 flex-col items-center justify-center gap-0.5 text-caption font-semibold outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
         TONE[action.tone ?? "neutral"],
       )}
     >

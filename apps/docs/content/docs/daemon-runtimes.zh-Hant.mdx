@@ -90,7 +90,7 @@ multica daemon autostart disable
 登記的命令是這個 profile 的 `multica daemon start --foreground`，由系統在登入時拉起：Windows 寫入當前使用者的 Run 登入檔項，macOS 寫入 `~/Library/LaunchAgents` 下的 LaunchAgent，Linux 寫入 systemd 使用者單元，沒有 systemd 使用者會話時改用 XDG autostart 條目。使用命名 profile 時加 `--profile <name>`，每個 profile 單獨登記。
 
 - 只有 `enable` 會建立登記。`multica daemon start` 不會自己登記，只在沒有登記時提示一行；已有 Multica 建立的登記時，它會順手更新其中的可執行檔案路徑，升級或挪動 CLI 後不必重新 `enable`。
-- 在 macOS 和 Linux 上，登入會話只帶上 `enable` 時 shell 裡的 `PATH`，shell 匯出的其他變數（API key、`HTTPS_PROXY` 等）都不會帶過去。守護程序配置用 `multica config set` 持久化，其他變數放進使用者級環境。
+- 在 Windows 上，守護程序繼承登入使用者的環境，請將 AI 代理 CLI 所在目錄加到 Windows 使用者 `PATH`，以便登入時自動發現。在 macOS 和 Linux 上，登入會話只帶上 `enable` 時 shell 裡的 `PATH`（Multica 重寫登記項時會同步重新整理），shell 匯出的其他變數（API key、`HTTPS_PROXY` 等）都不會帶過去。守護程序配置用 `multica config set` 持久化，其他變數放進使用者級環境。
 - Linux 的 systemd 使用者單元在登入時啟動。要在開機後不登入也啟動，按 `enable` 輸出的提示執行 `loginctl enable-linger <使用者名稱>`。
 - `multica daemon stop` 只停止當前程序，不刪除登記。
 - 同一位置已有不是 Multica 建立的檔案（例如你自己寫的 systemd 單元）時，`enable` 和 `disable` 都會拒絕修改它。
@@ -100,7 +100,7 @@ multica daemon autostart disable
 
 獨立執行的 CLI 守護程序有新版本時，執行時所有者和工作區管理員可以在**執行時**頁面點選**更新**。如果機器正在執行任務且守護程序支援排隊更新，這次更新會被暫存，不中斷或暫停目前工作；**執行時**頁面會在該機器的所有執行時上顯示**閒置後更新**、目前執行數與**取消**按鈕。
 
-最後一個執行中的任務結束後，安裝會自動開始。每臺機器同一時間只允許一個未完成的更新；如果機器持續 24 小時未能閒置，排隊會自動失效；在開始安裝前隨時可以取消。不支援排隊的舊版守護程序在忙碌時會直接拒絕遠端更新，需等閒置後重試。由 Multica 桌面端拉起的守護程序歸桌面端管理，隨桌面端一起升級。
+最後一個執行中的任務結束後，安裝會自動開始。更新排隊期間，守護程序會停止領取新任務，讓執行中的任務結束。若一小時後仍有任務在執行，它會恢復領取任務，更新仍保持排隊；可用 `MULTICA_DAEMON_UPDATE_DRAIN_TIMEOUT` 調整該時限（負值表示不暫停領取）。每臺機器同一時間只允許一個未完成的更新；如果機器持續 24 小時未能閒置，排隊會自動失效；在開始安裝前隨時可以取消。不支援排隊的舊版守護程序在忙碌時會直接拒絕遠端更新，需等閒置後重試。由 Multica 桌面端拉起的守護程序歸桌面端管理，隨桌面端一起升級。
 
 ## 派發與線上狀態
 
@@ -142,11 +142,11 @@ AI 代理有 MCP 配置後（哪怕是空配置），Multica 會為每次執行�
 
 1. AI 代理 **MCP** 標籤頁中由 Multica 管理或從工作區 MCP 庫分配的伺服器；
 2. 工具的使用者級配置檔案；
-3. 僅 Claude Code：已啟用的 Claude Code 外掛自帶的 MCP 伺服器。外掛取自 `~/.claude/settings.json` 的 `enabledPlugins`，讀取外掛目錄下的 `.mcp.json` 和外掛清單裡宣告的 MCP 檔案。
+3. 僅 Claude Code：已啟用的 Claude Code 外掛自帶的 MCP 伺服器。外掛取自 `~/.claude/settings.json`（或 `$CLAUDE_CONFIG_DIR/settings.json`）的 `enabledPlugins`，讀取外掛目錄下的 `.mcp.json` 和外掛清單裡宣告的 MCP 檔案。
 
 | 工具 | 讀取的使用者級配置 |
 |---|---|
-| Claude Code | `~/.claude.json` 的 `mcpServers`，以及已啟用外掛的 MCP 伺服器 |
+| Claude Code | `~/.claude.json`（守護程序環境或代理的 `custom_env` 設定了 `CLAUDE_CONFIG_DIR` 時為 `$CLAUDE_CONFIG_DIR/.claude.json`；相對路徑的 `CLAUDE_CONFIG_DIR` 不讀取）的 `mcpServers`，以及已啟用外掛的 MCP 伺服器 |
 | Codex | `$CODEX_HOME/config.toml`（預設 `~/.codex/config.toml`）的 `mcp_servers` |
 | Cursor Agent | `~/.cursor/mcp.json` 的 `mcpServers` |
 | OpenCode | `$XDG_CONFIG_HOME/opencode/opencode.json` 和同目錄下 `opencode.jsonc` 的 `mcp`（預設目錄為 `~/.config/opencode/`）。JSONC 檔案優先。 |
@@ -195,14 +195,16 @@ cd ~/.multica/cursor-mcp-auth/<agent-id>/user-login/workdir && CURSOR_DATA_DIR=~
 
 | 執行來源 | 刪除時機 |
 |---|---|
-| 任務 | 任務進入 `done` 或 `closed` 分類的狀態，並且超過 24 小時沒有更新 |
-| 聊天 | 會話歸檔 24 小時後；會話被刪除後的下一輪清理。會話未歸檔時一直保留 |
+| 任務 | 任務進入 `done` 或 `closed` 分類的狀態且超過 24 小時未更新；或未關閉任務的乾淨分支已合入遠端預設分支且執行完成超過 24 小時 |
+| 聊天 | 會話歸檔 24 小時後；會話被刪除後的下一輪清理。會話活躍時保留目錄中繼資料與歷史，乾淨且已推送的 `workdir/<repo>` 檢出閒置 7 天後回收（後續按需重新檢出） |
 | 自動化（僅執行）、快速建立 | 執行結束後的下一輪清理 |
 | 找不到歸屬（目錄缺少後設資料，或伺服器上已沒有對應記錄） | 目錄 72 小時沒有改動 |
 
-任務仍未關閉時，執行完成 12 小時後只刪可以重新生成的內容：目錄中的 `node_modules`、`.next`、`.turbo`，以及 `codex-home` 下的四個精確路徑：`.sandbox-bin`、`.tmp/plugins`、`.tmp/marketplaces`、`cache/remote_plugin_catalog`。其他檔案（包括 SQLite 資料庫和 WAL 檔案）保留。受管的任務執行目錄預設還會在執行完成 14 天後整體刪除，不論任務是否關閉。
+任務仍未關閉時，執行完成 12 小時後只刪可以重新生成的內容：`workdir/` 下匹配預設規則的建置與依賴快取目錄（如 `node_modules`、`.next`、`.turbo`、`target`、`.venv`、`dist`、`build`、`Pods`、`.gradle` 等；始終保護被 Git 追蹤的檔案、巢狀倉庫與符號連結，通用目錄名還須在 Git 檢出內經 `.gitignore` 確認），以及 `codex-home` 下的四個精確路徑：`.sandbox-bin`、`.tmp/plugins`、`.tmp/marketplaces`、`cache/remote_plugin_catalog`。其他檔案（包括 SQLite 資料庫和 WAL 檔案）保留。未關閉任務的乾淨唯讀 `workdir/<repo>` 檢出在執行完成 24 小時後（`MULTICA_GC_UNCHANGED_CHECKOUT_TTL`）會僅回收程式碼目錄，保留 `logs/` 與 `output/`。受管的任務執行目錄預設還會在執行完成 14 天後整體刪除，不論任務是否關閉。
 
-未歸檔的聊天如果使用 Multica 管理的工作目錄，守護程序預設會在最後一次執行結束 12 小時後，按同樣的規則清理可重新生成的內容。清理成功後，守護程序會略過該次執行的重複掃描。後續執行結束並經過相同的等待時間後，就會再次符合清理條件。聊天直接在專案本地目錄執行時，只清理上述精確路徑中的 Codex 快取。
+未歸檔的聊天如果使用 Multica 管理的工作目錄，守護程序預設會在最後一次執行結束 12 小時後按同樣的規則清理可重新生成的內容，並在閒置超過 7 天（`MULTICA_GC_IDLE_CHAT_CHECKOUT_TTL`）後回收乾淨且已推送的 `workdir/<repo>` 檢出，同時保留聊天中繼資料與歷史。建置產物清理成功後，守護程序會略過該次執行的重複掃描；後續執行結束並經過相同等待時間後就會再次符合清理條件。聊天直接在專案本地目錄執行時，只清理上述精確路徑中的 Codex 快取。
+
+當工作目錄根目錄總佔用超過 `MULTICA_GC_MAX_BYTES`（預設 `50GiB`，設 `0` 關閉）時，守護程序按 4 級安全優先級從最久未活躍開始 LRU 驅逐：已終態執行目錄 → 可再生建置產物 → 乾淨無改動/已合入 worktree → 最久未活躍的乾淨已推送 worktree。執行中任務、活躍本地環境、直接執行記錄目錄以及含未提交或未推送改動的檢出永不被驅逐。你也可以透過 `multica daemon gc`（支援 `--dry-run`、`--artifacts-only`、`--max-bytes`）按需預覽或執行清理。
 
 直接執行時，專案的本地目錄就是工作目錄。守護程序清理時會保留這個目錄。執行記錄目錄保留 daemon 日誌和 `output/`。執行完成超過 `MULTICA_GC_COMPLETED_TASK_TTL`（預設 14 天）後，如果會話記錄保存在記錄目錄外，就刪除整個 `codex-home`；仍保存任務本地會話記錄的 home 會保留。將該變數設為 `0` 可關閉 home 到期清理。後續執行會重建 home 並重新連接會話儲存；會話儲存仍遵循下文獨立的保留策略。
 
@@ -214,9 +216,11 @@ cd ~/.multica/cursor-mcp-auth/<agent-id>/user-login/workdir && CURSOR_DATA_DIR=~
 
 新快取目錄名稱採用倉庫名稱中最多 16 個 ASCII 字元加 12 位雜湊，避免過長的遠端位址拉長 Windows 上的 Git 後設資料路徑。同步或檢出時，既有快取若在清理失效記錄後沒有已註冊的 worktree，且目標目錄不存在，就會遷移至短名稱，保留全部內容，無須重新克隆。仍有 worktree 註冊的快取保留原路徑，確保關聯檢出繼續可用。遷移失敗時，守護程序會記錄警告並繼續使用既有快取，後續操作可重試遷移。
 
-快取在三個條件同時滿足時刪除：已經沒有工作區或專案引用這個倉庫，沒有剩餘 worktree，並且 30 天內沒有執行從它檢出。之後需要時會重新克隆。清理刪掉過期的 AI 代理分支後，守護程序會在沒有執行執行時對快取執行 `git reflog expire --expire=30.days --all` 和 `git gc --prune=30.days`。
+快取在三個條件同時滿足時刪除：已經沒有工作區或專案引用這個倉庫，沒有剩餘 worktree，並且 30 天內沒有執行從它檢出。之後需要時會重新克隆。新建快取預設使用 `--filter=blob:none` 部分克隆（`MULTICA_REPO_PARTIAL_CLONE`，遠端不支援時自動回退完整克隆），拉取時執行 `git fetch --prune origin` 及時清理遠端已刪除分支。清理刪掉過期的 AI 代理分支後，守護程序會在該倉庫沒有活躍 worktree 或本地環境時按單倉粒度執行 `git reflog expire --expire=7.days --all` 和 `git gc --prune=7.days`（可透過 `MULTICA_GC_REPO_PRUNE_AGE` 調整），前台操作到達時自動搶佔中止。
 
-當守護程序啟用服務端簽發的 GitHub 權杖（`MULTICA_BROKER_CONFIG` 中 `"token_source": "server"` 且服務端設定 `MULTICA_GITHUB_TOKEN_SOURCE=on`）時，快取的遠端克隆、拉取、遠端清理以及隔離檢出的源站回退操作都必須繫結執行中的任務，並使用單次操作作用域的唯讀權杖（`contents:read`、`metadata:read`）進行認證，在 Git 指令完成後立即吊銷。服務端模式對**公開與私有倉庫皆採故障關閉（fail-closed）策略**：若倉庫缺少 `MULTICA_BROKER_CONFIG` 中 `repo_ids["owner/repo"]` 的正整數對應，或工作區未連線相符的 GitHub App 安裝，操作會在任何匿名 Git 呼叫、credential helper/PAT/本機私鑰回退或快取更新前明確失敗並報錯（例如 `no GitHub repository ID configured for ...` 或 `mint_stage=repo_not_configured`）。現有的有效本機快取會完整保留（僅本機快取／陳舊恢復路徑不存取網路），而無任務上下文的背景同步會略過網路操作。若要補齊缺少的倉庫對應，請在 `MULTICA_BROKER_CONFIG` 指向的 JSON 檔案之 `repo_ids` 中加入 `"owner/repo": <數字倉庫 ID>`，確認工作區在 **設定 → 程式碼** 已連線對應的 GitHub App 安裝，然後重啟守護程序以載入配置。
+倉庫也可以在 `.multica/worktree.toml`（支援 `cow`、`shared` 與可選 `copy_budget`）或 `.worktreeinclude` 中宣告已被 `.gitignore` 忽略的相依目錄，讓新建 worktree 直接複用大型快取而不必重複安裝：`cow` 項目優先使用寫時複製（macOS APFS `clonefile`、Linux Btrfs/XFS `FICLONE`），不支援時回退為受上限保護的複製（預設 `2 GiB` / `50,000` 項）；`shared` 項目以符號連結（Windows 為目錄聯接）掛載，並於清理 worktree 前安全解除連結。僅接受倉庫內相對路徑且已被忽略的未追蹤路徑。
+
+當守護程序啟用服務端簽發的 GitHub 權杖（`MULTICA_BROKER_CONFIG` 中 `"token_source": "server"` 且服務端設定 `MULTICA_GITHUB_TOKEN_SOURCE=on`）時，快取的遠端克隆、拉取、遠端清理以及隔離檢出的源站回退操作都必須繫結執行中的任務，並使用單次操作作用域的唯讀權杖（`contents:read`、`metadata:read`）進行認證，在 Git 指令完成後立即吊銷。服務端模式對**公開與私有倉庫皆採故障關閉（fail-closed）策略**：若倉庫缺少 `MULTICA_BROKER_CONFIG` 中 `repo_ids["owner/repo"]` 的正整數對應，或工作區未連線相符的 GitHub App 安裝，操作會在任何匿名 Git 呼叫、credential helper/PAT/本機私鑰回退或快取更新前明確失敗並報錯（例如 `no GitHub repository ID configured for ...` 或 `mint_stage=repo_not_configured`）。現有的有效本機快取會完整保留（僅本機快取／陳舊恢復路徑不存取網路），而無任務上下文的背景同步會略過網路操作。倉庫 ID 先取自 `MULTICA_BROKER_CONFIG` 中可選的本機 `repo_ids["owner/repo"]` 覆寫項，再取自伺服器：工作區已連線的 GitHub App 安裝會回報每個倉庫的 ID，**設定 → 程式碼 → 倉庫 ID**（或 `multica repo sync`）可重新整理綁定，因此主機無需逐一設定倉庫，`repo_ids` 可省略。兩處都未對應的倉庫仍會安全失敗。
 
 啟用沙箱的執行亦會在任務啟動時以唯讀、未鎖定（unpinned）狀態監聽 broker socket（`MULTICA_BROKER_SOCKET`），並採用基於任務啟動屬性的權限邊界：一般受限執行在檢出前即可對已配置倉庫執行唯讀 `gh` 指令；intake 執行嚴格將 `gh` 讀取限制在已驗證的固定倉庫與 `repo_ids` 的交集內；提權（elevated）執行在檢出前後一律以 `HTTP 403` 拒絕所有原始讀權杖路由，同時保留受中介的唯讀代理。變更路由（`/pin`、`/push`、`/pr`、`/base-refresh`）在首次歸屬本任務的 `multica repo checkout` 原子固定寫入範圍前皆回傳 `HTTP 403`。
 
@@ -225,6 +229,7 @@ cd ~/.multica/cursor-mcp-auth/<agent-id>/user-login/workdir && CURSOR_DATA_DIR=~
 | 資料 | 位置 | 保留 |
 |---|---|---|
 | Codex 會話記錄（每個 AI 代理、每個任務一份） | Codex 目錄（預設 `~/.codex`）下的 `multica-sessions/` | 14 天未使用後刪除；之後這個任務的執行無法續接原來的 Codex 會話 |
+| Claude Code 孤立專案記錄 | Claude 設定目錄（`$CLAUDE_CONFIG_DIR` 或 `~/.claude`）下的 `projects/` | 僅比對目前守護程序工作區根目錄且對應任務目錄已不存在的記錄，14 天未使用後刪除（`MULTICA_GC_CLAUDE_SESSION_TTL`；`0` 表示保留） |
 | Hermes 會話記錄 | Multica 配置目錄（預設 `~/.multica`，命名 profile 為 `~/.multica/profiles/<name>`）下的 `hermes-sessions/` | 14 天未使用後刪除 |
 | Hermes 記憶（每個 AI 代理一份） | 同一目錄下的 `hermes-state/` | 90 天未使用後刪除 |
 | Cursor 的 MCP 登入（每個 AI 代理一份） | 同一目錄下的 `cursor-mcp-auth/` | 保留 |
@@ -405,6 +410,34 @@ Qoder Cloud Agents 透過遠端會話執行分配的任務。Multica 服務端�
 首版支援任務執行、聊天、擔任小隊隊長、透過 AI 代理建立任務、進度同步、取消和基於持久化記錄的恢復。模型、工具和 skill 在 Qoder 中配置。任務和聊天訊息裡的附件和圖片會交給遠端會話，包括 PDF 和 Office 文件，每個檔案不超過 5 MB；更大的檔案不會傳過去，AI 代理只知道有這些檔案。聊天中 AI 代理用 DeliverArtifacts 交付的檔案（每個不超過 10 MB）會作為附件隨回覆發出。暫不支援本地目錄，也不支援從 Multica 建立遠端 Qoder Cloud Agents AI 代理。執行時頁面分別展示遠端執行時和電腦。
 
 獨立橋接程序的配置與限制見 [Qoder runtime README](https://github.com/multica-ai/multica/blob/main/server/cmd/qoder-runtime/README.md)。
+
+## 工作流程故障轉移 [#workflow-failover]
+
+服務商的斷路器暫扣其執行期間，工作流程仍可能把工作分配給該服務商上的 AI 代理，這些工作會等到斷路器關閉。工作流程故障轉移是工作區的選用設定 `workflow_failover`，把工作流程的自動分配改派給已設定的健康 AI 代理。預設關閉。設定缺失、已關閉、格式錯誤，或沒有該 AI 代理的路由時，分配不變。
+
+只有工作流程自動分配 AI 代理時才生效（作者步驟，含固定作者；路由 AI 代理；靜態 AI 代理處理人；`agent_review`），並且只在原 AI 代理的服務商斷路器暫扣執行時生效。它從不改派明確指定的分配、人、小隊、綁定到已簽署 PASS 的 AI 代理的步驟，或已經開始的執行。它不呼叫服務商，也不由模型決定，只是分配時的一次資料庫檢查。領取執行時的斷路器檢查仍然適用於每次執行。
+
+```json
+{
+  "enabled": true,
+  "routes": {
+    "<original-agent-id>": [
+      { "agent_id": "<alternate-agent-id>", "runtime_id": "<alternate-runtime-id>" }
+    ]
+  }
+}
+```
+
+- 路由是某個原 AI 代理的有序清單：第一個符合條件的備選勝出，因此把偏好的服務商放在最前。健康的原 AI 代理保留其工作。一條路由最多 16 個備選，整個設定最多 128 條路由，備選自己的路由不會被跟隨。
+- 每個備選都固定它必須執行的執行時，並且必須仍綁定到該執行時。不同類別的主機請使用不同的路由。
+- 備選必須屬於該工作區，未封存、未暫停，執行時在線上，沒有服務商暫扣，符合該工作的角色與存取範圍，並且所在服務商的斷路器允許執行。
+- 服務商取決於模型的來源，而不是承載它的執行時：任何執行時上的 Claude 模型都屬於 Anthropic。身分未知的模型從不被視為健康或獨立。
+- 對 `agent_review`，備選還必須在已設定的審查者清單中，並且既有的獨立性規則仍會排除作者及作者所屬的實驗室。若所有獨立審查者都被暫扣，任務會進入 `blocked`，原因是 `review-gate: provider diversity not satisfiable: reviewer pool exhausted by breaker`，且不會啟動審查執行。工作流程需要有 `blocked` 步驟。斷路器關閉後不會自動恢復：關閉後請把任務重新移到 `agent_review`。
+- 非審查的被暫扣工作若沒有合格的備選，會像以前一樣留在原 AI 代理處等待。
+
+`workflow_failover` 只能透過由人核准的 `workspace.settings.patch` 決策修改。可以用 `multica config propose workspace.settings --set 'workflow_failover:=<json>' --dry-run` 預覽。核准採用 compare-and-swap，提議之後已儲存的值若有變化則會被拒絕。一般的設定儲存會保留已儲存的值。
+
+每個結果都會記錄：任務上的 `workflow_failover` 活動（用 `multica issue timeline <issue> --action workflow_failover --output json` 讀取）和一筆持久的決策紀錄，由該決策建立的執行在上下文中帶有相同的決策 ID。不啟動執行的分配只記錄決策，不建立執行。
 
 ## 執行時離線的排查
 

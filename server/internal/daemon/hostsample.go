@@ -209,6 +209,22 @@ func (d *Daemon) heartbeatRequest(rid string) protocol.DaemonHeartbeatRequestPay
 			req.HostTaskIDs = &hostIDs
 		}
 	}
+	// A supervised worker only sees its own tasks. Another generation's running
+	// task is missing from `live`, and the server would read that as stopped.
+	if union, ok := d.ownershipUnion(context.Background()); ok {
+		if req.LiveTaskIDs != nil {
+			if union.Complete {
+				merged := append(*req.LiveTaskIDs, union.TaskIDs...)
+				req.LiveTaskIDs = &merged
+			} else {
+				req.LiveTaskIDs = nil
+			}
+		}
+		total := inFlight + len(union.TaskIDs)
+		req.InFlightTasks = &total
+	} else {
+		req.LiveTaskIDs = nil
+	}
 	if d.hostSampler != nil {
 		req.HostSample = d.hostSampler.Latest()
 	}

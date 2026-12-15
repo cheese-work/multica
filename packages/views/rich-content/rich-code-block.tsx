@@ -147,7 +147,12 @@ export function CodeBlockShell({
 
   return (
     <div className="code-block-wrapper group/code relative my-3">
-      <div className="absolute top-0 right-0 z-10 flex items-center gap-1.5 px-2 py-1.5 opacity-0 transition-opacity group-hover/code:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
+      <div
+        className={cn(
+          "absolute top-0 right-0 z-10 flex items-center gap-1.5 px-2 py-1.5 opacity-0 transition-opacity duration-150 ease-ui-out motion-reduce:transition-none group-hover/code:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100",
+          copied && "opacity-100",
+        )}
+      >
         {language && (
           <span className="text-caption text-muted-foreground select-none">
             {language}
@@ -170,7 +175,14 @@ export function CodeBlockShell({
       {/* No extra right padding: `.rich-text-editor pre` outranks utility
           padding classes anyway, and the editable NodeView uses the same
           1rem — keeping them identical keeps line wrapping identical. */}
-      <pre className="!m-0">{children}</pre>
+      <pre
+        className={cn(
+          "!m-0 transition-shadow duration-200 ease-ui-out motion-reduce:transition-none",
+          copied && "ring-1 ring-success/40",
+        )}
+      >
+        {children}
+      </pre>
     </div>
   );
 }

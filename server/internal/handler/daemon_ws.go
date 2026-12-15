@@ -46,6 +46,13 @@ func (h *Handler) buildDaemonWebSocketIdentity(w http.ResponseWriter, r *http.Re
 		Capabilities:       r.Header.Get("X-Client-Capabilities"),
 		SessionRecheck:     middleware.DaemonSessionRecheckFromContext(r.Context()),
 	}
+	if pat, ok := middleware.PersonalAccessTokenFromContext(r.Context()); ok {
+		identity.PersonalAccessToken = &daemonws.PersonalAccessToken{
+			TokenPrefix: pat.TokenPrefix,
+			Scopes:      pat.Scopes,
+			WorkspaceID: pat.WorkspaceID,
+		}
+	}
 	if len(runtimeIDs) == 0 {
 		return identity, true
 	}

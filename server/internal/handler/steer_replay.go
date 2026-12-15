@@ -102,14 +102,22 @@ func (h *Handler) replayComment(ctx context.Context, issue db.Issue, task *db.Ag
 	// conversation. Replay explicit mentions, or a worker reply that the
 	// creation path already accepted and recorded in this run's input plan.
 	// Recomputed routing still checks current permissions and the self guard.
+	accepted := planned || unread
 	if actorType != "member" {
-		triggers = keepReplayableAgentTriggers(triggers, planned || unread)
+		triggers = keepReplayableAgentTriggers(triggers, accepted)
 	}
 	scoped := make([]commentAgentTrigger, 0, 1)
 	for _, trigger := range triggers {
 		if uuidToString(trigger.Agent.ID) == agentID {
 			scoped = append(scoped, trigger)
 		}
+	}
+	if len(scoped) == 0 && accepted {
+		scoped = h.replayAcceptedAgentFallback(ctx, issue, c.Content, parentComment, actorType, actorID, commentTriggerComputeOptions{
+			ExcludeTriggerCommentID: c.ID,
+			AuthoringTaskID:         c.SourceTaskID,
+			OriginatorUserID:        originatorUserID,
+		}, agentID)
 	}
 	if len(scoped) == 0 {
 		return replayOutcome{}

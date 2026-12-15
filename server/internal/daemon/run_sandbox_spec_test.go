@@ -302,3 +302,33 @@ func TestBuildRunSandboxSpec_CodexPackagesAndSymlinkedBinary(t *testing.T) {
 		})
 	}
 }
+
+// A task-local Claude --settings file lives outside the writable dirs (in the
+// task env root). Without a read-only bind the sandboxed claude cannot see it
+// and exits with "Settings file not found".
+func TestBuildRunSandboxSpec_BindsClaudeSettingsFileReadOnly(t *testing.T) {
+	f := newSpecFixture(t)
+	in := f.in
+	settings := filepath.Join(f.root, "run", "claude-runtime-skill-settings.json")
+	if err := os.WriteFile(settings, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in.ClaudeSettingsPath = settings
+	got, _ := buildRunSandboxSpec(in)
+	if !containsPath(got.ReadOnly, settings) {
+		t.Fatalf("settings file %s missing from read-only binds %v", settings, got.ReadOnly)
+	}
+
+	in.ClaudeSettingsPath = ""
+	got, _ = buildRunSandboxSpec(in)
+	if containsPath(got.ReadOnly, settings) {
+		t.Fatalf("settings file bound although ClaudeSettingsPath is empty")
+	}
+}
+
+func TestRunLaunchSandboxInputCarriesClaudeSettingsPath(t *testing.T) {
+	in := runLaunchInput{ClaudeSettingsPath: "/x/claude-runtime-skill-settings.json"}
+	if got := in.sandboxInput("", nil).ClaudeSettingsPath; got != in.ClaudeSettingsPath {
+		t.Fatalf("ClaudeSettingsPath = %q, want %q", got, in.ClaudeSettingsPath)
+	}
+}

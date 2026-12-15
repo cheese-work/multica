@@ -72,6 +72,8 @@ type CallbackResult struct {
 	ReturnTo string
 	// Origin is the frontend origin the flow started from, if any.
 	Origin string
+	// Desktop is true when the flow started from the Desktop app.
+	Desktop bool
 }
 
 // Team reports whether the handshake connected a team account.
@@ -96,7 +98,7 @@ func (s *Service) teamStore() (TeamStore, error) {
 // BeginTeamConnect starts the connect handshake for a workspace's team
 // account. The caller has already checked that actorID administers the
 // workspace.
-func (s *Service) BeginTeamConnect(ctx context.Context, workspaceID, actorID pgtype.UUID, toolkitSlug, returnTo string) (string, error) {
+func (s *Service) BeginTeamConnect(ctx context.Context, workspaceID, actorID pgtype.UUID, toolkitSlug, returnTo string, desktop bool) (string, error) {
 	if !SafeReturnPath(returnTo) {
 		returnTo = ""
 	}
@@ -119,6 +121,7 @@ func (s *Service) BeginTeamConnect(ctx context.Context, workspaceID, actorID pgt
 		WorkspaceID:  util.UUIDToString(workspaceID),
 		ConnectedBy:  util.UUIDToString(actorID),
 		ReturnTo:     returnTo,
+		Desktop:      desktop,
 		Exp:          s.now().Add(s.stateTTL).Unix(),
 	})
 	if err != nil {

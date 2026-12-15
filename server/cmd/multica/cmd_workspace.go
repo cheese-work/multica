@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"unicode/utf8"
@@ -633,7 +634,7 @@ func printWorkspace(cmd *cobra.Command, ws map[string]any) error {
 			runes := []rune(wsContext)
 			wsContext = string(runes[:57]) + "..."
 		}
-		headers := []string{"ID", "NAME", "SLUG", "DESCRIPTION", "CONTEXT", "PAUSED"}
+		headers := []string{"ID", "NAME", "SLUG", "DESCRIPTION", "CONTEXT", "PAUSED", "RUN GUARDS (EFFECTIVE)"}
 		rows := [][]string{{
 			strVal(ws, "id"),
 			strVal(ws, "name"),
@@ -641,12 +642,33 @@ func printWorkspace(cmd *cobra.Command, ws map[string]any) error {
 			desc,
 			wsContext,
 			strVal(ws, "scheduling_paused_at"),
+			effectiveRunGuardsSummary(ws),
 		}}
 		cli.PrintTable(os.Stdout, headers, rows)
 		return nil
 	}
 
 	return cli.PrintJSON(os.Stdout, ws)
+}
+
+// effectiveRunGuardsSummary renders the modes and thresholds the server
+// enforces (CHE-12636), so the table never shows a guard as off while the
+// server refuses runs. Empty when the server predates the field.
+func effectiveRunGuardsSummary(ws map[string]any) string {
+	g, ok := ws["effective_run_guards"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	num := func(key string) string {
+		if v, ok := g[key].(float64); ok {
+			return strconv.Itoa(int(v))
+		}
+		return "?"
+	}
+	return fmt.Sprintf("runaway=%s run_budget=%s weekly=%s(max %s runs) stop_loss=%s(%s runs, %s tokens)",
+		strVal(g, "runaway_mode"), strVal(g, "run_budget_mode"),
+		strVal(g, "weekly_run_guard_mode"), num("weekly_max_runs"),
+		strVal(g, "stop_loss_mode"), num("stop_loss_runs"), num("stop_loss_tokens"))
 }
 
 // resolveWorkspaceContextLossless reads workspace context byte-for-byte from

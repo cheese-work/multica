@@ -501,6 +501,9 @@ deleted_child_events AS (
 deleted_unread AS (
  DELETE FROM issue_unread WHERE workspace_id=$1
 ),
+deleted_notify_cursors AS (
+ DELETE FROM issue_notify_cursor WHERE workspace_id=$1
+),
 deleted_description_collab_state AS (
  DELETE FROM issue_description_collab_state WHERE workspace_id=$1
 ),
@@ -740,6 +743,15 @@ deleted_issue_run_taints AS (
 deleted_runtime_recovery_wakes AS (
     DELETE FROM runtime_recovery_wake WHERE workspace_id = $1
 ),
+deleted_github_rate_limit_resumes AS (
+    DELETE FROM github_rate_limit_resume WHERE workspace_id = $1
+),
+deleted_workspace_github_repos AS (
+    DELETE FROM workspace_github_repo WHERE workspace_id = $1
+),
+deleted_liveness_reconciles AS (
+    DELETE FROM liveness_reconcile WHERE workspace_id = $1
+),
 deleted_issue_checkpoints AS (
     DELETE FROM issue_checkpoint WHERE workspace_id = $1
 ),
@@ -912,6 +924,12 @@ deleted_workflow_webhook_events AS (
 ),
 deleted_workflow_webhook_endpoints AS (
     DELETE FROM workflow_webhook_endpoint WHERE workspace_id = $1
+),
+deleted_workflow_gate_evaluations AS (
+    DELETE FROM workflow_gate_evaluation WHERE workspace_id = $1
+),
+deleted_workflow_dispatch_decisions AS (
+    DELETE FROM workflow_dispatch_decision WHERE workspace_id = $1
 ),
 deleted_github_check_runs AS (
     DELETE FROM github_pull_request_check_run
@@ -1087,6 +1105,9 @@ WHERE channel_media_pending_object.workspace_id = $1
 // CHE-2510 elevation state and authorized operations: workspace-owned leaves, no FK.
 // CHE-2514 issue taint and its clear audit: workspace-owned leaves, no FK.
 // CHE-12141 runtime-recovery wake claims: workspace-owned leaf, no FK.
+// CHE-12263 GitHub rate-limit resume rows: workspace-owned leaf, no FK.
+// CHE-12428 GitHub repository ID bindings: workspace-owned leaf, no FK.
+// CHE-12196 liveness reconcile counters: workspace-owned leaf, no FK.
 // CHE-1862 vote-gate ledger: workspace-owned, a leaf with no dependents.
 // CHE-3490 single-use PASS receipts: workspace-owned leaf, no dependents.
 // CHE-1918 run-gate shadow ledger: workspace-owned, a leaf with no dependents
@@ -1104,6 +1125,8 @@ WHERE channel_media_pending_object.workspace_id = $1
 // CHE-755 provenance export audit rows: workspace-owned leaf, no dependents.
 // CHE-2031 inbound workflow webhook guard: workspace-owned leaves with no FK.
 // Nonces carry no workspace_id, so they go through their endpoint.
+// CHE-10255 gate evaluation evidence: workspace-owned, no FK.
+// CHE-11539 workflow failover decisions: workspace-owned, no FK.
 // Keep the two-system cleanup ledger until object storage has been settled.
 // Moving every row out of pending also prevents a concurrent media bind from
 // attaching an object after the workspace teardown commits. The reconciler
@@ -1111,6 +1134,64 @@ WHERE channel_media_pending_object.workspace_id = $1
 func (q *Queries) DeleteWorkspaceLeafData(ctx context.Context, workspaceID pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, deleteWorkspaceLeafData, workspaceID)
 	return err
+}
+
+const deleteWorkspaceMCPCallLogs = `-- name: DeleteWorkspaceMCPCallLogs :exec
+DELETE FROM mcp_call_log
+WHERE workspace_id = $1
+`
+
+func (q *Queries) DeleteWorkspaceMCPCallLogs(ctx context.Context, workspaceID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteWorkspaceMCPCallLogs, workspaceID)
+	return err
+}
+
+const deleteWorkspaceMCPOAuthData = `-- name: DeleteWorkspaceMCPOAuthData :exec
+WITH
+    deleted_codes AS (
+        DELETE FROM mcp_oauth_auth_code
+        WHERE mcp_oauth_auth_code.workspace_id = $1
+    ),
+    deleted_tokens AS (
+        DELETE FROM mcp_oauth_token
+        WHERE mcp_oauth_token.workspace_id = $1
+    )
+DELETE FROM mcp_oauth_grant
+WHERE mcp_oauth_grant.workspace_id = $1
+`
+
+// Delete workspace-bound MCP OAuth auth codes, tokens, and grants.
+func (q *Queries) DeleteWorkspaceMCPOAuthData(ctx context.Context, workspaceID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteWorkspaceMCPOAuthData, workspaceID)
+	return err
+}
+
+const deleteWorkspacePersonalAccessTokens = `-- name: DeleteWorkspacePersonalAccessTokens :many
+DELETE FROM personal_access_token
+WHERE workspace_id = $1
+RETURNING token_hash
+`
+
+// Delete PATs pinned to the deleted workspace (leaving global PATs with
+// workspace_id IS NULL untouched) and return their hashes for cache eviction.
+func (q *Queries) DeleteWorkspacePersonalAccessTokens(ctx context.Context, workspaceID pgtype.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, deleteWorkspacePersonalAccessTokens, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var token_hash string
+		if err := rows.Scan(&token_hash); err != nil {
+			return nil, err
+		}
+		items = append(items, token_hash)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const deleteWorkspacePluginData = `-- name: DeleteWorkspacePluginData :exec
@@ -1288,6 +1369,39 @@ ORDER BY t.issue_id
 // child's issue FOR NO KEY UPDATE. Ascending, so callers can lock in this order.
 func (q *Queries) ListIssueIDsOfTaskBatch(ctx context.Context, taskIds []pgtype.UUID) ([]pgtype.UUID, error) {
 	rows, err := q.db.Query(ctx, listIssueIDsOfTaskBatch, taskIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []pgtype.UUID{}
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listIssueOwnersWithTasks = `-- name: ListIssueOwnersWithTasks :many
+SELECT owner.id::uuid AS id
+FROM unnest($1::uuid[]) AS owner(id)
+CROSS JOIN LATERAL (
+    SELECT 1 FROM agent_task_queue WHERE issue_id = owner.id LIMIT 1
+) AS task
+ORDER BY owner.id
+`
+
+// Screen a bounded, already-fenced owner page on the server. The lateral
+// limit keeps each probe a single issue_id lookup instead of estimating a
+// join over all tasks. This is a hint only: the sweep still rechecks and locks
+// tasks before deletion, so a task that moved away is never deleted here.
+func (q *Queries) ListIssueOwnersWithTasks(ctx context.Context, issueIds []pgtype.UUID) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, listIssueOwnersWithTasks, issueIds)
 	if err != nil {
 		return nil, err
 	}

@@ -4,7 +4,8 @@ import { useEffect, useId, useRef, useState } from "react";
 import { CalendarDays, Check, ExternalLink, X } from "@multica/ui/icons";
 import { toast } from "sonner";
 import type { Issue, IssueProperty, IssuePropertyValue } from "@multica/core/types";
-import { hasUnknownActorRef, isListPropertyType, MAX_ISSUE_PROPERTY_SELECT_VALUES } from "@multica/core/types";
+import { actorRefsFromValue, hasUnknownActorRef, isListPropertyType, MAX_ISSUE_PROPERTY_SELECT_VALUES } from "@multica/core/types";
+import { useActorName } from "@multica/core/workspace/hooks";
 import {
   useSetIssueProperty,
   useUnsetIssueProperty,
@@ -21,6 +22,7 @@ import {
   PopoverContent,
 } from "@multica/ui/components/ui/popover";
 import { IconButton } from "@multica/ui/components/common/icon-button";
+import { TruncatedTooltip } from "@multica/ui/components/common/truncated-tooltip";
 import { Input } from "@multica/ui/components/ui/input";
 import { useLocale, useT } from "../../../i18n";
 import { matchesPinyin } from "../../../editor/extensions/pinyin-match";
@@ -133,20 +135,46 @@ export function CustomPropertyValueEditor({
 }
 
 /**
- * Mutation-free custom-property editor. Create flows use this while an issue
- * still exists only as a draft; issue detail wraps it above with the normal
- * optimistic mutations. List editors await onChange before clearing the draft.
+ * Plain-text form of what the default value trigger shows, for the hover
+ * tooltip that reveals it when the sidebar is too narrow to fit it. Returns
+ * `undefined` for an empty value, where nothing can be cut off.
  */
-export function CustomPropertyValueInput({
-  property,
-  value,
-  onChange,
-  defaultOpen = false,
-  open: controlledOpen,
-  onOpenChange: controlledOnOpenChange,
-  trigger,
-  triggerRender,
-}: {
+function customPropertyValueText(
+  property: IssueProperty,
+  value: IssuePropertyValue | undefined,
+  locale: string,
+  getActorName: (kind: "member" | "agent" | "squad", id: string) => string,
+): string | undefined {
+  if (value === undefined) return undefined;
+  const options = property.config.options ?? [];
+  switch (property.type) {
+    case "select":
+      return options.find((o) => o.id === value)?.name;
+    case "multi_select": {
+      const ids = Array.isArray(value) ? value : [];
+      const names = options.filter((o) => ids.includes(o.id)).map((o) => o.name);
+      return names.length > 0 ? names.join(", ") : undefined;
+    }
+    case "actor":
+    case "multi_actor": {
+      const names = actorRefsFromValue(value).map((ref) => getActorName(ref.kind, ref.id));
+      return names.length > 0 ? names.join(", ") : undefined;
+    }
+    case "multi_text":
+    case "multi_url":
+      return Array.isArray(value) && value.length > 0 ? value.join(", ") : undefined;
+    case "date":
+      return typeof value === "string"
+        ? formatDateOnly(value, { month: "short", day: "numeric" }, locale)
+        : String(value);
+    case "checkbox":
+      return undefined;
+    default:
+      return String(value);
+  }
+}
+
+type CustomPropertyValueInputProps = {
   property: IssueProperty;
   value: IssuePropertyValue | undefined;
   onChange: (value: IssuePropertyValue | undefined) => void | Promise<void>;
@@ -155,7 +183,58 @@ export function CustomPropertyValueInput({
   onOpenChange?: (open: boolean) => void;
   trigger?: React.ReactNode;
   triggerRender?: React.ReactElement<Record<string, unknown>>;
-}) {
+};
+
+/**
+ * Mutation-free custom-property editor. Create flows use this while an issue
+ * still exists only as a draft; issue detail wraps it above with the normal
+ * optimistic mutations. List editors await onChange before clearing the draft.
+ */
+export function CustomPropertyValueInput(props: CustomPropertyValueInputProps) {
+  const locale = useLocale();
+  // Actor names come from workspace queries; only actor types subscribe to
+  // them, so the other types keep rendering without a query client.
+  if (props.property.type === "actor" || props.property.type === "multi_actor") {
+    return <ActorCustomPropertyValueInput {...props} />;
+  }
+  return (
+    <CustomPropertyValueInputView
+      {...props}
+      truncationText={
+        props.trigger != null
+          ? undefined
+          : customPropertyValueText(props.property, props.value, locale, () => "")
+      }
+    />
+  );
+}
+
+function ActorCustomPropertyValueInput(props: CustomPropertyValueInputProps) {
+  const locale = useLocale();
+  const { getActorName } = useActorName();
+  return (
+    <CustomPropertyValueInputView
+      {...props}
+      truncationText={
+        props.trigger != null
+          ? undefined
+          : customPropertyValueText(props.property, props.value, locale, getActorName)
+      }
+    />
+  );
+}
+
+function CustomPropertyValueInputView({
+  property,
+  value,
+  onChange,
+  defaultOpen = false,
+  open: controlledOpen,
+  onOpenChange: controlledOnOpenChange,
+  trigger,
+  triggerRender,
+  truncationText,
+}: CustomPropertyValueInputProps & { truncationText: string | undefined }) {
   const { t } = useT("issues");
   const [internalOpen, setInternalOpen] = useState(defaultOpen);
   const [optionSearch, setOptionSearch] = useState("");
@@ -170,6 +249,7 @@ export function CustomPropertyValueInput({
 
   const commit = (next: IssuePropertyValue) => onChange(next);
   const clear = () => onChange(undefined);
+  const truncationTooltip = truncationText;
   const valueTrigger = trigger ?? (
     <CustomPropertyValueDisplay property={property} value={value} />
   );
@@ -205,6 +285,7 @@ export function CustomPropertyValueInput({
         onOpenChange={setOpen}
         align="start"
         trigger={valueTrigger}
+        truncationTooltip={truncationTooltip}
         triggerRender={triggerRender}
       >
         {emptyRow}
@@ -227,6 +308,7 @@ export function CustomPropertyValueInput({
           searchable={options.length > 7}
           onSearchChange={setOptionSearch}
           trigger={valueTrigger}
+          truncationTooltip={truncationTooltip}
           triggerRender={triggerRender}
         >
           {emptyRow}
@@ -265,6 +347,7 @@ export function CustomPropertyValueInput({
           searchable={options.length > 7}
           onSearchChange={setOptionSearch}
           trigger={valueTrigger}
+          truncationTooltip={truncationTooltip}
           triggerRender={triggerRender}
         >
           {emptyRow}
@@ -293,6 +376,7 @@ export function CustomPropertyValueInput({
           open={open}
           onOpenChange={setOpen}
           trigger={valueTrigger}
+          truncationTooltip={truncationTooltip}
           triggerRender={triggerRender}
           emptyRow={emptyRow}
         />
@@ -308,6 +392,7 @@ export function CustomPropertyValueInput({
           onCommit={commit}
           onClear={clear}
           trigger={valueTrigger}
+          truncationTooltip={truncationTooltip}
           triggerRender={triggerRender}
         />
       );
@@ -315,12 +400,14 @@ export function CustomPropertyValueInput({
       const date = typeof value === "string" ? dateOnlyToLocalDate(value) : undefined;
       return (
         <Popover open={open} onOpenChange={setOpen}>
-          <PopoverTrigger
-            className={triggerRender ? undefined : "flex items-center gap-1.5 cursor-pointer rounded-xs px-1 -mx-1 hover:bg-accent/30 transition-colors overflow-hidden"}
-            render={triggerRender}
-          >
-            {valueTrigger}
-          </PopoverTrigger>
+          <TruncatedTooltip content={truncationTooltip}>
+            <PopoverTrigger
+              className={triggerRender ? undefined : "flex items-center gap-1.5 cursor-pointer rounded-xs px-1 -mx-1 hover:bg-accent/30 transition-colors overflow-hidden"}
+              render={triggerRender}
+            >
+              {valueTrigger}
+            </PopoverTrigger>
+          </TruncatedTooltip>
           <PopoverContent className="w-auto p-0" align="start">
             {/* Empty value above the calendar — same position as DateOnlyPicker. */}
             <button
@@ -391,6 +478,7 @@ export function CustomPropertyValueInput({
           onClear={clear}
           emptyLabel={emptyLabel}
           trigger={valueTrigger}
+          truncationTooltip={truncationTooltip}
           triggerRender={triggerRender}
         />
       );
@@ -408,6 +496,7 @@ function TextishPropertyEditor({
   emptyLabel,
   trigger,
   triggerRender,
+  truncationTooltip,
 }: {
   property: IssueProperty;
   value: IssuePropertyValue | undefined;
@@ -418,6 +507,8 @@ function TextishPropertyEditor({
   emptyLabel: React.ReactNode;
   trigger?: React.ReactNode;
   triggerRender?: React.ReactElement<Record<string, unknown>>;
+  /** Full value shown on hover/focus only when the trigger is cut off. */
+  truncationTooltip?: React.ReactNode;
 }) {
   const { t } = useT("issues");
   const saved = value === undefined ? "" : String(value);
@@ -459,16 +550,18 @@ function TextishPropertyEditor({
 
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
-      <PopoverTrigger
-        className={triggerRender ? undefined : "flex items-center gap-1.5 cursor-pointer rounded-xs px-1 -mx-1 hover:bg-accent/30 transition-colors overflow-hidden"}
-        render={triggerRender}
-      >
-        {trigger ?? (value === undefined ? (
-          emptyLabel
-        ) : (
-          <CustomPropertyValueDisplay property={property} value={value} />
-        ))}
-      </PopoverTrigger>
+      <TruncatedTooltip content={truncationTooltip}>
+        <PopoverTrigger
+          className={triggerRender ? undefined : "flex items-center gap-1.5 cursor-pointer rounded-xs px-1 -mx-1 hover:bg-accent/30 transition-colors overflow-hidden"}
+          render={triggerRender}
+        >
+          {trigger ?? (value === undefined ? (
+            emptyLabel
+          ) : (
+            <CustomPropertyValueDisplay property={property} value={value} />
+          ))}
+        </PopoverTrigger>
+      </TruncatedTooltip>
       <PopoverContent className="w-64 p-2" align="start">
         <form
           onSubmit={(event) => {
@@ -522,6 +615,7 @@ function ListPropertyEditor({
   onClear,
   trigger,
   triggerRender,
+  truncationTooltip,
 }: {
   property: IssueProperty;
   value: IssuePropertyValue | undefined;
@@ -531,6 +625,8 @@ function ListPropertyEditor({
   onClear: () => void | Promise<void>;
   trigger?: React.ReactNode;
   triggerRender?: React.ReactElement<Record<string, unknown>>;
+  /** Full value shown on hover/focus only when the trigger is cut off. */
+  truncationTooltip?: React.ReactNode;
 }) {
   const { t } = useT("issues");
   const [draft, setDraft] = useState("");
@@ -584,12 +680,14 @@ function ListPropertyEditor({
 
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
-      <PopoverTrigger
-        className={triggerRender ? undefined : "flex items-center gap-1.5 cursor-pointer rounded-xs px-1 -mx-1 hover:bg-accent/30 transition-colors overflow-hidden"}
-        render={triggerRender}
-      >
-        {trigger}
-      </PopoverTrigger>
+      <TruncatedTooltip content={truncationTooltip}>
+        <PopoverTrigger
+          className={triggerRender ? undefined : "flex items-center gap-1.5 cursor-pointer rounded-xs px-1 -mx-1 hover:bg-accent/30 transition-colors overflow-hidden"}
+          render={triggerRender}
+        >
+          {trigger}
+        </PopoverTrigger>
+      </TruncatedTooltip>
       <PopoverContent className="w-64 p-2" align="start">
         {items.length > 0 && (
           <ul className="mb-2 max-h-48 overflow-y-auto">

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"slices"
@@ -11,9 +12,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/agentrolescope"
 	"github.com/multica-ai/multica/server/internal/designguard"
 	"github.com/multica-ai/multica/server/internal/issueworkflow"
 	"github.com/multica-ai/multica/server/internal/middleware"
+	"github.com/multica-ai/multica/server/internal/planreview"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/pkg/agent"
 	"github.com/multica-ai/multica/server/pkg/buildinfo"
@@ -275,10 +278,63 @@ func (h *Handler) guardChangesVerdict(ctx context.Context, q *db.Queries, prev d
 			return err
 		}
 	}
-	if !alreadyCounted && earlier+1 >= maxChangesRounds && def.Has(statusNeedDecision) {
+	limit := h.reviewRoundCap(ctx, q, prev)
+	if alreadyCounted || int(earlier)+1 < limit.rounds {
+		return nil
+	}
+	// A plan at its capped round with no critical finding passes with the
+	// findings as follow-ups; a critical one still stops for a person.
+	if limit.plan && !planreview.Escalates(planFindings(caller.findings)) {
+		if target, ok := passTarget(def, prev.Status); ok {
+			if err := h.guardReviewerIndependence(ctx, q, prev, def, caller); err != nil {
+				return err
+			}
+			params.Status = pgtype.Text{String: target, Valid: true}
+			return nil
+		}
+	}
+	if def.Has(statusNeedDecision) {
 		params.Status = pgtype.Text{String: statusNeedDecision, Valid: true}
 	}
 	return nil
+}
+
+// roundLimit is how many CHANGES rounds an issue gets, and whether it is a plan.
+type roundLimit struct {
+	rounds int
+	plan   bool
+}
+
+// reviewRoundCap is the issue's round cap: the workspace plan_review.max_rounds
+// (default 2) for a plan, design or spec issue (CHE-12321), maxChangesRounds
+// for any other. A read error keeps the general cap.
+func (h *Handler) reviewRoundCap(ctx context.Context, q *db.Queries, issue db.Issue) roundLimit {
+	if (agentrolescope.Config{}).ClassOf(issue.Title, "") != agentrolescope.Plan {
+		return roundLimit{rounds: maxChangesRounds}
+	}
+	ws, err := q.GetWorkspace(ctx, issue.WorkspaceID)
+	if err != nil {
+		return roundLimit{rounds: maxChangesRounds}
+	}
+	return roundLimit{rounds: planreview.FromSettings(ws.Settings).MaxRounds, plan: true}
+}
+
+func planFindings(findings []ReviewFinding) []planreview.Finding {
+	out := make([]planreview.Finding, len(findings))
+	for i, f := range findings {
+		out[i] = planreview.Finding{Severity: f.Severity, Category: f.Category}
+	}
+	return out
+}
+
+// passTarget is the status the step's agent_verdict(PASS) exit leads to.
+func passTarget(def *issueworkflow.Definition, from string) (string, bool) {
+	for _, e := range def.EdgesOf(from) {
+		if g, err := issueworkflow.ParseGuard(e.Guard); err == nil && g.Kind == issueworkflow.GuardAgentVerdict && g.Args[0] == "PASS" {
+			return e.To, true
+		}
+	}
+	return "", false
 }
 
 // guardReviewerIndependence refuses a PASS from a step with a reviewer handler
@@ -388,7 +444,7 @@ func (h *Handler) reviewRoundsCapped(ctx context.Context, q *db.Queries, prev db
 		return false, err
 	}
 	rounds, err := q.CountChangesRoundsForReviewContext(ctx, db.CountChangesRoundsForReviewContextParams{IssueID: prev.ID, HasPr: hasPR})
-	if err != nil || rounds < maxChangesRounds {
+	if err != nil || int(rounds) < h.reviewRoundCap(ctx, q, prev).rounds {
 		return false, err
 	}
 	params.Status = pgtype.Text{String: statusNeedDecision, Valid: true}
@@ -432,6 +488,12 @@ func (w *workflowWrite) recordVerdict(ctx context.Context, q *db.Queries, moved 
 		return nil
 	}
 	action := map[string]string{"CHANGES": activityChangesRequested, "PASS": activityPassed}[verdictOf(def, prev.Status, w.pre.Status.String, w.caller.findings)]
+	// A capped plan round that the guard turned into a PASS exit is an effective
+	// PASS: it carries no blocker, and its findings are deferred (CHE-12321).
+	deferred := planFollowUpsConverted(def, prev, w.pre.Status.String, moved.Status, action)
+	if deferred {
+		action = activityPassed
+	}
 	if action == "" || (action == activityPassed && w.handoff != nil && w.handoff.signerMissing != "") {
 		// A PASS the workflow could not route to its signer stands for
 		// nothing: recording it would make this agent the latest signer while
@@ -440,7 +502,11 @@ func (w *workflowWrite) recordVerdict(ctx context.Context, q *db.Queries, moved 
 	}
 	prID, head := runReviewHead(w.caller.run)
 	findings, _ := json.Marshal(w.caller.findings)
-	details, _ := json.Marshal(map[string]string{"findings": string(findings), "pull_request_id": prID, "head_sha": head})
+	record := map[string]string{"findings": string(findings), "pull_request_id": prID, "head_sha": head}
+	if deferred {
+		record["findings"], record["deferred_findings"] = "[]", string(findings)
+	}
+	details, _ := json.Marshal(record)
 	if _, err = q.CreateActivity(ctx, db.CreateActivityParams{
 		ID:          dbid.NewV7(),
 		WorkspaceID: prev.WorkspaceID,
@@ -449,8 +515,18 @@ func (w *workflowWrite) recordVerdict(ctx context.Context, q *db.Queries, moved 
 		ActorID:     w.caller.run.AgentID,
 		Action:      action,
 		Details:     details,
-	}); err != nil || action != activityChangesRequested || moved.Status != statusNeedDecision || w.pre.Status.String == statusNeedDecision {
+	}); err != nil {
 		return err
+	}
+	if deferred {
+		_, err = q.CreateComment(ctx, db.CreateCommentParams{
+			ID: dbid.NewV7(), IssueID: prev.ID, WorkspaceID: prev.WorkspaceID, AuthorType: "system",
+			AuthorID: pgtype.UUID{Valid: true}, Content: planFollowUpChecklist(w.caller.findings), Type: "system",
+		})
+		return err
+	}
+	if action != activityChangesRequested || moved.Status != statusNeedDecision || w.pre.Status.String == statusNeedDecision {
+		return nil
 	}
 	// The guard rewrote this CHANGES verdict to need_decision: it was the
 	// maxChangesRounds-th distinct reviewed head. Record the cap so the count restarts
@@ -462,4 +538,28 @@ func (w *workflowWrite) recordVerdict(ctx context.Context, q *db.Queries, moved 
 	id, err := recordRoundsCap(ctx, q, moved, w.caller.run.AgentID)
 	w.capped = &roundsCap{rounds: int(rounds), activityID: id}
 	return err
+}
+
+// planFollowUpsConverted reports whether a CHANGES verdict on a plan moved the
+// issue along the step's PASS exit instead of the exit the agent named: the
+// capped round of guardChangesVerdict (CHE-12321).
+func planFollowUpsConverted(def *issueworkflow.Definition, prev db.Issue, requested, moved, action string) bool {
+	return action == activityChangesRequested && moved != requested && moved != statusNeedDecision &&
+		def.VerdictOf(prev.Status, moved) == "PASS" &&
+		(agentrolescope.Config{}).ClassOf(prev.Title, "") == agentrolescope.Plan
+}
+
+// planFollowUpChecklist is the comment that carries a capped plan review's
+// findings to the implementation: one unchecked item per finding.
+func planFollowUpChecklist(findings []ReviewFinding) string {
+	var b strings.Builder
+	b.WriteString("Plan review reached its round cap. These findings are not blockers; check each one during implementation or code review.\n\n")
+	for _, f := range findings {
+		category := ""
+		if f.Category != "" {
+			category = " " + f.Category + ":"
+		}
+		fmt.Fprintf(&b, "- [ ] [%s]%s %s\n", f.Severity, category, strings.Join(strings.Fields(f.Summary), " "))
+	}
+	return b.String()
 }

@@ -420,6 +420,12 @@ func (h *Handler) UploadFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	workspaceID := h.resolveWorkspaceID(r)
+	// A workspace-bound PAT uploads only into its own workspace: not into
+	// another one, and not as a user-level file outside any workspace.
+	if patBoundToOtherWorkspace(r, workspaceID) {
+		writeError(w, http.StatusForbidden, "token is bound to a different workspace")
+		return
+	}
 
 	err := parseUploadForm(w, r)
 	if r.MultipartForm != nil {
@@ -1008,11 +1014,17 @@ func (h *Handler) loadAttachmentForDownload(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusNotFound, "attachment not found")
 		return db.Attachment{}, false
 	}
+	// A workspace-bound PAT likewise reads only its own workspace's files.
+	if patBoundToOtherWorkspace(r, workspaceID) {
+		writeError(w, http.StatusNotFound, "attachment not found")
+		return db.Attachment{}, false
+	}
 	if !isTaskTokenRequest(r) && h.MembershipCache.Get(r.Context(), userID, workspaceID) {
-		if !h.requireAttachmentVisible(w, r, workspaceID, att) {
+		if h.denyWithheldAttachment(w, r, att) || !h.requireAttachmentVisible(w, r, workspaceID, att) {
 			return db.Attachment{}, false
 		}
 		h.MembershipCache.Set(r.Context(), userID, workspaceID)
+		return att, true
 	}
 	member, err := h.getWorkspaceMember(r.Context(), userID, workspaceID)
 	if err != nil {
@@ -1091,7 +1103,7 @@ func (h *Handler) DownloadAttachment(w http.ResponseWriter, r *http.Request) {
 		h.setAttachmentPreviewSecurityHeaders(w)
 		http.Redirect(w, r, signedURL, http.StatusFound)
 	case attachmentDownloadModeProxy:
-		h.proxyAttachmentDownload(w, r, att, key, false)
+		h.proxyAttachmentDownload(w, r, att, key, false, true)
 	default:
 		writeError(w, http.StatusInternalServerError, "invalid attachment download mode")
 	}
@@ -1165,7 +1177,7 @@ func shouldProxyAttachmentURL(rawURL string) bool {
 //     (serveProxyRange). Multi-range is not implemented on this path; per
 //     RFC 7233 it is ignored and the full body is served (200), matching the
 //     seekable path's successful outcome rather than failing with 416.
-func (h *Handler) proxyAttachmentDownload(w http.ResponseWriter, r *http.Request, att db.Attachment, key string, forceAttachment bool) {
+func (h *Handler) proxyAttachmentDownload(w http.ResponseWriter, r *http.Request, att db.Attachment, key string, forceAttachment, cacheInline bool) {
 	reader, err := h.Storage.GetReader(r.Context(), key)
 	if err != nil {
 		if writeRequestCancellation(w, r, err) {
@@ -1194,7 +1206,13 @@ func (h *Handler) proxyAttachmentDownload(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Content-Disposition", disposition)
 	// no-store predates Range support; keep it. Range/206 semantics are
 	// independent of caching — clients resume via Content-Range, not the cache.
-	w.Header().Set("Cache-Control", "no-store")
+	// Only the authenticated /download route opts into caching inline media:
+	// the bytes behind an attachment id never change (see thumbnailCacheControl).
+	cacheControl := "no-store"
+	if cacheInline && !forceAttachment && strings.HasPrefix(disposition, "inline") {
+		cacheControl = thumbnailCacheControl
+	}
+	w.Header().Set("Cache-Control", cacheControl)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	h.setAttachmentPreviewSecurityHeaders(w)
 

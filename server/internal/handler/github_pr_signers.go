@@ -30,9 +30,10 @@ type pullRequestSignersResponse struct {
 
 // GetPullRequestSigners (GET /api/github/pull-requests/signers) returns the
 // agents whose trusted PASS stands on the exact head of a stored pull request,
-// the PR author and whether comment protection is on. Members and agents read
-// it alike. 400: a bad repo, pr, head or issue. 404: the PR is not stored or
-// the issue does not exist. 409: the issue is not linked to the PR.
+// the PR author, the contributor author set, and whether comment protection is
+// on. Members and agents read it alike. 400: a bad repo, pr, head or issue.
+// 404: the PR is not stored or the issue does not exist. 409: the issue is not
+// linked to the PR.
 func (h *Handler) GetPullRequestSigners(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	repo := q.Get("repo")

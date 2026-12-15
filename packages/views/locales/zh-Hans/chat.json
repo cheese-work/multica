@@ -473,6 +473,12 @@
       "label": "预设",
       "inherit": "继承",
       "base": "基础"
+    },
+    "runtime": {
+      "label": "运行时",
+      "override": "已覆盖",
+      "offline": "离线",
+      "reset": "重置为默认"
     }
   },
   "annotations": {

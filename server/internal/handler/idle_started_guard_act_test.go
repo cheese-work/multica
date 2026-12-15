@@ -332,3 +332,19 @@ func TestIdleStartedGuardActNoSquadHumanWaitIsBlockedNotNeedDecision(test *testi
 		test.Fatal("blocked_reason does not name the member-filtered wakeup")
 	}
 }
+
+// A parent whose only open sub-issue is stalled is moved, and the persisted
+// system comment says why that sub-issue did not count as a continuation.
+func TestIdleStartedGuardActCommentExplainsStalledChildren(test *testing.T) {
+	fixture := newIdleActFixture(test, 5)
+	dbfx.Exec(test, `UPDATE comment SET content = 'finished my part' WHERE issue_id = $1`, fixture.issue)
+	fixture.childIssue(test, "blocked")
+	fixture.sweep(test)
+	if got := fixture.status(test); got != "blocked" {
+		test.Fatalf("status = %q, want blocked", got)
+	}
+	const reason = "Open sub-issues with no active run, wakeup, pending PR check or open decision under 72 hours old do not count as a continuation."
+	if got := dbfx.Count(test, `SELECT count(*) FROM comment WHERE issue_id = $1 AND author_type = 'system' AND content LIKE 'Idle started-issue guard:%' AND position($2 in content) > 0`, fixture.issue, reason); got != 1 {
+		test.Fatalf("system comments naming the stalled-children reason = %d, want 1", got)
+	}
+}
