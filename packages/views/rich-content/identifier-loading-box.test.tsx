@@ -108,17 +108,18 @@ describe("RichContent bare-key loading box", () => {
     expect(container.querySelector("[data-issue-chip-loading]")).toBeNull();
   });
 
-  it("falls back to a compact non-link chip when the lookup 404s", async () => {
+  it("falls back to the plain key text when the lookup 404s", async () => {
     const { container } = renderKey();
     await waitFor(() => expect(api.getIssue).toHaveBeenCalledTimes(1));
 
     await act(async () => settle(new ApiError("Not found", 404, "Not Found")));
 
-    await waitFor(() => expect(container.querySelector("[data-issue-chip-loading]")).not.toHaveAttribute("aria-busy"));
+    await waitFor(() =>
+      expect(container.querySelector("[data-issue-chip-loading]")).toBeNull(),
+    );
     expect(container.querySelector(".issue-mention")).toBeNull();
     expect(container.textContent).toContain("see MUL-7 now");
     expect(container.querySelector("a")).toBeNull();
-    expect(container.querySelector("[data-issue-chip-loading] svg")).not.toBeNull();
   });
 
   it("keeps the loading and missing-title chips compact", async () => {

@@ -154,7 +154,7 @@ function IssueMentionLink({
  * Two entry points reach this, and they need DIFFERENT misses, which is why the
  * fallback is a prop rather than baked in:
  *   - the autolink preprocessor, which routes bare prose through
- *     `mention://issue/<identifier>` — a miss keeps a compact non-link chip;
+ *     `mention://issue/<identifier>` — a miss restores the original text.
  *   - a bare in-app issue URL, whose miss must stay the original anchor. The
  *     author wrote a link; degrading it to text would strip a working link off
  *     an issue this workspace simply cannot see.
@@ -169,14 +169,14 @@ function IdentifierIssueMentionLink({
 }: {
   identifier: string;
   fallback: ReactNode;
-  /** Show a compact fallback for an unresolved autolinked key. */
+  /** Show a compact chip while an autolinked key loads. */
   stableBox?: boolean;
 }) {
   const issue = useResolveIssueIdentifier(identifier);
   if (issue === undefined && stableBox) {
     return <IssueChipLoading identifier={identifier} />;
   }
-  if (!issue) return stableBox ? <IssueChipLoading identifier={identifier} loading={false} /> : <>{fallback}</>;
+  if (!issue) return <>{fallback}</>;
   return <IssueMentionLink issueId={issue.id} label={identifier} />;
 }
 
