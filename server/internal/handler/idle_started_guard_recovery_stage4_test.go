@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -10,6 +11,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/reviewindependence"
+	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -751,4 +754,145 @@ func TestStage4_ConcurrentTicksShareOneBoundedRefresh(t *testing.T) {
 		t.Fatalf("refresh calls = %d, want exactly 1 for one occurrence and head vector", calls.Load())
 	}
 	f.wantHold(t, recoveryReasonProofUnavailable)
+}
+
+// Round 2 P1 freshness: only the timestamps change. The head and rollup still
+// match, but the snapshot is no longer usable, so the prepared author route is
+// rejected under the lock and the issue holds on unknown proof.
+func TestStage4_SnapshotFreshnessChangeBeforeClaimInvalidatesAuthorRoute(t *testing.T) {
+	for _, tc := range []struct{ name, mutate string }{
+		{"PR updated after the snapshot", `UPDATE github_pull_request SET pr_updated_at = now() + interval '1 second' WHERE id = $1`},
+		{"snapshot ages out", `UPDATE github_pull_request SET snapshot_fetched_at = now() - interval '31 minutes', pr_updated_at = now() - interval '40 minutes' WHERE id = $1`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newStage4Fixture(t)
+			f.reviewerRun(t, f.anthropic, "failed", "exit status 143")
+			pr := f.pr(t, "open", "fresh001", "FAILURE")
+			recoveryBeforeMoveHook = oneShot(func() { dbfx.Exec(t, tc.mutate, pr) })
+			t.Cleanup(func() { recoveryBeforeMoveHook = func() {} })
+
+			if err := f.recoverNow(t); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.assignee(t); got == f.authorID {
+				t.Fatalf("a red route prepared on a snapshot that is no longer fresh was committed")
+			}
+			if n := f.tasksFor(t, f.authorID); n != 0 {
+				t.Fatalf("stale author dispatches = %d, want 0", n)
+			}
+			f.wantHold(t, recoveryReasonProofUnavailable)
+		})
+	}
+}
+
+// Round 2 P1 eligibility: a real open provider_breaker (no manual provider hold)
+// on the assigned reviewer's provider yields exactly one independent
+// replacement task and none for the blocked reviewer.
+func TestStage4_OpenProviderBreakerReplacesAssignedReviewer(t *testing.T) {
+	f := newStage4Fixture(t)
+	f.pr(t, "open", "brk00001", "SUCCESS")
+	var model string
+	dbfx.QueryRow(t, `SELECT model FROM agent WHERE id = $1`, f.anthropic).Scan(&model)
+	provider, ok := service.ResolveBreakerProvider(model)
+	if !ok {
+		t.Fatalf("model %q has no breaker provider", model)
+	}
+	dbfx.Exec(t, `INSERT INTO provider_breaker (workspace_id, provider, state, opened_at, next_probe_at) VALUES ($1, $2, 'open', now(), now() + interval '10 minutes')`, testWorkspaceID, provider)
+	t.Cleanup(func() {
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM provider_breaker WHERE workspace_id = $1 AND provider = $2`, testWorkspaceID, provider)
+	})
+
+	if err := f.recoverNow(t); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.assignee(t); got != f.openai {
+		t.Fatalf("assignee = %s, want the independent replacement %s", got, f.openai)
+	}
+	if n := f.tasksFor(t, f.openai); n != 1 {
+		t.Fatalf("replacement tasks = %d, want 1", n)
+	}
+	if n := f.tasksFor(t, f.anthropic); n != 0 {
+		t.Fatalf("breaker-held reviewer got %d tasks", n)
+	}
+	f.wantClaimTo(t, f.openai)
+}
+
+// Round 2 P2 refresh budget across servers: two independent workers (the
+// in-process gate is bypassed) run the refresh once per occurrence and head
+// vector, and a later worker sees the durable marker.
+func TestStage4_RefreshBudgetIsSharedAcrossServers(t *testing.T) {
+	f := newStage4Fixture(t)
+	issue := f.reload(t)
+	key := util.UUIDToString(issue.ID) + "|created:" + f.issueID + "|pr@head"
+	var calls atomic.Int32
+	refresh := func() { calls.Add(1); time.Sleep(100 * time.Millisecond) }
+
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			testHandler.refreshAcrossServers(context.Background(), issue, key, refresh)
+		}()
+	}
+	wg.Wait()
+	testHandler.refreshAcrossServers(context.Background(), issue, key, refresh)
+	if calls.Load() != 1 {
+		t.Fatalf("refresh calls across workers = %d, want 1", calls.Load())
+	}
+	other := key + "2"
+	testHandler.refreshAcrossServers(context.Background(), issue, other, refresh)
+	if calls.Load() != 2 {
+		t.Fatalf("a new head vector must get its own refresh, calls = %d", calls.Load())
+	}
+}
+
+// Round 2 P2 default path: with the policy absent, off or shadow, completion
+// reads no contributor commits and refreshes nothing even for an unhealthy
+// reviewer; mode on is the control that proves the read would otherwise happen.
+func TestStage4_CompletionDoesNoExternalReadsUnlessModeOn(t *testing.T) {
+	for _, mode := range []string{"absent", "off", "shadow", "on"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newStage4Fixture(t)
+			for k, v := range thirdLabReviewIndependenceSetting {
+				dbfx.Exec(t, `UPDATE workspace SET settings = settings || jsonb_build_object($2::text, $3::jsonb) WHERE id = $1`, testWorkspaceID, k, string(mustJSON(t, v)))
+			}
+			switch mode {
+			case "absent":
+				dbfx.Exec(t, `UPDATE workspace SET settings = settings - 'step_watchdog' WHERE id = $1`, testWorkspaceID)
+			default:
+				dbfx.Exec(t, `UPDATE workspace SET settings = jsonb_set(settings, '{step_watchdog,mode}', to_jsonb($2::text)) WHERE id = $1`, testWorkspaceID, mode)
+			}
+			f.pr(t, "open", "mode0001", "SUCCESS")
+			dbfx.Exec(t, `UPDATE agent SET scheduling_paused_at = now() WHERE id = $1`, f.anthropic)
+			taskID := f.reviewerRun(t, f.anthropic, "completed", "")
+			task, err := testHandler.Queries.GetAgentTask(context.Background(), parseUUID(taskID))
+			if err != nil {
+				t.Fatal(err)
+			}
+			dbfx.Exec(t, `UPDATE issue SET created_at = now() - interval '30 minutes' WHERE id = $1`, f.issueID)
+			var reads, refreshes atomic.Int32
+			testHandler.readPRCommits = func(context.Context, int64, string, string, int32) ([]reviewindependence.PRCommit, error) {
+				reads.Add(1)
+				return nil, errors.New("not needed")
+			}
+			testHandler.recoveryPRRefreshHook = func(context.Context, db.ListEdgePullRequestsRow) error { refreshes.Add(1); return nil }
+			t.Cleanup(func() { testHandler.readPRCommits = nil; testHandler.recoveryPRRefreshHook = nil })
+
+			testHandler.maybeRecoverOnCompletion(context.Background(), &task)
+
+			if mode == "on" {
+				if reads.Load() == 0 {
+					t.Fatalf("control: mode on must read the contributor commits")
+				}
+				return
+			}
+			if reads.Load() != 0 || refreshes.Load() != 0 {
+				t.Fatalf("mode %s made %d commit reads and %d refreshes, want none", mode, reads.Load(), refreshes.Load())
+			}
+			if rows := f.recoverRows(t); len(rows) != 0 || f.assignee(t) != f.anthropic {
+				t.Fatalf("mode %s changed the issue: rows=%d assignee=%s", mode, len(rows), f.assignee(t))
+			}
+		})
+	}
 }

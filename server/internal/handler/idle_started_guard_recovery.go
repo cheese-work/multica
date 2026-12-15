@@ -1048,6 +1048,16 @@ func (h *Handler) maybeRecoverOnCompletion(ctx context.Context, task *db.AgentTa
 // facts change between classification and the locked claim, it classifies again
 // outside the locks, at most three times; the next tick retries after that.
 func (h *Handler) recoverRouted(ctx context.Context, trigger recoveryTrigger, issue db.Issue, reason string, idleSince time.Time, allowRefresh bool) error {
+	// Mode gate before any classification: with the policy absent, off or shadow
+	// no PR proof, contributor read or GitHub call may run. The writer checks
+	// the mode again under its locks.
+	ws, err := h.Queries.GetWorkspace(ctx, issue.WorkspaceID)
+	if err != nil {
+		return err
+	}
+	if !stepWatchdogPolicyFromSettings(ws.Settings).CanMutate() {
+		return nil
+	}
 	const maxPlans = 3
 	for attempt := 0; attempt < maxPlans; attempt++ {
 		if attempt > 0 {

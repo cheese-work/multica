@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -289,4 +290,41 @@ func (g *recoveryRefreshGate) do(key string, now time.Time, refresh func()) {
 	}
 	g.mu.Unlock()
 	entry.once.Do(refresh)
+}
+
+const recoveryProofRefreshAction = "recovery_proof_refresh"
+
+// refreshAcrossServers runs refresh at most once per key across every server:
+// a transaction-scoped advisory lock (no row lock is held) serializes peers, and
+// a system activity marker records that the one bounded refresh for this
+// occurrence and head vector already happened, whatever it returned. The network
+// call runs inside the advisory lock only; no issue, claim or ledger row is
+// locked. When the lock cannot be taken in time the refresh is skipped, never
+// doubled.
+func (h *Handler) refreshAcrossServers(ctx context.Context, issue db.Issue, key string, refresh func()) {
+	lockCtx, cancel := context.WithTimeout(ctx, recoveryRefreshTimeout+5*time.Second)
+	defer cancel()
+	tx, err := h.TxStarter.Begin(lockCtx)
+	if err != nil {
+		return
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	if _, err := tx.Exec(lockCtx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, key); err != nil {
+		return
+	}
+	var done bool
+	if err := tx.QueryRow(lockCtx, `SELECT EXISTS (SELECT 1 FROM activity_log WHERE issue_id = $1 AND action = $2 AND details->>'key' = $3)`,
+		issue.ID, recoveryProofRefreshAction, key).Scan(&done); err != nil || done {
+		return
+	}
+	refresh()
+	details, _ := json.Marshal(map[string]string{"key": key})
+	if _, err := h.Queries.WithTx(tx).CreateActivity(lockCtx, db.CreateActivityParams{
+		WorkspaceID: issue.WorkspaceID, IssueID: issue.ID,
+		ActorType: pgtype.Text{String: "system", Valid: true},
+		Action:    recoveryProofRefreshAction, Details: details,
+	}); err != nil {
+		return
+	}
+	_ = tx.Commit(lockCtx)
 }
