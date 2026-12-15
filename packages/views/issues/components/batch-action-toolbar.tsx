@@ -408,7 +408,7 @@ export function BatchActionToolbar({
           .mutateAsync({
             id: i.id,
             ...pending.updates,
-            ...(choice.stopPreviousRuns ? { stop_previous_assignee_runs: true } : {}),
+            stop_previous_assignee_runs: choice.stopPreviousRuns,
             handoff_preview: choice.preview,
           })
           .then(() => [i.id]);
@@ -446,6 +446,7 @@ export function BatchActionToolbar({
           mode: "assign",
           assigneeType: updates.assignee_type,
           assigneeId: updates.assignee_id,
+          ...(updates.stop_previous_assignee_runs !== undefined ? { stopPreviousAssigneeRuns: updates.stop_previous_assignee_runs } : {}),
           onApplied: clearSelectionOnApply ? clear : undefined,
         });
         return;

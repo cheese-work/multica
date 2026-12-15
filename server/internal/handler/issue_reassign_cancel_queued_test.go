@@ -54,8 +54,22 @@ func insertQueuedPriorOwnerTask(t *testing.T, agentID, issueID, kind string) str
 
 func reassignIssue(t *testing.T, issueID, assigneeType, assigneeID string) {
 	t.Helper()
+	reassignIssueWith(t, issueID, map[string]any{"assignee_type": assigneeType, "assignee_id": assigneeID})
+}
+
+// reassignIssueKeepingRuns reassigns with stop_previous_assignee_runs=false
+// (CHE-12534 opt-out). By default a reassignment now stops every unfinished run
+// of the previous assignee; the CHE-12369 queued-only boundary tested here is
+// what remains when a caller opts out.
+func reassignIssueKeepingRuns(t *testing.T, issueID, assigneeType, assigneeID string) {
+	t.Helper()
+	reassignIssueWith(t, issueID, map[string]any{"assignee_type": assigneeType, "assignee_id": assigneeID, "stop_previous_assignee_runs": false})
+}
+
+func reassignIssueWith(t *testing.T, issueID string, body map[string]any) {
+	t.Helper()
 	w := httptest.NewRecorder()
-	req := newRequest("PUT", "/api/issues/"+issueID, map[string]any{"assignee_type": assigneeType, "assignee_id": assigneeID})
+	req := newRequest("PUT", "/api/issues/"+issueID, body)
 	req = withURLParam(req, "id", issueID)
 	testHandler.UpdateIssue(w, req)
 	if w.Code != http.StatusOK {
@@ -78,7 +92,7 @@ func TestUpdateIssueReassignCancelsOnlyQueuedAssignmentRunsOfPreviousAgent(t *te
 	oldWakeup := insertQueuedPriorOwnerTask(t, oldAgent, issueID, "wakeup")
 	otherQueued := insertQueuedPriorOwnerTask(t, otherAgent, issueID, "assignment")
 
-	reassignIssue(t, issueID, "agent", newAgent)
+	reassignIssueKeepingRuns(t, issueID, "agent", newAgent)
 
 	if got := taskStatus(t, staleQueued); got != "cancelled" {
 		t.Fatalf("previous owner's queued assignment run = %q, want cancelled", got)
@@ -150,7 +164,7 @@ func TestBatchUpdateIssueReassignCancelsPreviousAgentsQueuedRun(t *testing.T) {
 	w := httptest.NewRecorder()
 	req := newRequest("POST", "/api/issues/batch-update", map[string]any{
 		"issue_ids": []string{issueID},
-		"updates":   map[string]any{"assignee_type": "agent", "assignee_id": newAgent},
+		"updates":   map[string]any{"assignee_type": "agent", "assignee_id": newAgent, "stop_previous_assignee_runs": false},
 	})
 	testHandler.BatchUpdateIssues(w, req)
 	if w.Code != http.StatusOK {
@@ -223,7 +237,7 @@ func TestCancelQueuedPriorAssigneeRunsKeepsRunThatAbsorbedAComment(t *testing.T)
 		t.Fatalf("seed absorbed comment: %v", err)
 	}
 
-	reassignIssue(t, issueID, "agent", newAgent)
+	reassignIssueKeepingRuns(t, issueID, "agent", newAgent)
 
 	if got := taskStatus(t, absorbing); got != "queued" {
 		t.Fatalf("run that absorbed a comment = %q, want queued", got)
@@ -363,7 +377,7 @@ func TestReassignKeepsAssignmentRunThatAbsorbedAMention(t *testing.T) {
 		t.Fatalf("seed absorbed mention: %v", err)
 	}
 
-	reassignIssue(t, issueID, "agent", newAgent)
+	reassignIssueKeepingRuns(t, issueID, "agent", newAgent)
 
 	if got := taskStatus(t, absorbing); got != "queued" {
 		t.Fatalf("assignment run that absorbed a mention = %q, want queued", got)
