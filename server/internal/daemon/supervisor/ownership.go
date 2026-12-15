@@ -187,6 +187,20 @@ func (r *OwnershipRegistry) ReleaseCleanup(genID string) {
 	}
 }
 
+// Facts returns what genID last published, and whether it published anything.
+func (r *OwnershipRegistry) Facts(genID string) (OwnershipFacts, bool) {
+	if r == nil {
+		return OwnershipFacts{}, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	g, ok := r.gens[genID]
+	if !ok {
+		return OwnershipFacts{}, false
+	}
+	return g.facts, g.published
+}
+
 // Publish records the generation's own facts.
 func (r *OwnershipRegistry) Publish(genID string, facts OwnershipFacts) error {
 	if r == nil {
