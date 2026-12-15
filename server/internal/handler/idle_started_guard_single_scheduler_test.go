@@ -110,7 +110,13 @@ func TestStep5_OnHumanWaitPastLegacyHoursGetsOneVisibleHold(t *testing.T) {
 	if n := len(f.recoverRows(t)); n != 0 {
 		t.Fatalf("recover rows = %d, want 0: a wait is never dispatch permission", n)
 	}
-	if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND status IN ('queued','dispatched','running') AND NOT COALESCE(is_leader_task, false)`, f.issueID); n != 0 {
+	// The legacy hold's own owner alert ("Idle started issue moved") is the
+	// owner-bearing half of the visible hold: exactly one. Any other live task
+	// would be a recovery dispatch.
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND status IN ('queued','dispatched','running') AND COALESCE(trigger_summary, '') = 'Idle started issue moved'`, f.issueID); n != 1 {
+		t.Fatalf("hold owner alerts = %d, want exactly 1", n)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND status IN ('queued','dispatched','running') AND COALESCE(trigger_summary, '') <> 'Idle started issue moved'`, f.issueID); n != 0 {
 		t.Fatalf("recovery tasks = %d, want 0", n)
 	}
 }
