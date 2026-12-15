@@ -27,7 +27,7 @@ const (
 	incidentWaitingKey = "incident_waiting"       // issue IDs already told that their run waits
 	incidentRetriedKey = "incident_retried"       // run IDs whose close retry has a final outcome
 	incidentOutcomeKey = "incident_retry_outcome" // JSON string of incident.RetryOutcome, kept until the close comment
-	incidentMovedKey   = "incident_moved"         // number of issues moved so far, written after each committed move
+	incidentMovedKey   = "incident_moved"         // number of issues moved so far, counted in each move's own transaction
 	incidentDMDueKey   = "incident_dm_due"        // the one DM has not been composed and sent yet
 	// incidentRetryPatience is how long a close retry may wait for the shared admission to stop pacing it.
 	incidentRetryPatience = 6 * time.Hour
@@ -153,7 +153,7 @@ func (handler *Handler) executeIncidentMoves(ctx context.Context, workspaceID, i
 	}
 	var failures error
 	for _, move := range resp.plan.Moves {
-		ok, err := handler.applyIncidentMove(ctx, workspaceID, move)
+		ok, err := handler.applyIncidentMove(ctx, workspaceID, incidentID, move)
 		if err != nil {
 			slog.Warn("incident_response: reroute failed", "issue_id", move.IssueID, "to_agent_id", move.To, "error", err)
 			resp.failed = append(resp.failed, fmt.Sprintf("%s: not moved (%v)", move.IssueID, err))
@@ -161,25 +161,10 @@ func (handler *Handler) executeIncidentMoves(ctx context.Context, workspaceID, i
 			continue
 		}
 		if ok {
-			resp.moved = append(resp.moved, move)
-			// Kept on the incident right away: the DM states committed moves, and a later sweep must still know them.
-			failures = errors.Join(failures, handler.countIncidentMove(ctx, incidentID))
+			resp.moved = append(resp.moved, move) // already counted on the incident, in the move's own transaction
 		}
 	}
 	return failures
-}
-
-// countIncidentMove adds one committed move to the incident issue's counter, as a number (primitive metadata).
-func (handler *Handler) countIncidentMove(ctx context.Context, incidentID pgtype.UUID) error {
-	tx, err := handler.TxStarter.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `UPDATE issue SET metadata = metadata || jsonb_build_object($2::text, COALESCE((metadata ->> $2::text)::int, 0) + 1) WHERE id = $1`, incidentID, incidentMovedKey); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
 }
 
 // recordIncidentResponse tells each newly waiting issue once and writes what committed on the incident issue.
@@ -219,8 +204,11 @@ func (handler *Handler) recordIncidentResponse(ctx context.Context, workspaceID,
 	return errors.Join(failures, tx.Commit(ctx))
 }
 
-// applyIncidentMove reports false, with no error, when another path owns the work by now.
-func (handler *Handler) applyIncidentMove(ctx context.Context, workspaceID pgtype.UUID, move incident.Move) (bool, error) {
+// applyIncidentMove reports false, with no error, when another path owns the work by now. The move counts itself
+// on the incident issue in its own transaction (service.MoveReceipt): a move that committed is always counted,
+// and a failed count rolls the move back, so the one DM never undercounts.
+func (handler *Handler) applyIncidentMove(ctx context.Context, workspaceID, incidentID pgtype.UUID, move incident.Move) (bool, error) {
+	receipt := func(ctx context.Context, q *db.Queries) error { return q.CountIncidentMove(ctx, incidentID) }
 	issueID, err := util.ParseUUID(move.IssueID)
 	if err != nil {
 		return false, err
@@ -244,7 +232,7 @@ func (handler *Handler) applyIncidentMove(ctx context.Context, workspaceID pgtyp
 			return false, err
 		}
 		res, err = handler.TaskService.ReassignQueuedIssueTaskAtStep(ctx, issue, taskID, toAgent,
-			service.TaskCancellationActor{Type: "system", Name: "Incident response"}, move.Status)
+			service.TaskCancellationActor{Type: "system", Name: "Incident response"}, move.Status, receipt)
 		if incidentMoveSuperseded(err) {
 			return false, nil
 		}
@@ -256,7 +244,7 @@ func (handler *Handler) applyIncidentMove(ctx context.Context, workspaceID pgtyp
 		if err != nil {
 			return false, err
 		}
-		moved, err := handler.TaskService.RerouteFailedIssueRun(ctx, issue, fromAgent, toAgent, runID, move.Status)
+		moved, err := handler.TaskService.RerouteFailedIssueRun(ctx, issue, fromAgent, toAgent, runID, move.Status, receipt)
 		if incidentMoveSuperseded(err) {
 			return false, nil
 		}

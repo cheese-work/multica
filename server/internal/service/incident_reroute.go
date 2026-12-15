@@ -110,8 +110,9 @@ func (s *TaskService) RetryFailedRunForIncident(ctx context.Context, runID pgtyp
 // toAgent and queues one run there, in one transaction (CHE-10030). A queued run
 // moves with ReassignQueuedIssueTask instead. The assignee is read again under
 // the issue lock, so a person's reassignment or a native retry that won the race
-// is never overwritten.
-func (s *TaskService) RerouteFailedIssueRun(ctx context.Context, issue db.Issue, fromAgent, toAgent, plannedRun pgtype.UUID, expectStatus string) (*RerouteFailedRunResult, error) {
+// is never overwritten. receipt, when set, runs in the same transaction after the move's writes; its error
+// rolls the move back.
+func (s *TaskService) RerouteFailedIssueRun(ctx context.Context, issue db.Issue, fromAgent, toAgent, plannedRun pgtype.UUID, expectStatus string, receipt MoveReceipt) (*RerouteFailedRunResult, error) {
 	if fromAgent == toAgent {
 		return nil, ErrReassignSameAgent
 	}
@@ -162,6 +163,11 @@ func (s *TaskService) RerouteFailedIssueRun(ctx context.Context, issue db.Issue,
 			return err
 		}
 		result = RerouteFailedRunResult{Prev: live, Updated: updated, Task: task}
+		if receipt != nil {
+			if err := receipt(ctx, qtx); err != nil {
+				return fmt.Errorf("record the move: %w", err)
+			}
+		}
 		return nil
 	})
 	if err != nil {

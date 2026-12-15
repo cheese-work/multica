@@ -129,7 +129,11 @@ func (handler *Handler) sweepIncidentWorkspace(ctx context.Context, workspaceID 
 			err = handler.commentIncident(ctx, workspaceID, issues[step.Class], step)
 		case incident.StepClose:
 			closing[step.Class] = true
-			err = handler.closeIncident(ctx, workspaceID, issues[step.Class], step)
+			// An incident never closes while its one DM is still owed: the DM is sent, or its text is held on
+			// the incident for the first sweep after the member has a DM. A failure keeps the incident open.
+			if err = handler.settleOwedIncidentDM(ctx, workspaceID, settings, issues[step.Class], step.Class); err == nil {
+				err = handler.closeIncident(ctx, workspaceID, issues[step.Class], step)
+			}
 		}
 		failures = errors.Join(failures, err)
 	}
@@ -170,15 +174,33 @@ func (handler *Handler) respondToIncident(ctx context.Context, workspaceID pgtyp
 	failures := handler.executeIncidentMoves(ctx, workspaceID, incidentID, resp)
 	failures = errors.Join(failures, handler.recordIncidentResponse(ctx, workspaceID, incidentID, class, resp, incidentList(issue.Metadata, incidentWaitingKey)))
 	if incidentScalar(issue.Metadata, incidentDMDueKey) == "1" {
-		failures = errors.Join(failures, handler.finishIncidentDM(ctx, workspaceID, settings, incidentID, resp))
+		failures = errors.Join(failures, handler.finishIncidentDM(ctx, workspaceID, settings, incidentID, resp.affected, resp.staying()))
 	}
 	return failures
+}
+
+// settleOwedIncidentDM finishes the one DM of an incident that is about to close and still owes it, because no
+// respond pass reached it (a quiet window can pass before the first DM write succeeds). Nothing moves here: the
+// DM states the moves counted on the incident and the issues it already told to wait.
+func (handler *Handler) settleOwedIncidentDM(ctx context.Context, workspaceID pgtype.UUID, settings incidentSettings, incidentID pgtype.UUID, class string) error {
+	issue, err := handler.Queries.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{WorkspaceID: workspaceID, ID: incidentID})
+	if err != nil {
+		return err
+	}
+	if incidentScalar(issue.Metadata, incidentDMDueKey) != "1" {
+		return nil
+	}
+	resp, err := handler.planIncidentResponse(ctx, workspaceID, class, issue.CreatedAt.Time.Add(-incident.Window))
+	if err != nil {
+		return err
+	}
+	return handler.finishIncidentDM(ctx, workspaceID, settings, incidentID, resp.affected, len(incidentList(issue.Metadata, incidentWaitingKey)))
 }
 
 // finishIncidentDM composes the one DM from the moves the incident issue counted and the work that stays, sends
 // it, and clears the due marker in the same transaction. A member with no active DM gets the text held on the
 // incident, delivered by the first sweep after a DM exists.
-func (handler *Handler) finishIncidentDM(ctx context.Context, workspaceID pgtype.UUID, settings incidentSettings, incidentID pgtype.UUID, resp *incidentResponse) error {
+func (handler *Handler) finishIncidentDM(ctx context.Context, workspaceID pgtype.UUID, settings incidentSettings, incidentID pgtype.UUID, affected incident.Incident, staying int) error {
 	cfg := settings.Incident
 	notifyUser, err := util.ParseUUID(cfg.NotifyUserID)
 	if err != nil {
@@ -195,7 +217,7 @@ func (handler *Handler) finishIncidentDM(ctx context.Context, workspaceID pgtype
 		return err
 	}
 	link := fmt.Sprintf("[%s-%d](mention://issue/%s)", handler.getIssuePrefix(ctx, workspaceID), issue.Number, uuidToString(incidentID))
-	text := incident.DMText(resp.affected, link, incidentNumber(issue.Metadata, incidentMovedKey), resp.staying())
+	text := incident.DMText(affected, link, incidentNumber(issue.Metadata, incidentMovedKey), staying)
 	message, session, err := sendIncidentDM(ctx, q, workspaceID, notifyUser, text)
 	if err != nil {
 		return err

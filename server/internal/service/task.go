@@ -8822,6 +8822,9 @@ func (s *TaskService) maybeRetryFailedTaskWith(ctx context.Context, parent db.Ag
 	if opts.incident && parent.MaxAttempts <= 1 {
 		return nil, nil // retry was disabled for this task: an incident does not revive it
 	}
+	if opts.incident && reason == providerServerErrorReason {
+		return nil, nil // the provider-held retry and the recovery guard own this reason: an incident never mints a second path
+	}
 	// Autopilot has its own retry semantics (don't double-trigger) and a task
 	// with no issue/chat link has nowhere to report its retry — retryRoutable
 	// covers both, keeping this sweeper path in sync with FailTask's in-tx retry.

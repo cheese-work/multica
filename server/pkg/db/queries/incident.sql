@@ -113,7 +113,7 @@ SELECT t.id AS run_id, i.id AS issue_id, t.agent_id,
        (i.status NOT IN ('done', 'cancelled') AND NOT EXISTS (
           SELECT 1 FROM issue_status s
           WHERE s.workspace_id = i.workspace_id AND s.key = i.status AND s.category IN ('done', 'closed')))::bool AS issue_open,
-       (i.assignee_type = 'agent' AND i.assignee_id = t.agent_id)::bool AS still_assigned,
+       COALESCE(i.assignee_type = 'agent' AND i.assignee_id = t.agent_id, false)::bool AS still_assigned,
        NOT EXISTS (
          SELECT 1 FROM agent_task_queue n
          WHERE n.issue_id = t.issue_id AND n.agent_id = t.agent_id AND n.id <> t.id AND n.created_at > t.created_at) AS is_latest,
@@ -141,3 +141,9 @@ WHERE a.workspace_id = sqlc.arg('workspace_id')
   AND COALESCE(t.applied_model, '') <> ''
   AND t.completed_at >= sqlc.arg('since')::timestamptz
 GROUP BY t.agent_id, r.provider, t.applied_model;
+
+-- name: CountIncidentMove :exec
+-- CHE-10030: one more issue moved by the incident. It runs inside the move's own transaction, so a move and its
+-- count commit or roll back together. The counter is a number (issue metadata holds primitive values only).
+UPDATE issue SET metadata = metadata || jsonb_build_object('incident_moved', COALESCE((metadata ->> 'incident_moved')::int, 0) + 1)
+WHERE id = @incident_id;

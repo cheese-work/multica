@@ -11,6 +11,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/incident"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/testutil"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 type incidentFixture struct {
@@ -272,6 +273,11 @@ const failedRunModel = "incident-fixture-model"
 func closeRerouteIncident(t *testing.T, opts closeOpts) (fx incidentFixture, authorIssue, reviewIssue, secondIssue string) {
 	t.Helper()
 	fx, healthyID, authorIssue, reviewIssue := incidentRerouteFixture(t)
+	// The shared admission paces a workspace's recoveries by their claims: start and end without another test's.
+	dbfx.Exec(t, `DELETE FROM recovery_claim WHERE workspace_id = $1`, testWorkspaceID)
+	t.Cleanup(func() {
+		testPool.Exec(context.Background(), `DELETE FROM recovery_claim WHERE workspace_id = $1`, testWorkspaceID)
+	})
 	dbfx.Exec(t, `UPDATE agent SET scheduling_paused_at = now() WHERE id = $1`, healthyID)
 	if opts.extraAuthor {
 		dbfx.QueryRow(t, `SELECT id FROM issue WHERE workspace_id = $1 AND title = 'incident victim c'`, testWorkspaceID).Scan(&secondIssue)
@@ -457,7 +463,7 @@ func TestRerouteRevalidatesTheStepUnderLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = testHandler.TaskService.RerouteFailedIssueRun(context.Background(), issue, agentUUID, healthyUUID, parseUUID(failedRun), "in_progress")
+	_, err = testHandler.TaskService.RerouteFailedIssueRun(context.Background(), issue, agentUUID, healthyUUID, parseUUID(failedRun), "in_progress", nil)
 	if !errors.Is(err, service.ErrRerouteNotApplicable) {
 		t.Fatalf("err = %v, want ErrRerouteNotApplicable", err)
 	}
@@ -484,5 +490,120 @@ func TestRetryFailedRunForIncidentYieldsToNativeRetry(t *testing.T) {
 	dbfx.QueryRow(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND status = 'queued'`, authorIssue).Scan(&queued)
 	if queued != 1 {
 		t.Fatalf("%d queued runs, want only the native retry", queued)
+	}
+}
+
+// A move and its count on the incident commit together: when the count cannot be written, the move rolls back, so a
+// committed move is never missing from the count the one DM states.
+func TestRerouteReceiptFailureRollsTheMoveBack(t *testing.T) {
+	fx, healthyID, authorIssue, _ := incidentRerouteFixture(t)
+	var failedRun string
+	dbfx.QueryRow(t, `SELECT id FROM agent_task_queue WHERE issue_id = $1 AND status = 'failed'`, authorIssue).Scan(&failedRun)
+	issue, err := testHandler.Queries.GetIssue(context.Background(), parseUUID(authorIssue))
+	if err != nil {
+		t.Fatal(err)
+	}
+	boom := errors.New("the count cannot be written")
+	failing := func(context.Context, *db.Queries) error { return boom }
+	_, err = testHandler.TaskService.RerouteFailedIssueRun(context.Background(), issue, parseUUID(fx.agentID), parseUUID(healthyID), parseUUID(failedRun), "in_progress", failing)
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want the receipt error", err)
+	}
+	if got := issueAssignee(t, authorIssue); got != fx.agentID {
+		t.Fatalf("the failed-run move survived a failed receipt: assignee %s", got)
+	}
+	var queued int
+	dbfx.QueryRow(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2`, authorIssue, healthyID).Scan(&queued)
+	if queued != 0 {
+		t.Fatalf("the healthy agent holds %d runs on the issue after a rolled-back move", queued)
+	}
+
+	// The queued path rolls back the same way.
+	queuedRun := dbfx.Task(t, fx.agentID, testutil.Cols{"runtime_id": handlerTestRuntimeID(t), "issue_id": authorIssue, "status": "queued"})
+	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'cancelled' WHERE issue_id = $1 AND status = 'failed'`, authorIssue)
+	_, err = testHandler.TaskService.ReassignQueuedIssueTaskAtStep(context.Background(), issue, parseUUID(queuedRun), parseUUID(healthyID),
+		service.TaskCancellationActor{Type: "system", Name: "Incident response"}, "in_progress", failing)
+	if !errors.Is(err, boom) {
+		t.Fatalf("queued move err = %v, want the receipt error", err)
+	}
+	var status string
+	dbfx.QueryRow(t, `SELECT status FROM agent_task_queue WHERE id = $1`, queuedRun).Scan(&status)
+	if status != "queued" || issueAssignee(t, authorIssue) != fx.agentID {
+		t.Fatalf("the queued move survived a failed receipt: run %q, assignee %s", status, issueAssignee(t, authorIssue))
+	}
+}
+
+// Every committed move is counted on the incident by the move itself.
+func TestSweepIncidentsCountsEachMoveInItsOwnTransaction(t *testing.T) {
+	_, _, _, _ = incidentRerouteFixture(t)
+	if err := testHandler.SweepIncidents(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var moved int
+	dbfx.QueryRow(t, `SELECT COALESCE((metadata ->> 'incident_moved')::int, 0) FROM issue WHERE workspace_id = $1 AND metadata ->> 'incident_class' = 'concurrency_limit'`, testWorkspaceID).Scan(&moved)
+	if moved != 1 {
+		t.Fatalf("incident_moved = %d, want 1", moved)
+	}
+}
+
+// An incident whose DM write failed after it opened still owes the DM when its quiet window passes. The first
+// sweep after the window sends the DM, once, before the incident closes.
+func TestSweepIncidentsSendsTheOwedDMBeforeClosing(t *testing.T) {
+	fx, _, _, _ := incidentRerouteFixture(t)
+	if err := testHandler.SweepIncidents(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// Undo the DM as if its write had failed: the incident is open, the DM is owed, and none was sent.
+	dbfx.Exec(t, `DELETE FROM chat_message WHERE chat_session_id IN (SELECT id FROM chat_session WHERE workspace_id = $1 AND creator_id = $2)`, testWorkspaceID, fx.notifyUserID)
+	dbfx.Exec(t, `UPDATE issue SET metadata = metadata || '{"incident_dm_due":"1"}'::jsonb WHERE workspace_id = $1 AND metadata ->> 'incident_class' = 'concurrency_limit'`, testWorkspaceID)
+	dbfx.Exec(t, `UPDATE agent_task_queue SET completed_at = now() - interval '2 hours' WHERE status = 'failed' AND issue_id IN (SELECT id FROM issue WHERE workspace_id = $1 AND title LIKE 'incident victim %')`, testWorkspaceID)
+	dbfx.Exec(t, `UPDATE issue SET metadata = metadata || jsonb_build_object('incident_last_failure_at', to_char(now() - interval '2 hours', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))
+		WHERE workspace_id = $1 AND metadata ->> 'incident_class' = 'concurrency_limit'`, testWorkspaceID)
+	if err := testHandler.SweepIncidents(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var status, due string
+	dbfx.QueryRow(t, `SELECT status, COALESCE(metadata ->> 'incident_dm_due', '') FROM issue WHERE workspace_id = $1 AND metadata ->> 'incident_class' = 'concurrency_limit'`, testWorkspaceID).Scan(&status, &due)
+	if status != "done" || due != "" {
+		t.Fatalf("incident status %q, dm_due %q: the owed DM was not settled before the close", status, due)
+	}
+	if _, dms := fx.incidentCounts(t); dms != 1 {
+		t.Fatalf("%d DMs after the close, want the one owed DM", dms)
+	}
+	if err := testHandler.SweepIncidents(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, dms := fx.incidentCounts(t); dms != 1 {
+		t.Fatalf("%d DMs after a further sweep, want still 1", dms)
+	}
+}
+
+// With no DM to send into, the owed DM is held on the incident as text, so closing loses nothing, and the first
+// sweep after a DM exists delivers it once.
+func TestSweepIncidentsHoldsTheOwedDMThroughTheClose(t *testing.T) {
+	fx := incidentSweepFixtureDM(t, "act", false)
+	if err := testHandler.SweepIncidents(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	dbfx.Exec(t, `UPDATE issue SET metadata = (metadata - 'incident_dm_text') || '{"incident_dm_due":"1"}'::jsonb WHERE workspace_id = $1 AND metadata ->> 'incident_class' = 'concurrency_limit'`, testWorkspaceID)
+	dbfx.Exec(t, `UPDATE agent_task_queue SET completed_at = now() - interval '2 hours' WHERE status = 'failed' AND issue_id IN (SELECT id FROM issue WHERE workspace_id = $1 AND title LIKE 'incident victim %')`, testWorkspaceID)
+	dbfx.Exec(t, `UPDATE issue SET metadata = metadata || jsonb_build_object('incident_last_failure_at', to_char(now() - interval '2 hours', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))
+		WHERE workspace_id = $1 AND metadata ->> 'incident_class' = 'concurrency_limit'`, testWorkspaceID)
+	if err := testHandler.SweepIncidents(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var status, held string
+	dbfx.QueryRow(t, `SELECT status, COALESCE(metadata ->> 'incident_dm_text', '') FROM issue WHERE workspace_id = $1 AND metadata ->> 'incident_class' = 'concurrency_limit'`, testWorkspaceID).Scan(&status, &held)
+	if status != "done" || !strings.Contains(held, "concurrency_limit") {
+		t.Fatalf("incident status %q, held DM %q: the owed DM must be held before the close", status, held)
+	}
+	fx.seedIncidentDM(t)
+	for sweep := 0; sweep < 2; sweep++ {
+		if err := testHandler.SweepIncidents(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, dms := fx.incidentCounts(t); dms != 1 {
+		t.Fatalf("%d DMs, want the held DM delivered once", dms)
 	}
 }

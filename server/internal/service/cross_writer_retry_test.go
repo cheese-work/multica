@@ -33,6 +33,9 @@ import (
 //   - maybeRetry: MaybeRetryFailedTask called directly (recover-orphans).
 //   - watchdog: the sweeper, which marks the task failed and hands it to
 //     HandleFailedTasks (runtime_sweeper.go, task_lifecycle.go).
+//   - incidentRetry: the one retry a closing provider incident makes for a failed
+//     run (RetryFailedRunForIncident, CHE-10030). It reaches the same fence with
+//     wider options, so it must also mint at most one successor.
 // Writers (recovery reason provider_server_error) are the scheduled autopilot
 // (run_only and create_issue) and the recurring wakeup. They reserve through the
 // failed_task_id unique ledger row and are driven through their public dispatch
@@ -73,6 +76,18 @@ func crossWriters() []retryWriter {
 			if _, err := o.svc.TaskSvc.MaybeRetryFailedTask(ctx, parent); err != nil {
 				t.Fatal(err)
 			}
+		}},
+		{"incidentRetry", func(t *testing.T, o ownerFixture, id, reason string) {
+			t.Helper()
+			parent, err := o.q.GetAgentTask(ctx, parseTestUUID(t, id))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if parent.Status != "failed" {
+				o.Exec(t, "UPDATE agent_task_queue SET status='failed', failure_reason=$2, completed_at=now() WHERE id=$1 AND status='running'", id, reason)
+			}
+			// A refusal or a yield is a valid outcome; only the successor count is asserted.
+			_, _, _, _ = o.svc.TaskSvc.RetryFailedRunForIncident(ctx, parseTestUUID(t, id))
 		}},
 		{"watchdog", func(t *testing.T, o ownerFixture, id, reason string) {
 			t.Helper()
@@ -461,7 +476,7 @@ func TestCrossWriterGenericWritersMintNothingForRecoveryReason(t *testing.T) {
 // runs it.
 var writerInventory = map[string][]string{
 	"task.go:failTaskWithTransition":                            {"failTask"},
-	"task.go:maybeRetryFailedTask":                              {"maybeRetry", "watchdog"},
+	"task.go:maybeRetryFailedTaskWith":                          {"maybeRetry", "watchdog", "incidentRetry"},
 	"autopilot.go:dispatchCreateIssue":                          {"autopilotCreateIssue"},
 	"autopilot.go:dispatchRunOnly":                              {"autopilotRunOnly"},
 	"issue_wakeup.go:dispatch":                                  {"wakeup"},

@@ -10,7 +10,7 @@ const (
 	SkipSuperseded  = "a newer run exists for this agent on the issue"
 	SkipBusy        = "a native retry, hold or run already exists for this agent on the issue"
 	SkipUnrecovered = "no successful run on the same provider and model since the failure"
-	SkipNoModel     = "the failed run recorded no model, so a recovery cannot be matched to it"
+	SkipNoModel     = "the run failed before launch and recorded no model, so no recovery can be matched to it; rerun it by hand"
 )
 
 // FailedWork is a failed run of the incident class with the state of its issue
