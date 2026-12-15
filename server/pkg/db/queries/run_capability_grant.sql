@@ -2,3 +2,37 @@
 INSERT INTO run_capability_grant (workspace_id, issue_id, scopes, granted_by_member_id, expires_at, reason, pinned_base_sha, pinned_head_sha)
 VALUES ($1, $2, $3, $4, $5, $6, sqlc.narg('pinned_base_sha'), sqlc.narg('pinned_head_sha'))
 RETURNING *;
+
+-- created_at and expires_at both come from now(), so a one-hour grant sits
+-- exactly on the table's one-hour check whatever the clocks say.
+-- name: CreateProtectedPathExceptionGrant :one
+INSERT INTO run_capability_grant (workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, pinned_head_sha, pinned_branch, pinned_paths)
+VALUES ($1, $2, $3, $4, now(), now() + make_interval(secs => sqlc.arg('ttl_seconds')::float8), $5, $6, $7, $8)
+RETURNING *;
+
+-- name: ListProtectedPathExceptionGrantsForIssue :many
+SELECT * FROM run_capability_grant
+WHERE workspace_id = $1 AND issue_id = $2 AND pinned_branch IS NOT NULL
+  AND (sqlc.arg('include_inactive')::bool OR (revoked_at IS NULL AND expires_at > clock_timestamp()))
+ORDER BY created_at DESC, id
+LIMIT 200;
+
+-- name: ListActiveProtectedPathExceptionGrants :many
+SELECT * FROM run_capability_grant
+WHERE workspace_id = $1 AND pinned_branch IS NOT NULL AND revoked_at IS NULL AND expires_at > clock_timestamp()
+ORDER BY created_at DESC, id
+LIMIT 200;
+
+-- The grants the push broker enforces for one run's issue: live, unrevoked and
+-- naming the policy (scope protected_paths:<name>) it is checking.
+-- name: ListLiveProtectedPathExceptionsForIssue :many
+SELECT * FROM run_capability_grant
+WHERE workspace_id = $1 AND issue_id = $2 AND pinned_branch IS NOT NULL
+  AND revoked_at IS NULL AND expires_at > clock_timestamp()
+  AND sqlc.arg('scope')::text = ANY(scopes)
+ORDER BY created_at, id;
+
+-- name: RevokeProtectedPathExceptionGrant :one
+UPDATE run_capability_grant SET revoked_at = clock_timestamp()
+WHERE id = $1 AND workspace_id = $2 AND issue_id = $3 AND pinned_branch IS NOT NULL AND revoked_at IS NULL
+RETURNING *;

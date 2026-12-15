@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/multica-ai/multica/server/internal/daemon/broker"
 	"github.com/multica-ai/multica/server/internal/daemon/initctx"
 	"github.com/multica-ai/multica/server/internal/daemon/localenv"
 	"github.com/multica-ai/multica/server/pkg/agent"
@@ -1067,6 +1068,38 @@ func (c *Client) BrokerPolicy(workspaceID string) func(context.Context) ([]strin
 			return nil, err
 		}
 		return resp.Patterns, nil
+	}
+}
+
+// BrokerExceptions returns the push broker's Exceptions source for one task: it
+// reads the task's live one-time protected-path exceptions (CHE-13084) from the
+// server on every call, so a revoke applies to the next push. A failed read is
+// an error and the broker then covers nothing. An exception with an unreadable
+// end time is dropped: one without an end is no exception.
+func (c *Client) BrokerExceptions(taskID string) func(context.Context) ([]broker.Exception, error) {
+	path := fmt.Sprintf("/api/daemon/tasks/%s/protected-path-exceptions", taskID)
+	return func(ctx context.Context) ([]broker.Exception, error) {
+		var resp struct {
+			Exceptions []struct {
+				ID        string   `json:"id"`
+				Branch    string   `json:"branch"`
+				HeadSHA   string   `json:"head_sha"`
+				Paths     []string `json:"paths"`
+				ExpiresAt string   `json:"expires_at"`
+			} `json:"exceptions"`
+		}
+		if err := c.getJSON(ctx, path, &resp); err != nil {
+			return nil, err
+		}
+		out := make([]broker.Exception, 0, len(resp.Exceptions))
+		for _, e := range resp.Exceptions {
+			exp, err := time.Parse(time.RFC3339, e.ExpiresAt)
+			if err != nil || e.Branch == "" {
+				continue
+			}
+			out = append(out, broker.Exception{ID: e.ID, Ref: "refs/heads/" + e.Branch, SHA: e.HeadSHA, Paths: e.Paths, ExpiresAt: exp})
+		}
+		return out, nil
 	}
 }
 
