@@ -337,7 +337,7 @@ func NewBusinessMetrics() *BusinessMetrics {
 		}, metricLabels("multica_ask_guard_event_total")),
 		decidedAskCheck: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "multica", Subsystem: "ask_guard", Name: "decided_ask_check_total",
-			Help: "Total decided-ask checks by outcome (match, no_candidate, open, key_differs, incomparable or error).",
+			Help: "Total decided-ask checks by outcome (match, scope_match, no_candidate, open, key_differs, incomparable or error).",
 		}, metricLabels("multica_ask_guard_decided_ask_check_total")),
 		issueMetadataMutation: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "multica", Subsystem: "issue_metadata", Name: "mutation_total",
@@ -580,7 +580,7 @@ func (m *BusinessMetrics) RecordDecidedAskCheck(outcome string) {
 	if m == nil {
 		return
 	}
-	m.decidedAskCheck.WithLabelValues(oneOf(outcome, "match", "no_candidate", "open", "key_differs", "incomparable", "error")).Inc()
+	m.decidedAskCheck.WithLabelValues(oneOf(outcome, "match", "scope_match", "no_candidate", "open", "key_differs", "incomparable", "error")).Inc()
 }
 
 func oneOf(v string, allowed ...string) string {

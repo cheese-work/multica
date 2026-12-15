@@ -4,7 +4,7 @@
 -- its ancestors, outside the proposal path. Each row carries its newest answer
 -- and, for an action request, the stored action. The caller keys and judges.
 SELECT request.id, request.issue_id, request.status, request.kind, request.escalation_class,
-       request.ask_json, request.origin, request.options,
+       request.ask_json, request.origin, request.options, request.scope_key,
        answer.id AS answer_id, answer.answer_source, answer.chosen_option_index, answer.answered_label,
        answer.answered_by_user_id, answer.effective_at AS answer_effective_at,
        answer.disclaimed_at AS answer_disclaimed_at, answer.created_at AS answer_created_at,

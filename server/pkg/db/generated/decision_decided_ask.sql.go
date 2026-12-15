@@ -13,7 +13,7 @@ import (
 
 const listDecidedAskCandidates = `-- name: ListDecidedAskCandidates :many
 SELECT request.id, request.issue_id, request.status, request.kind, request.escalation_class,
-       request.ask_json, request.origin, request.options,
+       request.ask_json, request.origin, request.options, request.scope_key,
        answer.id AS answer_id, answer.answer_source, answer.chosen_option_index, answer.answered_label,
        answer.answered_by_user_id, answer.effective_at AS answer_effective_at,
        answer.disclaimed_at AS answer_disclaimed_at, answer.created_at AS answer_created_at,
@@ -48,6 +48,7 @@ type ListDecidedAskCandidatesRow struct {
 	AskJson                  []byte             `json:"ask_json"`
 	Origin                   string             `json:"origin"`
 	Options                  []byte             `json:"options"`
+	ScopeKey                 string             `json:"scope_key"`
 	AnswerID                 pgtype.UUID        `json:"answer_id"`
 	AnswerSource             string             `json:"answer_source"`
 	ChosenOptionIndex        pgtype.Int4        `json:"chosen_option_index"`
@@ -88,6 +89,7 @@ func (q *Queries) ListDecidedAskCandidates(ctx context.Context, arg ListDecidedA
 			&i.AskJson,
 			&i.Origin,
 			&i.Options,
+			&i.ScopeKey,
 			&i.AnswerID,
 			&i.AnswerSource,
 			&i.ChosenOptionIndex,

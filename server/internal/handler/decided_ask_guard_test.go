@@ -274,7 +274,11 @@ func TestDecidedAskAmbiguousEvidenceIsAllowed(t *testing.T) {
 			requestID := f.seed(t, f.details, at)
 			spoil(t, f, requestID)
 			setDecidedMode(t, "block")
-			f.otherAgent(t).send(t, f.details, http.StatusCreated, nil)
+			want := http.StatusCreated
+			if name == "reopened request" {
+				want = http.StatusOK // an open card on the same scope is reused, never a second card (CHE-12589)
+			}
+			f.otherAgent(t).send(t, f.details, want, nil)
 			if n := decidedEvents(t, f.issueID, "block"); n != 0 {
 				t.Fatalf("%s wrote %d block events", name, n)
 			}
@@ -355,5 +359,34 @@ func TestDecidedAskLookupSQLErrorStillSendsTheCard(t *testing.T) {
 	}
 	if errors != 1 {
 		t.Fatalf("error outcomes = %v, want 1", errors)
+	}
+}
+
+// CHE-13156: a re-ask that rewords the question but names the same explicit
+// scope_key as an answered card is recorded as a warn event, never refused,
+// and a different scope_key stays silent.
+func TestDecidedAskSameScopeKeyParaphraseWarnsAndNeverBlocks(t *testing.T) {
+	f := newSingleCallFixture(t)
+	withScope := func(scope string) func(map[string]any) {
+		return func(body map[string]any) { body["scope_key"] = scope }
+	}
+	requestID := f.send(t, f.details, http.StatusCreated, withScope("release-train"))["id"].(string)
+	answer(t, requestID, f.humanID, 0, time.Now().Add(-time.Hour))
+	setDecidedMode(t, "block")
+	other := f.otherAgent(t)
+	paraphrase := other.agentAsk(func(a *decisiontx.Ask) { a.Decision = "Please confirm once more: " + a.Decision })
+
+	other.send(t, paraphrase, http.StatusCreated, withScope("release-train"))
+	if n := decidedEvents(t, f.issueID, "block"); n != 0 {
+		t.Fatalf("a scope-only match wrote %d block events", n)
+	}
+	if n := decidedEvents(t, f.issueID, "warn"); n != 1 {
+		t.Fatalf("warn events = %d, want 1 receipt for the same scope_key", n)
+	}
+
+	changed := other.agentAsk(func(a *decisiontx.Ask) { a.Decision = "A different question entirely?" })
+	other.send(t, changed, http.StatusCreated, withScope("another-scope"))
+	if n := decidedEvents(t, f.issueID, "warn"); n != 1 {
+		t.Fatalf("warn events = %d after a changed-scope ask, want still 1", n)
 	}
 }

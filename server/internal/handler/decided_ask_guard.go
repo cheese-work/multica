@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -162,6 +163,24 @@ func judgeDecided(rows []db.ListDecidedAskCandidatesRow, subject, match string) 
 	return "match", latest.row
 }
 
+// judgeDecidedScope finds the newest standing card answer on an explicit
+// scope_key (a "scope:" key the asker named) for the same escalation class. It
+// ignores wording, so a paraphrased re-ask of an answered scope is seen. It is
+// a receipt only: the caller never refuses on it.
+func judgeDecidedScope(rows []db.ListDecidedAskCandidatesRow, scopeKey, class string) (db.ListDecidedAskCandidatesRow, bool) {
+	var hit db.ListDecidedAskCandidatesRow
+	found := false
+	for _, row := range rows {
+		if row.ScopeKey != scopeKey || row.EscalationClass != class || row.Status != "answered" || !row.AnswerID.Valid || !decidedAnswerStands(row) {
+			continue
+		}
+		if !found || row.AnswerEffectiveAt.Time.After(hit.AnswerEffectiveAt.Time) {
+			hit, found = row, true
+		}
+	}
+	return hit, found
+}
+
 // refuseDecidedAsk runs the check for a new request or ask of a person. It
 // returns nil to let the card be sent and a decidedAskRefusal to refuse it.
 // queries is the caller's transaction; the event goes through handler.Queries
@@ -183,12 +202,17 @@ func (handler *Handler) refuseDecidedAsk(ctx context.Context, queries *db.Querie
 		slog.Warn("decided ask check failed", "error", checkErr, "issue_id", uuidToString(issue.ID))
 	}
 	handler.Metrics.RecordDecidedAskCheck(outcome)
-	if outcome != "match" {
+	if outcome != "match" && outcome != "scope_match" {
 		return nil
 	}
 	op := askguard.Op{
 		IssueID: issue.ID, TaskID: taskID, MemberID: humanID, Kind: decidedAskKind, ModeKey: askguard.DecidedSettingKey,
 		Payload: []byte(uuidToString(hit.ID)), WarnOnly: warnOnly,
+	}
+	if outcome == "scope_match" {
+		// Same explicit scope, other wording: the answer may differ, so only record the earlier card.
+		op.Payload, op.WarnOnly = []byte("scope:"+uuidToString(hit.ID)), true
+		slog.Info("decided ask: same scope_key as an answered card", "issue_id", uuidToString(issue.ID), "decision_request_id", uuidToString(hit.ID), "answer_id", uuidToString(hit.AnswerID))
 	}
 	verdict, err := askguard.Guard{Queries: handler.Queries, Metrics: handler.Metrics}.Hit(ctx, issue.WorkspaceID, op)
 	if err != nil {
@@ -275,6 +299,13 @@ func (handler *Handler) checkDecidedAsk(ctx context.Context, queries *db.Queries
 		return "error", none, nil, err
 	}
 	outcome, hit := judgeDecided(rows, subject, match)
+	if outcome != "match" {
+		if scopeKey := effectiveDecisionScopeKey(input.ScopeKey, kind, nil); strings.HasPrefix(scopeKey, "scope:") {
+			if scoped, ok := judgeDecidedScope(rows, scopeKey, input.EscalationClass); ok {
+				return "scope_match", scoped, chain, nil
+			}
+		}
+	}
 	return outcome, hit, chain, nil
 }
 
