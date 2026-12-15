@@ -3,8 +3,13 @@ import { describe, expect, it } from "vitest";
 import {
   WIP_CAP_LIMIT_MAX,
   isValidWipCapLimit,
+  isValidWipDecayHours,
+  isValidWipMaxWait,
   readWipCapLimit,
-  withWipCapLimit,
+  readWipCapSettings,
+  readWipDecaySettings,
+  wipCapOutrunsDecay,
+  wipRolloutStep,
 } from "./wip-cap";
 
 describe("readWipCapLimit", () => {
@@ -29,19 +34,60 @@ describe("isValidWipCapLimit", () => {
   });
 });
 
-describe("withWipCapLimit", () => {
-  it("sets the limit and keeps the other wip_cap keys and other settings", () => {
-    const next = withWipCapLimit(
-      { other: 1, wip_cap: { limit: 8, exclude_coordinators: false, urgent_bypass: true } },
-      3,
-    );
-    expect(next).toEqual({
-      other: 1,
-      wip_cap: { limit: 3, exclude_coordinators: false, urgent_bypass: true },
+describe("readWipCapSettings", () => {
+  it("defaults to finish-first off and the 120 minute wait the server uses", () => {
+    expect(readWipCapSettings(undefined)).toEqual({ limit: 0, finishFirst: false, maxWaitMinutes: 120 });
+    expect(readWipCapSettings({ wip_cap: { finish_first: "true", max_wait_minutes: 0 } })).toEqual({
+      limit: 0,
+      finishFirst: false,
+      maxWaitMinutes: 120,
     });
   });
 
-  it("creates wip_cap when absent", () => {
-    expect(withWipCapLimit({}, 0)).toEqual({ wip_cap: { limit: 0 } });
+  it("reads the saved values", () => {
+    expect(readWipCapSettings({ wip_cap: { limit: 3, finish_first: true, max_wait_minutes: 45 } })).toEqual({
+      limit: 3,
+      finishFirst: true,
+      maxWaitMinutes: 45,
+    });
+  });
+});
+
+describe("readWipDecaySettings", () => {
+  it("is off with 24 h and 72 h when nothing usable is saved", () => {
+    const off = { mode: "off", inProgressHours: 24, blockedHours: 72 };
+    expect(readWipDecaySettings(undefined)).toEqual(off);
+    expect(readWipDecaySettings({ wip_decay: { mode: "bogus", in_progress_hours: -2, blocked_hours: 9999 } })).toEqual(off);
+  });
+
+  it("reads mode and TTLs, fractions included", () => {
+    expect(readWipDecaySettings({ wip_decay: { mode: "act", in_progress_hours: 0.5, blocked_hours: 48 } })).toEqual({
+      mode: "act",
+      inProgressHours: 0.5,
+      blockedHours: 48,
+    });
+  });
+});
+
+describe("validators", () => {
+  it("bounds the wait to 1..99999 whole minutes and the TTL to 0..720 hours", () => {
+    expect([0, 1, 99999, 100000, 1.5].map(isValidWipMaxWait)).toEqual([false, true, true, false, false]);
+    expect([0, 0.5, 720, 721, Number.NaN].map(isValidWipDecayHours)).toEqual([false, true, true, false, false]);
+  });
+});
+
+describe("rollout", () => {
+  it("walks off, decay shadow, decay act, then the cap", () => {
+    expect(wipRolloutStep({})).toBe("off");
+    expect(wipRolloutStep({ wip_decay: { mode: "shadow" } })).toBe("decay_shadow");
+    expect(wipRolloutStep({ wip_decay: { mode: "act" } })).toBe("decay_act");
+    expect(wipRolloutStep({ wip_decay: { mode: "act" }, wip_cap: { limit: 3 } })).toBe("cap");
+  });
+
+  it("warns when the cap is on and decay does not park stale work", () => {
+    expect(wipCapOutrunsDecay({ wip_cap: { limit: 3 } })).toBe(true);
+    expect(wipCapOutrunsDecay({ wip_cap: { limit: 3 }, wip_decay: { mode: "shadow" } })).toBe(true);
+    expect(wipCapOutrunsDecay({ wip_cap: { limit: 3 }, wip_decay: { mode: "act" } })).toBe(false);
+    expect(wipCapOutrunsDecay({ wip_decay: { mode: "off" } })).toBe(false);
   });
 });

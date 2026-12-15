@@ -369,6 +369,12 @@ export interface IssueViewState {
   // let users return to an empty list with no obvious cause.
   agentRunningFilter: boolean;
   agentIdleFilter: boolean;
+  /**
+   * Agent id: only the issues holding one of this owner's WIP slots (CHE-12945).
+   * Server-side (`filters.wip_owner`), since the slots live on the server. Not
+   * part of saved-view definitions, so a saved view never pins an owner.
+   */
+  wipOwnerFilter: string | null;
   // When true, the list only shows the viewer's unread issues (the sidebar's
   // unread dot). Saved into views; resolved per viewer.
   unreadFilter: boolean;
@@ -450,6 +456,7 @@ export interface IssueViewState {
   exitAdvancedFilter: () => void;
   toggleAgentRunningFilter: () => void;
   toggleAgentIdleFilter: () => void;
+  setWipOwnerFilter: (agentId: string | null) => void;
   toggleUnreadFilter: () => void;
   hideStatus: (status: IssueStatus) => void;
   showStatus: (status: IssueStatus) => void;
@@ -506,6 +513,7 @@ export const viewStoreSlice = (set: StoreApi<IssueViewState>["setState"]): Issue
   dateFilter: null,
   agentRunningFilter: false,
   agentIdleFilter: false,
+  wipOwnerFilter: null,
   unreadFilter: false,
   sortBy: "updated_at",
   sortDirection: "desc",
@@ -677,6 +685,7 @@ export const viewStoreSlice = (set: StoreApi<IssueViewState>["setState"]): Issue
     set((state) => ({ agentRunningFilter: !state.agentRunningFilter, agentIdleFilter: false })),
   toggleAgentIdleFilter: () =>
     set((state) => ({ agentIdleFilter: !state.agentIdleFilter, agentRunningFilter: false })),
+  setWipOwnerFilter: (agentId) => set({ wipOwnerFilter: agentId }),
   toggleUnreadFilter: () =>
     set((state) => ({ unreadFilter: !state.unreadFilter })),
   hideStatus: (status) =>
@@ -710,6 +719,7 @@ export const viewStoreSlice = (set: StoreApi<IssueViewState>["setState"]): Issue
       dateFilter: null,
       agentRunningFilter: false,
       agentIdleFilter: false,
+      wipOwnerFilter: null,
       unreadFilter: false,
     }),
   resetFiltersTo: (snapshot) => set({ ...snapshot }),
@@ -887,6 +897,7 @@ export const viewStorePersistOptions = (name: string) => ({
     propertyFilters: state.propertyFilters,
     advancedFilter: state.advancedFilter,
     agentIdleFilter: state.agentIdleFilter,
+    wipOwnerFilter: state.wipOwnerFilter,
     unreadFilter: state.unreadFilter,
     dateFilter: state.dateFilter,
     sortBy: state.sortBy,
@@ -1055,6 +1066,11 @@ export function mergeViewStatePersisted<T extends IssueViewState>(
       : p.agentRunningFilter === true,
     agentIdleFilter: (p.agentRunningFilter ?? current.agentRunningFilter) !== true &&
       (p.agentIdleFilter === undefined ? current.agentIdleFilter : p.agentIdleFilter === true),
+    wipOwnerFilter: p.wipOwnerFilter === undefined
+      ? current.wipOwnerFilter
+      : typeof p.wipOwnerFilter === "string" && p.wipOwnerFilter !== ""
+        ? p.wipOwnerFilter
+        : null,
     unreadFilter: p.unreadFilter === undefined
       ? current.unreadFilter
       : p.unreadFilter === true,
