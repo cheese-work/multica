@@ -196,6 +196,8 @@ const RESTORE_SETTLE_MS = 1000;
 const TOUCH_COAST_MS = 300;
 /** A scroll this soon after wheel, key or touch input is the reader's; later ones are the list's own. */
 const READER_INPUT_MS = 400;
+/** Virtuoso answers a resize of a known row within this long; its scrollBy is held against then. */
+const KNOWN_RESIZE_MS = 150;
 /** Min gap between persisted scroll-anchor writes; the in-memory anchor stays per-frame (CHE-3234). */
 const ANCHOR_PERSIST_MS = 500;
 
@@ -749,6 +751,10 @@ export function ChatMessageList({
   // event of a reader moving in that same frame arrives first: capturing now would
   // measure the anchor on the new layout and the growth would never be corrected.
   const lastReaderInput = useRef(0);
+  // When a row we already knew changed height. Virtuoso compensates rows it mounts and
+  // measures while the reader scrolls up by itself, exactly; only its answer to a
+  // resize of a known row (a chip hydrating, an image landing) stacks on our hold.
+  const lastKnownRowResize = useRef(0);
   const hasPendingRowResize = useCallback(() => {
     const scroller = scrollRef.current;
     // Only a reader's own scroll is carried: a hidden list, or a scroll with no input
@@ -796,7 +802,8 @@ export function ChatMessageList({
         !restoreTarget.current &&
         !isFollowingRef.current() &&
         scrollContainerEl.clientHeight > 0 &&
-        Date.now() - lastReaderInput.current <= READER_INPUT_MS
+        Date.now() - lastReaderInput.current <= READER_INPUT_MS &&
+        (Date.now() - lastKnownRowResize.current <= KNOWN_RESIZE_MS || hasPendingRowResize())
       ) {
         holdAnchor();
         // Virtuoso's write and our correction are not the reader's scroll.
@@ -853,7 +860,10 @@ export function ChatMessageList({
           const height = borderBoxSize?.[0]?.blockSize ?? target.getBoundingClientRect().height;
           const prev = rowHeights.current.get(target);
           rowHeights.current.set(target, height);
-          if (prev !== undefined && prev !== height) resized = true;
+          if (prev !== undefined && prev !== height) {
+            resized = true;
+            lastKnownRowResize.current = Date.now();
+          }
         }
         landRestore();
         if (resized && !isFollowingRef.current()) holdAnchor();
