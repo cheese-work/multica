@@ -352,6 +352,23 @@ func AdmitWIPStart(ctx context.Context, q *db.Queries, issue db.Issue, ownerID p
 	return auditWIPBypass(ctx, q, issue, reason, cap.Limit, n, ownerID, pgtype.UUID{})
 }
 
+// AdmitWIPCreate gates an agent's create of an issue directly in a started
+// status, the same start AdmitWIPStart gates on a status move. It must run in
+// the create's transaction before the row is inserted, so the new issue does
+// not count against itself. Unstarted and terminal statuses, creates without an
+// agent assignee, and a cap that is off are admitted. It returns *ErrWIPFull at
+// the cap, with the same urgent bypass as AdmitWIPStart.
+func AdmitWIPCreate(ctx context.Context, q *db.Queries, workspaceID, issueID pgtype.UUID, status string, assigneeType pgtype.Text, assigneeID pgtype.UUID, priority string) error {
+	owner := WIPStartOwner(assigneeType, assigneeID)
+	if !owner.Valid || issuestatus.Category(ctx, q, workspaceID, status) != issuestatus.CategoryStarted {
+		return nil
+	}
+	if err := LockWIPOwner(ctx, q, owner); err != nil {
+		return err
+	}
+	return AdmitWIPStart(ctx, q, db.Issue{ID: issueID, WorkspaceID: workspaceID}, owner, priority)
+}
+
 // ReleaseWIPHeld wakes the runtimes of the workspace's held runs after an
 // issue left a started category, so they poll and the claim admits them in order. It
 // does not clear holds or pick runs: admission is decided by the claim SQL.

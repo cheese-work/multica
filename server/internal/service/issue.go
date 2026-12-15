@@ -719,6 +719,13 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 	if !issueID.Valid {
 		issueID = dbid.NewV7()
 	}
+	// An agent's create directly in a started status is a start: it takes the
+	// assignee's WIP slot, so it is admitted before the row exists (CHE-12167).
+	if p.CreatorType == "agent" {
+		if err := AdmitWIPCreate(ctx, qtx, p.WorkspaceID, issueID, p.Status, p.AssigneeType, p.AssigneeID, p.Priority); err != nil {
+			return IssueCreateResult{}, err
+		}
+	}
 	if p.OriginType.Valid {
 		var requester pgtype.UUID
 		if p.CreatorType == "agent" && p.OriginID.Valid && (p.OriginType.String == "quick_create" || p.OriginType.String == "agent_create") {
