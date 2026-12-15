@@ -188,6 +188,7 @@ func TestUpdateAgentRefusesPrivateWhileRoutedByCapabilityRouting(t *testing.T) {
 // stored legacy table.
 func TestUpdateWorkspaceSettingsRefusesUnroutableCapabilityRouting(t *testing.T) {
 	author := createHandlerTestAgent(t, "cr save author", []byte("[]"))
+	reviewer := createHandlerTestAgent(t, "cr save reviewer", []byte("[]"))
 	private := createHandlerTestAgent(t, "cr save private", []byte("[]"))
 	dbfx.Exec(t, `UPDATE agent SET visibility = 'private' WHERE id = $1`, private)
 	setWorkspaceSettings(t, `{}`)
@@ -213,7 +214,7 @@ func TestUpdateWorkspaceSettingsRefusesUnroutableCapabilityRouting(t *testing.T)
 
 	// A table of workspace agents is accepted (the governed key itself stays
 	// patch-only, so the stored value is unchanged).
-	if w = save(map[string]any{capabilityrouting.SettingsKey: capabilityTable(author)}); w.Code != http.StatusOK {
+	if w = save(map[string]any{capabilityrouting.SettingsKey: capabilityTable(author, reviewer)}); w.Code != http.StatusOK {
 		t.Fatalf("routable table in an ordinary save: %d %s", w.Code, w.Body.String())
 	}
 
