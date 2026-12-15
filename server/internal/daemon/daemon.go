@@ -949,6 +949,14 @@ type Daemon struct {
 	gcLeaseDepth        int                // nested gcExclusive calls holding the cleanup lease
 	gcLeaseHook         func(phase string) // test seam: runs after the cleanup lease is granted, before the operation
 
+	// pressure is the disk-pressure circuit breaker (CHE-12901 PR 2). While it
+	// is tripped the claim loop asks for chat tasks only. pressureProbe replaces
+	// the statfs probe in tests; pressureSweeping admits one Tier-0 sweep at a time.
+	pressure         *pressureMonitor
+	pressureProbe    func() []fsSample
+	pressureNow      func() time.Time
+	pressureSweeping atomic.Bool
+
 	activeStoresMu   sync.Mutex
 	activeStoresCond *sync.Cond      // signalled when an in-flight store deletion finishes, so a blocked markActive can proceed
 	activeStores     map[string]int  // persistent store path (per-conversation Codex sessions, per-agent Hermes memories) -> live-task refcount; guards the store from GC mid-task (MUL-4424)
@@ -1106,6 +1114,7 @@ func New(cfg Config, logger *slog.Logger) *Daemon {
 		startedAt:                   time.Now(),
 		sandboxState:                daemonSandboxState(cfg, isolated),
 		hostSampler:                 newHostSampler(newProcHostCollector()),
+		pressure:                    newPressureMonitor(),
 		client:                      client,
 		repoCache:                   repoCache,
 		skillCache:                  NewSkillBundleCache(skillCacheRoot),
@@ -2630,6 +2639,7 @@ func (d *Daemon) run(ctx context.Context, healthLn net.Listener) error {
 	// generation drains any leftovers on start.
 	go d.trash.Start(controlCtx)
 	go d.gcLoop(controlCtx)
+	go d.diskPressureLoop(controlCtx)
 	go d.autoUpdateLoop(controlCtx)
 
 	// Preflight succeeded and the background loops are up: the daemon has
@@ -6936,6 +6946,14 @@ func (d *Daemon) runBatchPoller(pollerCtx, parentCtx context.Context, sem chan i
 				leases = leases[:batch.N]
 			}
 			nonDMBudget = d.nonDMClaimBudget()
+		}
+
+		// Disk-pressure breaker (CHE-12901 PR 2): while a watched filesystem is
+		// critically full, ask for chat tasks only. Heartbeats, terminal reports,
+		// chat and GC keep running; issue claims resume after the volume recovers.
+		if d.issueClaimsHeld(pollerCtx) {
+			zero := 0
+			nonDMBudget = &zero
 		}
 
 		// Drain the runtimes woken since the last claim and force a server-side

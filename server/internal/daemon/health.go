@@ -115,6 +115,9 @@ type HealthResponse struct {
 	// RecentTasks holds a bounded ring (newest first, up to maxRecentHealthTasks)
 	// of recently finished tasks owned by this daemon process.
 	RecentTasks []HealthTaskSummary `json:"recent_tasks,omitempty"`
+	// DiskPressure is true while the disk-pressure breaker holds new issue
+	// claims because a watched filesystem is critically low on space or inodes.
+	DiskPressure bool `json:"disk_pressure,omitempty"`
 }
 
 // HealthTaskSummary is the sanitized per-task metadata surfaced on local /health.
@@ -655,6 +658,7 @@ func (d *Daemon) healthHandler(startedAt time.Time) http.HandlerFunc {
 			ActiveTaskCount:       d.activeTasks.Load(),
 			ReservedChatSlots:     d.cfg.ReservedChatSlots,
 			ReservedChatSlotsFree: d.reservedChatSlotsFree(),
+			DiskPressure:          d.pressure.Tripped(),
 			RunningTaskCount:      d.runningTasks.Load(),
 			ResourceWaitTaskCount: d.resourceWaitTasks.Load(),
 			Agents:                agents,
