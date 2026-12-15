@@ -252,8 +252,36 @@ func (h *Handler) ResumeWIPParkedIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	r.ContentLength = int64(len(body))
-	h.UpdateIssue(w, r)
+	// The update answers into a buffer so the response can carry the issue's new
+	// `wip`. The update response itself stays as it is: a handoff operation
+	// replays it from the receipt, and the replay must match the first answer.
+	captured := &capturedResponse{header: http.Header{}, status: http.StatusOK}
+	h.UpdateIssue(captured, r)
+	if captured.status == http.StatusOK {
+		var resp IssueResponse
+		if json.Unmarshal(captured.body.Bytes(), &resp) == nil {
+			h.fillIssueWIP(r.Context(), issue.WorkspaceID, &resp)
+			writeJSON(w, http.StatusOK, resp)
+			return
+		}
+	}
+	for k, v := range captured.header {
+		w.Header()[k] = v
+	}
+	w.WriteHeader(captured.status)
+	_, _ = w.Write(captured.body.Bytes())
 }
+
+// capturedResponse buffers one handler response.
+type capturedResponse struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (c *capturedResponse) Header() http.Header         { return c.header }
+func (c *capturedResponse) WriteHeader(status int)      { c.status = status }
+func (c *capturedResponse) Write(b []byte) (int, error) { return c.body.Write(b) }
 
 // Settings written through the wip_cap and wip_decay patch fields. The cap's
 // keys are read by service.WIPCapFromSettings and wip_finish_first_rank, the

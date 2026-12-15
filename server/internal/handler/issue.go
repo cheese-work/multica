@@ -7108,7 +7108,6 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	if statusRec != nil {
 		h.storeHandoffOperationResponse(r.Context(), statusRec.operation, resp)
 	}
-	h.fillIssueWIP(r.Context(), issue.WorkspaceID, &resp)
 	writeJSON(w, http.StatusOK, resp)
 }
 
