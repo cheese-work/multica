@@ -284,3 +284,102 @@ func TestQAProofGateWarnAndOffAndOverride(t *testing.T) {
 	c.enter(t, "in_progress")
 	putIssue(t, c.issueID, map[string]any{"status": "in_review", "entry_gate_override_reason": "proof is in the PR"}).Want(http.StatusOK)
 }
+
+// CHE-12995: the red_proof entry guard, through the status write.
+
+func redSteps(mode string) []map[string]any {
+	return []map[string]any{
+		{"status_key": "backlog"},
+		{"status_key": "todo"},
+		{"status_key": "in_progress", "entry": []map[string]any{gate("red_proof", mode)}},
+		{"status_key": "in_review"},
+		{"status_key": "blocked"},
+	}
+}
+
+func redWrite(t *testing.T, c edgeCase) *testutil.Response {
+	t.Helper()
+	req := withURLParam(newRequest("PUT", "/api/issues/"+c.issueID, map[string]any{"status": "in_progress"}), "id", c.issueID)
+	return testutil.Call(t, testHandler.UpdateIssue, asAgentTask(t, req))
+}
+
+const redProofComment = "Reproduced on base 3df5044a93.\nRED:\n```\n--- FAIL: TestX (0.01s)\n```"
+
+func TestRedProofGate(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	agent := handlerTestAgentID(t)
+	for i, tc := range []struct {
+		name  string
+		from  string
+		setup func(t *testing.T, issueID string)
+		want  int
+	}{
+		{"no comment at all", "todo", func(t *testing.T, id string) {}, http.StatusConflict},
+		{"RED line without the base sha", "todo", func(t *testing.T, id string) {
+			addGateComment(t, id, "agent", agent, "RED: https://example.com/run/1", "2026-01-02T01:00:00Z")
+		}, http.StatusConflict},
+		{"sha without a RED line", "todo", func(t *testing.T, id string) {
+			addGateComment(t, id, "agent", agent, "base 3df5044a93 fails", "2026-01-02T01:00:00Z")
+		}, http.StatusConflict},
+		{"line and sha in different comments", "todo", func(t *testing.T, id string) {
+			addGateComment(t, id, "agent", agent, "RED: https://example.com/run/1", "2026-01-02T01:00:00Z")
+			addGateComment(t, id, "agent", agent, "base 3df5044a93", "2026-01-02T01:01:00Z")
+		}, http.StatusConflict},
+		{"proof with a fenced block", "todo", func(t *testing.T, id string) {
+			addGateComment(t, id, "agent", agent, redProofComment, "2026-01-02T01:00:00Z")
+		}, http.StatusOK},
+		{"proof with a url", "todo", func(t *testing.T, id string) {
+			addGateComment(t, id, "agent", agent, "RED: https://example.com/run/1\nbase 3df5044a93", "2026-01-02T01:00:00Z")
+		}, http.StatusOK},
+		{"proof left by another author", "todo", func(t *testing.T, id string) {
+			addGateComment(t, id, "member", testUserID, redProofComment, "2026-01-02T01:00:00Z")
+		}, http.StatusOK},
+		// A review return: the proof is older than the newest entry into the
+		// step, and the guard still reads the whole history.
+		{"review return with older proof", "in_review", func(t *testing.T, id string) {
+			addGateComment(t, id, "agent", agent, redProofComment, "2026-01-01T01:00:00Z")
+			markEntered(t, id, "in_progress", "2026-01-02T00:00:00Z")
+			markEntered(t, id, "in_review", "2026-01-03T00:00:00Z")
+		}, http.StatusOK},
+		{"review return without proof", "in_review", func(t *testing.T, id string) {
+			markEntered(t, id, "in_review", "2026-01-03T00:00:00Z")
+		}, http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newEdgeCase(t, int64(12995010+i), redSteps("block"))
+			c.enter(t, tc.from)
+			tc.setup(t, c.issueID)
+			res := redWrite(t, c)
+			res.Want(tc.want)
+			if tc.want == http.StatusConflict {
+				if got := failedGuards(t, res); len(got) != 1 || got[0] != "red_proof" {
+					t.Fatalf("failed guards = %v; body %s", got, res.Text())
+				}
+				wantIssueStatus(t, c.issueID, tc.from)
+			} else {
+				wantIssueStatus(t, c.issueID, "in_progress")
+			}
+		})
+	}
+}
+
+func TestRedProofGateWarnAndOffAndOverride(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	for i, tc := range []struct {
+		mode string
+		want int
+	}{{"off", http.StatusOK}, {"warn", http.StatusOK}, {"block", http.StatusConflict}} {
+		t.Run(tc.mode, func(t *testing.T) {
+			c := newEdgeCase(t, int64(12995040+i), redSteps(tc.mode))
+			c.enter(t, "todo")
+			redWrite(t, c).Want(tc.want)
+		})
+	}
+	c := newEdgeCase(t, 12995045, redSteps("block"))
+	c.enter(t, "todo")
+	putIssue(t, c.issueID, map[string]any{"status": "in_progress", "entry_gate_override_reason": "proof is in the PR"}).Want(http.StatusOK)
+}
