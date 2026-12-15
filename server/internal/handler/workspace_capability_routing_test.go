@@ -58,11 +58,16 @@ func TestSettingsPatchCapabilityRoutingNeedsWorkspaceAgents(t *testing.T) {
 }
 
 func TestCapabilityRoutingGenericSettingsSaveKeepsIt(t *testing.T) {
-	wsID := pauseWorkspaceFixture(t, "cr-generic")
-	a, b := "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+	// Real workspace agents: since CHE-12272 a generic save that names an
+	// unknown or unroutable agent is refused (see
+	// TestUpdateWorkspaceSettingsRefusesUnroutableCapabilityRouting); a save of
+	// routable agents is still never applied.
+	wsID := testWorkspaceID
+	a := createHandlerTestAgent(t, "cr generic a", []byte("[]"))
+	b := createHandlerTestAgent(t, "cr generic b", []byte("[]"))
 	table := capabilityTable(a, b)
 	stored, _ := json.Marshal(map[string]any{capabilityrouting.SettingsKey: table})
-	dbfx.Exec(t, `UPDATE workspace SET settings = $2::jsonb WHERE id = $1`, wsID, string(stored))
+	setWorkspaceSettings(t, string(stored))
 
 	// A generic save cannot replace, change or drop the table.
 	for name, settings := range map[string]map[string]any{
@@ -78,8 +83,8 @@ func TestCapabilityRoutingGenericSettingsSaveKeepsIt(t *testing.T) {
 		}
 	}
 	// A generic save cannot set it on a workspace that has none.
-	other := pauseWorkspaceFixture(t, "cr-generic-unset")
-	if got := saveWorkspaceSettings(t, other, map[string]any{capabilityrouting.SettingsKey: table}); got[capabilityrouting.SettingsKey] != nil {
+	setWorkspaceSettings(t, `{}`)
+	if got := saveWorkspaceSettings(t, wsID, map[string]any{capabilityrouting.SettingsKey: table}); got[capabilityrouting.SettingsKey] != nil {
 		t.Fatalf("generic save set the table: %v", got)
 	}
 }
