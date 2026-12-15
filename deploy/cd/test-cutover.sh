@@ -432,6 +432,11 @@ if [ "\$1" = "compose" ]; then
         done
       fi
       [ "\$sub" = start ] && printf '%s\n' "\$*" >>"\$control_dir/start-calls.log"
+      # start-resurrects-base (CHE-12839): "compose start" also brings up the
+      # dormant pre-A/B base services, as a depends_on edge to them would.
+      if [ "\$sub" = start ] && [ -f "\$control_dir/start-resurrects-base" ]; then
+        touch "\$control_dir/base-services-running"
+      fi
       for a in "\$@"; do
         case "\$a" in
           backend-* | frontend-*)
@@ -473,6 +478,9 @@ if [ "\$1" = "compose" ]; then
       printf '%s\n' "\$*" >>"\$control_dir/stop-calls.log"
       status=0
       for a in "\$@"; do
+        if [ "\$a" = backend ] || [ "\$a" = frontend ]; then
+          rm -f "\$control_dir/base-services-running"
+        fi
         if [ -f "\$control_dir/fail-stop-\$a" ]; then
           status=1
         elif [ ! -f "\$control_dir/stop-noop-\$a" ]; then
@@ -1173,6 +1181,27 @@ set -e
 expect_exit 1 "$status" candidate-never-ready
 expect_contains "$output" "did not become ready on port 18082 within 180s" candidate-never-ready
 expect_contains "$output" "RECOVERED: cutover to green failed" candidate-never-ready
+
+# ---------------------------------------------------------------------------
+# CHE-12839: recover_incumbent restarts the incumbent with `compose start`,
+# which follows depends_on. If that start also brings up a pre-A/B base
+# `backend`/`frontend`, the controller must stop them again and refuse to call
+# the recovery healthy, never leave a base container on the router's port.
+# ---------------------------------------------------------------------------
+state_dir="$(fresh_scenario_dir che12839-recover-resurrects-base)"
+mkdir -p "$state_dir/control"
+touch "$state_dir/control/health-never-ready-${BACKEND_GREEN_PORT:-18082}"
+touch "$state_dir/control/start-resurrects-base"
+set +e
+output="$(run_cutover "$state_dir" 2>&1)"
+status=$?
+set -e
+expect_exit 1 "$status" che12839-recover-resurrects-base
+expect_contains "$output" "also started base (pre-A/B) service(s): backend frontend" che12839-recover-resurrects-base
+expect_contains "$output" "restarting blue failed" che12839-recover-resurrects-base
+expect_not_contains "$output" "RECOVERED" che12839-recover-resurrects-base
+grep -qx 'backend frontend' "$state_dir/control/stop-calls.log" || { echo "scenario che12839-recover-resurrects-base: base services were not stopped again" >&2; exit 1; }
+[ ! -f "$state_dir/control/base-services-running" ] || { echo "scenario che12839-recover-resurrects-base: base services still running" >&2; exit 1; }
 
 # ---------------------------------------------------------------------------
 # Scenario 7 (negative control): candidate /health reports the wrong commit

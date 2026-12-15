@@ -398,6 +398,26 @@ stop_confirmed() {
   fi
 }
 
+# start_slot_containers COLOUR: resume the exact stopped backend/frontend
+# containers of one colour with `compose start`, then prove the pre-A/B base
+# `backend` and `frontend` services did not come along. `compose start` has no
+# --no-deps and follows depends_on, so any dependency edge that points at a base
+# service would resurrect a dormant pre-A/B container (the cause of the
+# base-service preflight abort; docker-compose.ab.yml now overrides the
+# inherited frontend depends_on). If a base service is running anyway it is
+# stopped and the start is reported as failed, so no caller carries on with a
+# base container running on the router's port.
+start_slot_containers() {
+  local colour=$1 base_started
+  compose start "backend-${colour}" "frontend-${colour}" || return 1
+  base_started="$(compose ps --status running --format '{{.Service}}' backend frontend 2>/dev/null || true)"
+  if [ -n "$base_started" ]; then
+    echo "!! compose start of ${colour} also started base (pre-A/B) service(s): ${base_started//$'\n'/ } — stopping them" >&2
+    stop_confirmed backend frontend || true
+    return 1
+  fi
+}
+
 # container_image_id: the image ID the service's RUNNING container was
 # created from — not what its tag points at now, which a stale container
 # would not reflect.
@@ -489,7 +509,7 @@ recover_incumbent() {
       exit 1
       ;;
   esac
-  if ! compose start "backend-${from_colour}" "frontend-${from_colour}" >/dev/null 2>&1; then
+  if ! start_slot_containers "$from_colour" >/dev/null; then
     alert_outage "$reason; restarting $from_colour failed; both colours are stopped"
     exit 1
   fi
@@ -1208,7 +1228,7 @@ case "$command" in
     if [ "$rollback_bound" -eq 1 ]; then
       # A contract is applied: start the proven stopped containers themselves.
       # `compose up` could recreate them from a re-pointed tag.
-      if ! compose start "backend-${to_colour}" "frontend-${to_colour}"; then
+      if ! start_slot_containers "$to_colour"; then
         echo "!! failed to start retained predecessor colour=$to_colour — MANUAL INTERVENTION REQUIRED" >&2
         exit 1
       fi
