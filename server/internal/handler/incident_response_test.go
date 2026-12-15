@@ -3,9 +3,11 @@ package handler
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/multica-ai/multica/server/internal/incident"
 	"github.com/multica-ai/multica/server/internal/testutil"
 )
 
@@ -167,5 +169,129 @@ func TestSweepIncidentsRetriesDMUntilDelivered(t *testing.T) {
 		if issues, dms := fx.incidentCounts(t); issues != 1 || dms != 1 {
 			t.Fatalf("sweep %d with DM: %d incident issues and %d DMs, want 1 and 1", sweep, issues, dms)
 		}
+	}
+}
+
+// incidentRerouteFixture puts the failing agent on a codex runtime (lab openai) and adds a healthy agent on a
+// claude runtime (lab anthropic) with free slots. Victim issue "a" is author work, "b" a review.
+func incidentRerouteFixture(t *testing.T) (fx incidentFixture, healthyID, authorIssue, reviewIssue string) {
+	t.Helper()
+	fx = incidentSweepFixture(t, "act")
+	codex := dbfx.Runtime(t, "incident codex "+safeTestName(t), testutil.Cols{"provider": "codex"})
+	claude := dbfx.Runtime(t, "incident claude "+safeTestName(t), testutil.Cols{"provider": "claude"})
+	dbfx.Exec(t, `UPDATE agent SET runtime_id = $2 WHERE id = $1`, fx.agentID, codex)
+	healthyID = createHandlerTestAgent(t, "incident healthy agent", nil)
+	dbfx.Exec(t, `UPDATE agent SET runtime_id = $2, max_concurrent_tasks = 3 WHERE id = $1`, healthyID, claude)
+	assign := func(title, status string) string {
+		var id string
+		dbfx.QueryRow(t, `SELECT id FROM issue WHERE workspace_id = $1 AND title = $2`, testWorkspaceID, "incident victim "+title).Scan(&id)
+		dbfx.Exec(t, `UPDATE issue SET assignee_type = 'agent', assignee_id = $2, status = $3 WHERE id = $1`, id, fx.agentID, status)
+		return id
+	}
+	return fx, healthyID, assign("a", "in_progress"), assign("b", "agent_review")
+}
+
+func issueAssignee(t *testing.T, issueID string) string {
+	t.Helper()
+	var assignee string
+	dbfx.QueryRow(t, `SELECT COALESCE(assignee_id::text, '') FROM issue WHERE id = $1`, issueID).Scan(&assignee)
+	return assignee
+}
+
+func issueCommentCount(t *testing.T, issueID string) (n int) {
+	t.Helper()
+	dbfx.QueryRow(t, `SELECT count(*) FROM comment WHERE issue_id = $1`, issueID).Scan(&n)
+	return n
+}
+
+// An open incident moves failed author work to a healthy agent of another lab, keeps the review where it is
+// with one visible note, and does neither twice.
+func TestSweepIncidentsReroutesAuthorWorkAndKeepsReviewQueued(t *testing.T) {
+	fx, healthyID, authorIssue, reviewIssue := incidentRerouteFixture(t)
+	if err := testHandler.SweepIncidents(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := issueAssignee(t, authorIssue); got != healthyID {
+		t.Fatalf("author issue assignee = %s, want the healthy agent %s", got, healthyID)
+	}
+	var queued int
+	dbfx.QueryRow(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 AND status = 'queued'`, authorIssue, healthyID).Scan(&queued)
+	if queued != 1 {
+		t.Fatalf("healthy agent has %d queued runs on the author issue, want 1", queued)
+	}
+	if got := issueAssignee(t, reviewIssue); got != fx.agentID {
+		t.Fatalf("review issue moved to %s: reviews never move during an incident", got)
+	}
+	reviewNotes := issueCommentCount(t, reviewIssue)
+	if reviewNotes != 1 {
+		t.Fatalf("review issue has %d comments, want the one visible note", reviewNotes)
+	}
+	if issues, dms := fx.incidentCounts(t); issues != 1 || dms != 1 {
+		t.Fatalf("%d incident issues and %d DMs, want 1 and 1", issues, dms)
+	}
+
+	if err := testHandler.SweepIncidents(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if issueCommentCount(t, reviewIssue) != reviewNotes {
+		t.Fatalf("the second sweep repeated the waiting note")
+	}
+	dbfx.QueryRow(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND status = 'queued'`, authorIssue).Scan(&queued)
+	if queued != 1 {
+		t.Fatalf("the second sweep left %d queued runs on the author issue, want 1", queued)
+	}
+	if _, dms := fx.incidentCounts(t); dms != 1 {
+		t.Fatalf("%d DMs after two sweeps, want 1", dms)
+	}
+}
+
+// With no healthy agent of another lab, author work waits too and nothing moves.
+func TestSweepIncidentsKeepsWorkWhenNoHealthyAgent(t *testing.T) {
+	fx, healthyID, authorIssue, _ := incidentRerouteFixture(t)
+	dbfx.Exec(t, `UPDATE agent SET scheduling_paused_at = now() WHERE id = $1`, healthyID)
+	if err := testHandler.SweepIncidents(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := issueAssignee(t, authorIssue); got != fx.agentID {
+		t.Fatalf("author issue moved to %s with no healthy agent", got)
+	}
+}
+
+// When the incident closes, a failed run that nothing else owns is started once, a run that a native retry
+// already replaced is left alone, and a second sweep retries nothing more.
+func TestSweepIncidentsRetriesFailedRunOnceAtClose(t *testing.T) {
+	fx, healthyID, authorIssue, reviewIssue := incidentRerouteFixture(t)
+	dbfx.Exec(t, `UPDATE agent SET scheduling_paused_at = now() WHERE id = $1`, healthyID) // no reroute: the work stays
+	if err := testHandler.SweepIncidents(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// A native retry already owns the review issue: a queued successor of the failed run.
+	dbfx.Task(t, fx.agentID, testutil.Cols{"runtime_id": handlerTestRuntimeID(t), "issue_id": reviewIssue, "status": "queued"})
+	dbfx.Exec(t, `UPDATE agent_task_queue SET completed_at = now() - interval '2 hours' WHERE status = 'failed' AND issue_id IN (SELECT id FROM issue WHERE workspace_id = $1 AND title LIKE 'incident victim %')`, testWorkspaceID)
+	dbfx.Exec(t, `UPDATE issue SET metadata = metadata || jsonb_build_object('incident_last_failure_at', to_char(now() - interval '2 hours', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))
+		WHERE workspace_id = $1 AND metadata ->> 'incident_class' = 'concurrency_limit'`, testWorkspaceID)
+	// Run history is read from the incident's own start, so move that back as well.
+	dbfx.Exec(t, `UPDATE issue SET created_at = now() - interval '3 hours' WHERE workspace_id = $1 AND metadata ->> 'incident_class' = 'concurrency_limit'`, testWorkspaceID)
+	dbfx.Exec(t, `UPDATE agent_task_queue SET created_at = now() - interval '2 hours 30 minutes' WHERE status = 'failed' AND issue_id IN (SELECT id FROM issue WHERE workspace_id = $1 AND title LIKE 'incident victim %')`, testWorkspaceID)
+
+	for sweep := 1; sweep <= 2; sweep++ {
+		if err := testHandler.SweepIncidents(context.Background()); err != nil {
+			t.Fatalf("sweep %d: %v", sweep, err)
+		}
+	}
+	var started int
+	dbfx.QueryRow(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 AND status = 'queued'`, authorIssue, fx.agentID).Scan(&started)
+	if started != 1 {
+		t.Fatalf("the author issue has %d queued runs after close, want exactly the one retry", started)
+	}
+	dbfx.QueryRow(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND status = 'queued'`, reviewIssue).Scan(&started)
+	if started != 1 {
+		t.Fatalf("the review issue has %d queued runs, want only the native retry", started)
+	}
+	var report string
+	dbfx.QueryRow(t, `SELECT content FROM comment c JOIN issue i ON i.id = c.issue_id
+		WHERE i.metadata ->> 'incident_class' = 'concurrency_limit' AND c.content LIKE 'Closed:%'`).Scan(&report)
+	if !strings.Contains(report, "Retried: 1.") || !strings.Contains(report, incident.SkipBusy) {
+		t.Fatalf("close comment does not say what was retried and skipped:\n%s", report)
 	}
 }

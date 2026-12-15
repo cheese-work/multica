@@ -40,6 +40,71 @@ func (q *Queries) GetIncidentDMSession(ctx context.Context, arg GetIncidentDMSes
 	return i, err
 }
 
+const listIncidentAgents = `-- name: ListIncidentAgents :many
+SELECT a.id, a.owner_id, a.permission_mode, a.max_concurrent_tasks,
+       COALESCE(a.model, '')::text AS model,
+       COALESCE(r.provider, '')::text AS provider,
+       COALESCE(r.status, '')::text AS runtime_status,
+       (a.scheduling_paused_at IS NOT NULL)::bool AS paused,
+       (SELECT count(*) FROM agent_task_queue t
+         WHERE t.agent_id = a.id AND t.status IN ('queued', 'dispatched', 'running'))::int AS busy_runs,
+       COALESCE((SELECT array_agg(s.name ORDER BY s.name)
+                   FROM agent_skill ags JOIN skill s ON s.id = ags.skill_id
+                  WHERE ags.agent_id = a.id AND ags.enabled), '{}')::text[] AS skills
+FROM agent a
+LEFT JOIN agent_runtime r ON r.id = a.runtime_id
+WHERE a.workspace_id = $1
+  AND a.archived_at IS NULL
+  AND a.kind = 'user'
+`
+
+type ListIncidentAgentsRow struct {
+	ID                 pgtype.UUID `json:"id"`
+	OwnerID            pgtype.UUID `json:"owner_id"`
+	PermissionMode     string      `json:"permission_mode"`
+	MaxConcurrentTasks int32       `json:"max_concurrent_tasks"`
+	Model              string      `json:"model"`
+	Provider           string      `json:"provider"`
+	RuntimeStatus      string      `json:"runtime_status"`
+	Paused             bool        `json:"paused"`
+	BusyRuns           int32       `json:"busy_runs"`
+	Skills             []string    `json:"skills"`
+}
+
+// CHE-10030: every live agent of a workspace with what a reroute needs: model and runtime provider for the
+// lab, runtime status, owner and invocation mode, free-slot inputs (queued, dispatched and running runs)
+// and the names of the enabled skills.
+func (q *Queries) ListIncidentAgents(ctx context.Context, workspaceID pgtype.UUID) ([]ListIncidentAgentsRow, error) {
+	rows, err := q.db.Query(ctx, listIncidentAgents, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListIncidentAgentsRow{}
+	for rows.Next() {
+		var i ListIncidentAgentsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.OwnerID,
+			&i.PermissionMode,
+			&i.MaxConcurrentTasks,
+			&i.Model,
+			&i.Provider,
+			&i.RuntimeStatus,
+			&i.Paused,
+			&i.BusyRuns,
+			&i.Skills,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listIncidentFailedRuns = `-- name: ListIncidentFailedRuns :many
 SELECT t.id, t.issue_id, t.agent_id, t.completed_at, t.error
 FROM agent_task_queue t
@@ -91,6 +156,58 @@ func (q *Queries) ListIncidentFailedRuns(ctx context.Context, arg ListIncidentFa
 	return items, nil
 }
 
+const listIncidentFailedRunsSince = `-- name: ListIncidentFailedRunsSince :many
+SELECT t.id, t.issue_id, t.agent_id, t.completed_at, t.error
+FROM agent_task_queue t
+JOIN issue i ON i.id = t.issue_id
+WHERE i.workspace_id = $1
+  AND t.status = 'failed'
+  AND t.error IS NOT NULL
+  AND t.completed_at >= $2::timestamptz
+ORDER BY t.completed_at
+`
+
+type ListIncidentFailedRunsSinceParams struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	Since       pgtype.Timestamptz `json:"since"`
+}
+
+type ListIncidentFailedRunsSinceRow struct {
+	ID          pgtype.UUID        `json:"id"`
+	IssueID     pgtype.UUID        `json:"issue_id"`
+	AgentID     pgtype.UUID        `json:"agent_id"`
+	CompletedAt pgtype.Timestamptz `json:"completed_at"`
+	Error       pgtype.Text        `json:"error"`
+}
+
+// CHE-10030: failed runs of one workspace since a time. An open incident reads its own history, which is
+// older than the sweep window once the incident has lasted a while. The caller classifies the error.
+func (q *Queries) ListIncidentFailedRunsSince(ctx context.Context, arg ListIncidentFailedRunsSinceParams) ([]ListIncidentFailedRunsSinceRow, error) {
+	rows, err := q.db.Query(ctx, listIncidentFailedRunsSince, arg.WorkspaceID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListIncidentFailedRunsSinceRow{}
+	for rows.Next() {
+		var i ListIncidentFailedRunsSinceRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.IssueID,
+			&i.AgentID,
+			&i.CompletedAt,
+			&i.Error,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listIncidentPendingDMs = `-- name: ListIncidentPendingDMs :many
 SELECT id, (metadata ->> 'incident_dm_text')::text AS dm_text
 FROM issue
@@ -115,6 +232,182 @@ func (q *Queries) ListIncidentPendingDMs(ctx context.Context, workspaceID pgtype
 	for rows.Next() {
 		var i ListIncidentPendingDMsRow
 		if err := rows.Scan(&i.ID, &i.DmText); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listIncidentRecoveredAgents = `-- name: ListIncidentRecoveredAgents :many
+SELECT t.agent_id, max(t.completed_at)::timestamptz AS last_success_at
+FROM agent_task_queue t
+JOIN agent a ON a.id = t.agent_id
+WHERE a.workspace_id = $1
+  AND t.status = 'completed'
+  AND t.completed_at >= $2::timestamptz
+GROUP BY t.agent_id
+`
+
+type ListIncidentRecoveredAgentsParams struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	Since       pgtype.Timestamptz `json:"since"`
+}
+
+type ListIncidentRecoveredAgentsRow struct {
+	AgentID       pgtype.UUID        `json:"agent_id"`
+	LastSuccessAt pgtype.Timestamptz `json:"last_success_at"`
+}
+
+// CHE-10030: the newest completed run of each agent since a time. An agent whose newest success is later than
+// its last failure of the class has recovered.
+func (q *Queries) ListIncidentRecoveredAgents(ctx context.Context, arg ListIncidentRecoveredAgentsParams) ([]ListIncidentRecoveredAgentsRow, error) {
+	rows, err := q.db.Query(ctx, listIncidentRecoveredAgents, arg.WorkspaceID, arg.Since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListIncidentRecoveredAgentsRow{}
+	for rows.Next() {
+		var i ListIncidentRecoveredAgentsRow
+		if err := rows.Scan(&i.AgentID, &i.LastSuccessAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listIncidentRetryState = `-- name: ListIncidentRetryState :many
+SELECT t.id AS run_id, i.id AS issue_id, t.agent_id,
+       (i.status NOT IN ('done', 'cancelled') AND NOT EXISTS (
+          SELECT 1 FROM issue_status s
+          WHERE s.workspace_id = i.workspace_id AND s.key = i.status AND s.category IN ('done', 'closed')))::bool AS issue_open,
+       (i.assignee_type = 'agent' AND i.assignee_id = t.agent_id)::bool AS still_assigned,
+       NOT EXISTS (
+         SELECT 1 FROM agent_task_queue n
+         WHERE n.issue_id = t.issue_id AND n.agent_id = t.agent_id AND n.id <> t.id AND n.created_at > t.created_at) AS is_latest,
+       EXISTS (
+         SELECT 1 FROM agent_task_queue n
+         WHERE n.issue_id = t.issue_id AND n.agent_id = t.agent_id
+           AND n.status IN ('queued', 'deferred', 'dispatched', 'running', 'waiting_local_directory')) AS busy
+FROM agent_task_queue t
+JOIN issue i ON i.id = t.issue_id
+WHERE i.workspace_id = $1
+  AND t.id = ANY($2::uuid[])
+`
+
+type ListIncidentRetryStateParams struct {
+	WorkspaceID pgtype.UUID   `json:"workspace_id"`
+	RunIds      []pgtype.UUID `json:"run_ids"`
+}
+
+type ListIncidentRetryStateRow struct {
+	RunID         pgtype.UUID `json:"run_id"`
+	IssueID       pgtype.UUID `json:"issue_id"`
+	AgentID       pgtype.UUID `json:"agent_id"`
+	IssueOpen     bool        `json:"issue_open"`
+	StillAssigned bool        `json:"still_assigned"`
+	IsLatest      bool        `json:"is_latest"`
+	Busy          bool        `json:"busy"`
+}
+
+// CHE-10030: the state of the issue behind each failed run, read when the incident closes.
+func (q *Queries) ListIncidentRetryState(ctx context.Context, arg ListIncidentRetryStateParams) ([]ListIncidentRetryStateRow, error) {
+	rows, err := q.db.Query(ctx, listIncidentRetryState, arg.WorkspaceID, arg.RunIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListIncidentRetryStateRow{}
+	for rows.Next() {
+		var i ListIncidentRetryStateRow
+		if err := rows.Scan(
+			&i.RunID,
+			&i.IssueID,
+			&i.AgentID,
+			&i.IssueOpen,
+			&i.StillAssigned,
+			&i.IsLatest,
+			&i.Busy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listIncidentWork = `-- name: ListIncidentWork :many
+SELECT i.id AS issue_id, i.status, i.assignee_id,
+       lt.id AS task_id, lt.status AS task_status, COALESCE(lt.error, '')::text AS task_error,
+       lt.completed_at, COALESCE(lt.workflow_step, '')::text AS workflow_step
+FROM issue i
+JOIN LATERAL (
+  SELECT t.id, t.status, t.error, t.completed_at, t.workflow_step
+  FROM agent_task_queue t
+  WHERE t.issue_id = i.id AND t.agent_id = i.assignee_id
+  ORDER BY t.created_at DESC
+  LIMIT 1
+) lt ON true
+WHERE i.workspace_id = $1
+  AND i.assignee_type = 'agent'
+  AND i.assignee_id = ANY($2::uuid[])
+  AND lt.status IN ('queued', 'failed')
+  AND NOT EXISTS (
+    SELECT 1 FROM issue_status s
+    WHERE s.workspace_id = i.workspace_id AND s.key = i.status AND s.category IN ('done', 'closed'))
+  AND i.status NOT IN ('done', 'cancelled')
+ORDER BY i.created_at
+`
+
+type ListIncidentWorkParams struct {
+	WorkspaceID pgtype.UUID   `json:"workspace_id"`
+	AgentIds    []pgtype.UUID `json:"agent_ids"`
+}
+
+type ListIncidentWorkRow struct {
+	IssueID      pgtype.UUID        `json:"issue_id"`
+	Status       string             `json:"status"`
+	AssigneeID   pgtype.UUID        `json:"assignee_id"`
+	TaskID       pgtype.UUID        `json:"task_id"`
+	TaskStatus   string             `json:"task_status"`
+	TaskError    string             `json:"task_error"`
+	CompletedAt  pgtype.Timestamptz `json:"completed_at"`
+	WorkflowStep string             `json:"workflow_step"`
+}
+
+// CHE-10030: open issues assigned to an affected agent whose newest run of that agent is queued or failed.
+// A run that is dispatched, running, deferred (a native provider hold or backoff) or waiting is owned by another
+// path and is not listed. The caller keeps a failed run only when its error is of the incident class.
+func (q *Queries) ListIncidentWork(ctx context.Context, arg ListIncidentWorkParams) ([]ListIncidentWorkRow, error) {
+	rows, err := q.db.Query(ctx, listIncidentWork, arg.WorkspaceID, arg.AgentIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListIncidentWorkRow{}
+	for rows.Next() {
+		var i ListIncidentWorkRow
+		if err := rows.Scan(
+			&i.IssueID,
+			&i.Status,
+			&i.AssigneeID,
+			&i.TaskID,
+			&i.TaskStatus,
+			&i.TaskError,
+			&i.CompletedAt,
+			&i.WorkflowStep,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -157,7 +450,8 @@ func (q *Queries) ListIncidentWorkspaces(ctx context.Context) ([]ListIncidentWor
 }
 
 const listOpenIncidentIssues = `-- name: ListOpenIncidentIssues :many
-SELECT i.id, (i.metadata ->> 'incident_class')::text AS class, COALESCE(i.metadata ->> 'incident_last_failure_at', '')::text AS last_failure_at
+SELECT i.id, (i.metadata ->> 'incident_class')::text AS class, COALESCE(i.metadata ->> 'incident_last_failure_at', '')::text AS last_failure_at,
+       i.created_at, i.metadata
 FROM issue i
 WHERE i.workspace_id = $1
   AND i.metadata ->> 'incident_class' IS NOT NULL
@@ -169,9 +463,11 @@ ORDER BY i.created_at
 `
 
 type ListOpenIncidentIssuesRow struct {
-	ID            pgtype.UUID `json:"id"`
-	Class         string      `json:"class"`
-	LastFailureAt string      `json:"last_failure_at"`
+	ID            pgtype.UUID        `json:"id"`
+	Class         string             `json:"class"`
+	LastFailureAt string             `json:"last_failure_at"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	Metadata      []byte             `json:"metadata"`
 }
 
 // One open incident issue per error class: the class and the newest failure it reports live in metadata.
@@ -184,7 +480,13 @@ func (q *Queries) ListOpenIncidentIssues(ctx context.Context, workspaceID pgtype
 	items := []ListOpenIncidentIssuesRow{}
 	for rows.Next() {
 		var i ListOpenIncidentIssuesRow
-		if err := rows.Scan(&i.ID, &i.Class, &i.LastFailureAt); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Class,
+			&i.LastFailureAt,
+			&i.CreatedAt,
+			&i.Metadata,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

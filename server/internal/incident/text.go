@@ -29,15 +29,71 @@ func Body(in Incident) string {
 }
 
 // DMText is the one direct message of an incident. issueLink is the incident issue as a mention link.
-func DMText(in Incident, issueLink string) string {
+// moved and waiting are the planned reroute counts: author runs that move to a healthy agent, and
+// work that stays where it is (reviews and author work with no healthy agent).
+func DMText(in Incident, issueLink string, moved, waiting int) string {
 	return fmt.Sprintf("Provider incident `%s`: %d failed runs on %d issues and %d agents in %d minutes. Record: %s. "+
-		"Rerouting and retry are not automatic yet (CHE-10030), so affected work waits. No more messages until it closes; it closes itself after %d minutes with no new failure of this class.",
-		in.Class, len(in.Runs), len(in.Issues), len(in.Agents), int(Window.Minutes()), issueLink, int(Window.Minutes()))
+		"Rerouted to healthy agents: %d issues. Waiting in place (reviews are never moved or self-reviewed): %d issues. "+
+		"Failed runs are retried once when it closes. No more messages until it closes; it closes itself after %d minutes with no new failure of this class.",
+		in.Class, len(in.Runs), len(in.Issues), len(in.Agents), int(Window.Minutes()), issueLink, moved, waiting, int(Window.Minutes()))
 }
 
-func CloseBody(class string, last time.Time) string {
-	return fmt.Sprintf("Closed: no `%s` failure since %s (%d minutes). Retried: none. Automatic retry of failed runs is CHE-10030.",
-		class, last.UTC().Format(time.RFC3339), int(Window.Minutes()))
+// RerouteBody is the comment on the incident issue after a reroute pass that changed something.
+func RerouteBody(moved []Move, waits []Wait, failed []string) string {
+	var b strings.Builder
+	if len(moved) > 0 {
+		b.WriteString("Rerouted author work to a healthy agent:\n")
+		for _, m := range moved {
+			fmt.Fprintf(&b, "- [%s](mention://issue/%s): agent %s to agent %s\n", m.IssueID, m.IssueID, m.AgentID, m.To)
+		}
+	}
+	if len(waits) > 0 {
+		b.WriteString("\nStays queued:\n")
+		for _, w := range waits {
+			fmt.Fprintf(&b, "- [%s](mention://issue/%s): %s\n", w.IssueID, w.IssueID, w.Reason)
+		}
+	}
+	if len(failed) > 0 {
+		b.WriteString("\nNot moved, the next sweep tries again:\n")
+		for _, f := range failed {
+			fmt.Fprintf(&b, "- %s\n", oneLine(f, 200))
+		}
+	}
+	return b.String()
+}
+
+// WaitNote is the visible note on an issue whose work waits out an incident.
+func WaitNote(class, reason string) string {
+	return fmt.Sprintf("Provider incident `%s` is open. This issue's run stays queued: %s. It runs again when the incident closes.", class, reason)
+}
+
+// RetryReport lists what the close of an incident retried and skipped.
+func RetryReport(plan RetryPlan, failed []string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Retried: %d.", len(plan.Retry))
+	for _, r := range plan.Retry {
+		fmt.Fprintf(&b, "\n- [%s](mention://issue/%s): run %s started again once", r.IssueID, r.IssueID, r.RunID)
+	}
+	for _, f := range failed {
+		fmt.Fprintf(&b, "\n- not started: %s", oneLine(f, 200))
+	}
+	if len(plan.Skip) > 0 {
+		fmt.Fprintf(&b, "\nNot retried: %d.", len(plan.Skip))
+		for _, s := range plan.Skip {
+			fmt.Fprintf(&b, "\n- [%s](mention://issue/%s): run %s, %s", s.IssueID, s.IssueID, s.RunID, s.Reason)
+		}
+	}
+	return b.String()
+}
+
+// CloseBody says why the incident closed and what the close retried. report is RetryReport,
+// or "" when the close retried nothing.
+func CloseBody(class string, last time.Time, report string) string {
+	if report == "" {
+		report = "Retried: none."
+	}
+	return fmt.Sprintf("Closed: no `%s` failure since %s (%d minutes).\n\n%s",
+		class, last.UTC().Format(time.RFC3339), int(Window.Minutes()), report)
 }
 
 func oneLine(s string, max int) string {
