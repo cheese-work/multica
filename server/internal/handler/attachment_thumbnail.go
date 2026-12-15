@@ -123,7 +123,7 @@ func (h *Handler) GetAttachmentOriginal(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusNotFound, "original not available")
 		return
 	}
-	h.proxyAttachmentDownload(w, r, att, store.KeyFromURL(att.Url), false)
+	h.proxyAttachmentDownload(w, r, att, store.KeyFromURL(att.Url), false, false)
 }
 
 // prewarmAttachmentThumbnail renders a new upload's thumbnail in the

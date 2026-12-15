@@ -169,9 +169,12 @@ if [ -n "$overlap" ]; then
   echo; echo "Run the fork's existing tests for these directories on M (a clean merge can still break fork behaviour):"
   list "$(sed 's|/[^/]*$||' <<<"$overlap" | sort -u)"
 fi
+echo; echo "### Mobile Safari / WebKit navigation & scroll"
+list "$(grep -E '^(apps/web/platform/|packages/views/(navigation|issues|chat|projects|layout)/|e2e/mobile-safari-back-navigation\.iphone\.spec\.ts)' "$work/incoming.names" || true)"
 
 section "Checks on the exact head M"
 echo "- Migration lint: CI job migration-prefix-check (node scripts/migration-prefix-check.mjs) must be green on M."
+echo "- Mobile Safari / WebKit gate: CI e2e -> frontend (runs e2e/mobile-safari-back-navigation.iphone.spec.ts under --project=webkit-iphone) must be green on M before C00 deploy cutover."
 echo "- Cross-lab PASS is separate: the reviewer affirms each resolution edit above."
 status=0
 if [ -n "$gh_repo" ]; then

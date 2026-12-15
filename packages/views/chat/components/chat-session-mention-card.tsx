@@ -8,7 +8,9 @@ import { useWorkspacePaths } from "@multica/core/paths";
 import { AppLink } from "../../navigation";
 import { MessageSquare } from "@multica/ui/icons";
 import { ISSUE_CHIP_CLASS } from "../../issues/components/issue-chip";
-import { ISSUE_CHIP_BOX_CLASS } from "../../issues/components/issue-chip-shell";
+
+// Fixed width, as the comment chip: the pending box and the resolved chip lay out alike.
+const chatChipClass = () => `${ISSUE_CHIP_CLASS} w-[min(18rem,100%)]`;
 
 /** Leading DM glyph; same size and gap as the issue chip's status icon. */
 const DM_ICON = <MessageSquare data-testid="dm-chip-icon" className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />;
@@ -29,11 +31,13 @@ export function ChatSessionMentionCard({
 }) {
   const wsId = useWorkspaceId();
   const p = useWorkspacePaths();
-  const { data } = useQuery(chatSessionOptions(wsId, sessionId));
+  const { data, isPending } = useQuery(chatSessionOptions(wsId, sessionId));
+  // While the title resolves the chip's fixed-width box holds the line layout
+  // (the raw URL would wrap to several lines); a miss keeps the link.
   if (!data?.title) {
-    // Loading or unresolvable: keep the icon. Not `.issue-mention`, so it is not counted as a resolved chip.
+    if (!isPending) return <>{fallback}</>;
     return (
-      <span className={ISSUE_CHIP_BOX_CLASS} data-testid="dm-chip-fallback">
+      <span className={`${chatChipClass()} border-transparent`} aria-busy="true">
         {DM_ICON}
         <span className="min-w-0 truncate">{fallback}</span>
       </span>
@@ -47,7 +51,7 @@ export function ChatSessionMentionCard({
       newTabTitle={data.title}
       className="issue-mention align-middle"
     >
-      <span className={`${ISSUE_CHIP_CLASS} cursor-pointer hover:bg-accent transition-colors`}>
+      <span className={`${chatChipClass()} cursor-pointer hover:bg-accent transition-colors`}>
         {DM_ICON}
         <span className="min-w-0 truncate text-foreground">{data.title}</span>
       </span>

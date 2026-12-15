@@ -28,7 +28,7 @@ const askGuardCommentFix = "multica decision request ... to ask the person, or a
 // the evidence. The typed kinds (ask comment,
 // decision intent, record, veto, --notify-only) never reach it. It writes the
 // response when the comment may not be posted.
-func (h *Handler) askGuardAllowsComment(w http.ResponseWriter, r *http.Request, issue db.Issue, authorType string, task *db.AgentTaskQueue, parent *db.Comment, content string) bool {
+func (h *Handler) askGuardAllowsComment(w http.ResponseWriter, r *http.Request, issue db.Issue, authorType string, task *db.AgentTaskQueue, parent *db.Comment, content string, ask string, noAsk bool) bool {
 	if authorType != "agent" {
 		return true
 	}
@@ -36,12 +36,28 @@ func (h *Handler) askGuardAllowsComment(w http.ResponseWriter, r *http.Request, 
 		if !h.askGuardMemberMention(w, r, issue, task, pgtype.UUID{}, "comment", content, askGuardCommentFix) {
 			return false
 		}
-	} else if err := decisiontx.CheckCommentAsk(content); err != nil {
+	} else if err := decisiontx.CheckCommentAskFor(content, commentAudience(content, parent, ask, noAsk)); err != nil {
 		if !h.askGuardMemberMention(w, r, issue, task, pgtype.UUID{}, "comment_ask", content, h.commentAskFix()+" (comment refused: "+err.Error()+")") {
 			return false
 		}
 	}
 	return h.askGuardReversibleComment(w, r, issue, task, parent, content)
+}
+
+// commentAudience reads the typed audience of a comment (CHE-9902): --ask (a
+// valid member id, which overrides the rest), --no-ask, a mention of an agent
+// or squad, or a reply under an agent's comment. A
+// review verdict, an agent handoff and a status comment cite files and
+// commands for an agent, so decisiontx lets them through unless the text names
+// a person as its reader.
+func commentAudience(content string, parent *db.Comment, ask string, noAsk bool) decisiontx.CommentAudience {
+	_, askErr := util.ParseUUID(ask)
+	return decisiontx.CommentAudience{
+		AsksPerson:    ask != "" && askErr == nil,
+		NoAsk:         noAsk,
+		MentionsAgent: mentionsAgentOrSquad(content),
+		ReplyToAgent:  parent != nil && parent.AuthorType == "agent",
+	}
 }
 
 func (h *Handler) commentAskFix() string {
@@ -69,8 +85,8 @@ func (h *Handler) askGuardAllowsCommentEdit(w http.ResponseWriter, r *http.Reque
 	}
 	// An ask the comment already held stays editable, but an edit may not bring
 	// in a command, file or UI step it did not cite before (CHE-6354).
-	err := decisiontx.CheckCommentAsk(newContent)
-	if err != nil && (decisiontx.CheckCommentAsk(oldContent) == nil || decisiontx.AddsAskItem(oldContent, newContent)) {
+	err := decisiontx.CheckCommentAskFor(newContent, commentAudience(newContent, nil, "", false))
+	if err != nil && (decisiontx.CheckCommentAskFor(oldContent, commentAudience(oldContent, nil, "", false)) == nil || decisiontx.AddsAskItem(oldContent, newContent)) {
 		return h.askGuardMemberMention(w, r, issue, actorTask, commentID, "comment_edit", newContent, askGuardEditAskFix+" (edit refused: "+err.Error()+")")
 	}
 	return true
@@ -89,7 +105,28 @@ func addsMemberMention(oldContent, newContent string) bool {
 	return false
 }
 
+// refuseAgentOwnedComment is the shared agent-owned check (CHE-12607) for a
+// comment or edit that reaches a person. A task-bound agent run that hands a
+// person a step it owns (a CI rerun, a draft PR push or update, a PR open or
+// reopen, mark ready, retarget) gets a 422 with the exact `multica git ...`
+// command, before any ask event is stored: nothing is sent to a person. A chat
+// lane or a call with no task is left to the ask guard, as in S2.
+func refuseAgentOwnedComment(w http.ResponseWriter, task *db.AgentTaskQueue, content string) bool {
+	if task == nil || task.ChatSessionID.Valid {
+		return false
+	}
+	problem, refused := decisiontx.AgentOwnedAsk(content)
+	if !refused {
+		return false
+	}
+	writeError(w, http.StatusUnprocessableEntity, "this comment "+problem)
+	return true
+}
+
 func (h *Handler) askGuardMemberMention(w http.ResponseWriter, r *http.Request, issue db.Issue, task *db.AgentTaskQueue, commentID pgtype.UUID, kind, content, fix string) bool {
+	if refuseAgentOwnedComment(w, task, content) {
+		return false
+	}
 	op := askguard.Op{IssueID: issue.ID, Kind: kind, Payload: []byte(content), Source: content, CommentID: commentID}
 	if members := askguard.MentionedMembers(content); len(members) == 1 {
 		op.MemberID = parseUUID(members[0])

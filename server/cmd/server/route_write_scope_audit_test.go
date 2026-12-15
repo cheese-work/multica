@@ -101,6 +101,7 @@ const (
 	byPublic    = "public route with its own credential (signature, token, login)"
 	byWorkspace = "workspace or agent configuration; the writes left here change no issue or task of another run"
 	byOwnRow    = "bound to its own row (chat session, inbox item, pin, view, wakeup), not to an issue"
+	byMCP       = "public MCP gateway: MCPAuthWithPublicURL admits only moa_ OAuth and mul_ PAT bearers, never a run token (TestMCPAuth_EnforcesPATOnlyAndStampsMCPActorSource)"
 )
 
 // otherWriteFamilies need no issue check. writes pins the route count so a new
@@ -120,7 +121,7 @@ var otherWriteFamilies = map[string]writeFamily{
 	"api/cloud-billing":            {2, byHuman},
 	"api/cloud-subscriptions":      {9, byHuman},
 	"api/contact-sales":            {1, byPublic},
-	"api/daemon":                   {49, byDaemon + "; POST /tasks/{taskId}/guard-decisions uploads the daemon's own guard decisions and POST /tasks/{taskId}/github-rate-limit schedules a resume for a task it holds (requireDaemonTaskAccessWithWorkspace)"},
+	"api/daemon":                   {51, byDaemon + "; POST /tasks/{id}/ci-rerun-receipts stores a CI rerun receipt for a running task it holds (requireDaemonTaskAccessWithWorkspace), POST /tasks/{taskId}/guard-decisions uploads the daemon's own guard decisions, POST /tasks/{taskId}/github-rate-limit schedules a resume for a task it holds (requireDaemonTaskAccessWithWorkspace) and POST /workspaces/{workspaceId}/github/repo-token mints a repository token for the daemon's own checkout"},
 	"api/decision-actions":         {7, byHuman + "; the two run-token routes, POST /proposals (a running task on its issue_id, ProposeDecisionAction) and POST /proposals/batch (a running chat task, ProposeDecisionActionBatch)"},
 	"api/decision-answers":         {1, byHuman},
 	"api/decision-requests":        {7, byHuman + "; POST /{id}/undo is RequireHumanActor and reverts a person's own answer inside the undo grace"},
@@ -136,7 +137,15 @@ var otherWriteFamilies = map[string]writeFamily{
 	"api/issue-workflows":          {9, byWorkspace},
 	"api/labels":                   {2, byWorkspace},
 	"api/lark":                     {1, byPublic},
-	"api/me":                       {11, byOwnRow},
+	"api/me":                       {12, byOwnRow + "; DELETE /github unlinks the caller's own GitHub identity and is RequireHumanActor"},
+	"api/mcp":                      {7, byMCP},
+	"api/w":                        {7, byMCP},
+	"api/oauth":                    {2, byHuman + "; MCP OAuth consent and grant revoke are RequireHumanActor"},
+	"mcp":                          {7, byMCP},
+	"oauth/register":               {1, byPublic + "; MCP OAuth dynamic client registration, rate limited"},
+	"oauth/revoke":                 {1, byPublic + "; MCP OAuth token revocation (RFC 7009) with the token itself"},
+	"oauth/token":                  {1, byPublic + "; MCP OAuth token endpoint (authorization code or refresh token)"},
+	"w/{slug}":                     {7, byMCP},
 	"api/notification-channels":    {1, byOwnRow},
 	"api/notification-preferences": {3, byOwnRow},
 	"api/passkeys":                 {6, byHuman},
@@ -162,7 +171,7 @@ var otherWriteFamilies = map[string]writeFamily{
 	"api/wakeup-definitions":       {4, byWorkspace},
 	"api/webhooks":                 {5, byPublic},
 	"api/wecom":                    {1, byPublic},
-	"api/workspaces":               {81, byWorkspace + "; the browser gateway credential issue and revoke routes are RequireHumanActor, the browser login lease routes (mint, renew, release), the guard-policy and decision-gate passkey edits and provider-breaker reset are RequireHumanActor, and the scheduling pause or resume and browser-lease revoke-all routes refuse agent and machine credentials in the handler"},
+	"api/workspaces":               {82, byWorkspace + "; the browser gateway credential issue and revoke routes and the GitHub repository ID sync are RequireHumanActor, the browser login lease routes (mint, renew, release), the guard-policy and decision-gate passkey edits and provider-breaker reset are RequireHumanActor, and the scheduling pause or resume and browser-lease revoke-all routes refuse agent and machine credentials in the handler"},
 	"auth/google":                  {1, byPublic},
 	"auth/logout":                  {1, byPublic},
 	"auth/send-code":               {1, byPublic},
@@ -172,6 +181,8 @@ var otherWriteFamilies = map[string]writeFamily{
 }
 
 func TestRouterWriteRoutesAuditedAgainstTaskWriteScope(t *testing.T) {
+	// The MCP/OAuth surface is default-off; this audit must still see it.
+	t.Setenv("MULTICA_MCP_ENABLED", "true")
 	router := NewRouter(testPool, realtime.NewHub(), events.New(), analytics.NoopClient{}, nil)
 	families := map[string][]string{}
 	var scoped, denied []string

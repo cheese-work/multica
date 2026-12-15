@@ -928,15 +928,16 @@ func TestClaimPreset_StaleRouteReachabilityAndAntigravityLabLock(t *testing.T) {
 			"statuses":          []string{"todo", "blocked"},
 		}, nil).Want(http.StatusOK)
 		// Primary unreachable at enqueue -> workflow entry routes todo to fallback.
-		dbfx.Exec(t, `UPDATE agent_runtime SET last_seen_at = now() - interval '1 hour' WHERE id = $1`, primaryRT)
+		// Status is the only liveness input (MUL-10946), so unreachable means offline.
+		dbfx.Exec(t, `UPDATE agent_runtime SET status = 'offline', last_seen_at = now() - interval '1 hour' WHERE id = $1`, primaryRT)
 		t.Cleanup(func() {
-			dbfx.Exec(t, `UPDATE agent_runtime SET last_seen_at = now() WHERE id = $1`, primaryRT)
+			dbfx.Exec(t, `UPDATE agent_runtime SET status = 'online', last_seen_at = now() WHERE id = $1`, primaryRT)
 		})
 		issue := createIssueForTest(t, map[string]any{"title": "fallback recovery", "project_id": projectID, "status": "backlog"})
 		updateIssueForTest(t, issue.ID, map[string]any{"status": "todo"}).Want(http.StatusOK)
 
 		// Primary becomes reachable again before fallback claims.
-		dbfx.Exec(t, `UPDATE agent_runtime SET last_seen_at = now() WHERE id = $1`, primaryRT)
+		dbfx.Exec(t, `UPDATE agent_runtime SET status = 'online', last_seen_at = now() WHERE id = $1`, primaryRT)
 
 		claimed := claimForkTask(t, fallbackRT, fallbackDaemon)
 		defer finishTask(t, claimed.ID)

@@ -84,6 +84,18 @@ type RateStatus struct {
 	// below it and the window has not reset.
 	Floor     int  `json:"floor"`
 	Throttled bool `json:"throttled"`
+	// GraphQL is the separate GraphQL bucket; nil until a GraphQL call or a
+	// rate-limit read has observed it.
+	GraphQL *BucketStatus `json:"graphql,omitempty"`
+}
+
+// BucketStatus is one observed GraphQL quota window.
+type BucketStatus struct {
+	Remaining int       `json:"remaining"`
+	Limit     int       `json:"limit"`
+	ResetAt   time.Time `json:"reset_at"`
+	Floor     int       `json:"floor"`
+	Throttled bool      `json:"throttled"`
 }
 
 // CallerStat counts requests of one caller class (the API path family).
@@ -289,13 +301,15 @@ func (client *Client) SweepFloor(installationID int64) int {
 	return client.HeadroomFloor(installationID) * sweepFloorFactor
 }
 
-// shouldShed reports whether an unconditional, non-essential read must be
-// refused, and the wait until the window resets.
+// shouldShed reports whether an unconditional, non-essential REST read must
+// be refused, and the wait until the window resets.
 func (client *Client) shouldShed(installationID int64) (time.Duration, bool) {
+	return client.shouldShedBucket(client.coreHeadroomFor(installationID))
+}
+
+// shouldShedBucket is shouldShed for one observed bucket (core or GraphQL).
+func (client *Client) shouldShedBucket(h rateHeadroom, ok bool) (time.Duration, bool) {
 	now := client.now()
-	client.mu.Lock()
-	h, ok := client.rateHeadroom[installationID]
-	client.mu.Unlock()
 	if !ok || !now.Before(h.reset) || h.remaining >= client.floorFor(h.limit) {
 		return 0, false
 	}
@@ -315,13 +329,28 @@ func (client *Client) QuotaStatus() QuotaStatus {
 	}
 	now := client.now()
 	client.mu.Lock()
-	for id, h := range client.rateHeadroom {
-		floor := client.floorFor(h.limit)
-		out.Installations = append(out.Installations, RateStatus{
-			InstallationID: id, Remaining: h.remaining, Limit: h.limit, ResetAt: h.reset,
-			ObservedAt: h.observed, Floor: floor,
-			Throttled: now.Before(h.reset) && h.remaining < floor,
-		})
+	ids := map[int64]bool{}
+	for id := range client.rateHeadroom {
+		ids[id] = true
+	}
+	for id := range client.graphqlHeadroom {
+		ids[id] = true
+	}
+	for id := range ids {
+		rs := RateStatus{InstallationID: id}
+		if h, ok := client.rateHeadroom[id]; ok {
+			floor := client.floorFor(h.limit)
+			rs.Remaining, rs.Limit, rs.ResetAt, rs.ObservedAt, rs.Floor = h.remaining, h.limit, h.reset, h.observed, floor
+			rs.Throttled = now.Before(h.reset) && h.remaining < floor
+		}
+		if h, ok := client.graphqlHeadroom[id]; ok {
+			floor := client.floorFor(h.limit)
+			rs.GraphQL = &BucketStatus{
+				Remaining: h.remaining, Limit: h.limit, ResetAt: h.reset, Floor: floor,
+				Throttled: now.Before(h.reset) && h.remaining < floor,
+			}
+		}
+		out.Installations = append(out.Installations, rs)
 	}
 	client.mu.Unlock()
 	sort.Slice(out.Installations, func(i, j int) bool { return out.Installations[i].InstallationID < out.Installations[j].InstallationID })
