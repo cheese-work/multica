@@ -4414,6 +4414,9 @@ type RunCapabilityGrant struct {
 	RevokedAt         pgtype.Timestamptz `json:"revoked_at"`
 	PinnedBaseSha     pgtype.Text        `json:"pinned_base_sha"`
 	PinnedHeadSha     pgtype.Text        `json:"pinned_head_sha"`
+	PinnedBranch      pgtype.Text        `json:"pinned_branch"`
+	PinnedPaths       []string           `json:"pinned_paths"`
+	PinnedRepoID      pgtype.Text        `json:"pinned_repo_id"`
 }
 
 type RunGateEvent struct {
