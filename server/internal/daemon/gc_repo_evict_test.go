@@ -87,6 +87,35 @@ func runRepoGC(d *Daemon) *gcStats {
 	return stats
 }
 
+// repoMaintenanceRetryTimeout bounds retryRepoMaintenance.
+const repoMaintenanceRetryTimeout = 30 * time.Second
+
+// retryRepoMaintenance runs step until done reports true or the retry timeout
+// passes, then fails the test.
+//
+// Repo maintenance takes a non-blocking flock and skips the run when it finds
+// the lock busy. The lock is released by closing the daemon's descriptor, but
+// a git child that another goroutine forked in the same process in the
+// meantime still holds a copy of that descriptor until it execs, and the flock
+// lives as long as any copy does. On a loaded machine that window is long
+// enough for a test's next maintenance call to be skipped, which is correct
+// daemon behaviour (the next GC cycle retries) but makes a single-shot
+// assertion flaky. Retrying the step is the deterministic form of that cycle.
+func retryRepoMaintenance(t *testing.T, what string, step func(), done func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(repoMaintenanceRetryTimeout)
+	for {
+		step()
+		if done() {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: not done after %s of retries", what, repoMaintenanceRetryTimeout)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // TestEvictRepoCache_RemovesIdleDetachedRepo is the happy path: a cache no
 // workspace claims, with no worktrees, untouched past the TTL.
 func TestEvictRepoCache_RemovesIdleDetachedRepo(t *testing.T) {
