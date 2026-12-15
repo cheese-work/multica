@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -40,6 +41,10 @@ type trashManager struct {
 
 	notifyCh chan struct{}
 	drainMu  sync.Mutex
+
+	// lastFailed is how many staged entries the most recent DrainOnce could
+	// not remove; reported as hygiene.trash_failed. Zero after a clean drain.
+	lastFailed atomic.Int64
 }
 
 func newTrashManager(workspacesRoot string, logger *slog.Logger) *trashManager {
@@ -164,6 +169,7 @@ func (tm *trashManager) DrainOnce(ctx context.Context) (removed int, failed int)
 	if err != nil {
 		return 0, 0
 	}
+	defer func() { tm.lastFailed.Store(int64(failed)) }()
 	for _, entry := range entries {
 		if ctx.Err() != nil {
 			break
