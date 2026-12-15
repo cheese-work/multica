@@ -301,6 +301,23 @@ func TestBreakerStateReportsLimitingMount(t *testing.T) {
 	if lvl, mount := m.breakerState(); lvl != "ok" || mount != "" {
 		t.Fatalf("recovered: %s %q, want ok and empty", lvl, mount)
 	}
+	// A second hold with distinct mounts: a mount that meets the recovery
+	// threshold while still warning must not take over the name of the mount
+	// that tripped the hold.
+	m2 := newPressureMonitor()
+	trip := fsSample{Path: "/trip", Total: 500 * gib, Avail: 10 * gib, Files: 1000, FilesFree: 900}
+	back := fsSample{Path: "/trip", Total: 500 * gib, Avail: 300 * gib, Files: 1000, FilesFree: 900}
+	warnRecovered := fsSample{Path: "/other", Total: 500 * gib, Avail: 70 * gib, Files: 1000, FilesFree: 900} // 14%: warn, but >= 12% recovery
+	n := now.Add(10 * time.Minute)
+	m2.Observe(n, []fsSample{trip, ok})
+	m2.Observe(n.Add(time.Minute), []fsSample{back, warnRecovered})
+	if lvl, mount := m2.breakerState(); lvl != "trip" || mount != "/trip" {
+		t.Fatalf("warning-level recovery sample: %s %q, want trip /trip", lvl, mount)
+	}
+	m2.Observe(n.Add(2*time.Minute), []fsSample{back, warnRecovered})
+	if lvl, mount := m2.breakerState(); lvl != "warn" || mount != "/other" {
+		t.Fatalf("after recovery: %s %q, want warn /other (hold lifted, its own warning remains)", lvl, mount)
+	}
 	var nilMonitor *pressureMonitor
 	if lvl, mount := nilMonitor.breakerState(); lvl != "ok" || mount != "" {
 		t.Fatalf("nil monitor: %s %q", lvl, mount)

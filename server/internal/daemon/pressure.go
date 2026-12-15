@@ -272,7 +272,12 @@ func (m *pressureMonitor) Observe(now time.Time, samples []fsSample) pressureObs
 	worst := pressureOK
 	allRecovered := true
 	var reasons []string
-	limiting := ""
+	// badMount names the worst mount that is tripped or short of recovery;
+	// warnMount a mount that only warns. A mount that has met the recovery
+	// threshold but still warns (14% free, say) must not take over the name
+	// of the mount that tripped a hold that is still in force.
+	badMount, warnMount := "", ""
+	badLvl := pressureOK
 	for _, s := range samples {
 		lvl, why := classifyFSWith(s, th)
 		if lvl > worst {
@@ -280,16 +285,21 @@ func (m *pressureMonitor) Observe(now time.Time, samples []fsSample) pressureObs
 		}
 		if lvl != pressureOK {
 			reasons = append(reasons, why)
-			if limiting == "" || lvl == worst {
-				limiting = s.Path
-			}
 		}
 		if !recoveredFSWith(s, th) {
 			allRecovered = false
-			if limiting == "" {
-				limiting = s.Path
-			}
 		}
+		if lvl == pressureTrip || !recoveredFSWith(s, th) {
+			if badMount == "" || lvl > badLvl {
+				badMount, badLvl = s.Path, lvl
+			}
+		} else if lvl == pressureWarn && warnMount == "" {
+			warnMount = s.Path
+		}
+	}
+	limiting := badMount
+	if limiting == "" {
+		limiting = warnMount
 	}
 	unhealthy := worst == pressureTrip || !allRecovered
 
@@ -332,7 +342,7 @@ func (m *pressureMonitor) Observe(now time.Time, samples []fsSample) pressureObs
 	m.reasons = reasons
 	// While claims are held, keep naming the mount that tripped through the
 	// healthy recovery samples; clear it only once the hold lifts.
-	if limiting == "" && m.tripped {
+	if badMount == "" && m.tripped && m.limiting != "" {
 		limiting = m.limiting
 	}
 	if !m.tripped && level == pressureOK {
