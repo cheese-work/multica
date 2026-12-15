@@ -8,72 +8,135 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 )
 
-// fakePolicyServer stores one workspace's policies and records every call.
+// fakePolicyServer stores one workspace's policies and records every call. A
+// write opens a pending change, as the real server does: the fake applies it to
+// the stored policy only when the test's owner "signs" (outcome "sign").
 type fakePolicyServer struct {
 	policies map[string][]string
 	calls    []string
-	deny     int // when set, every write answers with this status
+	deny     int    // when set, opening a change answers with this status
+	outcome  string // what the owner does: "sign" (default), "reject", "stale", "never"
+	pending  map[string]fakeChange
+	status   map[string]string
+	opened   []map[string]any
+}
+
+type fakeChange struct {
+	name     string
+	patterns []string
+	remove   bool
+}
+
+func fakeDigest(patterns []string, stored bool) string {
+	if !stored {
+		return "initial"
+	}
+	return "sha:" + strings.Join(patterns, ",")
 }
 
 func newFakePolicyServer(t *testing.T, stored map[string][]string) *fakePolicyServer {
 	t.Helper()
-	f := &fakePolicyServer{policies: stored}
+	f := &fakePolicyServer{policies: stored, pending: map[string]fakeChange{}, status: map[string]string{}}
 	initial := []string{".github/**", "**/AGENTS.md"}
 	view := func(name string) map[string]any {
 		if p, ok := f.policies[name]; ok {
-			return map[string]any{"name": name, "patterns": p, "source": "workspace"}
+			return map[string]any{"name": name, "patterns": p, "source": "workspace", "sha256": fakeDigest(p, true)}
 		}
-		return map[string]any{"name": name, "patterns": initial, "source": "initial"}
+		return map[string]any{"name": name, "patterns": initial, "source": "initial", "sha256": fakeDigest(initial, false)}
 	}
+	const root = "/api/workspaces/ws-1"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.calls = append(f.calls, r.Method+" "+r.URL.Path)
-		const base = "/api/workspaces/ws-1/protected-path-policies"
-		if r.URL.Path != base && !strings.HasPrefix(r.URL.Path, base+"/") {
-			http.NotFound(w, r)
-			return
-		}
-		name := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, base), "/")
-		if r.Method != http.MethodGet && f.deny != 0 {
-			http.Error(w, `{"error":"only a person can write a protected-path policy"}`, f.deny)
-			return
-		}
+		path := strings.TrimPrefix(r.URL.Path, root)
 		switch {
-		case r.Method == http.MethodGet && name == "":
+		case r.Method == http.MethodGet && path == "/protected-path-policies":
 			_ = json.NewEncoder(w).Encode(map[string]any{"policies": []any{view("default")}})
-		case r.Method == http.MethodGet:
-			_ = json.NewEncoder(w).Encode(view(name))
-		case r.Method == http.MethodPut:
-			var body struct {
-				Patterns []string `json:"patterns"`
-			}
-			raw, _ := io.ReadAll(r.Body)
-			_ = json.Unmarshal(raw, &body)
-			f.policies[name] = body.Patterns
-			_ = json.NewEncoder(w).Encode(view(name))
-		case r.Method == http.MethodDelete:
-			if _, ok := f.policies[name]; !ok {
-				http.NotFound(w, r)
+		case r.Method == http.MethodGet && strings.HasPrefix(path, "/protected-path-policies/"):
+			_ = json.NewEncoder(w).Encode(view(strings.TrimPrefix(path, "/protected-path-policies/")))
+		case r.Method == http.MethodGet && path == "":
+			_ = json.NewEncoder(w).Encode(map[string]any{"slug": "acme"})
+		case r.Method == http.MethodPost && strings.HasSuffix(path, "/changes"):
+			if f.deny != 0 {
+				http.Error(w, `{"error":"only a person can change a protected-path policy"}`, f.deny)
 				return
 			}
-			delete(f.policies, name)
-			w.WriteHeader(http.StatusNoContent)
+			var body map[string]any
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &body)
+			f.opened = append(f.opened, body)
+			name := strings.TrimSuffix(strings.TrimPrefix(path, "/protected-path-policies/"), "/changes")
+			change := fakeChange{name: name, remove: body["delete"] == true}
+			if list, ok := body["patterns"].([]any); ok {
+				for _, p := range list {
+					change.patterns = append(change.patterns, p.(string))
+				}
+			}
+			id := "chg-" + name
+			f.pending[id], f.status[id] = change, "pending"
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "status": "pending", "sign_path": "settings?tab=guard&protected_path_change=" + id})
+		case r.Method == http.MethodGet && strings.HasPrefix(path, "/protected-path-policy-changes/"):
+			id := strings.TrimPrefix(path, "/protected-path-policy-changes/")
+			if f.status[id] == "pending" {
+				switch f.outcome {
+				case "", "sign":
+					c := f.pending[id]
+					if c.remove {
+						delete(f.policies, c.name)
+					} else {
+						f.policies[c.name] = c.patterns
+					}
+					f.status[id] = "applied"
+				case "reject", "stale":
+					f.status[id] = f.outcome + "d"
+					if f.outcome == "stale" {
+						f.status[id] = "stale"
+					}
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "status": f.status[id]})
+		case r.Method == http.MethodPost && strings.HasSuffix(path, "/cancel"):
+			id := strings.TrimSuffix(strings.TrimPrefix(path, "/protected-path-policy-changes/"), "/cancel")
+			if f.status[id] == "pending" {
+				f.status[id] = "cancelled"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "status": f.status[id]})
+		default:
+			http.NotFound(w, r)
 		}
 	}))
 	t.Cleanup(srv.Close)
 	t.Setenv("MULTICA_SERVER_URL", srv.URL)
 	t.Setenv("MULTICA_WORKSPACE_ID", "ws-1")
 	t.Setenv("MULTICA_TOKEN", "mat_test-token")
+	t.Setenv("MULTICA_APP_URL", "https://app.example.test")
+	old := protectedPathsPollEvery
+	protectedPathsPollEvery = time.Millisecond
+	t.Cleanup(func() { protectedPathsPollEvery = old })
 	return f
+}
+
+// callsTo counts the recorded calls whose "METHOD path" ends with suffix.
+func (f *fakePolicyServer) callsTo(method, suffix string) int {
+	n := 0
+	for _, c := range f.calls {
+		if strings.HasPrefix(c, method+" ") && strings.HasSuffix(c, suffix) {
+			n++
+		}
+	}
+	return n
 }
 
 func protectedPathsTestCmd(name string) *cobra.Command {
 	c := &cobra.Command{Use: "protected-paths"}
 	c.Flags().String("name", name, "")
 	c.Flags().String("output", "json", "")
+	c.Flags().Duration("timeout", 5*time.Second, "")
 	return c
 }
 
@@ -148,10 +211,8 @@ func TestProtectedPathsRemoveRefusesUnknownPatternAndLastPattern(t *testing.T) {
 	if !reflect.DeepEqual(f.policies["default"], []string{"a/**"}) {
 		t.Fatalf("refused remove changed the policy: %v", f.policies["default"])
 	}
-	for _, c := range f.calls {
-		if strings.HasPrefix(c, "PUT") || strings.HasPrefix(c, "DELETE") {
-			t.Fatalf("refused remove sent a write: %v", f.calls)
-		}
+	if len(f.opened) != 0 {
+		t.Fatalf("refused remove opened a change: %v", f.opened)
 	}
 }
 
@@ -172,6 +233,9 @@ func TestProtectedPathsWriteSurfacesServerRefusal(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "403") {
 		t.Fatalf("err = %v, want the 403 to reach the caller", err)
 	}
+	if !reflect.DeepEqual(f.policies["default"], []string{"a/**"}) {
+		t.Fatalf("stored = %v, want it untouched", f.policies["default"])
+	}
 }
 
 func TestProtectedPathsRejectsBadNameBeforeAnyCall(t *testing.T) {
@@ -179,5 +243,100 @@ func TestProtectedPathsRejectsBadNameBeforeAnyCall(t *testing.T) {
 	_, err := captureStdout(t, func() error { return runProtectedPathsSet(protectedPathsTestCmd("a b"), []string{"x/**"}) })
 	if err == nil || len(f.calls) != 0 {
 		t.Fatalf("err = %v, calls = %v; want a refusal with no request", err, f.calls)
+	}
+}
+
+// A write completes only after a person signs: the command opens a pending
+// change, waits and writes nothing itself (CHE-13172).
+func TestProtectedPathsSetWaitsForTheSignatureAndSendsTheBase(t *testing.T) {
+	f := newFakePolicyServer(t, map[string][]string{"default": {"old/**"}})
+	if _, err := captureStdout(t, func() error { return runProtectedPathsSet(protectedPathsTestCmd("default"), []string{"a/**"}) }); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.opened) != 1 || f.opened[0]["base_sha256"] != "sha:old/**" || !reflect.DeepEqual(f.opened[0]["patterns"], []any{"a/**"}) {
+		t.Fatalf("opened = %v, want one change over the version the command read", f.opened)
+	}
+	if f.callsTo("GET", "/protected-path-policy-changes/chg-default") == 0 {
+		t.Fatalf("calls = %v, want the command to poll the change", f.calls)
+	}
+	for _, c := range f.calls {
+		if strings.HasPrefix(c, "PUT ") || strings.HasPrefix(c, "DELETE ") {
+			t.Fatalf("the command wrote the policy itself: %v", f.calls)
+		}
+	}
+}
+
+func TestProtectedPathsWriteFailsAndLeavesThePolicyWhenTheOwnerRejects(t *testing.T) {
+	for _, outcome := range []string{"reject", "stale"} {
+		t.Run(outcome, func(t *testing.T) {
+			f := newFakePolicyServer(t, map[string][]string{"default": {"old/**"}})
+			f.outcome = outcome
+			_, err := captureStdout(t, func() error { return runProtectedPathsSet(protectedPathsTestCmd("default"), []string{"a/**"}) })
+			if err == nil || !strings.Contains(err.Error(), "unchanged") {
+				t.Fatalf("err = %v, want a failure that says the policy is unchanged", err)
+			}
+			if !reflect.DeepEqual(f.policies["default"], []string{"old/**"}) {
+				t.Fatalf("stored = %v, want it untouched", f.policies["default"])
+			}
+		})
+	}
+}
+
+func TestProtectedPathsWriteTimeoutCancelsTheChangeAndFails(t *testing.T) {
+	f := newFakePolicyServer(t, map[string][]string{"default": {"old/**"}})
+	f.outcome = "never"
+	cmd := protectedPathsTestCmd("default")
+	_ = cmd.Flags().Set("timeout", "30ms")
+	_, err := captureStdout(t, func() error { return runProtectedPathsSet(cmd, []string{"a/**"}) })
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("err = %v, want a timeout", err)
+	}
+	if f.status["chg-default"] != "cancelled" {
+		t.Fatalf("change status = %q, want the timed-out change cancelled so nobody can sign it later", f.status["chg-default"])
+	}
+	if !reflect.DeepEqual(f.policies["default"], []string{"old/**"}) {
+		t.Fatalf("stored = %v, want it untouched", f.policies["default"])
+	}
+}
+
+func TestProtectedPathsTimeoutFlagIsBounded(t *testing.T) {
+	f := newFakePolicyServer(t, map[string][]string{"default": {"old/**"}})
+	for _, bad := range []string{"0s", "16m"} {
+		cmd := protectedPathsTestCmd("default")
+		_ = cmd.Flags().Set("timeout", bad)
+		if _, err := captureStdout(t, func() error { return runProtectedPathsSet(cmd, []string{"a/**"}) }); err == nil {
+			t.Fatalf("--timeout %s was accepted", bad)
+		}
+	}
+	if len(f.opened) != 0 {
+		t.Fatalf("a bad timeout opened a change: %v", f.opened)
+	}
+}
+
+func TestProtectedPathsResetWaitsForTheSignature(t *testing.T) {
+	f := newFakePolicyServer(t, map[string][]string{"default": {"a/**"}})
+	f.outcome = "reject"
+	if _, err := captureStdout(t, func() error { return runProtectedPathsReset(protectedPathsTestCmd("default"), nil) }); err == nil {
+		t.Fatal("a rejected reset reported success")
+	}
+	if _, ok := f.policies["default"]; !ok {
+		t.Fatal("a rejected reset removed the policy")
+	}
+	f.outcome = "sign"
+	if _, err := captureStdout(t, func() error { return runProtectedPathsReset(protectedPathsTestCmd("default"), nil) }); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.policies["default"]; ok {
+		t.Fatal("a signed reset left the stored policy")
+	}
+}
+
+func TestProtectedPathsResetWithNothingStoredOpensNoChange(t *testing.T) {
+	f := newFakePolicyServer(t, map[string][]string{})
+	if _, err := captureStdout(t, func() error { return runProtectedPathsReset(protectedPathsTestCmd("default"), nil) }); err == nil {
+		t.Fatal("reset of the built-in policy reported success")
+	}
+	if len(f.opened) != 0 {
+		t.Fatalf("opened = %v, want no change", f.opened)
 	}
 }

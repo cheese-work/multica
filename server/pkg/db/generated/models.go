@@ -4174,6 +4174,22 @@ type ProtectedPathPolicy struct {
 	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
 }
 
+type ProtectedPathPolicyChange struct {
+	ID                pgtype.UUID        `json:"id"`
+	WorkspaceID       pgtype.UUID        `json:"workspace_id"`
+	Name              string             `json:"name"`
+	DeletePolicy      bool               `json:"delete_policy"`
+	Patterns          []string           `json:"patterns"`
+	BaseSha256        string             `json:"base_sha256"`
+	AfterSha256       string             `json:"after_sha256"`
+	Status            string             `json:"status"`
+	RequestedByUserID pgtype.UUID        `json:"requested_by_user_id"`
+	ResolvedByUserID  pgtype.UUID        `json:"resolved_by_user_id"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	ExpiresAt         pgtype.Timestamptz `json:"expires_at"`
+	ResolvedAt        pgtype.Timestamptz `json:"resolved_at"`
+}
+
 type ProtocolLintRun struct {
 	ID             pgtype.UUID        `json:"id"`
 	TaskID         pgtype.UUID        `json:"task_id"`

@@ -229,17 +229,54 @@ func (h *Handler) writeProtectedPathPolicy(writer http.ResponseWriter, request *
 	if !ok {
 		return
 	}
-	kind := protectedPathPolicyUpdateKind
-	if change.Delete {
-		kind = protectedPathPolicyDeleteKind
-	}
 	ctx, cancel := context.WithTimeout(request.Context(), decisionActionDeadline)
 	defer cancel()
+	written, err := h.writeSignedProtectedPathPolicy(ctx, request, userID, member, change, policyWriteHooks{})
+	if err != nil {
+		if writeProtectedPathPolicyCheckError(writer, err) || failedAudit(writer, request, err, protectedPathPolicyKind(change)) {
+			return
+		}
+		writeRevokeError(writer, err)
+		return
+	}
+	if change.Delete {
+		writer.WriteHeader(http.StatusNoContent)
+		return
+	}
+	writeJSON(writer, http.StatusOK, map[string]any{"name": written.Name, "patterns": written.Patterns, "sha256": change.After})
+}
+
+func protectedPathPolicyKind(change protectedPathPolicyChange) string {
+	if change.Delete {
+		return protectedPathPolicyDeleteKind
+	}
+	return protectedPathPolicyUpdateKind
+}
+
+// policyWriteHooks let a caller join the signed write's two transactions: Check
+// runs in the check, after the workspace lock and before the base is compared;
+// Done runs in the write, so it commits or rolls back with the policy.
+type policyWriteHooks struct {
+	Check func(ctx context.Context, queries *db.Queries) error
+	Done  func(ctx context.Context, queries *db.Queries) error
+}
+
+// writeSignedProtectedPathPolicy verifies the person's assertion over change and
+// writes the policy, with its audit row, in one transaction.
+func (h *Handler) writeSignedProtectedPathPolicy(
+	ctx context.Context, request *http.Request, userID pgtype.UUID, member db.Member, change protectedPathPolicyChange, hooks policyWriteHooks,
+) (db.ProtectedPathPolicy, error) {
+	kind := protectedPathPolicyKind(change)
 	var before *db.ProtectedPathPolicy
 	check := func(ctx context.Context, queries *db.Queries) error {
 		// One writer at a time: the workspace row serializes every policy write.
 		if _, err := queries.GetWorkspaceForUpdate(ctx, member.WorkspaceID); err != nil {
 			return err
+		}
+		if hooks.Check != nil {
+			if err := hooks.Check(ctx, queries); err != nil {
+				return err
+			}
 		}
 		var err error
 		before, _, err = checkProtectedPathPolicy(ctx, queries, member.WorkspaceID, change)
@@ -272,19 +309,11 @@ func (h *Handler) writeProtectedPathPolicy(writer http.ResponseWriter, request *
 		}); err != nil {
 			return auditWriteError{err}
 		}
+		if hooks.Done != nil {
+			return hooks.Done(ctx, queries)
+		}
 		return nil
 	}
 	err := h.Passkeys.SetProtectedPathPolicy(ctx, userID, member.WorkspaceID, change.Name, change.Base, change.After, change.Assertion, check, write)
-	if err != nil {
-		if writeProtectedPathPolicyCheckError(writer, err) || failedAudit(writer, request, err, kind) {
-			return
-		}
-		writeRevokeError(writer, err)
-		return
-	}
-	if change.Delete {
-		writer.WriteHeader(http.StatusNoContent)
-		return
-	}
-	writeJSON(writer, http.StatusOK, map[string]any{"name": written.Name, "patterns": written.Patterns, "sha256": change.After})
+	return written, err
 }

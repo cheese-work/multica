@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
+	"os/signal"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -17,8 +20,12 @@ import (
 // The push broker refuses a change to any path matching the workspace
 // protected-path policy (CHE-2216 3.2). These commands manage the stored
 // policy rows; the broker reads the policy on every push, so a change applies
-// to the next push. Only a person with the owner or admin role may write: the
-// server answers 403 to an agent credential or a plain member.
+// to the next push. Every write needs a person's passkey (CHE-13171), and a
+// command line cannot sign one. So a write opens a pending change, prints a
+// link to Settings > Guards and waits: the workspace owner signs it in the
+// browser (CHE-13172). A cancel, a rejection, a stale base or a timeout leaves
+// the policy as it was and exits non-zero. The server answers 403 to an agent
+// credential or a non-owner, so an agent cannot complete a change.
 
 var protectedPathsCmd = &cobra.Command{
 	Use:   "protected-paths",
@@ -27,8 +34,13 @@ var protectedPathsCmd = &cobra.Command{
 change to any path that matches a pattern in the policy named "default".
 
 Until a policy is written, a workspace uses the built-in one (source "initial").
-Every write is audited and takes effect on the next push. Writes need the owner
-or admin role and a person's login: an agent credential gets 403.`,
+Every write is audited and takes effect on the next push.
+
+A write (set, add, remove, reset) needs the workspace owner's passkey. The command
+opens a pending change, prints a link to Settings > Guards and waits until the
+owner signs it there. It exits non-zero, and leaves the policy as it was, when
+the owner rejects the change, the policy changed in the meantime, or --timeout
+passes. An agent credential gets 403.`,
 }
 
 var protectedPathsListCmd = &cobra.Command{
@@ -76,6 +88,9 @@ const maxProtectedPathPatterns = 64
 
 func init() {
 	protectedPathsCmd.PersistentFlags().String("name", "default", `Policy name; the push broker enforces "default"`)
+	for _, c := range []*cobra.Command{protectedPathsSetCmd, protectedPathsAddCmd, protectedPathsRemoveCmd, protectedPathsResetCmd} {
+		c.Flags().Duration("timeout", defaultProtectedPathsWait, "How long to wait for the owner to sign (at most 15m, the server's own limit)")
+	}
 	for _, c := range []*cobra.Command{protectedPathsListCmd, protectedPathsSetCmd, protectedPathsAddCmd, protectedPathsRemoveCmd} {
 		c.Flags().String("output", "table", "Output format: table or json")
 	}
@@ -87,6 +102,7 @@ type protectedPathPolicyRow struct {
 	Name      string   `json:"name"`
 	Patterns  []string `json:"patterns"`
 	Source    string   `json:"source"`
+	SHA256    string   `json:"sha256,omitempty"`
 	UpdatedAt string   `json:"updated_at,omitempty"`
 }
 
@@ -137,18 +153,172 @@ func runProtectedPathsList(cmd *cobra.Command, _ []string) error {
 	return printProtectedPathRows(cmd, resp.Policies)
 }
 
-// putProtectedPaths replaces the named policy and prints the stored result.
-func putProtectedPaths(cmd *cobra.Command, client *cli.APIClient, name string, patterns []string) error {
+// protectedPathChange is the server's view of one pending change.
+type protectedPathChange struct {
+	ID       string `json:"id"`
+	Status   string `json:"status"`
+	SignPath string `json:"sign_path"`
+}
+
+const (
+	defaultProtectedPathsWait = 10 * time.Minute
+	maxProtectedPathsWait     = 15 * time.Minute
+	maxPollFailures           = 5
+)
+
+// protectedPathsPollEvery is how often the command asks where the change stands.
+var protectedPathsPollEvery = 2 * time.Second
+
+func protectedPathsWait(cmd *cobra.Command) (time.Duration, error) {
+	wait, err := cmd.Flags().GetDuration("timeout")
+	if err != nil {
+		return defaultProtectedPathsWait, nil
+	}
+	if wait <= 0 || wait > maxProtectedPathsWait {
+		return 0, fmt.Errorf("--timeout must be more than 0 and at most %s", maxProtectedPathsWait)
+	}
+	return wait, nil
+}
+
+// protectedPathsSignLink is where the owner signs: the web app's Settings >
+// Guards. Without a configured app URL it is the path inside the web app.
+func protectedPathsSignLink(ctx context.Context, cmd *cobra.Command, client *cli.APIClient, signPath string) string {
+	var ws struct {
+		Slug string `json:"slug"`
+	}
+	path := signPath
+	if client.WorkspaceID != "" && client.GetJSON(ctx, "/api/workspaces/"+url.PathEscape(client.WorkspaceID), &ws) == nil && ws.Slug != "" {
+		path = ws.Slug + "/" + signPath
+	}
+	app := strings.TrimSpace(os.Getenv("MULTICA_APP_URL"))
+	if app == "" {
+		if cfg, err := cli.LoadCLIConfigForProfile(resolveProfile(cmd)); err == nil {
+			app = cfg.AppURL
+		}
+	}
+	return strings.TrimRight(app, "/") + "/" + path
+}
+
+// requestProtectedPathChange opens one pending change, tells the person where to
+// sign it and waits for the result. It returns nil only when the change was
+// applied. Any other end, including an interrupt or the timeout, leaves the
+// policy as it was: the pending change is cancelled and the error says why.
+func requestProtectedPathChange(cmd *cobra.Command, client *cli.APIClient, name string, patterns []string, remove bool, base string) error {
+	wait, err := protectedPathsWait(cmd)
+	if err != nil {
+		return err
+	}
+	body := map[string]any{"base_sha256": base}
+	if remove {
+		body["delete"] = true
+	} else {
+		body["patterns"] = patterns
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	openCtx, cancelOpen := cli.APIContext(ctx)
+	var change protectedPathChange
+	err = client.PostJSON(openCtx, protectedPathsPath(client, name)+"/changes", body, &change)
+	if err != nil {
+		cancelOpen()
+		return protectedPathsRefusal("open a change to protected-path policy", name, err)
+	}
+	link := protectedPathsSignLink(openCtx, cmd, client, change.SignPath)
+	cancelOpen()
+	fmt.Fprintf(os.Stderr, "Waiting for the workspace owner to sign this change with a passkey (up to %s):\n%s\n", wait, link)
+
+	status, err := waitForProtectedPathChange(ctx, client, change.ID, wait)
+	if status == "pending" || status == "" {
+		// Interrupted, timed out or the server went away: do not leave a signable change behind.
+		endCtx, endCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer endCancel()
+		var ended protectedPathChange
+		if cancelErr := client.PostJSON(endCtx, protectedPathChangePath(client, change.ID)+"/cancel", map[string]any{}, &ended); cancelErr == nil && ended.Status == "applied" {
+			return nil
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("protected-path policy %q is unchanged: %w", name, err)
+	}
+	if status != "applied" {
+		return fmt.Errorf("protected-path policy %q is unchanged: the change ended as %s", name, protectedPathEnding(status))
+	}
+	return nil
+}
+
+func protectedPathChangePath(client *cli.APIClient, id string) string {
+	return "/api/workspaces/" + url.PathEscape(client.WorkspaceID) + "/protected-path-policy-changes/" + url.PathEscape(id)
+}
+
+func protectedPathEnding(status string) string {
+	switch status {
+	case "rejected":
+		return "rejected: the owner said no"
+	case "cancelled":
+		return "cancelled"
+	case "expired":
+		return "expired: nobody signed it in time"
+	case "stale":
+		return "stale: the policy changed after it was opened; read it again and retry"
+	}
+	return status
+}
+
+// waitForProtectedPathChange polls until the change leaves "pending". It returns
+// the last status it saw, and an error when it gave up.
+func waitForProtectedPathChange(ctx context.Context, client *cli.APIClient, id string, wait time.Duration) (string, error) {
+	deadline := time.NewTimer(wait)
+	defer deadline.Stop()
+	tick := time.NewTicker(protectedPathsPollEvery)
+	defer tick.Stop()
+	status, failures := "pending", 0
+	for {
+		select {
+		case <-ctx.Done():
+			return status, errors.New("interrupted while waiting for a signature")
+		case <-deadline.C:
+			return status, fmt.Errorf("timed out after %s waiting for a signature", wait)
+		case <-tick.C:
+		}
+		pollCtx, cancel := cli.APIContext(ctx)
+		var change protectedPathChange
+		err := client.GetJSON(pollCtx, protectedPathChangePath(client, id), &change)
+		cancel()
+		if err != nil {
+			var httpErr *cli.HTTPError
+			if failures++; failures >= maxPollFailures || (errors.As(err, &httpErr) && httpErr.StatusCode >= 400 && httpErr.StatusCode < 500) {
+				return status, fmt.Errorf("read the change: %w", err)
+			}
+			continue
+		}
+		failures = 0
+		if status = change.Status; status != "pending" {
+			return status, nil
+		}
+	}
+}
+
+func protectedPathsRefusal(what, name string, err error) error {
+	var httpErr *cli.HTTPError
+	if errors.As(err, &httpErr) {
+		return fmt.Errorf("%s %q: server refused (%d): %s", what, name, httpErr.StatusCode, serverErrorText(httpErr.Body))
+	}
+	return fmt.Errorf("%s %q: %w", what, name, err)
+}
+
+// putProtectedPaths replaces the named policy once the owner signs it, then
+// prints the stored result. base is the digest of the version the patterns were built on.
+func putProtectedPaths(cmd *cobra.Command, client *cli.APIClient, name string, patterns []string, base string) error {
 	if len(patterns) == 0 || len(patterns) > maxProtectedPathPatterns {
 		return fmt.Errorf("a policy holds 1 to %d patterns, got %d", maxProtectedPathPatterns, len(patterns))
 	}
-	ctx, cancel := cli.APIContext(context.Background())
-	defer cancel()
-	var row protectedPathPolicyRow
-	if err := client.PutJSON(ctx, protectedPathsPath(client, name), map[string]any{"patterns": patterns}, &row); err != nil {
-		return fmt.Errorf("write protected-path policy %q: %w", name, err)
+	if err := requestProtectedPathChange(cmd, client, name, patterns, false, base); err != nil {
+		return err
 	}
-	row.Source = "workspace"
+	row, err := getProtectedPaths(client, name)
+	if err != nil {
+		return err
+	}
 	return printProtectedPathRows(cmd, []protectedPathPolicyRow{row})
 }
 
@@ -171,7 +341,11 @@ func runProtectedPathsSet(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	return putProtectedPaths(cmd, client, name, dedupePatterns(args))
+	cur, err := getProtectedPaths(client, name)
+	if err != nil {
+		return err
+	}
+	return putProtectedPaths(cmd, client, name, dedupePatterns(args), cur.SHA256)
 }
 
 func runProtectedPathsAdd(cmd *cobra.Command, args []string) error {
@@ -187,7 +361,7 @@ func runProtectedPathsAdd(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	return putProtectedPaths(cmd, client, name, dedupePatterns(append(slices.Clone(cur.Patterns), args...)))
+	return putProtectedPaths(cmd, client, name, dedupePatterns(append(slices.Clone(cur.Patterns), args...)), cur.SHA256)
 }
 
 func runProtectedPathsRemove(cmd *cobra.Command, args []string) error {
@@ -212,7 +386,7 @@ func runProtectedPathsRemove(cmd *cobra.Command, args []string) error {
 	if len(left) == 0 {
 		return fmt.Errorf("policy %q cannot be empty: use \"multica guard protected-paths reset --name %s\" to fall back to the built-in policy", name, name)
 	}
-	return putProtectedPaths(cmd, client, name, left)
+	return putProtectedPaths(cmd, client, name, left, cur.SHA256)
 }
 
 func runProtectedPathsReset(cmd *cobra.Command, _ []string) error {
@@ -224,10 +398,15 @@ func runProtectedPathsReset(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := cli.APIContext(context.Background())
-	defer cancel()
-	if err := client.DeleteJSON(ctx, protectedPathsPath(client, name)); err != nil {
-		return fmt.Errorf("reset protected-path policy %q: %w", name, err)
+	cur, err := getProtectedPaths(client, name)
+	if err != nil {
+		return err
+	}
+	if cur.Source != "workspace" {
+		return fmt.Errorf("protected-path policy %q has no stored policy to reset: the built-in policy already applies", name)
+	}
+	if err := requestProtectedPathChange(cmd, client, name, nil, true, cur.SHA256); err != nil {
+		return err
 	}
 	fmt.Fprintf(os.Stdout, "Policy %q deleted; the built-in policy applies.\n", name)
 	return nil
