@@ -113,8 +113,11 @@ CROSS JOIN LATERAL (
 ) clock
 WHERE i.workspace_id = $1
   AND ($2::uuid IS NULL OR i.id = $2::uuid)
-  AND i.status = ANY ($3::text[])
-  AND ($4::bool IS TRUE OR NOT EXISTS (
+  -- CHE-11670 keyset page: strictly after (after_idle_since, after_id). Unset = no cursor.
+  AND ($3::timestamptz IS NULL
+       OR (clock.idle_since, i.id) > ($3::timestamptz, $4::uuid))
+  AND i.status = ANY ($5::text[])
+  AND ($6::bool IS TRUE OR NOT EXISTS (
     SELECT 1 FROM issue_idle_guard g
     WHERE g.issue_id = i.id
       AND (
@@ -135,7 +138,7 @@ WHERE i.workspace_id = $1
         )
       )
   ))
-  AND clock.idle_since <= now() - make_interval(secs => $5::float8)
+  AND clock.idle_since <= now() - make_interval(secs => $7::float8)
   AND NOT EXISTS (
     SELECT 1 FROM agent_task_queue t
     WHERE t.issue_id = i.id AND t.status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred'))
@@ -241,7 +244,7 @@ WHERE i.workspace_id = $1
     SELECT 1 FROM project p
     WHERE p.id = i.project_id AND p.workspace_id = i.workspace_id
       AND p.status IN ('paused', 'cancelled', 'completed'))
-  AND COALESCE(i.description, '') NOT LIKE $6::text
+  AND COALESCE(i.description, '') NOT LIKE $8::text
   AND (i.metadata ->> 'delivery_stop' IS DISTINCT FROM 'stopped')
   AND (i.metadata -> 'delivery_stop' ->> 'state' IS DISTINCT FROM 'stopped')
   AND NOT EXISTS (
@@ -250,15 +253,19 @@ WHERE i.workspace_id = $1
       AND (p.metadata ->> 'delivery_stop' = 'stopped'
            OR p.metadata -> 'delivery_stop' ->> 'state' = 'stopped'))
 ORDER BY clock.idle_since, i.id
+LIMIT $9::int
 `
 
 type ListCorrectedIdleStartedGuardIssuesParams struct {
-	WorkspaceID  pgtype.UUID `json:"workspace_id"`
-	IssueID      pgtype.UUID `json:"issue_id"`
-	Statuses     []string    `json:"statuses"`
-	Episode      pgtype.Bool `json:"episode"`
-	AfterSeconds float64     `json:"after_seconds"`
-	StopPrefix   string      `json:"stop_prefix"`
+	WorkspaceID    pgtype.UUID        `json:"workspace_id"`
+	IssueID        pgtype.UUID        `json:"issue_id"`
+	AfterIdleSince pgtype.Timestamptz `json:"after_idle_since"`
+	AfterID        pgtype.UUID        `json:"after_id"`
+	Statuses       []string           `json:"statuses"`
+	Episode        pgtype.Bool        `json:"episode"`
+	AfterSeconds   float64            `json:"after_seconds"`
+	StopPrefix     string             `json:"stop_prefix"`
+	PageLimit      pgtype.Int4        `json:"page_limit"`
 }
 
 type ListCorrectedIdleStartedGuardIssuesRow struct {
@@ -277,10 +284,13 @@ func (q *Queries) ListCorrectedIdleStartedGuardIssues(ctx context.Context, arg L
 	rows, err := q.db.Query(ctx, listCorrectedIdleStartedGuardIssues,
 		arg.WorkspaceID,
 		arg.IssueID,
+		arg.AfterIdleSince,
+		arg.AfterID,
 		arg.Statuses,
 		arg.Episode,
 		arg.AfterSeconds,
 		arg.StopPrefix,
+		arg.PageLimit,
 	)
 	if err != nil {
 		return nil, err

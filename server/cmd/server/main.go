@@ -1054,7 +1054,7 @@ func main() {
 	if err := schedulerMgr.Register(scheduler.DMProgressDispatchJob(&service.DMProgressDispatcher{Pool: pool, Queries: queries, Bus: bus, DeliverCards: dmProgressDeliveryEnabled()})); err != nil {
 		slog.Error("scheduler: register dm progress dispatch", "error", err)
 	}
-	if err := schedulerMgr.Register(scheduler.IdleStartedGuardJob(h)); err != nil {
+	if err := schedulerMgr.Register(scheduler.IdleStartedGuardJob(h, scheduler.NewIdleStartedGuardCursorStore(pool))); err != nil {
 		slog.Error("scheduler: register idle started guard", "error", err)
 	}
 	if err := schedulerMgr.Register(scheduler.IncidentResponseJob(h)); err != nil {

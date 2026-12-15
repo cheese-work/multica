@@ -220,28 +220,58 @@ func TestStep5_StepWatchdogOnFollowsSettings(t *testing.T) {
 	}
 }
 
-func TestStep5_BoundedFindingsAreOldestFirstWithRotatingWindow(t *testing.T) {
-	base := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
-	var all []correctedStepWatchdogFinding
-	for i := 0; i < 100; i++ {
-		all = append(all, correctedStepWatchdogFinding{IssueID: parseUUID(uuid.NewString()), IdleSince: base.Add(time.Duration(i) * time.Minute)})
+func TestStep5_CursorRoundTripAndMalformedStartsFromTheOldest(t *testing.T) {
+	id := parseUUID(uuid.NewString())
+	at := time.Date(2026, 12, 15, 10, 0, 0, 123456000, time.UTC)
+	got := parseStepWatchdogCursor(stepWatchdogCursor{idleSince: at, issueID: id}.String())
+	if !got.idleSince.Equal(at) || uuidToString(got.issueID) != uuidToString(id) {
+		t.Fatalf("round trip = %+v, want %v %s", got, at, uuidToString(id))
 	}
-	first := boundStepWatchdogFindings(append([]correctedStepWatchdogFinding(nil), all...), base)
-	if len(first) != stepWatchdogSweepBatch {
-		t.Fatalf("batch = %d, want %d", len(first), stepWatchdogSweepBatch)
-	}
-	for i := 0; i < stepWatchdogSweepOldest; i++ {
-		if !first[i].IdleSince.Equal(all[i].IdleSince) {
-			t.Fatalf("slot %d is not the %dth oldest", i, i)
+	for _, bad := range []string{"", "junk", "2026-12-15T10:00:00Z|not-a-uuid", "not-a-time|" + uuidToString(id)} {
+		if !parseStepWatchdogCursor(bad).isZero() {
+			t.Fatalf("cursor %q must mean from the start", bad)
 		}
 	}
-	seen := map[string]bool{}
-	for minute := 0; minute < 100; minute++ {
-		for _, finding := range boundStepWatchdogFindings(append([]correctedStepWatchdogFinding(nil), all...), base.Add(time.Duration(minute)*time.Minute)) {
-			seen[uuidToString(finding.IssueID)] = true
-		}
+}
+
+// Reviewer P1 (round 1): retained rows ahead of a due candidate must not hold
+// it back. 60 skipped rows (a member-assigned in_progress occurrence is no
+// agent step, so the sweep examines it and leaves it) sit before one due
+// agent occurrence. Each sweep examines a bounded page and hands its cursor to
+// the next, so the due candidate is reached in a few sweeps, not after the
+// clock-minute window walks 60 rows.
+func TestStep5_RetainedRowsDoNotStarveALaterDueCandidate(t *testing.T) {
+	f := setupStage2RecoveryFixture(t, true)
+	f.ageSignals(t, 15*time.Minute)
+	const skipped = 60
+	for i := 0; i < skipped; i++ {
+		dbfx.Issue(t, "step5 retained row", testutil.Cols{
+			"status": "in_progress", "project_id": f.projectID,
+			"assignee_type": "member", "assignee_id": testUserID,
+			"created_at": time.Now().Add(-2*time.Hour - time.Duration(i)*time.Second),
+		})
 	}
-	if len(seen) != len(all) {
-		t.Fatalf("rotation covered %d of %d candidates; a saturated set starves its tail", len(seen), len(all))
+	cursor := ""
+	reachedIn := 0
+	for sweep := 1; sweep <= 6; sweep++ {
+		next, err := testHandler.SweepIdleStarted(context.Background(), false, cursor)
+		if err != nil {
+			t.Logf("sweep %d returned (other workspaces may fail): %v", sweep, err)
+		}
+		if len(f.recoverRows(t)) > 0 {
+			reachedIn = sweep
+			break
+		}
+		if next == cursor && next != "" {
+			t.Fatalf("sweep %d did not advance the cursor %q past its examined rows", sweep, next)
+		}
+		cursor = next
+	}
+	// 20 oldest + a 20-row window per sweep: 61 rows are covered in 3 sweeps.
+	if reachedIn == 0 || reachedIn > 4 {
+		t.Fatalf("due candidate reached in sweep %d (0 = never), want within 4", reachedIn)
+	}
+	if n := f.activeTasks(t); n != 1 {
+		t.Fatalf("active tasks = %d, want exactly 1", n)
 	}
 }

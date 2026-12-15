@@ -106,7 +106,8 @@ type idleGuardFinding struct {
 // Shadow workspaces log what would move; act workspaces settle earlier
 // episodes, then move.
 func (handler *Handler) SweepIdleStartedIssues(ctx context.Context) error {
-	return handler.sweepIdleStarted(ctx, true)
+	_, err := handler.SweepIdleStarted(ctx, true, "")
+	return err
 }
 
 // SweepStepWatchdogMinute is an intermediate minute slot. It runs step
@@ -114,7 +115,8 @@ func (handler *Handler) SweepIdleStartedIssues(ctx context.Context) error {
 // and notices stay on the five-minute grid so another workspace turning on
 // never accelerates them.
 func (handler *Handler) SweepStepWatchdogMinute(ctx context.Context) error {
-	return handler.sweepIdleStarted(ctx, false)
+	_, err := handler.SweepIdleStarted(ctx, false, "")
+	return err
 }
 
 // StepWatchdogOn reports whether any workspace has step_watchdog.mode on.
@@ -122,15 +124,18 @@ func (handler *Handler) StepWatchdogOn(ctx context.Context) (bool, error) {
 	return handler.Queries.AnyStepWatchdogOnWorkspace(ctx)
 }
 
-// sweepIdleStarted is the one candidate entry point behind both slots.
-func (handler *Handler) sweepIdleStarted(ctx context.Context, legacySlot bool) error {
+// SweepIdleStarted is the one candidate entry point behind both slots. cursor
+// is the step-recovery keyset cursor the scheduler stored after the previous
+// sweep (empty = from the start); the returned cursor is the one to store.
+func (handler *Handler) SweepIdleStarted(ctx context.Context, legacySlot bool, cursor string) (string, error) {
 	var failures error
 	if legacySlot {
 		failures = handler.settleIdleGuardEpisodes(ctx)
 	}
-	failures = errors.Join(failures, handler.sweepStepWatchdogRecovery(ctx))
+	next, err := handler.sweepStepWatchdogRecovery(ctx, parseStepWatchdogCursor(cursor))
+	failures = errors.Join(failures, err)
 	if !legacySlot {
-		return failures
+		return next.String(), failures
 	}
 	// CHE-12944: stale WIP decay shares this job on the five-minute slot only;
 	// it has its own mode setting and must not accelerate on minute slots.
@@ -142,7 +147,7 @@ func (handler *Handler) sweepIdleStarted(ctx context.Context, legacySlot bool) e
 			continue
 		}
 		if ctx.Err() != nil {
-			return errors.Join(failures, ctx.Err())
+			return next.String(), errors.Join(failures, ctx.Err())
 		}
 		if finding.settings.Guard.Action == idleGuardActionRedispatch {
 			failures = errors.Join(failures, handler.redispatchIdleFinding(ctx, finding.settings, finding))
@@ -150,7 +155,7 @@ func (handler *Handler) sweepIdleStarted(ctx context.Context, legacySlot bool) e
 		}
 		failures = errors.Join(failures, handler.actOnIdleFinding(ctx, finding.settings, finding))
 	}
-	return failures
+	return next.String(), failures
 }
 
 func (handler *Handler) checkIdleStartedIssues(ctx context.Context) ([]idleGuardFinding, error) {
