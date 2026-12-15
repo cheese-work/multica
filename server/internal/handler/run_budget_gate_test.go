@@ -78,6 +78,11 @@ func giveBackRunBudgetHooks() {
 	service.SetOnRunBudgetEvent(testHandler.onRunBudgetEvent)
 	service.SetOnRunBudgetExhausted(testHandler.onRunBudgetExhausted)
 	service.SetOnReviewRunSkipped(testHandler.onReviewRunSkipped)
+	// New() registers these too. Left on a closed Handler they stamp nothing, and
+	// the ping-pong and loop-breaker tests that run later in the shard time out.
+	service.SetOnLoopBreakerTripped(testHandler.onLoopBreakerTripped)
+	service.SetOnPingPongTripped(testHandler.onPingPongTripped)
+	service.SetOnWeeklyRunGuardTripped(testHandler.onWeeklyRunGuardTripped)
 }
 
 func finishRuns(t *testing.T, c edgeCase) {
