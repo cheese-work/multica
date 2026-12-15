@@ -218,6 +218,7 @@ func TestWorkflowFailoverAcceptanceV2AutomaticStatusesSelectConfiguredAlternate(
 			if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id <> $2`, issueID, c.googleAuthor); n != 0 {
 				t.Fatalf("tasks on the held primary or others = %d, want 0", n)
 			}
+			logFailoverReadback(t, "v2-"+tc.status+"-"+tc.handler, issueID)
 		})
 	}
 }
@@ -792,25 +793,70 @@ func TestWorkflowFailoverAcceptanceV9ActivityInsertFailureRollsBackUpdate(t *tes
 	requireOneAttributedRetry(t, c, issueID, rolesBefore)
 }
 
-// V9 (update path): the run enqueue (task row and its role row, one transaction)
-// runs after the handoff commits. When it fails, no anonymous or partial task
-// and no role row exist, the committed assignment/decision/activity stay
-// queryable, the response reports the failed run, and an explicit re-assignment
-// then produces exactly one task attributed to that same decision. Unlike the
-// activity case, the handoff itself is not rolled back here.
-func TestWorkflowFailoverAcceptanceV9EnqueueFailureOnUpdateLeavesNoPartialRun(t *testing.T) {
+// logFailoverReadback prints a bounded, workspace-scoped readback of the
+// decision, activity, role and task rows linked to one fixture issue, so the
+// -v log carries the AC4 receipts. Ids are shortened; no credentials, content
+// or settings are read.
+func logFailoverReadback(t *testing.T, label, issueID string) {
+	t.Helper()
+	short := func(s string) string {
+		if len(s) > 8 {
+			return s[:8]
+		}
+		return s
+	}
+	var lines []string
+	rows, err := testPool.Query(context.Background(), `
+		SELECT 'decision', d.id::text, d.reason, COALESCE(d.selected_agent_id::text, '')
+		FROM workflow_dispatch_decision d JOIN issue i ON i.id = d.issue_id
+		WHERE d.issue_id = $1 AND i.workspace_id = $2
+		UNION ALL
+		SELECT 'activity', COALESCE(a.details->>'dispatch_decision_id', ''), a.action, COALESCE(a.details->>'agent_id', '')
+		FROM activity_log a WHERE a.issue_id = $1 AND a.workspace_id = $2 AND a.action IN ('workflow_failover', 'workflow_role')
+		UNION ALL
+		SELECT 'task', COALESCE(q.context->'workflow_failover'->>'dispatch_decision_id', ''), q.status, q.agent_id::text
+		FROM agent_task_queue q WHERE q.issue_id = $1
+		UNION ALL
+		SELECT 'intent', COALESCE(h.task_id::text, ''), h.state, h.target_type
+		FROM issue_handoff_dispatch h WHERE h.issue_id = $1
+		LIMIT 50`, issueID, testWorkspaceID)
+	if err != nil {
+		t.Fatalf("readback: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var kind, a, b, c string
+		if err := rows.Scan(&kind, &a, &b, &c); err != nil {
+			t.Fatalf("readback scan: %v", err)
+		}
+		lines = append(lines, fmt.Sprintf("%s(%s,%s,%s)", kind, short(a), b, short(c)))
+	}
+	t.Logf("READBACK %s issue=%s %v", label, short(issueID), lines)
+}
+
+// V9 (update path): the handoff commits its decision, activity and a pending
+// handoff intent first; the run enqueue (task row and its role row, one
+// transaction) runs after. When that enqueue fails the caller gets a blocked
+// internal_error outcome, the intent stays pending, and no task or new role row
+// exists. Once the fault is gone the recovery sweep, with no re-assignment,
+// makes exactly one task and role carrying the original decision, and a second
+// sweep adds nothing.
+func TestWorkflowFailoverAcceptanceV9EnqueueFailureOnUpdateRecoversThroughSweep(t *testing.T) {
 	for _, tc := range []struct{ name, table, when string }{
 		{"role", "activity_log", `NEW.issue_id = '%s' AND NEW.action = 'workflow_role' AND NEW.details->>'dispatch_decision_id' IS NOT NULL`},
 		{"queue", "agent_task_queue", `NEW.issue_id = '%s' AND NEW.context ? 'workflow_failover'`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, issueID, rolesBefore := failoverFixtureWithHistory(t, "fix(router): v9 "+tc.name+" "+workflowTestSuffix())
+			t.Cleanup(func() {
+				testPool.Exec(context.Background(), `DELETE FROM issue_handoff_dispatch WHERE issue_id = $1`, issueID)
+			})
 			drop := injectInsertFailure(t, tc.name, tc.table, fmt.Sprintf(tc.when, issueID))
 			var resp IssueResponse
 			updateIssueForTest(t, issueID, map[string]any{"status": "in_progress"}).Want(http.StatusOK).JSON(&resp)
 
-			if resp.RunOutcome == nil || resp.RunOutcome.Status == "started" {
-				t.Fatalf("run_outcome = %+v, want a reported failed run", resp.RunOutcome)
+			if resp.RunOutcome == nil || resp.RunOutcome.Status != DispatchBlocked || resp.RunOutcome.ReasonCode != ReasonInternalError {
+				t.Fatalf("run_outcome = %+v, want status %s reason %s", resp.RunOutcome, DispatchBlocked, ReasonInternalError)
 			}
 			if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1`, issueID); n != 0 {
 				t.Fatalf("tasks after failed enqueue = %d, want 0 (no anonymous or partial run)", n)
@@ -825,12 +871,43 @@ func TestWorkflowFailoverAcceptanceV9EnqueueFailureOnUpdateLeavesNoPartialRun(t 
 			if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'workflow_failover' AND details->>'dispatch_decision_id' = $2`, issueID, d.ID); n != 1 {
 				t.Fatalf("workflow_failover activity = %d, want 1", n)
 			}
-			drop()
-			updateIssueForTest(t, issueID, map[string]any{"status": "in_progress", "assignee_type": "agent", "assignee_id": c.googleAuthor}).Want(http.StatusOK)
-			requireOneAttributedRetry(t, c, issueID, rolesBefore)
-			if got := taskDecisionID(t, issueID, c.googleAuthor); got != d.ID {
-				t.Fatalf("recovery task decision = %q, want the original decision %s", got, d.ID)
+			var sticky string
+			dbfx.QueryRow(t, `SELECT assignee_id::text FROM issue_step_assignee WHERE issue_id = $1 AND status_key = '$author'`, issueID).Scan(&sticky)
+			if sticky != c.googleAuthor {
+				t.Fatalf("sticky author = %s, want the committed handoff target %s", sticky, c.googleAuthor)
 			}
+			intent := wantOneIntent(t, issueID)
+			if intent.State != "pending" || intent.TaskID != "" {
+				t.Fatalf("intent after failed enqueue = %+v, want one pending intent with no task", intent)
+			}
+
+			drop()
+			dueIntent(t, intent.ID)
+			sweepHandoffs()
+			sweepHandoffs()
+
+			after := wantOneIntent(t, issueID)
+			if after.ID != intent.ID || after.State != "dispatched" || after.TaskID == "" {
+				t.Fatalf("intent after the sweep = %+v, want the same intent dispatched with a task", after)
+			}
+			if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1`, issueID); n != 1 {
+				t.Fatalf("tasks after two sweeps = %d, want exactly 1", n)
+			}
+			var taskAgent string
+			dbfx.QueryRow(t, `SELECT agent_id::text FROM agent_task_queue WHERE id = $1`, after.TaskID).Scan(&taskAgent)
+			if taskAgent != c.googleAuthor {
+				t.Fatalf("recovered task agent = %s, want %s", taskAgent, c.googleAuthor)
+			}
+			if got := taskDecisionID(t, issueID, c.googleAuthor); got != d.ID {
+				t.Fatalf("recovered task decision = %q, want the original decision %s", got, d.ID)
+			}
+			if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'workflow_role' AND details->>'dispatch_decision_id' = $2`, issueID, d.ID); n != 1 {
+				t.Fatalf("role rows carrying the original decision = %d, want 1", n)
+			}
+			if n := dbfx.Count(t, `SELECT count(*) FROM workflow_dispatch_decision WHERE issue_id = $1`, issueID); n != 1 {
+				t.Fatalf("decisions after recovery = %d, want 1 (no new selection)", n)
+			}
+			logFailoverReadback(t, "v9-update-recovery-"+tc.name, issueID)
 		})
 	}
 }
