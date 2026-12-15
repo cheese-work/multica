@@ -68,6 +68,17 @@ func (fixture decayFixture) wakeup(test *testing.T, cols testutil.Cols) {
 	dbfx.Insert(test, "issue_wakeup", base)
 }
 
+// conditionWakeup is an event wakeup that waits on a stored condition.
+func (fixture decayFixture) conditionWakeup(test *testing.T, condition string, extra testutil.Cols) {
+	test.Helper()
+	cols := testutil.Cols{"id": testutil.Raw("gen_random_uuid()"), "workspace_id": testWorkspaceID, "issue_id": fixture.issue, "agent_id": fixture.agent,
+		"created_by": testUserID, "instruction": "resume", "kind": "event", "mode": "once", "condition": condition}
+	for key, value := range extra {
+		cols[key] = value
+	}
+	dbfx.Insert(test, "issue_wakeup", cols)
+}
+
 func TestWIPDecayParksStaleIssueAndFreesTheSlot(test *testing.T) {
 	fixture := newDecayFixture(test, "in_progress", 25)
 	if !fixture.stamped(test) {
@@ -143,6 +154,18 @@ func TestWIPDecayLeavesWorkThatIsLive(test *testing.T) {
 			dbfx.Exec(test, `UPDATE agent_task_queue SET created_at = now() - interval '30 hours' WHERE issue_id = $1`, fixture.issue)
 		}},
 		{"live wakeup", func(test *testing.T, fixture decayFixture) { fixture.wakeup(test, nil) }},
+		{"pending PR check with no wakeup", func(test *testing.T, fixture decayFixture) {
+			pr := dbfx.Insert(test, "github_pull_request", testutil.Cols{"workspace_id": testWorkspaceID, "installation_id": 1, "repo_owner": "o", "repo_name": "r",
+				"pr_number": 91001, "title": "t", "state": "draft", "html_url": "https://example.test/pr", "pr_created_at": testutil.Raw("now()"),
+				"pr_updated_at": testutil.Raw("now()"), "checks_rollup_state": "PENDING"})
+			dbfx.InsertNoID(test, "issue_pull_request", testutil.Cols{"issue_id": fixture.issue, "pull_request_id": pr}, "issue_id = $1", fixture.issue)
+		}},
+		{"merge_eligibility condition wakeup", func(test *testing.T, fixture decayFixture) {
+			fixture.conditionWakeup(test, `{"type":"merge_eligibility"}`, nil)
+		}},
+		{"issue_field condition wakeup", func(test *testing.T, fixture decayFixture) {
+			fixture.conditionWakeup(test, `{"type":"issue_field","field":"status","value":"in_review"}`, nil)
+		}},
 		{"open child", func(test *testing.T, fixture decayFixture) {
 			dbfx.Issue(test, "child", testutil.Cols{"status": "todo", "parent_issue_id": fixture.issue})
 		}},
@@ -229,5 +252,28 @@ func TestWIPDecayRechecksUnderTheLock(test *testing.T) {
 	fixture.sweep(test)
 	if got := fixture.status(test); got != "in_progress" {
 		test.Fatalf("status = %s, want in_progress after a fresh comment landed", got)
+	}
+}
+
+// A disabled or paused condition wakeup is not a continuation: the control that
+// would make it live is off.
+func TestWIPDecayIgnoresDisabledAndPausedConditionWakeups(test *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		extra testutil.Cols
+	}{
+		{"disabled", testutil.Cols{"enabled": false}},
+		{"paused", testutil.Cols{"paused_reason": "loop"}},
+	} {
+		for _, condition := range []string{`{"type":"merge_eligibility"}`, `{"type":"issue_field","field":"status","value":"in_review"}`} {
+			test.Run(tc.name+" "+condition, func(test *testing.T) {
+				fixture := newDecayFixture(test, "in_progress", 30)
+				fixture.conditionWakeup(test, condition, tc.extra)
+				fixture.sweep(test)
+				if got := fixture.status(test); got != "backlog" {
+					test.Fatalf("status = %s, want backlog: a %s wakeup is not live", got, tc.name)
+				}
+			})
+		}
 	}
 }

@@ -3623,7 +3623,8 @@ WHERE id = (
     SELECT atq.id FROM agent_task_queue atq
     -- CHE-12944: Finish-First rank, computed once per candidate. bf is the rank
     -- of the bound task (upto_id), read in this statement so both sides use one
-    -- now(); a bound task that is gone leaves the rank part of the bound open.
+    -- now(); a bound task that is gone is compared by the supplied priority,
+    -- step, time and id alone, as before the rank existed.
     CROSS JOIN LATERAL (SELECT wip_finish_first_rank(atq) AS rank) ff
     LEFT JOIN LATERAL (
         SELECT wip_finish_first_rank(ub) AS rank
@@ -3780,9 +3781,8 @@ WHERE id = (
       -- as the row's own so the bound row compares equal to itself.
       AND (
           $13::int IS NULL
-          OR bf.rank IS NULL
           OR ff.rank > bf.rank
-          OR (ff.rank = bf.rank AND (
+          OR ((bf.rank IS NULL OR ff.rank = bf.rank) AND (
           GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($14::double precision, 0))::int, 0), 3)) > GREATEST($13::int, LEAST($13::int + COALESCE(floor(extract(epoch FROM now() - $15::timestamptz) / NULLIF($14::double precision, 0))::int, 0), 3))
           OR (GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($14::double precision, 0))::int, 0), 3)) = GREATEST($13::int, LEAST($13::int + COALESCE(floor(extract(epoch FROM now() - $15::timestamptz) / NULLIF($14::double precision, 0))::int, 0), 3)) AND (
               LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($14::double precision, 0))::int, 0), 2) >

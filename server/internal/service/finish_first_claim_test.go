@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -193,6 +194,31 @@ func TestFinishFirstMaxWaitIsConfigurable(t *testing.T) {
 	}
 }
 
+// A fresh assignment from a person is new work, not a conversation: it does not
+// outrank a warm session, while a chat run does.
+func TestFinishFirstHumanAssignmentIsNotTopTier(t *testing.T) {
+	f := newWIPFixture(t, finishFirstOn)
+	warmIssue, warmTask := f.queue(t, "warm", "in_progress", "1 minute", 1)
+	f.warm(t, warmIssue, 5)
+	_, assignedTask := f.queue(t, "assigned by a person", "todo", "10 minutes", 3)
+	f.fx.Exec(t, `UPDATE agent_task_queue SET originator_source = 'direct_human' WHERE id = $1`, assignedTask)
+	want := []string{warmTask, assignedTask}
+	if got := f.candidateOrder(t); !slices.Equal(got, want) {
+		t.Fatalf("candidates = %v, want %v", got, want)
+	}
+}
+
+// The claim itself, not only the candidate lists, takes the starved run first.
+func TestFinishFirstClaimTakesTheStarvedRunFirst(t *testing.T) {
+	f := newWIPFixture(t, finishFirstOn)
+	warmIssue, _ := f.queue(t, "warm", "in_progress", "1 minute", 1)
+	f.warm(t, warmIssue, 5)
+	_, starvedTask := f.queue(t, "starved", "todo", "125 minutes", 0)
+	if got := f.claim(t); got != starvedTask {
+		t.Fatalf("claimed %q, want the starved run %s", got, starvedTask)
+	}
+}
+
 func TestFinishFirstHumanChatIsTopTier(t *testing.T) {
 	f := newWIPFixture(t, finishFirstOn)
 	warmIssue, warmTask := f.queue(t, "warm", "in_progress", "1 minute", 1)
@@ -244,5 +270,31 @@ func TestFinishFirstClaimBoundUsesTheTier(t *testing.T) {
 	f.setSettings(t, `{}`)
 	if id, err := claim(); err != nil || id != freshTask {
 		t.Fatalf("claimed %q (err %v) with finish_first off, want %s", id, err, freshTask)
+	}
+}
+
+// A bound task that is gone leaves the supplied priority, step, time and id as
+// the bound, in both modes: a run after it cannot jump the other agent.
+func TestClaimBoundWithAMissingBoundTaskStillBounds(t *testing.T) {
+	for _, settings := range []string{`{}`, finishFirstOn} {
+		f := newWIPFixture(t, settings)
+		_, later := f.queue(t, "later", "todo", "1 minute", 1)
+		_, earlier := f.queue(t, "earlier", "todo", "2 minutes", 3)
+		missing := util.MustParseUUID("00000000-0000-4000-8000-000000000001")
+		claim := func(priority int32) (string, error) {
+			row, err := db.New(f.pool).ClaimAgentTask(context.Background(), db.ClaimAgentTaskParams{
+				AgentID: f.agentID, RuntimeID: f.runtimeID, PrepareLeaseSecs: 60, AgingStepSecs: queueAgingStep.Seconds(),
+				UptoPriority: pgtype.Int4{Int32: priority, Valid: true}, UptoCreatedAt: pgtype.Timestamptz{Time: time.Now().Add(-90 * time.Second), Valid: true},
+				UptoID: missing,
+			})
+			return util.UUIDToString(row.ID), err
+		}
+		// Bound at priority 2: only the priority 3 run is at or before it.
+		if id, err := claim(2); err != nil || id != earlier {
+			t.Fatalf("settings %s: claimed %q (err %v), want %s", settings, id, err, earlier)
+		}
+		if id, err := claim(2); !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatalf("settings %s: claimed %s (err %v) past the bound, want none; the later run was %s", settings, id, err, later)
+		}
 	}
 }

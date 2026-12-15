@@ -3,7 +3,7 @@
 -- order identically; a higher rank is claimed first. Off unless workspace.settings.wip_cap.finish_first is true;
 -- then every run is tier 0 and the existing aged priority order applies.
 --
---   3  urgent, human chat, or waited longer than max_wait_minutes (default 120)
+--   3  urgent, human chat (a chat-session run, not a fresh human assignment), or waited longer than max_wait_minutes (default 120)
 --   2  warm session: the same agent finished a run of the issue that kept a
 --      resumable session at most 55 minutes ago
 --   1  a started issue carrying a WIP stamp; the oldest stamp goes first
@@ -27,7 +27,6 @@ LANGUAGE sql STABLE PARALLEL SAFE AS $function$
         WHEN NOT COALESCE((SELECT c ->> 'finish_first' = 'true' FROM cfg), false) THEN 0::numeric
         WHEN p_task.priority >= 4
           OR p_task.chat_session_id IS NOT NULL
-          OR lower(COALESCE(p_task.originator_source, '')) = 'direct_human'
           OR p_task.created_at < now() - make_interval(mins => COALESCE(
                 CASE WHEN (SELECT c ->> 'max_wait_minutes' FROM cfg) ~ '^[0-9]{1,5}$'
                      THEN (SELECT c ->> 'max_wait_minutes' FROM cfg)::int END, 120)) THEN 3e10::numeric

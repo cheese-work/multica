@@ -45,7 +45,7 @@ WHERE i.workspace_id = sqlc.arg('workspace_id')
             AND (w.filter_actor_type = 'agent'
                  OR (w.filter_actor_type IS NULL
                      AND EXISTS (SELECT 1 FROM unnest(w.event_types) e WHERE e NOT LIKE 'comment.%'))))
-        OR (w.system_rule IS NULL AND w.condition ->> 'type' IN ('children_done', 'pull_request', 'github_run', 'other_issue'))
+        OR (w.system_rule IS NULL AND w.condition ->> 'type' IN ('children_done', 'pull_request', 'github_run', 'other_issue', 'merge_eligibility', 'issue_field'))
         OR (w.system_rule LIKE 'pr\_%' AND EXISTS (
               SELECT 1 FROM issue_pull_request ip JOIN github_pull_request p ON p.id = ip.pull_request_id
               WHERE ip.issue_id = i.id AND p.state IN ('open', 'draft')))
