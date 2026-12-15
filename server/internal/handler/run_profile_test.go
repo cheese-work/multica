@@ -189,3 +189,105 @@ func TestDaemonPolicyReadRefusesOtherWorkspaceAndBadName(t *testing.T) {
 	daemonPolicyRead(t, "00000000-0000-0000-0000-000000000000", "default").Want(http.StatusNotFound)
 	daemonPolicyRead(t, testWorkspaceID, "a b").Want(http.StatusBadRequest)
 }
+
+// Policy read and delete routes (CHE-13083, slice 1 of CHE-13047).
+
+func policyCall(t *testing.T, h http.HandlerFunc, method, name string, tweak func(*http.Request)) *testutil.Response {
+	t.Helper()
+	path := "/api/workspaces/" + testWorkspaceID + "/protected-path-policies"
+	kv := []string{"id", testWorkspaceID}
+	if name != "" {
+		path += "/" + url.PathEscape(name)
+		kv = append(kv, "name", name)
+	}
+	req := withURLParams(newRequest(method, path, nil), kv...)
+	if tweak != nil {
+		tweak(req)
+	}
+	return testutil.Call(t, h, req)
+}
+
+type policyView struct {
+	Name     string   `json:"name"`
+	Patterns []string `json:"patterns"`
+	Source   string   `json:"source"`
+}
+
+func TestGetProtectedPathPolicyReturnsStoredOrInitial(t *testing.T) {
+	name := "g" + dbfx.Issue(t, "policy get")[:8]
+	var got policyView
+	policyCall(t, testHandler.GetProtectedPathPolicy, "GET", name, nil).Want(http.StatusOK).JSON(&got)
+	if got.Source != "initial" || !reflect.DeepEqual(got.Patterns, initialProtectedPaths) {
+		t.Fatalf("unwritten policy = %+v, want the initial one", got)
+	}
+	putPolicy(t, name, map[string]any{"patterns": []string{"a/**"}}, nil).Want(http.StatusOK)
+	policyCall(t, testHandler.GetProtectedPathPolicy, "GET", name, nil).Want(http.StatusOK).JSON(&got)
+	if got.Source != "workspace" || got.Name != name || !reflect.DeepEqual(got.Patterns, []string{"a/**"}) {
+		t.Fatalf("stored policy = %+v", got)
+	}
+	policyCall(t, testHandler.GetProtectedPathPolicy, "GET", "a b", nil).Want(http.StatusBadRequest)
+}
+
+func TestListProtectedPathPoliciesIncludesInitialDefault(t *testing.T) {
+	dbfx.Cleanup(t, `DELETE FROM protected_path_policy WHERE workspace_id = $1`, testWorkspaceID)
+	dbfx.Exec(t, `DELETE FROM protected_path_policy WHERE workspace_id = $1`, testWorkspaceID)
+	var list struct {
+		Policies []policyView `json:"policies"`
+	}
+	policyCall(t, testHandler.ListProtectedPathPolicies, "GET", "", nil).Want(http.StatusOK).JSON(&list)
+	if len(list.Policies) != 1 || list.Policies[0].Name != "default" || list.Policies[0].Source != "initial" ||
+		!reflect.DeepEqual(list.Policies[0].Patterns, initialProtectedPaths) {
+		t.Fatalf("empty workspace list = %+v, want the initial default only", list.Policies)
+	}
+	putPolicy(t, "zeta", map[string]any{"patterns": []string{"z/**"}}, nil).Want(http.StatusOK)
+	putPolicy(t, "default", map[string]any{"patterns": []string{"a/**"}}, nil).Want(http.StatusOK)
+	policyCall(t, testHandler.ListProtectedPathPolicies, "GET", "", nil).Want(http.StatusOK).JSON(&list)
+	if len(list.Policies) != 2 || list.Policies[0].Name != "default" || list.Policies[0].Source != "workspace" ||
+		!reflect.DeepEqual(list.Policies[0].Patterns, []string{"a/**"}) || list.Policies[1].Name != "zeta" {
+		t.Fatalf("list = %+v, want stored default then zeta", list.Policies)
+	}
+}
+
+func TestDeleteProtectedPathPolicyFallsBackToInitial(t *testing.T) {
+	name := "r" + dbfx.Issue(t, "policy delete")[:8]
+	policyCall(t, testHandler.DeleteProtectedPathPolicy, "DELETE", name, nil).Want(http.StatusNotFound)
+	putPolicy(t, name, map[string]any{"patterns": []string{"secret/**"}}, nil).Want(http.StatusOK)
+	policyCall(t, testHandler.DeleteProtectedPathPolicy, "DELETE", name, nil).Want(http.StatusNoContent)
+	if n := dbfx.Count(t, `SELECT count(*) FROM protected_path_policy WHERE workspace_id = $1 AND name = $2`, testWorkspaceID, name); n != 0 {
+		t.Fatalf("delete left %d rows", n)
+	}
+	// The daemon read now serves the initial policy: the edit no longer applies.
+	var got struct {
+		Patterns []string `json:"patterns"`
+	}
+	daemonPolicyRead(t, testWorkspaceID, name).Want(http.StatusOK).JSON(&got)
+	if !reflect.DeepEqual(got.Patterns, initialProtectedPaths) {
+		t.Fatalf("daemon read after delete = %v, want the initial policy", got.Patterns)
+	}
+	policyCall(t, testHandler.DeleteProtectedPathPolicy, "DELETE", "a b", nil).Want(http.StatusBadRequest)
+}
+
+func TestProtectedPathPolicyReadAndDeleteRefuseAgentsAndPlainMembers(t *testing.T) {
+	name := "z" + dbfx.Issue(t, "policy refuse rd")[:8]
+	putPolicy(t, name, map[string]any{"patterns": []string{"keep/**"}}, nil).Want(http.StatusOK)
+	agentID := seededReadyAgentID(t)
+	taskID := createHandlerTestTaskForAgent(t, agentID)
+	userID := dbfx.User(t, "Policy Plain RD", "policy-plain-rd@example.com")
+	dbfx.Member(t, testWorkspaceID, userID, "member")
+	tweaks := map[string]func(*http.Request){
+		"member-owned agent": func(r *http.Request) { r.Header.Set("X-Agent-ID", agentID); r.Header.Set("X-Task-ID", taskID) },
+		"task token": func(r *http.Request) {
+			r.Header.Set("X-Actor-Source", "task_token")
+			r.Header.Set("X-Agent-ID", agentID)
+		},
+		"plain member": func(r *http.Request) { r.Header.Set("X-User-ID", userID) },
+	}
+	for label, tweak := range tweaks {
+		policyCall(t, testHandler.DeleteProtectedPathPolicy, "DELETE", name, tweak).Want(http.StatusForbidden)
+		policyCall(t, testHandler.GetProtectedPathPolicy, "GET", name, tweak).Want(http.StatusForbidden)
+		policyCall(t, testHandler.ListProtectedPathPolicies, "GET", "", tweak).Want(http.StatusForbidden)
+		if n := dbfx.Count(t, `SELECT count(*) FROM protected_path_policy WHERE workspace_id = $1 AND name = $2`, testWorkspaceID, name); n != 1 {
+			t.Fatalf("%s: refused delete left %d rows, want 1", label, n)
+		}
+	}
+}
