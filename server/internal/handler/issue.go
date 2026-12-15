@@ -455,6 +455,9 @@ func updateIssueStoppingWakeups(ctx context.Context, q *db.Queries, params db.Up
 	if err := guardAgentIssueStatus(ctx, q, params); err != nil {
 		return db.Issue{}, nil, err
 	}
+	if err := guardAgentWIPStart(ctx, q, params); err != nil {
+		return db.Issue{}, nil, err
+	}
 	if err := guardIssueProjectRebinding(ctx, q, params); err != nil {
 		return db.Issue{}, nil, err
 	}
@@ -6806,7 +6809,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 			writeErrorCode(w, http.StatusConflict, "handoff_comment_unsupported_move", "handoff_comment cannot ride a duplicate-mark move")
 			return
 		}
-		if writeIssueBlockerError(w, err) || writeAgentIssueStatusError(w, err) || writeIssueStatusRaceError(w, err) || writeHandoffCommentError(w, err) || h.writeHandoffOperationError(r.Context(), w, err) || writeIssueWorkflowError(r.Context(), w, err) || writeBudgetRebindingError(w, err) {
+		if writeIssueBlockerError(w, err) || writeAgentIssueStatusError(w, err) || writeWIPFullError(w, err) || writeIssueStatusRaceError(w, err) || writeHandoffCommentError(w, err) || h.writeHandoffOperationError(r.Context(), w, err) || writeIssueWorkflowError(r.Context(), w, err) || writeBudgetRebindingError(w, err) {
 			return
 		}
 		var approval quickMoveApproval
@@ -8116,6 +8119,11 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 			var skipErr *batchSkipError
 			if errors.As(err, &skipErr) {
 				skip(issueID, identifier, skipErr.code, skipErr.message)
+				continue
+			}
+			var wipFull *service.ErrWIPFull
+			if errors.As(err, &wipFull) {
+				skip(issueID, identifier, wipFullCode, wipFull.Error())
 				continue
 			}
 			h.flushRefusedIntakeCall(r.Context(), workflowWrite)
