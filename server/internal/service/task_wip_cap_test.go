@@ -611,10 +611,12 @@ func TestWIPCapBypassIsAuditedWhileTheProjectLockIsHeld(t *testing.T) {
 	}
 	for _, b := range bypasses {
 		for _, full := range []bool{true, false} {
-			name := b.name + "/spare slot"
-			limit := 5
+			// Limit 1 in both states: the spare case dispatches into the last
+			// free slot, which is not a bypass; the full case exceeds the cap.
+			name := b.name + "/last free slot"
+			const limit = 1
 			if full {
-				name, limit = b.name+"/full project", 1
+				name = b.name + "/full project"
 			}
 			t.Run(name, func(t *testing.T) {
 				f := newWIPFixture(t, `{}`)
