@@ -248,6 +248,57 @@ func TestAgentDecisionBriefCommandUsesShadowLog(t *testing.T) {
 	}
 }
 
+func TestAgentDecisionMarkdownListsJevCardDecisions(t *testing.T) {
+	feed := map[string]any{
+		"enabled":   true,
+		"decisions": []any{},
+		"jev_decisions": []any{
+			map[string]any{
+				"answer_id":        "a1",
+				"request_id":       "r1",
+				"identifier":       "CHE-101",
+				"option":           "Option B",
+				"confidence":       0.85,
+				"state":            "effective",
+				"review_target_at": "2026-10-31T10:00:00Z",
+				"link":             "/acme/issues/CHE-101#comment-c1",
+				"decider":          "Jev for owner",
+				"decider_display":  "Jev for owner",
+			},
+			map[string]any{
+				"answer_id":        "a2",
+				"request_id":       "r2",
+				"identifier":       "CHE-102",
+				"option":           "Option A",
+				"confidence":       0.9,
+				"state":            "disclaimed",
+				"disclaim_reason":  "human",
+				"review_target_at": "2026-10-31T10:00:00Z",
+				"link":             "/acme/issues/CHE-102#comment-c2",
+				"decider":          "Jev for owner",
+			},
+		},
+		"waivers": []any{},
+		"jev":     map[string]any{"decisions": 2, "vetoed": 1, "veto_rate": 0.5, "excluded_class_decisions": 0},
+	}
+	var b strings.Builder
+	if err := writeAgentDecisionMarkdown(&b, feed, nil); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	for _, want := range []string{
+		"Jev decisions:",
+		"CHE-101 · Option B · effective",
+		"Decided by Jev for owner (agent decision, confidence 0.85).",
+		"CHE-102 · Option A · disclaimed",
+		"Disclaimed: human",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("markdown lacks %q:\n%s", want, out)
+		}
+	}
+}
+
 func at(d time.Duration) string { return jevAskedAt.Add(d).Format(time.RFC3339) }
 
 // Budget and API-error attempts are never logged, so the server counts the asks of the window.
