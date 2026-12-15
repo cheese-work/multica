@@ -320,7 +320,7 @@ func hoWorkerPIDs(t *testing.T) []int {
 		if err != nil {
 			continue
 		}
-		stat, err := os.ReadFile(filepath.Join("/proc", ent.Name(), "stat"))
+		stat, err := os.ReadFile("/proc/" + ent.Name() + "/stat")
 		if err != nil {
 			continue
 		}
@@ -336,7 +336,7 @@ func hoWorkerPIDs(t *testing.T) []int {
 		if ppid, _ := strconv.Atoi(fields[1]); ppid != me {
 			continue
 		}
-		cmd, _ := os.ReadFile(filepath.Join("/proc", ent.Name(), "cmdline"))
+		cmd, _ := os.ReadFile("/proc/" + ent.Name() + "/cmdline")
 		if strings.Contains(string(cmd), "TestHandoverHelperMain") {
 			pids = append(pids, pid)
 		}
