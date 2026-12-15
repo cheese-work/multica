@@ -189,6 +189,8 @@ type Config struct {
 	GCArtifactTTL                  time.Duration         // once a task has been completed for at least this long, drop regenerable artifacts: pattern-matched build outputs when the parent record keeps the directory (an open issue), and the exact daemon-managed Codex cache for every task kind (default: 12h, set 0 to disable both)
 	GCArtifactPatterns             []string              // basename patterns whose subtrees are removed during artifact cleanup
 	GCMaxBytes                     int64                 // soft disk quota ceiling for WorkspacesRoot triggering tiered LRU eviction (default: 50 GiB; 0 disables)
+	GCPostTaskTrimEnabled          bool                  // trim eligible artifacts after an acknowledged terminal report (default: false)
+	GCPostTaskTrimTimeout          time.Duration         // cooperative post-task trim budget (default: 2s)
 	GCRepoTTL                      time.Duration         // evict a cached bare repo under .repos once no task has created a worktree from it for this long, it has no worktrees left, and it is no longer attached to any watched workspace (default: 30d, set 0 to disable)
 	GCRepoMaintenanceEnabled       bool                  // run reflog expiry and git gc after stale agent refs are removed (default: true; disable independently as an operational kill switch)
 	GCRepoMaintenancePruneAge      time.Duration         // reflog expiry and `git gc --prune` horizon for bare repo maintenance (default: 7d)
@@ -753,6 +755,10 @@ func LoadConfig(overrides Overrides) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	gcPostTaskTrimTimeout, err := durationFromEnv("MULTICA_GC_POST_TASK_TRIM_TIMEOUT", 2*time.Second)
+	if err != nil {
+		return Config{}, err
+	}
 	gcMaxBytes, err := bytesFromEnv("MULTICA_GC_MAX_BYTES", DefaultGCMaxBytes)
 	if err != nil {
 		return Config{}, err
@@ -857,6 +863,8 @@ func LoadConfig(overrides Overrides) (Config, error) {
 		GCIdleChatCheckoutTTL:           gcIdleChatCheckoutTTL,
 		GCOrphanTTL:                     gcOrphanTTL,
 		GCArtifactTTL:                   gcArtifactTTL,
+		GCPostTaskTrimEnabled:           boolFromEnv("MULTICA_GC_POST_TASK_TRIM_ENABLED", false),
+		GCPostTaskTrimTimeout:           gcPostTaskTrimTimeout,
 		GCArtifactPatterns:              gcArtifactPatterns,
 		GCMaxBytes:                      gcMaxBytes,
 		GCRepoTTL:                       gcRepoTTL,

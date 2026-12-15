@@ -342,6 +342,8 @@ API key と base URL の両方が空の場合、このレイヤーは無効に�
 | `MULTICA_GC_ORPHAN_TTL` | `72h` | 持ち主が見つからないディレクトリを、変更がないまま何時間経ったら削除するか |
 | `MULTICA_GC_ARTIFACT_TTL` | `12h` | 実行終了からデーモンが再生成できる内容を削除するまでの時間。次の行のパターンは、未完了タスクおよび管理対象の作業ディレクトリを使う未アーカイブチャットの `workdir/` 配下に適用される。デーモンが管理する Codex キャッシュにも同じ時間が適用される。`0` でこれらのキャッシュを保持する |
 | `MULTICA_GC_ARTIFACT_PATTERNS` | `node_modules,.next,.turbo,dist,build,out,.vite,.cache,.nuxt,.svelte-kit,coverage,.parcel-cache,.pnpm-store,target,.venv,venv,__pycache__,.pytest_cache,.mypy_cache,.ruff_cache,.tox,DerivedData,Pods,.gradle,.dart_tool,.build` | `workdir/` 配下で再生成できるとみなすディレクトリ名（カンマ区切り）。Git 追跡ファイル・ネストした Git リポジトリ・リンクは保護され、`dist`/`build`/`out`/`target`/`venv`/`coverage` は Git チェックアウト内で `.gitignore` の一致も必須。設定するとデフォルト一覧を**置き換える**。`/` や `\` を含む項目は無視される。`.gradle`・`build`・`target`・`.venv`・`__pycache__`・`.pytest_cache` はさらにプロジェクト、Git の ignore 状態、キャッシュ内容の検証が必要で、明示的に指定しても検証は省略されない。 |
+| `MULTICA_GC_POST_TASK_TRIM_ENABLED` | `false` | 終了レポートの確認後、対象となるビルド成果物を同期的に削除します。検証済みの管理対象 issue 作業ディレクトリだけが対象です。 |
+| `MULTICA_GC_POST_TASK_TRIM_TIMEOUT` | `2s` | タスク後の各削除処理に使う協調的な時間上限です。 |
 | `MULTICA_GC_MAX_BYTES` | `50GiB` | ワークスペースルートのソフトディスク上限（バイト数または `KB`/`KiB`/`MB`/`MiB`/`GB`/`GiB`/`TB`/`TiB`）。超過時は安全な優先順（終了済みディレクトリ → ビルド成果物 → クリーンな未変更/マージ済みチェックアウト → クリーンなプッシュ済みチェックアウト）で古い順に削除。`0` で無効 |
 | `MULTICA_GC_REPO_TTL` | `30d` | どこからも参照されず worktree も残っていないベアリポジトリキャッシュを、チェックアウトがないまま何日経ったら削除するか。`0` で削除しない |
 | `MULTICA_GC_REPO_MAINTENANCE_ENABLED` | `true` | 古いエージェントブランチを消したあと、アイドル状態のリポジトリキャッシュに `git reflog expire` と `git gc` を実行するか。`false` でこの手順だけを止める |
