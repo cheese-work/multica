@@ -208,10 +208,9 @@ test("keeps the reading block in place when async hydration replaces its text", 
 });
 
 // A row that straddles the viewport top hydrates a chip: the spacer above the reading paragraph grows
-// the row while the paragraph's own text shrinks (net row delta < 0). Virtuoso also compensates a row
-// above the viewport bottom that resizes while scrolling up (one `scrollBy` of the row's height change,
-// after the list's own hold), so the hold and Virtuoso write the same scroller. `virtuoso` below stands in
-// for that second writer so the order is the same in every engine.
+// the row while the paragraph's own text shrinks (net row delta < 0). Real Virtuoso also compensates a
+// resize of a row above the viewport bottom with its own `scrollBy` while the reader scrolls up, so the
+// hold and Virtuoso write the same scroller.
 const straddleCase = (name: string, shrinkText: boolean) =>
   test(name, async ({ page }) => {
     // Virtuoso only compensates resizes while the reader scrolls up: arrive at the paragraph from below.
@@ -231,23 +230,18 @@ const straddleCase = (name: string, shrinkText: boolean) =>
       el.scrollTop += p.getBoundingClientRect().top - top + 8; // up: the paragraph straddles the viewport top by 8px
     });
     await frames(page, 8);
+    // Virtuoso compensates a resize only within 50 ms of an upward scroll, and the scroll event of a
+    // reader moving in the frame a chip hydrates arrives before the resize is observed: do both at once.
     const before = await page.evaluate((shrink) => {
       const w = window as unknown as W;
       const el = document.querySelector<HTMLElement>("[data-tab-scroll-root]")!;
+      el.dispatchEvent(new Event("wheel"));
+      el.scrollTop -= 1;
       const top = el.getBoundingClientRect().top;
       const row = [...el.querySelectorAll<HTMLElement>("[data-message-id]")].find((r) => r.getBoundingClientRect().bottom > top)!;
       const paragraph = row.querySelector("p")!;
       w.anchorParagraph = paragraph;
       const before = paragraph.getBoundingClientRect().top;
-      // Virtuoso scrolling up: a row above the viewport bottom that resized is followed by one
-      // scrollBy of its height change, after the list's own hold ran (the WebKit sequence).
-      let last = row.getBoundingClientRect().height;
-      const virtuoso = new ResizeObserver(() => {
-        const height = row.getBoundingClientRect().height;
-        el.scrollBy({ top: height - last, behavior: "auto" });
-        last = height;
-      });
-      virtuoso.observe(row);
       const spacer = document.createElement("div");
       spacer.style.height = "60px";
       paragraph.parentElement!.insertBefore(spacer, paragraph);
