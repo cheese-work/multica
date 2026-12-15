@@ -71,6 +71,18 @@ func TestPriceForModelAliasCodexCurrentGeneration(t *testing.T) {
 			want:  ModelPrice{Provider: "openai", Model: "gpt-6-astra", InputPerM: 10, CacheReadPerM: 1, CacheWritePerM: 12.5, OutputPerM: 50},
 		},
 		{
+			model: "gpt-6.2-astra",
+			want:  ModelPrice{Provider: "openai", Model: "gpt-6.2-astra", InputPerM: 8, CacheReadPerM: 0.4, CacheWritePerM: 10, OutputPerM: 40},
+		},
+		{
+			model: "gpt-6.3-astra",
+			want:  ModelPrice{Provider: "openai", Model: "gpt-6.3-astra", InputPerM: 8, CacheReadPerM: 0.4, CacheWritePerM: 10, OutputPerM: 40},
+		},
+		{
+			model: "openai/gpt-6.3-astra",
+			want:  ModelPrice{Provider: "openai", Model: "gpt-6.3-astra", InputPerM: 8, CacheReadPerM: 0.4, CacheWritePerM: 10, OutputPerM: 40},
+		},
+		{
 			model: "gpt-6-sol",
 			want:  ModelPrice{Provider: "openai", Model: "gpt-6-sol", InputPerM: 2, CacheReadPerM: 0.2, CacheWritePerM: 2.5, OutputPerM: 10},
 		},
