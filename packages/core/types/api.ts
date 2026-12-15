@@ -272,6 +272,8 @@ export interface ListIssuesParams {
   created_by_user_id?: string;
   /** Issues an agent created on this member's behalf (`issue.requested_by_id`). */
   requested_by_id?: string;
+  /** Issues holding one of this owner's (agent id) WIP slots. Not a status filter. */
+  wip_owner?: string;
   project_id?: string;
   /** Actor-aware table facets. OR within each field. */
   assignee_filters?: IssueActorRef[];

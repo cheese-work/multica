@@ -558,6 +558,12 @@ type UpdateWorkspaceRequest struct {
 	// IdleStartedGuard patches settings.idle_started_guard alone (CHE-3296):
 	// named fields overwrite, absent fields keep their saved value. Owner only.
 	IdleStartedGuard json.RawMessage `json:"idle_started_guard"`
+	// WIPCap and WIPDecay patch settings.wip_cap and settings.wip_decay alone
+	// (CHE-13096): named fields overwrite, absent fields keep the value stored
+	// now, so no client sends the whole settings blob to change a limit.
+	// Owner or admin; a machine credential never writes them.
+	WIPCap   json.RawMessage `json:"wip_cap"`
+	WIPDecay json.RawMessage `json:"wip_decay"`
 	// StepWatchdog patches settings.step_watchdog alone (CHE-11666):
 	// named fields overwrite, absent fields keep their saved value. Owner only.
 	StepWatchdog json.RawMessage `json:"step_watchdog"`
@@ -736,7 +742,7 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 		req.RunGuard != nil || req.RunBudget != nil || req.WakeupLiveJoin != nil || req.AskGuardMode != nil ||
 		req.DecisionAskPark != nil || req.MergeQueueRouting != nil || req.MergeQueueBindings != nil ||
 		req.MergeQueueWatch != nil || req.QueueOrder != nil || req.QueueAgingMinutes != nil ||
-		req.GitHubReviewMembers != nil || req.GitHubReviewAuthors != nil) {
+		req.GitHubReviewMembers != nil || req.GitHubReviewAuthors != nil || req.WIPCap != nil || req.WIPDecay != nil) {
 		writeError(w, http.StatusForbidden, humanActorOnlyMessage)
 		return
 	}
@@ -909,6 +915,20 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		params.IdleStartedGuard = req.IdleStartedGuard
+	}
+	if req.WIPCap != nil {
+		if err := validateWIPCapPatch(req.WIPCap); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		params.WipCap = req.WIPCap
+	}
+	if req.WIPDecay != nil {
+		if err := validateWIPDecayPatch(req.WIPDecay); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		params.WipDecay = req.WIPDecay
 	}
 	if req.StepWatchdog != nil {
 		// The route admits admins; this switch is the owner's.

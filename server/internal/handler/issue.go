@@ -176,6 +176,10 @@ type IssueResponse struct {
 	// StoppedRunIDs lists the previous assignee's runs this update cancelled
 	// (CHE-12534). Set only on the response to the caller's own update.
 	StoppedRunIDs []string `json:"stopped_run_ids,omitempty"`
+	// WIP is the issue's WIP stamp, hold and parked marker (CHE-13096). Set by
+	// the detail, the issue lists and the update response; absent elsewhere,
+	// where it means "not loaded".
+	WIP *IssueWIPResponse `json:"wip,omitempty"`
 	// duplicateOfIssueID is the raw mark, kept off the wire; see DuplicateOf.
 	duplicateOfIssueID pgtype.UUID
 }
@@ -3018,6 +3022,10 @@ func (h *Handler) ListIssues(w http.ResponseWriter, r *http.Request) {
 		involvesUserFilter = id
 	}
 
+	wipOwnerFilter, ok := parseWIPOwnerFilter(w, r)
+	if !ok {
+		return
+	}
 	metadataFilter, ok := parseMetadataFilterParam(w, r.URL.Query().Get("metadata"))
 	if !ok {
 		return
@@ -3058,6 +3066,7 @@ func (h *Handler) ListIssues(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		issues, err := h.Queries.ListOpenIssues(ctx, db.ListOpenIssuesParams{
+			WipOwner:           wipOwnerFilter,
 			BlockedOnly:        r.URL.Query().Get("blocked") == "true",
 			WorkspaceID:        wsUUID,
 			TerminalStatusKeys: terminalStatusKeys,
@@ -3092,8 +3101,10 @@ func (h *Handler) ListIssues(w http.ResponseWriter, r *http.Request) {
 		labelsMap := h.labelsByIssue(ctx, wsUUID, ids)
 		fillOpen := h.newStatusCategoryFiller(ctx, wsUUID, openHidden, originals, blockerPageIDs...)
 		resp := make([]IssueResponse, len(issues))
+		wipRefs := make([]*IssueResponse, len(issues))
 		for i, issue := range issues {
 			resp[i] = openIssueRowToResponse(issue, prefix)
+			wipRefs[i] = &resp[i]
 			rf.stubDescriptionOf(h, issue.DescriptionExternalRead, issue.Description, issue.CreatorType, issue.CreatorID, &resp[i])
 			fillOpen(&resp[i])
 			labels := labelsMap[resp[i].ID]
@@ -3102,6 +3113,7 @@ func (h *Handler) ListIssues(w http.ResponseWriter, r *http.Request) {
 			}
 			resp[i].Labels = &labels
 		}
+		h.fillIssueWIP(ctx, wsUUID, wipRefs...)
 
 		writeJSON(w, http.StatusOK, map[string]any{
 			"created_by_user_id": r.URL.Query().Get("created_by_user_id"),
@@ -3291,6 +3303,9 @@ func (h *Handler) ListIssues(w http.ResponseWriter, r *http.Request) {
 	}
 	if projectFilter.Valid {
 		where = append(where, fmt.Sprintf("i.project_id = %s::uuid", addArg(projectFilter)))
+	}
+	if wipOwnerFilter.Valid {
+		where = append(where, fmt.Sprintf("i.wip_owner_id = %s::uuid", addArg(wipOwnerFilter)))
 	}
 
 	// Table facets must be part of the server window. Applying them after
@@ -3534,6 +3549,11 @@ LIMIT %s OFFSET %s`, whereSql, orderBy, limitRef, offsetRef)
 		resp[i].Labels = &labels
 	}
 	h.fillStatusCategories(ctx, wsUUID, hidden, resp)
+	wipRefs := make([]*IssueResponse, len(resp))
+	for i := range resp {
+		wipRefs[i] = &resp[i]
+	}
+	h.fillIssueWIP(ctx, wsUUID, wipRefs...)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"created_by_user_id": r.URL.Query().Get("created_by_user_id"),
@@ -4226,6 +4246,7 @@ func (h *Handler) GetIssue(w http.ResponseWriter, r *http.Request) {
 		detailLabels = []LabelResponse{}
 	}
 	resp.Labels = &detailLabels
+	h.fillIssueWIP(r.Context(), issue.WorkspaceID, &resp)
 	if loaded, err := intakehold.Load(r.Context(), h.DB, uuidToString(issue.ID)); err != nil {
 		slog.Warn("load intake hold failed", append(logger.RequestAttrs(r), "issue_id", uuidToString(issue.ID), "error", err)...)
 	} else {
@@ -7087,6 +7108,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	if statusRec != nil {
 		h.storeHandoffOperationResponse(r.Context(), statusRec.operation, resp)
 	}
+	h.fillIssueWIP(r.Context(), issue.WorkspaceID, &resp)
 	writeJSON(w, http.StatusOK, resp)
 }
 
