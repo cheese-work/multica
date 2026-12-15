@@ -265,4 +265,82 @@ describe("ConfigChangeViewer", () => {
       expect(region.textContent).toBe(text.join("\n"));
     });
   });
+
+  describe("batch write", () => {
+    const item = (index: number, field: string, targetName: string, lines: string[], keys: string[] = []) => ({
+      index,
+      type: "x",
+      field,
+      target_id: `00000000-0000-4000-8000-00000000000${index}`,
+      target_name: targetName,
+      before_sha256: "b".repeat(64),
+      after_sha256: "c".repeat(64),
+      diff_kind: "text",
+      keys,
+      diff: [{ old_start: 1, new_start: 1, lines }],
+    });
+    const batch: DecisionConfigChange = {
+      ...change,
+      field: "config.batch_write",
+      target_id: "ws-1",
+      after: "=== agent.instructions Planner ===\nnew rule",
+      meta: {
+        target_count: 3,
+        items: [
+          item(0, "agent.instructions", "Planner", ["-old rule", "+new rule"]),
+          item(1, "squad.instructions", "Core squad", ["+squad line"]),
+          item(2, "workspace.settings", "Acme", ['-"auto"', '+"author"'], ["mermaid_orientation"]),
+        ],
+      },
+    };
+
+    it("lists every target by its resolved name with its own counts, collapsed", () => {
+      open(batch);
+      expect(screen.getByTestId("config-change-viewer")).toHaveTextContent("Batch write");
+      expect(screen.getByTestId("config-change-batch-count")).toHaveTextContent("Changes: 3");
+      const rows = within(screen.getByRole("list", { name: "Changes in this batch" })).getAllByTestId("config-change-batch-item");
+      expect(rows).toHaveLength(3);
+      expect(rows[0]).toHaveTextContent("Planner");
+      expect(rows[0]).toHaveTextContent("Agent instructions +1 −1");
+      expect(rows[1]).toHaveTextContent("Core squad");
+      expect(rows[1]).toHaveTextContent("+1 −0");
+      expect(rows[2]).toHaveTextContent("Workspace settings");
+      expect(screen.queryByText("old rule")).toBeNull();
+      expect(screen.getAllByRole("button", { name: /^Show / })[0]).toHaveAttribute("aria-expanded", "false");
+    });
+
+    it("opens one target's changed rows without opening the others", async () => {
+      const user = userEvent.setup();
+      open(batch);
+      await user.click(screen.getByRole("button", { name: "Show Planner" }));
+      const rows = screen.getByRole("list", { name: "Changes to Planner" });
+      expect(rows.querySelector("del")).toHaveTextContent("old rule");
+      expect(rows.querySelector("ins")).toHaveTextContent("new rule");
+      expect(screen.queryByText("squad line")).toBeNull();
+      expect(screen.getByRole("button", { name: "Hide Planner" })).toHaveAttribute("aria-expanded", "true");
+      await user.click(screen.getByRole("button", { name: "Hide Planner" }));
+      expect(screen.queryByRole("list", { name: "Changes to Planner" })).toBeNull();
+    });
+
+    it("shows a settings item's keys when it opens", async () => {
+      const user = userEvent.setup();
+      open(batch);
+      await user.click(screen.getByRole("button", { name: "Show Acme" }));
+      expect(screen.getByText("mermaid_orientation")).toBeInTheDocument();
+    });
+
+    it("keeps the raw aggregate behind Show full", async () => {
+      const user = userEvent.setup();
+      open(batch);
+      expect(screen.queryByRole("region", { name: "Result after approval" })).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Show full" }));
+      expect(screen.getByRole("region", { name: "Result after approval" })).toHaveTextContent("=== agent.instructions Planner ===");
+    });
+
+    it("falls back to the whole diff when the item list is malformed", () => {
+      open({ ...batch, meta: { items: [{ index: 0 }] } });
+      expect(screen.queryByTestId("config-change-batch-items")).toBeNull();
+      expect(screen.getByRole("list", { name: "Changes to Batch write" })).toBeInTheDocument();
+    });
+  });
 });
