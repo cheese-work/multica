@@ -42,7 +42,7 @@ import { PickerEmpty, PickerItem, PickerSection, PropertyPicker } from "../issue
 import { StatusIcon } from "../issues/components/status-icon";
 import { useStatusLabel } from "../issues/utils/status-label";
 import { useT } from "../i18n";
-import { StepInstructionsEditor, type StepRefOption } from "./step-instructions-editor";
+import { StepInstructionsEditor, type StepRefOption } from "./step-instructions-editor-lazy";
 import { useStepHandlerLabel } from "./step-handler";
 
 const NOT_SET = "__not_set__";
