@@ -2192,7 +2192,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Get("/member-limit", h.GetMemberLimit)
 					r.Get("/guest-limit", h.GetGuestLimit)
 					r.Get("/storage-usage", h.GetStorageUsage)
-					r.Get("/app-call-usage", h.GetAppCallUsage)
+					r.With(handler.RequireHumanActor).Get("/app-call-usage", h.GetAppCallUsage)
 					r.With(handler.RequireHumanActor).Post("/leave", h.LeaveWorkspace)
 					r.Get("/invitations", h.ListWorkspaceInvitations)
 					// Listing GitHub installations is member-visible so the
