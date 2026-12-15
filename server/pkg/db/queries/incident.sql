@@ -50,9 +50,11 @@ ORDER BY created_at;
 -- CHE-10030: failed runs of one workspace since a time. An open incident reads its own history, which is
 -- older than the sweep window once the incident has lasted a while. The caller classifies the error.
 -- The provider and model are the ones recorded on the run: the runtime that ran it and the model the daemon applied.
--- A run that failed before launch recorded no model.
+-- A run that failed before the daemon reported its launch has no applied model; the model the claim handed the
+-- daemon (claimed_model, written at claim and never from the agent's current settings) names its lane instead.
+-- A run that failed before any claim records neither.
 SELECT t.id, t.issue_id, t.agent_id, t.completed_at, t.error,
-       COALESCE(r.provider, '')::text AS provider, COALESCE(t.applied_model, '')::text AS model
+       COALESCE(r.provider, '')::text AS provider, COALESCE(NULLIF(t.applied_model, ''), t.claimed_model, '')::text AS model
 FROM agent_task_queue t
 JOIN issue i ON i.id = t.issue_id
 LEFT JOIN agent_runtime r ON r.id = t.runtime_id

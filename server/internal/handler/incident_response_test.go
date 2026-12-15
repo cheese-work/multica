@@ -263,6 +263,9 @@ func TestSweepIncidentsKeepsWorkWhenNoHealthyAgent(t *testing.T) {
 type closeOpts struct {
 	successModel string // model of a later successful run on the failing agent's runtime: "" for none
 	extraAuthor  bool   // a second author issue, so two failed runs are eligible together
+	// claimedOnly: the failed runs failed before the daemon reported its launch, so they carry the model the claim
+	// handed the daemon (claimed_model) and no applied model.
+	claimedOnly bool
 }
 
 const failedRunModel = "incident-fixture-model"
@@ -291,8 +294,8 @@ func closeRerouteIncident(t *testing.T, opts closeOpts) (fx incidentFixture, aut
 	// A native retry already owns the review issue: a queued successor of the failed run.
 	dbfx.Task(t, fx.agentID, testutil.Cols{"runtime_id": handlerTestRuntimeID(t), "issue_id": reviewIssue, "status": "queued"})
 	dbfx.Exec(t, `UPDATE agent_task_queue SET completed_at = now() - interval '2 hours', created_at = now() - interval '2 hours 30 minutes',
-		runtime_id = $2, applied_model = $3
-		WHERE status = 'failed' AND issue_id IN (SELECT id FROM issue WHERE workspace_id = $1 AND title LIKE 'incident victim %')`, testWorkspaceID, runtimeID, failedRunModel)
+		runtime_id = $2, applied_model = CASE WHEN $4::bool THEN NULL ELSE $3 END, claimed_model = CASE WHEN $4::bool THEN $3 ELSE NULL END
+		WHERE status = 'failed' AND issue_id IN (SELECT id FROM issue WHERE workspace_id = $1 AND title LIKE 'incident victim %')`, testWorkspaceID, runtimeID, failedRunModel, opts.claimedOnly)
 	dbfx.Exec(t, `UPDATE issue SET created_at = now() - interval '3 hours',
 		metadata = metadata || jsonb_build_object('incident_last_failure_at', to_char(now() - interval '2 hours', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))
 		WHERE workspace_id = $1 AND metadata ->> 'incident_class' = 'concurrency_limit'`, testWorkspaceID)
@@ -605,5 +608,70 @@ func TestSweepIncidentsHoldsTheOwedDMThroughTheClose(t *testing.T) {
 	}
 	if _, dms := fx.incidentCounts(t); dms != 1 {
 		t.Fatalf("%d DMs, want the held DM delivered once", dms)
+	}
+}
+
+// A run that failed before the daemon reported its launch has no applied model, but the claim recorded the model it
+// handed the daemon. After a verified recovery on that provider and model, the close retries it once.
+func TestSweepIncidentsRetriesAPreLaunchFailureAfterRecovery(t *testing.T) {
+	fx, authorIssue, reviewIssue, _ := closeRerouteIncident(t, closeOpts{successModel: failedRunModel, claimedOnly: true})
+	var queued int
+	dbfx.QueryRow(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 AND status = 'queued'`, authorIssue, fx.agentID).Scan(&queued)
+	if queued != 1 {
+		t.Fatalf("the pre-launch failure has %d queued runs after close, want exactly the one retry", queued)
+	}
+	// The native retry on the review issue is kept, and a second sweep retries nothing more.
+	dbfx.QueryRow(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND status = 'queued'`, reviewIssue).Scan(&queued)
+	if queued != 1 {
+		t.Fatalf("the review issue has %d queued runs, want only the native retry", queued)
+	}
+	if err := testHandler.SweepIncidents(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	dbfx.QueryRow(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 AND status = 'queued'`, authorIssue, fx.agentID).Scan(&queued)
+	if queued != 1 {
+		t.Fatalf("a second sweep left %d queued runs on the pre-launch issue, want 1", queued)
+	}
+	if report := closingReport(t); !strings.Contains(report, "Retried: 1.") {
+		t.Fatalf("close comment must count the retry:\n%s", report)
+	}
+}
+
+// The claimed model names the lane, so another model's success still releases nothing.
+func TestSweepIncidentsPreLaunchFailureNeedsTheSameModel(t *testing.T) {
+	fx, authorIssue, _, _ := closeRerouteIncident(t, closeOpts{successModel: "some-other-model", claimedOnly: true})
+	var queued int
+	dbfx.QueryRow(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 AND status = 'queued'`, authorIssue, fx.agentID).Scan(&queued)
+	if queued != 0 {
+		t.Fatalf("a success on another model released a pre-launch failure: %d queued runs", queued)
+	}
+	if report := closingReport(t); !strings.Contains(report, incident.SkipUnrecovered) {
+		t.Fatalf("close comment must name the missing recovery:\n%s", report)
+	}
+}
+
+// The first response failed after the incident opened, so no wait was recorded. When the quiet window passes, the
+// owed DM still counts the work that stays on the affected agents (here the author issue and the review).
+func TestSweepIncidentsOwedDMCountsStayingWorkAtClose(t *testing.T) {
+	fx, healthyID, _, _ := incidentRerouteFixture(t)
+	dbfx.Exec(t, `UPDATE agent SET scheduling_paused_at = now() WHERE id = $1`, healthyID)
+	if err := testHandler.SweepIncidents(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// Undo the first response: no DM, the DM owed again, and no record of any wait.
+	dbfx.Exec(t, `DELETE FROM chat_message WHERE chat_session_id IN (SELECT id FROM chat_session WHERE workspace_id = $1 AND creator_id = $2)`, testWorkspaceID, fx.notifyUserID)
+	dbfx.Exec(t, `UPDATE issue SET metadata = (metadata - 'incident_waiting') || '{"incident_dm_due":"1"}'::jsonb WHERE workspace_id = $1 AND metadata ->> 'incident_class' = 'concurrency_limit'`, testWorkspaceID)
+	dbfx.Exec(t, `UPDATE agent_task_queue SET completed_at = now() - interval '2 hours' WHERE status = 'failed' AND issue_id IN (SELECT id FROM issue WHERE workspace_id = $1 AND title LIKE 'incident victim %')`, testWorkspaceID)
+	dbfx.Exec(t, `UPDATE issue SET created_at = now() - interval '3 hours',
+		metadata = metadata || jsonb_build_object('incident_last_failure_at', to_char(now() - interval '2 hours', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))
+		WHERE workspace_id = $1 AND metadata ->> 'incident_class' = 'concurrency_limit'`, testWorkspaceID)
+	if err := testHandler.SweepIncidents(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var dm string
+	dbfx.QueryRow(t, `SELECT m.content FROM chat_message m JOIN chat_session s ON s.id = m.chat_session_id
+		WHERE s.workspace_id = $1 AND s.creator_id = $2 AND m.sent_via = 'system'`, testWorkspaceID, fx.notifyUserID).Scan(&dm)
+	if !strings.Contains(dm, "Waiting in place (reviews are never moved or self-reviewed): 2 issues") {
+		t.Fatalf("the owed DM does not count the work that stays:\n%s", dm)
 	}
 }

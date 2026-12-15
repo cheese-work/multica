@@ -181,7 +181,8 @@ func (handler *Handler) respondToIncident(ctx context.Context, workspaceID pgtyp
 
 // settleOwedIncidentDM finishes the one DM of an incident that is about to close and still owes it, because no
 // respond pass reached it (a quiet window can pass before the first DM write succeeds). Nothing moves here: the
-// DM states the moves counted on the incident and the issues it already told to wait.
+// DM states the moves counted on the incident and the work still on the affected agents, read from the current
+// plan: every issue the plan would move or keep waiting stays where it is.
 func (handler *Handler) settleOwedIncidentDM(ctx context.Context, workspaceID pgtype.UUID, settings incidentSettings, incidentID pgtype.UUID, class string) error {
 	issue, err := handler.Queries.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{WorkspaceID: workspaceID, ID: incidentID})
 	if err != nil {
@@ -194,7 +195,7 @@ func (handler *Handler) settleOwedIncidentDM(ctx context.Context, workspaceID pg
 	if err != nil {
 		return err
 	}
-	return handler.finishIncidentDM(ctx, workspaceID, settings, incidentID, resp.affected, len(incidentList(issue.Metadata, incidentWaitingKey)))
+	return handler.finishIncidentDM(ctx, workspaceID, settings, incidentID, resp.affected, len(resp.plan.Moves)+len(resp.plan.Waits))
 }
 
 // finishIncidentDM composes the one DM from the moves the incident issue counted and the work that stays, sends
