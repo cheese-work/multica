@@ -6,6 +6,7 @@ import (
 
 	"errors"
 	"fmt"
+	"github.com/multica-ai/multica/server/internal/daemon/execenv"
 	"github.com/multica-ai/multica/server/internal/daemon/sandbox"
 	"io"
 	"io/fs"
@@ -315,6 +316,38 @@ func dirBytes(dir string) int64 {
 	return total
 }
 
+// purgeSandboxHomeCaches removes the exact disposable cache subpaths under the
+// task's per-run HOME (execenv.SandboxHomeDisposableSubpaths) when a run ends.
+// Credentials, .claude* config, session state and workdir/ are not on that list
+// and are never touched. Each subpath is resolved component by component and
+// skipped if any component is a link, so a run that swapped one for a symlink
+// cannot steer the removal outside the task. Removal is chmod-aware: Go module
+// caches are read-only trees. Failures are logged and never fail the run.
+func purgeSandboxHomeCaches(rootDir string, log *slog.Logger) (purged int, freed int64) {
+	absRoot, err := filepath.Abs(rootDir)
+	if err != nil {
+		return 0, 0
+	}
+	for _, sub := range execenv.SandboxHomeDisposableSubpaths() {
+		rel, ok := safeRelativePath(sub)
+		if !ok {
+			continue
+		}
+		target, ok := managedArtifactTarget(absRoot, rel)
+		if !ok {
+			continue
+		}
+		size := dirSize(target)
+		if err := removeTreeLinkSafe(target); err != nil {
+			log.Warn("sandbox: HOME cache purge failed", "path", target, "error", err)
+			continue
+		}
+		purged++
+		freed += size
+	}
+	return purged, freed
+}
+
 // applyRestrictedHome is the per-run hook. Off changes nothing (ordinary runs
 // keep ambient capabilities until the A6 cutover). Audit logs the names the
 // allowlist would drop. On builds the per-run HOME, points the run at it and
@@ -330,7 +363,11 @@ func applyRestrictedHome(mode sandbox.Mode, l homeLayout, agentEnv map[string]st
 			return nil, err
 		}
 		agentEnv["HOME"] = home
-		return func() { log.Info("sandbox: per-run HOME at run end", "home_bytes", dirBytes(home)) }, nil
+		return func() {
+			purged, freed := purgeSandboxHomeCaches(l.RootDir, log)
+			log.Info("sandbox: per-run HOME at run end", "home_bytes", dirBytes(home),
+				"cache_dirs_purged", purged, "cache_bytes_purged", freed)
+		}, nil
 	}
 	return func() {}, nil
 }
