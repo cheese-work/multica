@@ -3361,7 +3361,17 @@
       "reset": "Сбросить до встроенной",
       "reset_confirm": "Удалить эту политику и использовать встроенную?",
       "reset_yes": "Сбросить",
-      "reset_cancel": "Отмена"
+      "reset_cancel": "Отмена",
+      "exceptions_title": "Разовые исключения",
+      "exceptions_description": "Каждое исключение позволяет одному конкретному коммиту в одной ветке менять перечисленные пути до истечения срока. Сама политика не меняется.",
+      "exceptions_loading": "Загрузка исключений...",
+      "exceptions_load_error": "Не удалось загрузить исключения.",
+      "exceptions_empty": "Активных разовых исключений нет.",
+      "exception_expires": "Истекает {{time}}",
+      "exception_paths_label": "Пути этого исключения",
+      "exception_revoke": "Отозвать",
+      "exception_revoke_label": "Отозвать исключение для {{branch}} на {{sha}}",
+      "exception_revoke_error": "Не удалось отозвать исключение."
     }
   }
 }

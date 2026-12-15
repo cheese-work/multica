@@ -8,16 +8,28 @@ import { ProtectedPathsSection, validPattern } from "./protected-paths-section";
 
 vi.mock("@multica/core/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@multica/core/api")>()),
-  api: { listProtectedPathPolicies: vi.fn(), setProtectedPathPolicy: vi.fn(), deleteProtectedPathPolicy: vi.fn() },
+  api: {
+    listProtectedPathPolicies: vi.fn(), setProtectedPathPolicy: vi.fn(), deleteProtectedPathPolicy: vi.fn(),
+    listProtectedPathExceptions: vi.fn(), revokeProtectedPathException: vi.fn(),
+  },
 }));
 let role: "owner" | "admin" | "member" = "owner";
 vi.mock("@multica/core/permissions", () => ({ useCurrentMember: () => ({ role }) }));
 vi.mock("@multica/core/hooks", () => ({ useWorkspaceId: () => "ws" }));
-vi.mock("sonner", () => ({ toast: { error: vi.fn() } }));
+const toastError = vi.fn();
+vi.mock("sonner", () => ({ toast: { error: (...a: unknown[]) => toastError(...a) } }));
 
 const list = vi.mocked(api.listProtectedPathPolicies);
 const put = vi.mocked(api.setProtectedPathPolicy);
 const del = vi.mocked(api.deleteProtectedPathPolicy);
+const listEx = vi.mocked(api.listProtectedPathExceptions);
+const revokeEx = vi.mocked(api.revokeProtectedPathException);
+
+const exception = (over: Partial<Awaited<ReturnType<typeof api.listProtectedPathExceptions>>[number]> = {}) => ({
+  id: "g1", issue_id: "i1", name: "default", repo_id: "42", branch: "agent/x/task",
+  head_sha: "0123456789abcdef0123456789abcdef01234567", paths: ["**/AGENTS.md"], reason: "Upstream sync line",
+  expires_at: "2099-01-01T00:00:00Z", revoked_at: null, active: true, ...over,
+});
 
 const policy = (over: Partial<Awaited<ReturnType<typeof api.listProtectedPathPolicies>>[number]> = {}) => ({
   name: "default", patterns: ["a/**", "b/**"], source: "workspace" as const, updated_at: null, ...over,
@@ -39,6 +51,8 @@ beforeEach(() => {
   list.mockResolvedValue([policy()]);
   put.mockImplementation(async (_ws, name, patterns) => policy({ name, patterns }));
   del.mockResolvedValue(undefined);
+  listEx.mockResolvedValue([]);
+  revokeEx.mockResolvedValue(undefined);
 });
 
 it("lists each policy with its patterns and source", async () => {
@@ -123,4 +137,61 @@ it("keeps the typed pattern when the section remounts", async () => {
 it("mirrors the server pattern rule", () => {
   expect(validPattern("docs/**")).toBe(true);
   for (const bad of ["", "/etc/**", "a/../b", "..", "a\0b"]) expect(validPattern(bad)).toBe(false);
+});
+
+it("shows an empty state when there is no active exception", async () => {
+  mount();
+  expect(await screen.findByText("No active one-time exceptions.")).toBeTruthy();
+});
+
+it("lists each active exception with branch, short commit, paths and reason", async () => {
+  listEx.mockResolvedValue([exception(), exception({ id: "g2", branch: "agent/y/other", paths: ["docs/**"], reason: "Docs fix" })]);
+  mount();
+  const rows = await screen.findByRole("list", { name: "One-time exceptions" });
+  expect(rows.textContent).toContain("agent/x/task @ 0123456789");
+  expect(rows.textContent).toContain("agent/y/other @ 0123456789");
+  expect(rows.textContent).not.toContain("0123456789a");
+  expect(within(rows).getByText("**/AGENTS.md")).toBeTruthy();
+  expect(within(rows).getByText("Upstream sync line")).toBeTruthy();
+  expect(within(rows).getByText("docs/**")).toBeTruthy();
+  expect(within(rows).getByText("Docs fix")).toBeTruthy();
+});
+
+it("hides an exception that is no longer active", async () => {
+  listEx.mockResolvedValue([exception({ active: false, revoked_at: "2026-12-15T00:00:00Z" })]);
+  mount();
+  expect(await screen.findByText("No active one-time exceptions.")).toBeTruthy();
+});
+
+it("revokes an exception on its own issue and refetches the list", async () => {
+  listEx.mockResolvedValueOnce([exception()]).mockResolvedValue([]);
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: "Revoke the exception for agent/x/task at 0123456789" }));
+  await waitFor(() => expect(revokeEx).toHaveBeenCalledWith("i1", "g1"));
+  expect(await screen.findByText("No active one-time exceptions.")).toBeTruthy();
+  expect(listEx).toHaveBeenCalledTimes(2);
+});
+
+it("tells the person when a revoke fails and keeps the exception listed", async () => {
+  listEx.mockResolvedValue([exception()]);
+  revokeEx.mockRejectedValue(new Error("exception not found"));
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: /Revoke the exception/ }));
+  await waitFor(() => expect(toastError).toHaveBeenCalledWith("exception not found"));
+  expect(screen.getByText("agent/x/task", { exact: false })).toBeTruthy();
+});
+
+it("shows an error with a retry when the exceptions cannot load, while policies still show", async () => {
+  listEx.mockRejectedValueOnce(new Error("boom")).mockResolvedValue([exception()]);
+  mount();
+  expect(await screen.findByText("Could not load the exceptions.")).toBeTruthy();
+  expect(await screen.findByRole("list", { name: /Patterns of policy default/ })).toBeTruthy();
+  fireEvent.click(within(screen.getByText("Could not load the exceptions.").closest("[role=alert]") as HTMLElement).getByRole("button"));
+  expect(await screen.findByRole("list", { name: "One-time exceptions" })).toBeTruthy();
+});
+
+it("makes no exception request for a plain member", () => {
+  role = "member";
+  mount();
+  expect(listEx).not.toHaveBeenCalled();
 });

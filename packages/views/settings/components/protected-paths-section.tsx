@@ -6,10 +6,10 @@ import { toast } from "sonner";
 import { usePersistedDraft } from "@multica/core/drafts";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { useCurrentMember } from "@multica/core/permissions";
-import { protectedPathPoliciesOptions } from "@multica/core/guard/queries";
-import { useResetProtectedPathPolicy, useSetProtectedPathPolicy } from "@multica/core/guard/mutations";
+import { protectedPathExceptionsOptions, protectedPathPoliciesOptions } from "@multica/core/guard/queries";
+import { useResetProtectedPathPolicy, useRevokeProtectedPathException, useSetProtectedPathPolicy } from "@multica/core/guard/mutations";
 import { useProtectedPathDraftStore, type SettingsFieldsDraft } from "@multica/core/settings/draft-stores";
-import type { ProtectedPathPolicy } from "@multica/core/types";
+import type { ProtectedPathException, ProtectedPathPolicy } from "@multica/core/types";
 import { Button } from "@multica/ui/components/ui/button";
 import { Input } from "@multica/ui/components/ui/input";
 import { useT } from "../../i18n";
@@ -59,6 +59,7 @@ function ProtectedPathsPanel({ wsId }: { wsId: string }) {
       ) : (
         data.map((policy) => <PolicyCard key={policy.name} wsId={wsId} policy={policy} />)
       )}
+      <ExceptionsPanel wsId={wsId} />
       <p className="text-caption text-muted-foreground">
         {t(($) => $.guard.protected_paths.cli_footer)} <code className="rounded-sm bg-muted px-1.5 py-px font-mono text-caption">{LIST_COMMAND}</code>
       </p>
@@ -166,5 +167,77 @@ function PolicyCard({ wsId, policy }: { wsId: string; policy: ProtectedPathPolic
         </div>
       )}
     </div>
+  );
+}
+
+/** Active one-time exceptions: one exact commit on one branch may change the named paths until it expires. */
+function ExceptionsPanel({ wsId }: { wsId: string }) {
+  const { t } = useT("settings");
+  const { data, isError, refetch } = useQuery(protectedPathExceptionsOptions(wsId));
+  const active = data?.filter((x) => x.active);
+  return (
+    <div className="space-y-2" aria-labelledby="protected-paths-exceptions-heading" role="group">
+      <div className="space-y-1">
+        <h4 id="protected-paths-exceptions-heading" className="text-label font-medium">{t(($) => $.guard.protected_paths.exceptions_title)}</h4>
+        <p className="text-caption text-muted-foreground">{t(($) => $.guard.protected_paths.exceptions_description)}</p>
+      </div>
+      {isError ? (
+        <div role="alert" className="flex items-center justify-between gap-3 text-caption text-destructive">
+          <span>{t(($) => $.guard.protected_paths.exceptions_load_error)}</span>
+          <Button type="button" size="sm" variant="outline" className="min-h-11 md:min-h-0" onClick={() => void refetch()}>
+            {t(($) => $.guard.retry)}
+          </Button>
+        </div>
+      ) : !active ? (
+        <p role="status" className="text-caption text-muted-foreground">{t(($) => $.guard.protected_paths.exceptions_loading)}</p>
+      ) : active.length === 0 ? (
+        <p className="text-caption text-muted-foreground">{t(($) => $.guard.protected_paths.exceptions_empty)}</p>
+      ) : (
+        <ul aria-label={t(($) => $.guard.protected_paths.exceptions_title)} className="space-y-2">
+          {active.map((x) => <ExceptionRow key={x.id} wsId={wsId} exception={x} />)}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function ExceptionRow({ wsId, exception }: { wsId: string; exception: ProtectedPathException }) {
+  const { t } = useT("settings");
+  const revoke = useRevokeProtectedPathException(wsId);
+  const sha = exception.head_sha.slice(0, 10);
+  const expires = new Date(exception.expires_at);
+  return (
+    <li className="space-y-1 rounded-lg border border-surface-border bg-card p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0 space-y-0.5">
+          <p className="break-all font-mono text-caption">
+            {exception.branch} <span className="text-muted-foreground">@</span> {sha}
+          </p>
+          <p className="text-caption text-muted-foreground">
+            {Number.isNaN(expires.getTime()) ? null : t(($) => $.guard.protected_paths.exception_expires, { time: expires.toLocaleString() })}
+          </p>
+        </div>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="min-h-11 md:min-h-0"
+          disabled={revoke.isPending}
+          aria-label={t(($) => $.guard.protected_paths.exception_revoke_label, { branch: exception.branch, sha })}
+          onClick={() =>
+            revoke.mutate(
+              { issueId: exception.issue_id, grantId: exception.id },
+              { onError: (e) => toast.error(e instanceof Error ? e.message : t(($) => $.guard.protected_paths.exception_revoke_error)) },
+            )
+          }
+        >
+          {t(($) => $.guard.protected_paths.exception_revoke)}
+        </Button>
+      </div>
+      <ul aria-label={t(($) => $.guard.protected_paths.exception_paths_label)} className="space-y-0.5">
+        {exception.paths.map((p) => <li key={p}><code className="break-all font-mono text-caption">{p}</code></li>)}
+      </ul>
+      {exception.reason && <p className="text-caption text-muted-foreground">{exception.reason}</p>}
+    </li>
   );
 }

@@ -3164,7 +3164,17 @@
       "reset": "重設為內建",
       "reset_confirm": "刪除此政策並使用內建政策？",
       "reset_yes": "重設",
-      "reset_cancel": "取消"
+      "reset_cancel": "取消",
+      "exceptions_title": "一次性例外",
+      "exceptions_description": "每條例外允許某個分支上的一個確切提交在到期前修改所列路徑。政策本身不會改變。",
+      "exceptions_loading": "正在載入例外...",
+      "exceptions_load_error": "無法載入例外。",
+      "exceptions_empty": "沒有生效的一次性例外。",
+      "exception_expires": "{{time}} 到期",
+      "exception_paths_label": "此例外的路徑",
+      "exception_revoke": "撤銷",
+      "exception_revoke_label": "撤銷 {{branch}} 上 {{sha}} 的例外",
+      "exception_revoke_error": "無法撤銷例外。"
     }
   },
   "ci_watch": {

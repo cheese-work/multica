@@ -3191,7 +3191,17 @@
       "reset": "Reset to built-in",
       "reset_confirm": "Delete this policy and use the built-in one?",
       "reset_yes": "Reset",
-      "reset_cancel": "Cancel"
+      "reset_cancel": "Cancel",
+      "exceptions_title": "One-time exceptions",
+      "exceptions_description": "Each exception lets one exact commit on one branch change the listed paths until it expires. The policy itself does not change.",
+      "exceptions_loading": "Loading exceptions...",
+      "exceptions_load_error": "Could not load the exceptions.",
+      "exceptions_empty": "No active one-time exceptions.",
+      "exception_expires": "Expires {{time}}",
+      "exception_paths_label": "Paths of this exception",
+      "exception_revoke": "Revoke",
+      "exception_revoke_label": "Revoke the exception for {{branch}} at {{sha}}",
+      "exception_revoke_error": "Could not revoke the exception."
     }
   },
   "ci_watch": {

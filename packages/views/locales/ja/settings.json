@@ -3164,7 +3164,17 @@
       "reset": "組み込みに戻す",
       "reset_confirm": "このポリシーを削除して組み込みポリシーを使いますか？",
       "reset_yes": "リセット",
-      "reset_cancel": "キャンセル"
+      "reset_cancel": "キャンセル",
+      "exceptions_title": "一回限りの例外",
+      "exceptions_description": "各例外は、期限が切れるまで、1つのブランチの特定のコミットが記載のパスを変更することを許可します。ポリシー自体は変わりません。",
+      "exceptions_loading": "例外を読み込み中...",
+      "exceptions_load_error": "例外を読み込めませんでした。",
+      "exceptions_empty": "有効な一回限りの例外はありません。",
+      "exception_expires": "{{time}} に失効",
+      "exception_paths_label": "この例外のパス",
+      "exception_revoke": "取り消す",
+      "exception_revoke_label": "{{branch}} の {{sha}} に対する例外を取り消す",
+      "exception_revoke_error": "例外を取り消せませんでした。"
     }
   },
   "ci_watch": {

@@ -19,3 +19,12 @@ export function useResetProtectedPathPolicy(wsId: string) {
     onSettled: () => qc.invalidateQueries({ queryKey: guardKeys.protectedPaths(wsId) }),
   });
 }
+
+/** Revoke one exception; the list is refetched once the server answers. */
+export function useRevokeProtectedPathException(wsId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { issueId: string; grantId: string }) => api.revokeProtectedPathException(input.issueId, input.grantId),
+    onSettled: () => qc.invalidateQueries({ queryKey: guardKeys.protectedPathExceptions(wsId) }),
+  });
+}

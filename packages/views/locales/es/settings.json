@@ -3307,7 +3307,17 @@
       "reset": "Restablecer a la integrada",
       "reset_confirm": "¿Eliminar esta política y usar la integrada?",
       "reset_yes": "Restablecer",
-      "reset_cancel": "Cancelar"
+      "reset_cancel": "Cancelar",
+      "exceptions_title": "Excepciones puntuales",
+      "exceptions_description": "Cada excepción permite que un commit exacto de una rama cambie las rutas indicadas hasta que caduque. La política en sí no cambia.",
+      "exceptions_loading": "Cargando excepciones...",
+      "exceptions_load_error": "No se pudieron cargar las excepciones.",
+      "exceptions_empty": "No hay excepciones puntuales activas.",
+      "exception_expires": "Caduca el {{time}}",
+      "exception_paths_label": "Rutas de esta excepción",
+      "exception_revoke": "Revocar",
+      "exception_revoke_label": "Revocar la excepción para {{branch}} en {{sha}}",
+      "exception_revoke_error": "No se pudo revocar la excepción."
     }
   }
 }

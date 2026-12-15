@@ -6302,6 +6302,22 @@ export const ProtectedPathPolicySchema = z.lazy(() => z.object({
 export const ProtectedPathPolicyListSchema = z.lazy(() => z.object({
   policies: z.array(ProtectedPathPolicySchema).nullish().transform((v) => v ?? []),
 }));
+// One-time exceptions (CHE-13084). A row without id and issue_id cannot be revoked, so it fails the parse and the list shows its error state.
+export const ProtectedPathExceptionListSchema = z.lazy(() => z.object({
+  exceptions: z.array(z.object({
+    id: z.string(),
+    issue_id: z.string(),
+    name: z.string().catch("default"),
+    repo_id: z.string().catch(""),
+    branch: z.string().catch(""),
+    head_sha: z.string().catch(""),
+    paths: z.array(z.string()).nullish().transform((v) => v ?? []),
+    reason: z.string().catch(""),
+    expires_at: z.string().catch(""),
+    revoked_at: z.string().nullish().transform((v) => v ?? null),
+    active: z.boolean().catch(false),
+  })).nullish().transform((v) => v ?? []),
+}));
 export const GuardDecisionListSchema = z.lazy(() => z.object({
   decisions: z.array(z.object({
     id: z.string(),

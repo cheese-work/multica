@@ -47,10 +47,10 @@ import {
 } from "../runtimes/schema";
 import { AffectedMachinesSchema, EMPTY_AFFECTED_MACHINES } from "../runtimes/affected-machines";
 import type { ProviderBreaker } from "../types/provider-breaker";
-import type { GuardDecision, GuardDecisionFilters, GuardStats, ProtectedPathPolicy } from "../types/guard";
+import type { GuardDecision, GuardDecisionFilters, GuardStats, ProtectedPathException, ProtectedPathPolicy } from "../types/guard";
 import type { GitHubRateLimitResume, IssueWakeup, IssueWakeupInput, IssueWakeupSummaryRow, PausedWakeup, SystemWakeup, WakeupRun, WorkspaceSystemWakeup } from "../types/issue-wakeup";
 import type { WorkspaceWakeupPage, WorkspaceWakeupFilters, WakeupDefinition, WakeupDefinitionConfig, WakeupDefinitionList, WakeupDefinitionScope, WakeupEffectiveRule } from "../types/issue-wakeup";
-import { GuardDecisionListSchema, GuardStatsSchema, ProtectedPathPolicyListSchema, ProtectedPathPolicySchema, ProviderBreakerListSchema, WorkspaceWakeupPageSchema, IssueWakeupSchema, IssueWakeupSummaryRowSchema, GitHubRateLimitResumeListSchema, PausedWakeupSchema, SystemWakeupSchema, WakeupRunSchema, WorkspaceSystemWakeupSchema, WakeupDefinitionSchema, WakeupDefinitionListSchema, WakeupEffectiveRuleSchema } from "./schemas";
+import { GuardDecisionListSchema, GuardStatsSchema, ProtectedPathExceptionListSchema, ProtectedPathPolicyListSchema, ProtectedPathPolicySchema, ProviderBreakerListSchema, WorkspaceWakeupPageSchema, IssueWakeupSchema, IssueWakeupSummaryRowSchema, GitHubRateLimitResumeListSchema, PausedWakeupSchema, SystemWakeupSchema, WakeupRunSchema, WorkspaceSystemWakeupSchema, WakeupDefinitionSchema, WakeupDefinitionListSchema, WakeupEffectiveRuleSchema } from "./schemas";
 import { archivedInboxQuery, type ArchivedInboxFilters } from "../inbox/filters";
 import type { ArchivedInboxPage, ArchivedInboxFacets } from "../types/inbox";
 import { parseRunBudget, parseRunBudgetActionResponse, type RunBudgetActionResponse } from "../run-budget/schema";
@@ -2202,6 +2202,20 @@ export class ApiClient {
   /** Deletes the stored row; the name then serves the built-in policy again. */
   async deleteProtectedPathPolicy(workspaceId: string, name: string): Promise<void> {
     await this.fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/protected-path-policies/${encodeURIComponent(name)}`, { method: "DELETE" });
+  }
+
+  /** Live one-time protected-path exceptions of the workspace. Owner and admin only. */
+  async listProtectedPathExceptions(workspaceId: string): Promise<ProtectedPathException[]> {
+    const path = `/api/workspaces/${encodeURIComponent(workspaceId)}/protected-path-grants`;
+    const raw = await this.fetch<unknown>(path);
+    const parsed = parseWithFallback<{ exceptions: ProtectedPathException[] } | null>(raw, ProtectedPathExceptionListSchema, null, { endpoint: `GET ${path}` });
+    if (!parsed) throw new Error("Could not load protected-path exceptions");
+    return parsed.exceptions;
+  }
+
+  /** Ends one exception at once; the next push by that run is refused again. */
+  async revokeProtectedPathException(issueId: string, grantId: string): Promise<void> {
+    await this.fetch(`/api/issues/${encodeURIComponent(issueId)}/protected-path-grants/${encodeURIComponent(grantId)}`, { method: "DELETE" });
   }
 
   /** The stored guard policy and its digest. An edit names the digest as its base. */

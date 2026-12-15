@@ -3164,7 +3164,17 @@
       "reset": "기본 제공으로 재설정",
       "reset_confirm": "이 정책을 삭제하고 기본 제공 정책을 사용할까요?",
       "reset_yes": "재설정",
-      "reset_cancel": "취소"
+      "reset_cancel": "취소",
+      "exceptions_title": "일회성 예외",
+      "exceptions_description": "각 예외는 만료될 때까지 한 브랜치의 정확한 커밋 하나가 나열된 경로를 변경하도록 허용합니다. 정책 자체는 바뀌지 않습니다.",
+      "exceptions_loading": "예외를 불러오는 중...",
+      "exceptions_load_error": "예외를 불러오지 못했습니다.",
+      "exceptions_empty": "활성 일회성 예외가 없습니다.",
+      "exception_expires": "{{time}}에 만료",
+      "exception_paths_label": "이 예외의 경로",
+      "exception_revoke": "취소",
+      "exception_revoke_label": "{{branch}}의 {{sha}}에 대한 예외 취소",
+      "exception_revoke_error": "예외를 취소하지 못했습니다."
     }
   },
   "ci_watch": {

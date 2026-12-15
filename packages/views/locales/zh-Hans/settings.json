@@ -3164,7 +3164,17 @@
       "reset": "重置为内置",
       "reset_confirm": "删除此策略并使用内置策略？",
       "reset_yes": "重置",
-      "reset_cancel": "取消"
+      "reset_cancel": "取消",
+      "exceptions_title": "一次性例外",
+      "exceptions_description": "每条例外允许某个分支上的一个确切提交在过期前修改所列路径。策略本身不会改变。",
+      "exceptions_loading": "正在加载例外...",
+      "exceptions_load_error": "无法加载例外。",
+      "exceptions_empty": "没有生效的一次性例外。",
+      "exception_expires": "{{time}} 过期",
+      "exception_paths_label": "此例外的路径",
+      "exception_revoke": "撤销",
+      "exception_revoke_label": "撤销 {{branch}} 上 {{sha}} 的例外",
+      "exception_revoke_error": "无法撤销例外。"
     }
   },
   "ci_watch": {

@@ -52,6 +52,21 @@ export interface GuardDecisionFilters {
   limit?: number;
 }
 
+/** One active one-time protected-path exception: one exact commit on one branch may change the named paths until `expires_at`. */
+export interface ProtectedPathException {
+  id: string;
+  issue_id: string;
+  name: string;
+  repo_id: string;
+  branch: string;
+  head_sha: string;
+  paths: string[];
+  reason: string;
+  expires_at: string;
+  revoked_at: string | null;
+  active: boolean;
+}
+
 /** One protected-path policy. Only the policy named `default` affects pushes. */
 export interface ProtectedPathPolicy {
   name: string;

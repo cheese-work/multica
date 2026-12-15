@@ -3191,7 +3191,17 @@
       "reset": "Revenir à l'intégrée",
       "reset_confirm": "Supprimer cette politique et utiliser la politique intégrée ?",
       "reset_yes": "Réinitialiser",
-      "reset_cancel": "Annuler"
+      "reset_cancel": "Annuler",
+      "exceptions_title": "Exceptions ponctuelles",
+      "exceptions_description": "Chaque exception autorise un commit précis d'une branche à modifier les chemins listés jusqu'à son expiration. La politique elle-même ne change pas.",
+      "exceptions_loading": "Chargement des exceptions...",
+      "exceptions_load_error": "Impossible de charger les exceptions.",
+      "exceptions_empty": "Aucune exception ponctuelle active.",
+      "exception_expires": "Expire le {{time}}",
+      "exception_paths_label": "Chemins de cette exception",
+      "exception_revoke": "Révoquer",
+      "exception_revoke_label": "Révoquer l'exception pour {{branch}} à {{sha}}",
+      "exception_revoke_error": "Impossible de révoquer l'exception."
     }
   },
   "ci_watch": {
