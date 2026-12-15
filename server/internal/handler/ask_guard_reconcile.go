@@ -70,7 +70,19 @@ func clearAskGuardEvent(ctx context.Context, queries *db.Queries, issue db.Issue
 	// second card would repeat it (CHE-8752). The server names the first one.
 	earlier, err := queries.GetEarlierRequestOfTaskForMember(ctx, db.GetEarlierRequestOfTaskForMemberParams{WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, HumanUserID: member, TaskID: event.TaskID, ID: requestID})
 	if err == nil {
-		return duplicateAskRefusal{decisionIntentRefusal{http.StatusConflict, "recovers names an event whose run already asked this person on this issue: decision request " + uuidToString(earlier) + " serves it; do not open another"}}
+		refusal := decisionIntentRefusal{http.StatusConflict, "recovers names an event whose run already asked this person on this issue: decision request " + uuidToString(earlier) + " serves it; do not open another"}
+		// The run's earlier card of any kind refuses the request (CHE-8752), but
+		// it settles the event only when it carries this very ask and is open or
+		// recently answered (CHE-12522): a cancelled card or one for another
+		// question of the run must not drop the ask.
+		card, _, relatedErr := relatedAskCard(ctx, queries, event, member)
+		if relatedErr != nil {
+			return relatedErr
+		}
+		if card.Valid {
+			return duplicateAskRefusal{refusal}
+		}
+		return refusal
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return err

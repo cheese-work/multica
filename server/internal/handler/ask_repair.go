@@ -244,23 +244,18 @@ func coalesceAskRepair(ctx context.Context, transaction pgx.Tx, queries *db.Quer
 	// A card of this ask, answered inside the re-ask window or open, supersedes
 	// it even when it opened before the ask: the server would refuse a repair
 	// run's request as a re-ask, so the run could only end in a failure.
-	window := event.CreatedAt
-	window.Time = window.Time.Add(-decisionReaskWindow)
-	for _, status := range []string{"answered", "open"} {
-		card, err := queries.GetRelatedAskCard(ctx, db.GetRelatedAskCardParams{WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, HumanUserID: person,
-			Status: status, Since: window, IntentID: event.IntentID, CommentID: event.CommentID})
-		if err == nil {
-			return supersede(card, "its own "+status+" card")
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return askRepairProceed, err
-		}
+	card, status, err := relatedAskCard(ctx, queries, event, person)
+	if err != nil {
+		return askRepairProceed, err
+	}
+	if card.Valid {
+		return supersede(card, "its own "+status+" card")
 	}
 	// The card of a repair run that recovered another ask of this person, once
 	// answered, serves the later asks: repair runs merge a person's stale asks
 	// into one card (CHE-11131). A plain answered card of another question does
 	// not (CHE-12522).
-	card, err := queries.GetAnsweredRecoveryCardSince(ctx, db.GetAnsweredRecoveryCardSinceParams{WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, HumanUserID: person, AskedAt: event.CreatedAt})
+	card, err = queries.GetAnsweredRecoveryCardSince(ctx, db.GetAnsweredRecoveryCardSinceParams{WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, HumanUserID: person, AskedAt: event.CreatedAt})
 	if err == nil {
 		return supersede(card, "an answered recovery card")
 	}
@@ -281,6 +276,26 @@ func coalesceAskRepair(ctx context.Context, transaction pgx.Tx, queries *db.Quer
 		}
 	}
 	return askRepairProceed, nil
+}
+
+// relatedAskCard is a card of the person that carries this very ask and can
+// settle it: open, or answered inside the re-ask window before the ask. The
+// card matches by the ask's intent or comment, never by issue and person alone.
+// It returns no card (invalid id) when none matches.
+func relatedAskCard(ctx context.Context, queries *db.Queries, event db.AskGuardEvent, person pgtype.UUID) (pgtype.UUID, string, error) {
+	window := event.CreatedAt
+	window.Time = window.Time.Add(-decisionReaskWindow)
+	for _, status := range []string{"answered", "open"} {
+		card, err := queries.GetRelatedAskCard(ctx, db.GetRelatedAskCardParams{WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, HumanUserID: person,
+			Status: status, Since: window, IntentID: event.IntentID, CommentID: event.CommentID})
+		if err == nil {
+			return card, status, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return pgtype.UUID{}, "", err
+		}
+	}
+	return pgtype.UUID{}, "", nil
 }
 
 // askRepairPerson is the person an ask is for: the event's member, else the

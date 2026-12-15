@@ -89,12 +89,13 @@ LIMIT 1;
 -- CHE-12522: a card to the person on the issue that carries this very ask: it
 -- came from the ask's own intent, or from the comment the ask was refused on.
 -- A card on the same issue for another question, even from the same run, does
--- not match, so it never settles an ask it did not carry.
+-- not match, so it never settles an ask it did not carry. The re-ask window
+-- bounds only an answered card: an open card carries the ask however old it is.
 SELECT request.id FROM decision_request request
 JOIN decision_intent intent ON intent.id = request.decision_intent_id AND intent.workspace_id = request.workspace_id
 WHERE request.workspace_id = $1 AND request.issue_id = $2 AND request.human_user_id = $3
   AND request.authority = 'human' AND request.status = sqlc.arg('status')::text
-  AND request.created_at > sqlc.arg('since')
+  AND (request.status = 'open' OR request.created_at > sqlc.arg('since'))
   AND (intent.id = sqlc.narg('intent_id') OR intent.comment_id = sqlc.narg('comment_id'))
 ORDER BY request.created_at, request.id
 LIMIT 1;

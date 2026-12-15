@@ -159,7 +159,7 @@ SELECT request.id FROM decision_request request
 JOIN decision_intent intent ON intent.id = request.decision_intent_id AND intent.workspace_id = request.workspace_id
 WHERE request.workspace_id = $1 AND request.issue_id = $2 AND request.human_user_id = $3
   AND request.authority = 'human' AND request.status = $4::text
-  AND request.created_at > $5
+  AND (request.status = 'open' OR request.created_at > $5)
   AND (intent.id = $6 OR intent.comment_id = $7)
 ORDER BY request.created_at, request.id
 LIMIT 1
@@ -178,7 +178,8 @@ type GetRelatedAskCardParams struct {
 // CHE-12522: a card to the person on the issue that carries this very ask: it
 // came from the ask's own intent, or from the comment the ask was refused on.
 // A card on the same issue for another question, even from the same run, does
-// not match, so it never settles an ask it did not carry.
+// not match, so it never settles an ask it did not carry. The re-ask window
+// bounds only an answered card: an open card carries the ask however old it is.
 func (q *Queries) GetRelatedAskCard(ctx context.Context, arg GetRelatedAskCardParams) (pgtype.UUID, error) {
 	row := q.db.QueryRow(ctx, getRelatedAskCard,
 		arg.WorkspaceID,
