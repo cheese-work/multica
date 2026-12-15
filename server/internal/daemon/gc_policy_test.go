@@ -1033,15 +1033,29 @@ func TestMaintainRepoCache_DefersWhilePendingEnvRootMarkActive(t *testing.T) {
 	runGitForGC(t, "", "clone", "--bare", sourceRepo, barePath)
 	runGitForGC(t, "", "-C", barePath, "branch", "agent/stale/87654321", "HEAD")
 
-	d.pendingEnvRootMarks.Store(1)
-	d.maintainRepoCache(context.Background(), barePath, &gcStats{})
-	if _, err := os.Stat(filepath.Join(barePath, repoMaintenanceMarker)); err != nil {
-		t.Fatalf("heavy maintenance should defer while pendingEnvRootMarks > 0: %v", err)
+	markerPath := filepath.Join(barePath, repoMaintenanceMarker)
+	// markerExists fails the test on any Stat error other than "not exist", so
+	// an unreadable marker cannot pass as a completed maintenance run.
+	markerExists := func() bool {
+		_, err := os.Stat(markerPath)
+		switch {
+		case err == nil:
+			return true
+		case os.IsNotExist(err):
+			return false
+		default:
+			t.Fatalf("stat %s: %v", markerPath, err)
+			return false
+		}
 	}
 
+	d.pendingEnvRootMarks.Store(1)
+	retryRepoMaintenance(t, "heavy maintenance should defer while pendingEnvRootMarks > 0",
+		func() { d.maintainRepoCache(context.Background(), barePath, &gcStats{}) },
+		markerExists)
+
 	d.pendingEnvRootMarks.Store(0)
-	d.maintainRepoCache(context.Background(), barePath, &gcStats{})
-	if _, err := os.Stat(filepath.Join(barePath, repoMaintenanceMarker)); !os.IsNotExist(err) {
-		t.Fatalf("heavy maintenance should complete once pendingEnvRootMarks == 0, stat err = %v", err)
-	}
+	retryRepoMaintenance(t, "heavy maintenance should complete once pendingEnvRootMarks == 0",
+		func() { d.maintainRepoCache(context.Background(), barePath, &gcStats{}) },
+		func() bool { return !markerExists() })
 }

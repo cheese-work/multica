@@ -181,6 +181,8 @@ var otherWriteFamilies = map[string]writeFamily{
 }
 
 func TestRouterWriteRoutesAuditedAgainstTaskWriteScope(t *testing.T) {
+	// The MCP/OAuth surface is default-off; this audit must still see it.
+	t.Setenv("MULTICA_MCP_ENABLED", "true")
 	router := NewRouter(testPool, realtime.NewHub(), events.New(), analytics.NoopClient{}, nil)
 	families := map[string][]string{}
 	var scoped, denied []string

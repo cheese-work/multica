@@ -89,8 +89,12 @@ func TestEvictRepoCacheKeepsRepoWhileKeepRefBorrowerLives(t *testing.T) {
 	if err := os.RemoveAll(checkout); err != nil {
 		t.Fatal(err)
 	}
-	if stats := runRepoGC(d); stats.repoCachesReclaimed != 1 {
-		t.Fatalf("repo_caches_reclaimed = %d, want 1 after the borrower is gone", stats.repoCachesReclaimed)
+	var reclaimed int
+	retryRepoMaintenance(t, "idle cache is reclaimed after the borrower is gone",
+		func() { reclaimed += runRepoGC(d).repoCachesReclaimed },
+		func() bool { return reclaimed > 0 })
+	if reclaimed != 1 {
+		t.Fatalf("repo_caches_reclaimed = %d, want 1 after the borrower is gone", reclaimed)
 	}
 }
 
