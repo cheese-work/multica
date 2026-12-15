@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -53,6 +54,16 @@ func revalidateRecoverySettlementInTx(ctx context.Context, q *db.Queries, req re
 	}
 	if !inScope {
 		return db.Issue{}, policy, errRecoveryProtectedSkip
+	}
+
+	if req.ProofBound {
+		fingerprint, err := currentRecoveryProofFingerprint(ctx, q, locked.ID)
+		if err != nil {
+			return db.Issue{}, policy, err
+		}
+		if fingerprint != req.ProofFingerprint {
+			return db.Issue{}, policy, errRecoveryPlanStale
+		}
 	}
 
 	var existing *db.IssueStepWatchdogAction
@@ -475,65 +486,140 @@ func (h *Handler) recoveryTargetUsable(ctx context.Context, workspaceID pgtype.U
 }
 
 func (h *Handler) evaluateRecoveryPRProof(ctx context.Context, issue db.Issue, recRow db.IssueStepWatchdogAction, hasRec bool, det *recoveryLedgerDetails, now time.Time) recoveryPRProofStatus {
-	prs, err := h.Queries.ListEdgePullRequests(ctx, []pgtype.UUID{issue.ID})
-	if err != nil {
-		return recoveryProofUnavailable
+	return h.evaluateRecoveryPRProofDetailed(ctx, issue, recRow, hasRec, det, now, "", true).Status
+}
+
+// recoveryProofUsable is the freshness contract of one PR snapshot: nonempty
+// matching head, a non-null fetch time at least as new as the PR update, at most
+// recoveryMaxProofAge old, and a nonempty rollup.
+func recoveryProofUsable(pr db.ListEdgePullRequestsRow, now time.Time) bool {
+	head := strings.TrimSpace(pr.PrHeadSha)
+	snapHead := strings.TrimSpace(pr.HeadSha)
+	return head != "" && snapHead != "" && head == snapHead &&
+		pr.SnapshotFetchedAt.Valid &&
+		(!pr.PrUpdatedAt.Valid || !pr.SnapshotFetchedAt.Time.Before(pr.PrUpdatedAt.Time)) &&
+		now.Sub(pr.SnapshotFetchedAt.Time) <= recoveryMaxProofAge &&
+		strings.TrimSpace(pr.ChecksRollupState) != ""
+}
+
+// classifyRecoveryPRRows applies the frozen freshness contract to the open and
+// draft PRs of an issue. A snapshot is usable only with a nonempty matching
+// head, a non-null fetch time at least as new as the PR update and at most
+// recoveryMaxProofAge old. Fresh FAILURE/ERROR wins and names every red PR/head;
+// otherwise a usable PENDING snapshot is a wait; otherwise any unusable snapshot
+// is unknown, never green.
+func classifyRecoveryPRRows(rows []db.ListEdgePullRequestsRow, now time.Time) (status recoveryPRProofStatus, red []recoveryHeadEntry, unknown []db.ListEdgePullRequestsRow) {
+	hasPending := false
+	for _, pr := range rows {
+		if pr.Provider != "github" {
+			unknown = append(unknown, pr)
+			continue
+		}
+		usable := recoveryProofUsable(pr, now)
+		rollup := strings.ToUpper(strings.TrimSpace(pr.ChecksRollupState))
+		head := strings.TrimSpace(pr.PrHeadSha)
+		if !usable {
+			unknown = append(unknown, pr)
+			continue
+		}
+		switch rollup {
+		case "FAILURE", "ERROR":
+			red = append(red, recoveryHeadEntry{PRID: util.UUIDToString(pr.PrID), HeadSHA: head})
+		case "PENDING", "EXPECTED":
+			hasPending = true
+		case "SUCCESS":
+			// Known success: the only state that counts as non-red proof.
+		default:
+			// An unrecognized rollup is unknown, never green.
+			unknown = append(unknown, pr)
+		}
 	}
-	openPRs := make([]db.ListEdgePullRequestsRow, 0, len(prs))
+	slices.SortFunc(red, func(a, b recoveryHeadEntry) int {
+		if a.PRID != b.PRID {
+			return strings.Compare(a.PRID, b.PRID)
+		}
+		return strings.Compare(a.HeadSHA, b.HeadSHA)
+	})
+	switch {
+	case len(red) > 0:
+		return recoveryProofRed, red, unknown
+	case hasPending:
+		return recoveryProofPending, nil, unknown
+	case len(unknown) > 0:
+		return recoveryProofUnavailable, nil, unknown
+	default:
+		return recoveryProofOK, nil, nil
+	}
+}
+
+func openRecoveryPRs(prs []db.ListEdgePullRequestsRow) []db.ListEdgePullRequestsRow {
+	open := make([]db.ListEdgePullRequestsRow, 0, len(prs))
 	for _, pr := range prs {
 		if pr.State == "open" || pr.State == "draft" {
-			openPRs = append(openPRs, pr)
+			open = append(open, pr)
 		}
 	}
+	return open
+}
+
+// recoveryProofResult is one classification of the linked PRs. Fingerprint
+// binds the result to the exact PR states, heads and rollups it read, so a
+// prepared plan can be rejected when they change before it is committed.
+type recoveryProofResult struct {
+	Status      recoveryPRProofStatus
+	Red         []recoveryHeadEntry
+	Fingerprint string
+	// Refreshed reports that the one bounded refresh for this proof already ran.
+	Refreshed bool
+}
+
+// recoveryProofFingerprint is a stable digest input of the open PR facts a
+// recovery classification depends on: PR, state, head, snapshot head, rollup and
+// whether the snapshot is usable at now.
+func recoveryProofFingerprint(prs []db.ListEdgePullRequestsRow, now time.Time) string {
+	parts := make([]string, 0, len(prs))
+	for _, pr := range openRecoveryPRs(prs) {
+		parts = append(parts, strings.Join([]string{
+			util.UUIDToString(pr.PrID), pr.State, strings.TrimSpace(pr.PrHeadSha),
+			strings.TrimSpace(pr.HeadSha), strings.ToUpper(strings.TrimSpace(pr.ChecksRollupState)),
+			// Freshness is part of the proof: a PR update newer than the snapshot,
+			// or a snapshot that aged out, invalidates a prepared plan.
+			strconv.FormatBool(recoveryProofUsable(pr, now)),
+		}, "|"))
+	}
+	slices.Sort(parts)
+	return strings.Join(parts, ";")
+}
+
+// currentRecoveryProofFingerprint reads the fingerprint with q, so a caller
+// holding the workflow locks compares the live facts with its prepared plan.
+func currentRecoveryProofFingerprint(ctx context.Context, q *db.Queries, issueID pgtype.UUID) (string, error) {
+	prs, err := q.ListEdgePullRequests(ctx, []pgtype.UUID{issueID})
+	if err != nil {
+		return "", err
+	}
+	return recoveryProofFingerprint(prs, time.Now()), nil
+}
+
+// evaluateRecoveryPRProofDetailed classifies the linked PRs and, when the proof
+// is unknown, makes at most one bounded refresh through the existing GitHub
+// fetch path before concluding. A non-empty gateKey shares that one refresh
+// between concurrent ticks for the same occurrence and head vector.
+func (h *Handler) evaluateRecoveryPRProofDetailed(ctx context.Context, issue db.Issue, recRow db.IssueStepWatchdogAction, hasRec bool, det *recoveryLedgerDetails, now time.Time, gateKey string, allowRefresh bool) recoveryProofResult {
+	prs, err := h.Queries.ListEdgePullRequests(ctx, []pgtype.UUID{issue.ID})
+	if err != nil {
+		return recoveryProofResult{Status: recoveryProofUnavailable}
+	}
+	openPRs := openRecoveryPRs(prs)
 	if len(openPRs) == 0 {
-		return recoveryProofOK
+		return recoveryProofResult{Status: recoveryProofOK, Fingerprint: recoveryProofFingerprint(prs, now)}
 	}
-
-	classify := func(rows []db.ListEdgePullRequestsRow) (status recoveryPRProofStatus, unknown []db.ListEdgePullRequestsRow) {
-		hasPending := false
-		hasRed := false
-		for _, pr := range rows {
-			if pr.Provider != "github" {
-				unknown = append(unknown, pr)
-				continue
-			}
-			head := strings.TrimSpace(pr.PrHeadSha)
-			snapHead := strings.TrimSpace(pr.HeadSha)
-			rollup := strings.ToUpper(strings.TrimSpace(pr.ChecksRollupState))
-			usable := head != "" && snapHead != "" && head == snapHead &&
-				pr.SnapshotFetchedAt.Valid &&
-				(!pr.PrUpdatedAt.Valid || !pr.SnapshotFetchedAt.Time.Before(pr.PrUpdatedAt.Time)) &&
-				now.Sub(pr.SnapshotFetchedAt.Time) <= recoveryMaxProofAge &&
-				rollup != ""
-			if !usable {
-				unknown = append(unknown, pr)
-				continue
-			}
-			switch rollup {
-			case "FAILURE", "ERROR":
-				hasRed = true
-			case "PENDING":
-				hasPending = true
-			}
-		}
-		switch {
-		case hasRed:
-			return recoveryProofRed, unknown
-		case len(unknown) > 0:
-			return recoveryProofUnavailable, unknown
-		case hasPending:
-			return recoveryProofPending, nil
-		default:
-			return recoveryProofOK, nil
-		}
+	status, red, unknown := classifyRecoveryPRRows(openPRs, now)
+	result := recoveryProofResult{Status: status, Red: red, Fingerprint: recoveryProofFingerprint(prs, now), Refreshed: det.ProofRefreshed}
+	if status != recoveryProofUnavailable || !allowRefresh {
+		return result
 	}
-
-	status, unknown := classify(openPRs)
-	if len(unknown) > 0 && !det.ProofRefreshed {
-		det.ProofRefreshed = true
-		if hasRec {
-			_ = h.persistRecoveryDetails(ctx, recRow.ID, issue.ID, *det)
-		}
+	refresh := func() {
 		refreshCtx, cancel := context.WithTimeout(ctx, recoveryRefreshTimeout)
 		defer cancel()
 		for _, pr := range unknown {
@@ -546,17 +632,26 @@ func (h *Handler) evaluateRecoveryPRProof(ctx context.Context, issue db.Issue, r
 				h.PRRefresh.RefreshPullRequestSync(refreshCtx, pr.InstallationID, pr.RepoOwner, pr.RepoName, pr.PrNumber)
 			}
 		}
-		if refreshed, rerr := h.Queries.ListEdgePullRequests(ctx, []pgtype.UUID{issue.ID}); rerr == nil {
-			var refreshedOpen []db.ListEdgePullRequestsRow
-			for _, pr := range refreshed {
-				if pr.State == "open" || pr.State == "draft" {
-					refreshedOpen = append(refreshedOpen, pr)
-				}
-			}
-			status, _ = classify(refreshedOpen)
-		}
 	}
-	return status
+	switch {
+	case gateKey != "":
+		recoveryRefreshes.do(gateKey, now, func() { h.refreshAcrossServers(ctx, issue, gateKey, refresh) })
+		result.Refreshed = true
+	case !det.ProofRefreshed:
+		det.ProofRefreshed = true
+		if hasRec {
+			_ = h.persistRecoveryDetails(ctx, recRow.ID, issue.ID, *det)
+		}
+		refresh()
+		result.Refreshed = true
+	default:
+		return result
+	}
+	if refreshed, rerr := h.Queries.ListEdgePullRequests(ctx, []pgtype.UUID{issue.ID}); rerr == nil {
+		result.Status, result.Red, _ = classifyRecoveryPRRows(openRecoveryPRs(refreshed), now)
+		result.Fingerprint = recoveryProofFingerprint(refreshed, now)
+	}
+	return result
 }
 
 type monitoredRecoveryCandidate struct {

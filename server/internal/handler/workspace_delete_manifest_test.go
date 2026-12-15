@@ -297,6 +297,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"mcp_oauth_grant":                    workspaceDelete,
 	"mcp_oauth_token":                    workspaceDelete,
 	"mcp_call_log":                       workspaceDelete,
+	"ci_rerun_receipt":                   workspaceDelete, // CHE-12697 workspace and issue FKs ON DELETE CASCADE remove its rows with the workspace.
 	"workspace_mcp_server":               workspaceDelete,
 	"notification_channel_preference":    workspaceDelete,
 	"workspace_object_purge":             workspaceDeleteSettle, // Durable purge intent for the deleted workspace's stored objects.
@@ -342,6 +343,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"issue_taint_clear":                  workspaceDelete,
 	"issue_run_taint":                    workspaceDelete,
 	"runtime_profile":                    workspaceDelete,
+	"liveness_reconcile":                 workspaceDelete,
 	"runtime_recovery_wake":              workspaceDelete,
 	"schema_contracts":                   workspaceDeleteKeep, // CHE-7486 N5r runner-created fence row per contract migration, no workspace_id.
 	"schema_migrations":                  workspaceDeleteKeep,
@@ -382,6 +384,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"account_deletion":                   workspaceDeleteKeep, // Account-scoped deletion audit, not workspace-owned.
 	"verification_code_lockout":          workspaceDeleteKeep,
 	"webhook_delivery":                   workspaceDelete,
+	"workflow_dispatch_decision":         workspaceDelete, // CHE-11539 failover decisions; no FK.
 	"workflow_gate_evaluation":           workspaceDelete, // CHE-10255 gate evidence; no FK.
 	"workflow_webhook_endpoint":          workspaceDelete, // CHE-2031 inbound webhook guard; no FK.
 	"workflow_webhook_event":             workspaceDelete, // CHE-2031

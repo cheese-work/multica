@@ -483,6 +483,12 @@ SELECT
         WHEN sqlc.narg(workflow_handoff_revision)::bigint IS NOT NULL
         THEN jsonb_build_object('workflow_handoff_revision', sqlc.narg(workflow_handoff_revision)::bigint)
         ELSE '{}'::jsonb
+    END || CASE
+        -- Additive, versioned failover provenance (CHE-11539): merged beside
+        -- the keys above, never replacing them.
+        WHEN sqlc.narg(workflow_failover)::jsonb IS NOT NULL
+        THEN jsonb_build_object('workflow_failover', sqlc.narg(workflow_failover)::jsonb)
+        ELSE '{}'::jsonb
     END, '{}'::jsonb),
     sqlc.narg(originator_user_id),
     sqlc.narg(accountable_user_id),
@@ -570,7 +576,11 @@ SELECT
     jsonb_strip_nulls(jsonb_build_object(
         'head_sha', NULLIF(COALESCE(sqlc.narg('head_sha')::text, ''), ''),
         'channel_issue_media_pending', TRUE
-    )) || COALESCE((SELECT context FROM provider_hold), '{}'::jsonb),
+    )) || COALESCE((SELECT context FROM provider_hold), '{}'::jsonb) || CASE
+        WHEN sqlc.narg(workflow_failover)::jsonb IS NOT NULL
+        THEN jsonb_build_object('workflow_failover', sqlc.narg(workflow_failover)::jsonb)
+        ELSE '{}'::jsonb
+    END,
     sqlc.narg(originator_user_id),
     sqlc.narg(accountable_user_id),
     sqlc.narg(runtime_mcp_overlay),
@@ -1178,6 +1188,34 @@ WHERE id = (
           OR atq.created_at >= now() - make_interval(secs => (atq.context->>'claim_deadline_seconds')::double precision)
       )
       AND NOT (COALESCE(atq.context, '{}'::jsonb) ? 'provider_hold')
+      -- CHE-12093 / CHE-12943: while the owner or a project WIP cap is in play, a
+      -- run of an unstarted issue (todo, backlog or any unstarted-category
+      -- status) is claimable only when the claiming owner is under its cap and no
+      -- project cap holds the issue's project. Urgent runs and runs of an issue
+      -- that blocks one of this owner's started issues pass (the latter
+      -- audited). Runs of started issues (reviews, mergers, decision resumes,
+      -- handoffs) are never gated. Which held run goes first is the claim order
+      -- (priority, then age).
+      AND (NOT @wip_gated::boolean
+          OR atq.issue_id IS NULL
+          OR (@wip_urgent_bypass::boolean AND atq.priority >= 4)
+          OR EXISTS (SELECT 1 FROM effective_issue_blocker ub
+              JOIN issue ui ON ui.id = ub.issue_id AND ui.workspace_id = ub.workspace_id
+              WHERE ub.blocker_issue_id = atq.issue_id
+                AND ui.wip_owner_id = atq.agent_id
+                AND ui.wip_started_at IS NOT NULL)
+          OR NOT EXISTS (SELECT 1 FROM issue wti WHERE wti.id = atq.issue_id
+              AND issue_wip_category(wti.workspace_id, wti.status) = 'unstarted')
+          -- A run into a capped project is claimed only while this claim holds that
+          -- project's admission lock (wip_unlocked_project_ids lists the capped
+          -- projects it does not hold), and the project has room.
+          OR (NOT @wip_owner_blocked::boolean
+              AND NOT EXISTS (SELECT 1 FROM issue pi
+                  WHERE pi.id = atq.issue_id
+                    AND pi.project_id = ANY(@wip_blocked_project_ids::uuid[]))
+              AND NOT EXISTS (SELECT 1 FROM issue pi
+                  WHERE pi.id = atq.issue_id
+                    AND pi.project_id = ANY(@wip_unlocked_project_ids::uuid[]))))
       -- 0 for a normal claim; 4 (urgent) when the agent is at its cap and only
       -- the reserved urgent slot is left (CHE-5118).
       AND atq.priority >= @min_priority::int

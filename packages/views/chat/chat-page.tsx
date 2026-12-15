@@ -21,6 +21,7 @@ import { useRegenerateChatQuickActions } from "@multica/core/chat/mutations";
 import { useQuickActionsPendingTimeout } from "@multica/core/chat/use-quick-actions-pending-timeout";
 import { useQuickActionsFailureToast } from "./components/use-quick-actions-failure-toast";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { runtimeListOptions } from "@multica/core/runtimes/queries";
 import type { Agent, ChatSession } from "@multica/core/types";
 import { CollectionPageState } from "../layout/collection-page";
 import { CollapsedNavTrigger, PageHeader } from "../layout/page-header";
@@ -514,7 +515,14 @@ export function ChatPage() {
   const queuedTasks = c.pendingTask?.queued_tasks ?? [];
   const [trailingWakeupIds, setTrailingWakeupIds] = useState<string[]>([]);
   const autoCompact = resolveAutoCompact(workspace?.settings, c.activeAgent?.runtime_config);
-  const autoCompactTokens = autoCompactThresholdTokens(autoCompact, c.currentSession?.context_window);
+  // CHE-12790: an Antigravity DM compacts inside agy at its own limit, never at
+  // the server threshold, so no server threshold is shown for it.
+  const { data: runtimes = [] } = useQuery({ ...runtimeListOptions(c.wsId), enabled: !!c.wsId });
+  const compactsInRuntime =
+    runtimes.find((r) => r.id === c.activeAgent?.runtime_id)?.provider === "antigravity";
+  const autoCompactTokens = compactsInRuntime
+    ? null
+    : autoCompactThresholdTokens(autoCompact, c.currentSession?.context_window);
   const { quoteRequest, quote, handleQuoteApplied } = useQuoteRequest();
   const annotation = useChatAnnotations({
     sessionId: c.activeSessionId,

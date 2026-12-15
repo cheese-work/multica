@@ -191,6 +191,10 @@ func EvaluateEntry(gates []EntryGate, f Facts) []EntryFailure {
 			}
 		case g.Kind == GuardQAProof:
 			fact = f.QA.Refusal()
+		case g.Kind == GuardIntakePO:
+			fact = f.IntakePO.Refusal()
+		case g.Kind == GuardOutcomeMeasured:
+			fact = f.Outcome.Refusal()
 		case familyOf(g.Kind) == familyOpenPR:
 			fact = openPRFact(g.Kind, open)
 		default:
@@ -308,6 +312,10 @@ func fixFor(g Guard) string {
 		return intakeFix()
 	case GuardQAProof:
 		return qaFix()
+	case GuardIntakePO:
+		return intakePOFix()
+	case GuardOutcomeMeasured:
+		return outcomeFix()
 	case GuardPlugin:
 		return fmt.Sprintf("do what the %s guard of %s asks, then retry the move", g.Args[1], g.Args[0])
 	}

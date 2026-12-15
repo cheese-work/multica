@@ -15,8 +15,8 @@ import (
 
 // PRRequest is one own-PR operation (plan 3.2, broker item 6). The head is
 // always the run's task branch: Repo and Head are only what a `gh` call named,
-// and a value that is not the pinned repository or task branch is refused. There is no merge,
-// review or settings operation to ask for. Close ends the PR unmerged.
+// and a value that is not the pinned repository or task branch is refused. Merge is MergeRequest, a separate
+// operation (merge.go); there is no review or settings operation. Close ends the PR unmerged.
 type PRRequest struct {
 	Op     string  `json:"op"` // create, edit, ready, draft, comment, close
 	Number int     `json:"number,omitempty"`
@@ -41,8 +41,10 @@ type ghPR struct {
 	Draft   bool   `json:"draft"`
 	State   string `json:"state"`
 	Merged  bool   `json:"merged"`
+	Title   string `json:"title"`
 	Head    struct {
 		Ref  string `json:"ref"`
+		SHA  string `json:"sha"`
 		Repo struct {
 			ID int64 `json:"id"`
 		} `json:"repo"`
@@ -65,6 +67,11 @@ func (b *Broker) handlePR(w http.ResponseWriter, r *http.Request) {
 	if err := dec.Decode(&req); err != nil {
 		http.Error(w, "bad request: "+err.Error(), http.StatusBadRequest)
 		return
+	}
+	// A request that names a repository acts on that repository's pin when the
+	// run has one; any other name falls to the first pin, whose check refuses it.
+	if p, ok := b.pinForSlug(req.Repo); ok {
+		pin = p
 	}
 	began := time.Now()
 	res, status, err := b.prOp(r.Context(), pin, req)
@@ -119,23 +126,31 @@ func (b *Broker) check(pin Pin, req PRRequest) (int, error) {
 	return bad("unknown op %q: only create, edit, ready, draft, comment and close exist", req.Op)
 }
 
+// PRPermissions returns the GitHub installation token permissions the broker
+// requests for a PR operation. Exported so server token-scope tests verify
+// every broker-requested permission set against the handler's allowlist.
+func PRPermissions(op string) map[string]string {
+	perms := map[string]string{"contents": "write", "pull_requests": "write"}
+	if op == "ready" {
+		perms["checks"] = "read" // the ready gate reads the PR's check results
+	}
+	return perms
+}
+
 func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRResult, status int, err error) {
 	if status, err = b.check(pin, req); err != nil {
 		return res, status, err
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.activate(pin)
 	in, _ := json.Marshal(req)
 	op, status, err := b.authorize(parent, inputHash("pr", pin.Repo, pin.Ref, string(in)))
 	if err != nil {
 		return res, status, err
 	}
 	defer func() { b.finish(op, err) }()
-	perms := map[string]string{"contents": "write", "pull_requests": "write"}
-	if req.Op == "ready" {
-		perms["checks"] = "read" // the ready gate reads the PR's check results
-	}
-	g, status, err := b.mintWith(parent, perms)
+	g, status, err := b.mintWith(parent, PRPermissions(req.Op))
 	if err != nil {
 		return res, status, err
 	}
@@ -322,7 +337,7 @@ var failedConclusion = map[string]bool{"FAILURE": true, "TIMED_OUT": true, "STAR
 // own. Otherwise the PR must be on a task branch of the same issue, whichever
 // agent or run made it: edit and comment take an open, unmerged PR; ready and
 // close take an open, unmerged draft; draft takes an open, unmerged PR that is
-// ready for review. Merge and review are no broker operation.
+// ready for review. Merge is a separate broker operation (mergeOp); review is none.
 func closableBy(pin Pin, op string, pr ghPR) bool {
 	if id, _ := pin.repoID(); pr.Head.Repo.ID != id {
 		return false

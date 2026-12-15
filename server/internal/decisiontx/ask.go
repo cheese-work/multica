@@ -218,7 +218,7 @@ func (ask Ask) validateAction(hasInlineSource bool) error {
 	}
 	for index, step := range ask.Steps {
 		if agentOwned(step) {
-			return &AskError{fmt.Sprintf("ask.steps[%d]", index), agentOwnedMessage}
+			return &AskError{fmt.Sprintf("ask.steps[%d]", index), agentOwnedProblem(step)}
 		}
 	}
 	if err := ask.validateSourceIDs(hasInlineSource); err != nil {

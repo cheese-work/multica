@@ -226,8 +226,8 @@ func TestLaunchRunBrokerPinsAndProxiesRepoFromServerMap(t *testing.T) {
 	if rp == nil {
 		t.Fatal("an elevated run whose repo only the server maps got no read proxy")
 	}
-	if err := pinWidgets(rb, "https://github.com/acme/widgets.git"); err != nil || !rb.isPinned() {
-		t.Fatalf("pin acme/widgets = %v (pinned=%v), want pinned through the server map", err, rb.isPinned())
+	if err := pinWidgets(rb, "https://github.com/acme/widgets.git"); err != nil || !rb.isPinned("https://github.com/acme/widgets.git") {
+		t.Fatalf("pin acme/widgets = %v (pinned=%v), want pinned through the server map", err, rb.isPinned("https://github.com/acme/widgets.git"))
 	}
 }
 
@@ -246,8 +246,8 @@ func TestLaunchRunBrokerRefusesRepoInNeitherSource(t *testing.T) {
 	if err != nil || rb == nil || rp != nil {
 		t.Fatalf("restricted launch = (%v, %v, %v), want a broker and no proxy", rb, rp, err)
 	}
-	if err := pinWidgets(rb, "https://github.com/acme/unknown.git"); err == nil || !strings.Contains(err.Error(), "no GitHub repository ID configured") || rb.isPinned() {
-		t.Fatalf("pin of an unmapped repo = %v (pinned=%v), want fail-closed", err, rb.isPinned())
+	if err := pinWidgets(rb, "https://github.com/acme/unknown.git"); err == nil || !strings.Contains(err.Error(), "no GitHub repository ID configured") || rb.isPinned("https://github.com/acme/unknown.git") {
+		t.Fatalf("pin of an unmapped repo = %v (pinned=%v), want fail-closed", err, rb.isPinned("https://github.com/acme/unknown.git"))
 	}
 	if got := f.minted(); len(got) != 0 {
 		t.Fatalf("a token was minted for an unmapped repo: %v", got)
@@ -270,5 +270,23 @@ func TestLaunchRunBrokerKeepsLocalOverride(t *testing.T) {
 	}
 	if d.cfg.Broker.RepoIDs["acme/widgets"] != 42 || len(d.cfg.Broker.RepoIDs) != 1 {
 		t.Fatalf("daemon config changed: %v", d.cfg.Broker.RepoIDs)
+	}
+}
+
+func TestLaunchAuthorityCarriesAgentBranchSegment(t *testing.T) {
+	cfg := &BrokerConfig{RepoIDs: map[string]int64{"o/r": 1}}
+	got := launchAuthorityForTask(Task{ID: "t", Agent: &AgentData{Name: "E5 Software Leader"}}, cfg)
+	if got.AgentSegment != "e5-software-leader" {
+		t.Fatalf("AgentSegment = %q, want the branch form of the agent name", got.AgentSegment)
+	}
+	if got.AllowedRepos["o/r"] != 1 {
+		t.Fatalf("allowed repos lost: %v", got.AllowedRepos)
+	}
+	if got := launchAuthorityForTask(Task{ID: "t"}, cfg); got.AgentSegment != "" {
+		t.Fatalf("a task with no agent got segment %q", got.AgentSegment)
+	}
+	// An elevated run keeps its segment too, though it never merges.
+	if got := launchAuthorityForTask(Task{ID: "t", Agent: &AgentData{Name: "A"}, Profile: "elevated"}, cfg); !got.Elevated {
+		t.Fatalf("elevated lost: %+v", got)
 	}
 }

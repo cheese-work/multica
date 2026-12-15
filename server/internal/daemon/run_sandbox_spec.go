@@ -32,6 +32,10 @@ type runSandboxInput struct {
 	DaemonExe                  string
 	Repos                      []runSandboxRepo
 	ExtraReadOnly              []string // e.g. the scripts directory (S8)
+	// ClaudeSettingsPath is the daemon-owned task-local file passed to claude
+	// as --settings. It sits outside every writable directory, so it needs its
+	// own read-only bind or claude exits with "Settings file not found".
+	ClaudeSettingsPath string
 }
 
 // buildRunSandboxSpec builds the per-run sandbox.Spec (CHE-2216 §3.2). It
@@ -55,6 +59,7 @@ func buildRunSandboxSpec(in runSandboxInput) (sandbox.Spec, []string) {
 		cands = append(cands, repocache.ObjectsDir(r.Bare))
 	}
 	cands = append(cands, in.ExtraReadOnly...)
+	cands = append(cands, in.ClaudeSettingsPath)
 
 	writable := []string{in.WorkDir, in.TempDir, in.Home}
 	var ro []string
