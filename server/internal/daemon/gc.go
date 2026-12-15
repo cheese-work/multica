@@ -1482,7 +1482,9 @@ func (d *Daemon) cleanManagedTaskArtifacts(taskDir string) (removed int, bytes i
 			continue
 		}
 		size := dirSize(target)
-		if rmErr := os.RemoveAll(target); rmErr != nil {
+		// Link-safe and chmod-aware: sandbox HOME caches include read-only
+		// Go module trees that a bare RemoveAll cannot delete.
+		if rmErr := removeTreeLinkSafe(target); rmErr != nil {
 			d.logger.Warn("gc: artifact remove failed", "path", target, "error", rmErr)
 			continue
 		}
