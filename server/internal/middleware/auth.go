@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -331,12 +332,49 @@ func extractToken(r *http.Request) (token string, fromCookie bool) {
 	return "", false
 }
 
+// issuesReadIssueID matches the {id} of an issue route: a canonical UUID or a
+// workspace identifier such as CHE-9726. It is deliberately strict so the static
+// siblings chi routes before {id} (search, child-progress, review-findings,
+// unread, ...) are never taken for an id.
+var issuesReadIssueID = regexp.MustCompile(`^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[A-Za-z][A-Za-z0-9]*-[0-9]+)$`)
+
+// issuesReadMayCall reports whether method and path are one of the five GET
+// routes the issues:read scope opens: the issue list, one issue, its comments,
+// its task runs, and the property definitions. HEAD and every other method fail.
+func issuesReadMayCall(method, path string) bool {
+	if method != http.MethodGet {
+		return false
+	}
+	segments := strings.Split(path, "/")
+	// "" "api" ...: a leading slash yields an empty first segment.
+	if len(segments) < 3 || segments[0] != "" || segments[1] != "api" {
+		return false
+	}
+	switch segments[2] {
+	case "properties":
+		return len(segments) == 3
+	case "issues":
+		switch len(segments) {
+		case 3:
+			return true
+		case 4:
+			return issuesReadIssueID.MatchString(segments[3])
+		case 5:
+			return issuesReadIssueID.MatchString(segments[3]) && (segments[4] == "comments" || segments[4] == "task-runs")
+		}
+	}
+	return false
+}
+
 // scopedPATMayCall reports whether a scoped PAT may call this route. Each scope
 // opens only its own routes: decisions:feed the answer feed and its ack,
 // decisions:ci_request the CI decision-card create, decisions:read the state
-// read of one decision. Nothing else.
+// read of one decision, issues:read the five issue GET routes. Nothing else.
 func scopedPATMayCall(r *http.Request, scopes []string) bool {
 	path := r.URL.Path
+	if slices.Contains(scopes, "issues:read") && issuesReadMayCall(r.Method, path) {
+		return true
+	}
 	switch r.Method {
 	case http.MethodGet:
 		if rest, found := strings.CutPrefix(path, "/api/decisions/"); found {
@@ -356,11 +394,11 @@ func scopedPATMayCall(r *http.Request, scopes []string) bool {
 	return false
 }
 
-// hasForkPATScope reports whether scopes carry a fork decisions:* scope (as
+// hasForkPATScope reports whether scopes carry a fork decisions:* or issues:read scope (as
 // opposed to the upstream full / mcp:* scopes).
 func hasForkPATScope(scopes []string) bool {
 	for _, s := range scopes {
-		if strings.HasPrefix(s, "decisions:") {
+		if strings.HasPrefix(s, "decisions:") || s == "issues:read" {
 			return true
 		}
 	}
@@ -368,7 +406,7 @@ func hasForkPATScope(scopes []string) bool {
 }
 
 // patCacheable reports whether a PAT's verified attributes may be cached.
-// Fork-scoped PATs (decisions:*) are restricted credentials looked up on every
+// Fork-scoped PATs (decisions:*, issues:read) are restricted credentials looked up on every
 // request (never cached), so a cache entry can never widen one; full-access
 // and upstream MCP-scoped PATs cache their scopes alongside the user id.
 func patCacheable(scopes []string) bool {

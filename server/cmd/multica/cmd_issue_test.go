@@ -4944,6 +4944,7 @@ func newIssueStatusTestCmd() *cobra.Command {
 	cmd.Flags().String("override-reason", "", "")
 	cmd.Flags().StringArray("finding", nil, "")
 	cmd.Flags().String("blocked-on", "", "")
+	cmd.Flags().String("decision-request-id", "", "")
 	cmd.Flags().String("output", "table", "")
 	return cmd
 }

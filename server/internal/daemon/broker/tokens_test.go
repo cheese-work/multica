@@ -50,6 +50,7 @@ func tokenRig(t testing.TB, mut func(*Pin)) (*rig, *fakeGitHub, *bytes.Buffer) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { b.Close() })
+	r.b = b
 	return r, f, &logs
 }
 

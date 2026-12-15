@@ -1,0 +1,8 @@
+{
+  "providers": {
+    "antigravity": {
+      "isolated": "incompatible",
+      "note": "Listed as incompatible with the daemon's isolated sandbox (CHE-12607). WF016 refuses a step whose runtime reports daemon_sandbox.isolated=true for this provider. A change to this file is a reviewed PR."
+    }
+  }
+}

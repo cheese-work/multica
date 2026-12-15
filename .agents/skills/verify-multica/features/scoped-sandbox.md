@@ -30,7 +30,7 @@ Sub-features:
 ## Edge cases
 
 - Custom runtime profiles cannot run output-only `background` jobs (`runBackgroundTask` refuses selected profiles); built-in `ModeOn` background jobs run inside `bwrap` without `MULTICA_TOKEN`.
-- Selected `audit`/`on` runs disable warm session pools and session resume (`AllowWarmPool=false`, `AllowSessionResume=false`).
+- Selected `audit`/`on` runs disable warm session pools (`AllowWarmPool=false`). Session resume stays allowed (`AllowSessionResume=true`) but only behind `ScopedResume`: the prior env's provenance must carry a binding whose runtime, profile, mode and provider all match the claiming run, and under `on` the per-run HOME must be a real directory. Any missing, unreadable or mismatched state drops the session and the prior workdir, so the run starts fresh (fail closed). Cover with `TestVerifyScopedResumeBinding`.
 - `audit` zero denials != `on` safety; OAuth file copies (`prepareRestrictedHome`) differ from API-key HTTP gateway mediation (`credentialexec`).
 - Never claim Darwin execution from Linux test runs.
 

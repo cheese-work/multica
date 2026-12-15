@@ -30,6 +30,8 @@ const open = {
   opened_at: "2026-11-07T02:00:00Z",
   next_probe_at: "2026-11-07T02:30:00Z",
   last_success_at: "2026-11-07T01:55:00Z",
+  last_probe_at: null,
+  probe_mode: "" as const,
   trip_evidence: ["t1", "t2", "t3"],
 };
 const closed = { ...open, provider: "anthropic", state: "closed" as const, open_reason: "", failure_count: 0, opened_at: null, next_probe_at: null };
@@ -106,4 +108,27 @@ it("offers a retry when loading fails", async () => {
   expect(await screen.findByText("Could not load provider breakers.")).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   expect(await screen.findByText("openai")).toBeVisible();
+});
+
+it("shows a draining breaker with its last probe time and mode", async () => {
+  list.mockResolvedValue([
+    {
+      ...open,
+      state: "draining" as const,
+      next_probe_at: null,
+      last_probe_at: "2026-11-07T02:10:00Z",
+      probe_mode: "probe" as const,
+    },
+    { ...closed, last_probe_at: "2026-11-07T01:00:00Z", probe_mode: "canary" as const },
+  ]);
+  mount();
+  const row = (await screen.findByText("openai")).closest("tr")!;
+  expect(within(row).getByText("Draining")).toBeVisible();
+  // 02:10 UTC is 09:10 in Ho Chi Minh City (ICT).
+  expect(within(row).getByText(/09:10/)).toBeVisible();
+  expect(within(row).getByText("Health probe")).toBeVisible();
+  const other = screen.getByText("anthropic").closest("tr")!;
+  expect(within(other).getByText("Task canary")).toBeVisible();
+  // A draining breaker can still be reset by an admin.
+  expect(within(row).getByRole("button", { name: "Reset openai breaker" })).toBeVisible();
 });

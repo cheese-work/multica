@@ -188,6 +188,15 @@ if admit >/dev/null 2>"$tmp_dir/err.txt"; then
 fi
 grep -q "required check backend has not completed" "$tmp_dir/err.txt"
 
+# A refused check names when the evidence was recorded and how to refresh it,
+# so a failed-jobs-only rerun that replays a stale file is not a mystery.
+write_checks '"failure"' '["server/only.md"]' ',"recorded_at": "2026-12-13T01:00:00.000Z"'
+if admit >/dev/null 2>"$tmp_dir/err.txt"; then
+  echo "negative fixture accepted: stale-hint-failure" >&2
+  exit 1
+fi
+grep -q "required check mobile is not success (recorded 2026-12-13T01:00:00.000Z; if CI changed since, re-run the whole cd-deploy workflow" "$tmp_dir/err.txt"
+
 # Terminal results are settled, so the wait ends, and they are still refused.
 write_checks '"failure"' '["server/only.md"]' ""
 expect_pending terminal-failure-is-settled ""

@@ -483,6 +483,12 @@ SELECT
         WHEN sqlc.narg(workflow_handoff_revision)::bigint IS NOT NULL
         THEN jsonb_build_object('workflow_handoff_revision', sqlc.narg(workflow_handoff_revision)::bigint)
         ELSE '{}'::jsonb
+    END || CASE
+        -- Additive, versioned failover provenance (CHE-11539): merged beside
+        -- the keys above, never replacing them.
+        WHEN sqlc.narg(workflow_failover)::jsonb IS NOT NULL
+        THEN jsonb_build_object('workflow_failover', sqlc.narg(workflow_failover)::jsonb)
+        ELSE '{}'::jsonb
     END, '{}'::jsonb),
     sqlc.narg(originator_user_id),
     sqlc.narg(accountable_user_id),
@@ -570,7 +576,11 @@ SELECT
     jsonb_strip_nulls(jsonb_build_object(
         'head_sha', NULLIF(COALESCE(sqlc.narg('head_sha')::text, ''), ''),
         'channel_issue_media_pending', TRUE
-    )) || COALESCE((SELECT context FROM provider_hold), '{}'::jsonb),
+    )) || COALESCE((SELECT context FROM provider_hold), '{}'::jsonb) || CASE
+        WHEN sqlc.narg(workflow_failover)::jsonb IS NOT NULL
+        THEN jsonb_build_object('workflow_failover', sqlc.narg(workflow_failover)::jsonb)
+        ELSE '{}'::jsonb
+    END,
     sqlc.narg(originator_user_id),
     sqlc.narg(accountable_user_id),
     sqlc.narg(runtime_mcp_overlay),
@@ -1178,6 +1188,41 @@ WHERE id = (
           OR atq.created_at >= now() - make_interval(secs => (atq.context->>'claim_deadline_seconds')::double precision)
       )
       AND NOT (COALESCE(atq.context, '{}'::jsonb) ? 'provider_hold')
+      -- CHE-12093: while the workspace or a project WIP cap is in play, a run
+      -- of a todo issue is claimable only when (a) neither the workspace cap nor
+      -- its project cap is full and (b) no earlier held run of the workspace
+      -- would be admitted ahead of it (FIFO across runtimes). Urgent runs and
+      -- runs that unblock open work pass (the latter audited). Every other
+      -- entry path is untouched. Held runs in a full project never block others.
+      AND (NOT @wip_gated::boolean
+          OR atq.issue_id IS NULL
+          OR (@wip_urgent_bypass::boolean AND atq.priority >= 4)
+          OR EXISTS (SELECT 1 FROM effective_issue_blocker ub
+              JOIN issue ui ON ui.id = ub.issue_id AND ui.workspace_id = ub.workspace_id
+              WHERE ub.blocker_issue_id = atq.issue_id
+                AND ui.status NOT IN ('done', 'cancelled')
+                AND NOT EXISTS (SELECT 1 FROM issue_status s
+                    WHERE s.workspace_id = ui.workspace_id AND s.key = ui.status
+                      AND s.category IN ('done', 'closed')))
+          OR NOT EXISTS (SELECT 1 FROM issue wti WHERE wti.id = atq.issue_id AND wti.status = 'todo')
+          OR (NOT @wip_todo_blocked::boolean
+              AND NOT EXISTS (SELECT 1 FROM issue pi
+                  WHERE pi.id = atq.issue_id
+                    AND pi.project_id = ANY(@wip_blocked_project_ids::uuid[]))
+              AND NOT EXISTS (SELECT 1 FROM agent_task_queue h
+                  JOIN issue hi ON hi.id = h.issue_id
+                  WHERE h.id <> atq.id
+                    AND h.status = 'queued'
+                    AND h.context ? 'wip_hold'
+                    AND hi.workspace_id = @wip_workspace_id
+                    AND hi.status = 'todo'
+                    -- a held run in a full project waits for its project, not us
+                    AND NOT COALESCE(hi.project_id = ANY(@wip_blocked_project_ids::uuid[]), false)
+                    -- bounded wait: a hold older than the window no longer orders others
+                    AND (h.context->'wip_hold'->>'since')::timestamptz > now() - interval '30 minutes'
+                    AND (h.priority > atq.priority
+                         OR (h.priority = atq.priority
+                             AND (h.created_at, h.id) < (atq.created_at, atq.id))))))
       -- 0 for a normal claim; 4 (urgent) when the agent is at its cap and only
       -- the reserved urgent slot is left (CHE-5118).
       AND atq.priority >= @min_priority::int

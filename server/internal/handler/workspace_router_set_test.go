@@ -31,75 +31,29 @@ func rsID(t *testing.T, s string) pgtype.UUID {
 	return id
 }
 
-func TestRouterSources_AuthorOverrideDoesNotPoison(t *testing.T) {
-	cfg := RoutingAgentConfig{AgentID: rsRouter, Overrides: map[string]string{rsDeadWF + ":need_decision": rsEng}}
-	authors := map[pgtype.UUID]string{rsID(t, rsEng): "capability_routing.chore.author"}
-
-	got := routerSources(cfg, authors, nil)
-
-	if _, poisoned := got[rsID(t, rsEng)]; poisoned {
-		t.Fatalf("author %s is a Router through an override: %v", rsEng, got)
-	}
-	if got[rsID(t, rsRouter)] != routerSourcePrimary {
-		t.Fatalf("the primary must stay a Router: %v", got)
-	}
-}
-
-func TestRouterSources_OverrideOfUnusedWorkflowIsIgnored(t *testing.T) {
-	cfg := RoutingAgentConfig{AgentID: rsRouter, Overrides: map[string]string{
-		rsDeadWF + ":need_decision": rsOther,
-		rsLiveWF + ":todo":          rsEng,
-		"blocked":                   rsFallback,
+func TestRouterSource_NamesTheSettingForTheScope(t *testing.T) {
+	cfg := RoutingAgentConfig{AgentID: rsRouter, FallbackAgentID: rsFallback, Overrides: map[string]string{
+		rsLiveWF + ":todo": rsEng,
+		rsDeadWF + ":todo": rsOther,
+		"blocked":          rsOther,
 	}}
-	live := func(key string) bool { return !strings.HasPrefix(key, rsDeadWF) }
-
-	got := routerSources(cfg, nil, live)
-
-	if _, ok := got[rsID(t, rsOther)]; ok {
-		t.Errorf("an override of an unused workflow made %s a Router: %v", rsOther, got)
+	cases := []struct {
+		name, scope, agent, want string
+	}{
+		{"primary", rsLiveWF, rsRouter, routerSourcePrimary},
+		{"fallback", rsLiveWF, rsFallback, routerSourceFallback},
+		{"own workflow override", rsLiveWF, rsEng, routerSourceOverride(rsLiveWF + ":todo")},
+		{"other workflow override does not route here", rsLiveWF, rsOther, routerSourceOverride("blocked")},
+		{"scoped override is not a source with no workflow", "", rsEng, ""},
+		{"unrelated agent", rsLiveWF, "00000000-0000-4000-8000-0000000000ff", ""},
 	}
-	if got[rsID(t, rsEng)] != routerSourceOverride(rsLiveWF+":todo") {
-		t.Errorf("a live scoped override still routes: %v", got)
+	for _, tc := range cases {
+		if got := routerSource(cfg, tc.scope, rsID(t, tc.agent)); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
 	}
-	if got[rsID(t, rsFallback)] != routerSourceOverride("blocked") {
-		t.Errorf("a status-wide override still routes: %v", got)
-	}
-}
-
-// An override of a step that is not a routing step does not route, so its agent
-// is no Router even on a live workflow.
-func TestRouterSources_NonRoutingStepOverrideIsIgnored(t *testing.T) {
-	cfg := RoutingAgentConfig{AgentID: rsRouter, Statuses: []string{"todo", "need_decision"}, Overrides: map[string]string{
-		rsLiveWF + ":in_progress": rsOther,
-		"in_review":               rsFallback,
-		rsLiveWF + ":todo":        rsEng,
-	}}
-
-	got := routerSources(cfg, nil, func(string) bool { return true })
-
-	if _, ok := got[rsID(t, rsOther)]; ok {
-		t.Errorf("an in_progress override made %s a Router: %v", rsOther, got)
-	}
-	if _, ok := got[rsID(t, rsFallback)]; ok {
-		t.Errorf("a bare in_review override made %s a Router: %v", rsFallback, got)
-	}
-	if got[rsID(t, rsEng)] != routerSourceOverride(rsLiveWF+":todo") {
-		t.Errorf("an override of a routing step still routes: %v", got)
-	}
-}
-
-func TestRouterSources_PrimaryAndFallbackAlwaysRouters(t *testing.T) {
-	cfg := RoutingAgentConfig{AgentID: rsRouter, FallbackAgentID: rsEng}
-	// Even when named as an author: a Router never implements (CHE-12075).
-	got := routerSources(cfg, map[pgtype.UUID]string{rsID(t, rsRouter): "capability_routing.feat.author", rsID(t, rsEng): "capability_routing.feat.author"}, nil)
-	if got[rsID(t, rsRouter)] != routerSourcePrimary || got[rsID(t, rsEng)] != routerSourceFallback {
-		t.Fatalf("got %v", got)
-	}
-}
-
-func TestRouterSources_RoutingOffMeansNoRouters(t *testing.T) {
-	if got := routerSources(RoutingAgentConfig{Overrides: map[string]string{"todo": rsEng}}, nil, nil); len(got) != 0 {
-		t.Fatalf("got %v, want none", got)
+	if got := routerSource(RoutingAgentConfig{Overrides: map[string]string{"todo": rsEng}}, "", rsID(t, rsEng)); got != "" {
+		t.Errorf("routing off: got %q, want none", got)
 	}
 }
 

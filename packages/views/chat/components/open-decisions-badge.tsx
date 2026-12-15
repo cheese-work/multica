@@ -18,6 +18,7 @@ import { useCurrentMember } from "@multica/core/permissions";
 import type { OpenDecisionScope } from "@multica/core/types";
 import { Button } from "@multica/ui/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@multica/ui/components/ui/popover";
+import { AlertCircle } from "@multica/ui/icons";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { issueRouteRef, paths, useWorkspaceSlug } from "@multica/core/paths";
 import { chatKeys, delegatedDecisionsOptions, openDecisionCountsOptions, openDecisionRequestsOptions } from "@multica/core/chat/queries";
@@ -71,6 +72,11 @@ export function OpenDecisionsBadge() {
   const activeCount = activeData?.length ?? 0;
   const delegatedRecent = counts?.delegated ?? 0;
   if (!slug || (!activeCount && !counts?.paused_parked && !delegatedRecent)) return null;
+  const chipCount = activeCount > 0 || !delegatedRecent ? activeCount : delegatedRecent;
+  const chipLabel =
+    activeCount > 0 || !delegatedRecent
+      ? t(($) => $.needs_you.chip, { count: activeCount })
+      : t(($) => $.needs_you.source.chip_delegated, { count: delegatedRecent });
   const requests = [...(listed ?? [])].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
   return (
     <Popover>
@@ -81,12 +87,22 @@ export function OpenDecisionsBadge() {
             size="sm"
             className="shrink-0 border-warning/40 bg-warning/10 text-warning"
             data-testid="open-decisions-badge"
+            aria-label={chipLabel}
           />
         }
       >
-        {activeCount > 0 || !delegatedRecent
-          ? t(($) => $.needs_you.chip, { count: activeCount })
-          : t(($) => $.needs_you.source.chip_delegated, { count: delegatedRecent })}
+        {/* Narrow containers show a count pill; the full sentence stays the accessible name. */}
+        <span
+          data-testid="open-decisions-badge-compact"
+          aria-hidden="true"
+          className="inline-flex items-center gap-1 tabular-nums @5xl:hidden"
+        >
+          <AlertCircle className="size-3.5" />
+          {chipCount}
+        </span>
+        <span className="hidden @5xl:inline">
+          {chipLabel}
+        </span>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-80">
         <div className="text-caption font-medium text-muted-foreground">{t(($) => $.needs_you.decisions)}</div>
