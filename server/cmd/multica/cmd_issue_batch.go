@@ -67,6 +67,7 @@ func addIssueBatchUpdateFlags(cmd *cobra.Command) {
 	f.StringArray("property", nil, `Set a custom property as "Name=Value" (repeatable; same value forms as issue create --property)`)
 	f.StringArray("unset-property", nil, "Custom property name or UUID to clear (repeatable)")
 	f.Bool("no-start", false, "Apply the change without starting agent runs")
+	f.Bool("keep-previous-runs", false, keepPreviousRunsUsage)
 	f.Bool("dry-run", false, "Report what would change without writing")
 	f.String("output", "table", "Output format: table or json")
 }
@@ -92,13 +93,15 @@ type issueBatchResponse struct {
 // they ignore labels, properties and dry_run, so a dry run there would write.
 func requireIssueBatchOps(ctx context.Context, client *cli.APIClient) error {
 	var config struct {
-		Supported bool `json:"issue_batch_ops_supported"`
+		Supported     bool   `json:"issue_batch_ops_supported"`
+		ServerVersion string `json:"server_version"`
 	}
 	if err := client.GetJSON(ctx, "/api/config", &config); err != nil {
 		return fmt.Errorf("check batch support: %w", err)
 	}
 	if !config.Supported {
-		return errors.New("this server version does not support batch results or dry runs; update the server, or change issues one at a time with `multica issue update`")
+		return fmt.Errorf("this server version does not support batch results or dry runs%s; update the server, or change issues one at a time with `multica issue update`",
+			cli.ServerVersionDetail(config.ServerVersion, cli.ClientVersion))
 	}
 	return nil
 }
@@ -198,6 +201,9 @@ func buildIssueBatchUpdateBody(ctx context.Context, client *cli.APIClient, cmd *
 	if len(updates) > 0 {
 		if noStart, _ := flags.GetBool("no-start"); noStart {
 			updates["suppress_run"] = true
+		}
+		if keep, _ := flags.GetBool("keep-previous-runs"); keep {
+			updates["stop_previous_assignee_runs"] = false
 		}
 		body["updates"] = updates
 	}

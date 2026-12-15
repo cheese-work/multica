@@ -307,7 +307,7 @@ function DecisionAnswerForm({
       {tooLong && <p role="alert" className="text-caption text-destructive">{t(($) => $.decision.answer_too_long)}</p>}
       <div className="flex flex-wrap items-center gap-2">
         <Button type="submit" size="sm" disabled={decide ? (mode === "" ? !canSubmit : !decideReady) : !canSend} className="disabled:opacity-70 max-sm:h-11">
-          {answer.isPending && <Loader2 className="size-4 animate-spin" aria-hidden />}
+          {answer.isPending && <Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden />}
           {mode === "approve" && <KeyRound className="size-4" aria-hidden />}
           {decide
             ? t(($) => (mode === "approve" ? $.decision.send_approve : mode === "reject" ? $.decision.send_reject : $.decision.send_discuss), { shortcut: sendShortcut })
@@ -762,7 +762,7 @@ export function DecisionRequestCard({ card, inIssue = false }: { card: RequestCa
         )}
       </div>
       {card.covered_cards && card.covered_cards.length > 0 && (
-        <ul className="min-w-0 space-y-1 break-words border-b px-3 py-2 text-xs" data-testid="decision-request-covered-list">
+        <ul className="min-w-0 space-y-1 break-words border-b px-3 py-2 text-caption" data-testid="decision-request-covered-list">
           {card.covered_cards.map((covered) => (
             <li key={covered.id} data-testid="decision-request-covered-item">
               <AppLink href={paths.issueDetail(issueRouteRef({ id: covered.issue_id, identifier: covered.issue_identifier ?? null }))} className="font-medium hover:underline focus-visible:outline-2 focus-visible:outline-ring">

@@ -24,7 +24,8 @@ out=
 while [ "$#" -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
 cat >"$out" <<'BIN'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >>"$SHARD_TEST_DIR/runs"
+# Shards run in parallel; one locked append keeps long -test.run lines whole.
+{ flock 9; printf '%s\n' "$*" >>"$SHARD_TEST_DIR/runs"; } 9>"$SHARD_TEST_DIR/runs.lock"
 exit "${SHARD_TEST_EXIT:-0}"
 BIN
 chmod 755 "$out"

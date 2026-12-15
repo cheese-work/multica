@@ -77,7 +77,7 @@ const AgentSkillsTrimBatchField = "agent.skills_trim_batch"
 // any key not yet written stay out.
 var settingsKeys = []string{
 	"compact_prompt", "auto_compact", "idle_started_guard", "step_watchdog", "wakeups_paused",
-	"github_auto_link_prs_enabled", "github_pr_sidebar_enabled", "co_authored_by_enabled", "commit_author_app",
+	"github_auto_link_prs_enabled", "github_pr_sidebar_enabled", "co_authored_by_enabled", "claude_strip_attribution", "commit_author_app",
 	"load_smoothing_ceiling_enabled",
 	"github_wake_on_pr_merge", "github_wake_on_ci_failure", "github_wake_on_ci_success", "github_wake_on_pr_attention",
 	"pr_event_capture", "system_wakeup_child_done", "system_wakeup_child_done_instruction",
@@ -85,7 +85,7 @@ var settingsKeys = []string{
 	"provider_breaker_max_hold_seconds", "guard_policy", "ask_guard_mode", "reversible_ask_guard", "owner_script_guard", "decision_ask_park", "held_setting_ask_mode", "agent_cannot_do_mode", "agent_cannot_do", "decision_card_lint_mode", "decision_card_thread", "design_card_guard",
 	"auto_close", "auto_advance_in_review", "merged_auto_close", "blocked_run_skip", "run_guard", "run_guards", "run_budget", "wakeup_live_join", "member_owned_sweep",
 	"workflow_by_type", "capability_routing", "agent_role_scope", "review_independence", "workflow_failover",
-	"intake_hold", "quick_first", "quick_create_discovery", "decision_server_actions", "standing_answers",
+	"intake_hold", "quick_first", "quick_create_discovery", "decision_server_actions", "standing_answers", "decision_process_routing",
 	"merge_queue_dequeue_routing", "merge_queue_actor_bindings", "merge_queue_watch_issue",
 }
 

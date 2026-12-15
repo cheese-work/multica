@@ -51,9 +51,10 @@ socket it fails with "no push broker".
 
 `multica git pr` operates on the run's own pull request through the same
 broker: create (head is always the task branch, base must be one the broker
-allows), edit title or body, mark ready, comment. A PR whose head is not the
-task branch of the task repository is refused. There is no merge and no
-review approval.
+allows), edit title or body, mark ready, comment, close. The PR must be on the
+task branch or on another task branch of the same issue (any agent, any earlier
+run); a PR of another issue or on a non-agent branch is refused. There is no
+merge and no review approval.
 
 `daemon update-schedule` stores one update schedule per machine (cron, time zone,
 window 10 to 30 minutes). Only the machine owner and the workspace owner can
@@ -312,6 +313,8 @@ that is running you. If the work seems to need one, report it and stop.
 | `multica daemon logs`, `multica daemon disk-usage` | Read daemon logs and disk use |
 | `multica daemon autostart status`, `multica daemon autostart enable`, `multica daemon autostart disable` | Whether the daemon starts at login |
 | `multica daemon maintenance status`, `multica daemon maintenance acquire`, `multica daemon maintenance release` | Host maintenance lock |
+| `multica daemon gc [--dry-run] [--artifacts-only] [--max-bytes N] [--maintenance-token T]` | Reclaim workspace and repo-cache disk; a real run needs the token from `multica daemon maintenance acquire`, a dry run does not |
+| `multica mcp [--workspace <slug-or-id>] [--token mul_...]` | Local stdio MCP bridge to the server's `/mcp` endpoint (fails when the deployment blocks MCP) |
 | `multica daemon github-token-probe` | Probe daemon-authenticated GitHub token mint and refusal controls (revokes minted probe token immediately) |
 | `multica update`, `multica version` | Update the binary; print the build |
 

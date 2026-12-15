@@ -63,6 +63,47 @@ func storedDecisionScopeKey(row db.DecisionRequest) string {
 	return key
 }
 
+// findOpenSameIssueScopeCard returns the open card on this very issue that
+// already asks the same person the same (escalation_class, scope_key), so a
+// later ask replays it instead of opening a duplicate card and a second
+// "Decision needed" banner. The asker does not matter: another agent's ask and
+// a later run of the same agent both replay it, whatever the prose, for as long
+// as the card is open (CHE-12570). A different question has a different derived
+// scope_key (decisiontx.SubjectKey: decision, subject, topic). Root and child
+// issues alike.
+//
+// recovering is true when the ask answers an ask-guard event (--recovers). The
+// person already answered that scope when the issue has an answered card for
+// it, so the recovery ask replays the latest such card and opens nothing: the
+// ask reached them. A plain ask with no event is a new question and may open a
+// card again. The caller holds LockDecisionIssue.
+func findOpenSameIssueScopeCard(ctx context.Context, queries *db.Queries, issue db.Issue, agentID, humanID pgtype.UUID, escalationClass, scopeKey string, recovering bool) (db.DecisionRequest, bool, error) {
+	if scopeKey == "" {
+		return db.DecisionRequest{}, false, nil
+	}
+	cards, err := queries.ListDecisionRequestsByIssue(ctx, db.ListDecisionRequestsByIssueParams{WorkspaceID: issue.WorkspaceID, IssueID: issue.ID})
+	if err != nil {
+		return db.DecisionRequest{}, false, err
+	}
+	var answered db.DecisionRequest
+	foundAnswered := false
+	for _, card := range cards { // oldest first, so the last answered match is the latest
+		if card.HumanUserID != humanID || card.EscalationClass != escalationClass || card.ProposalFingerprint.Valid || card.BatchID.Valid || storedDecisionScopeKey(card) != scopeKey {
+			continue
+		}
+		switch card.Status {
+		case "open":
+			return card, true, nil
+		case "answered":
+			answered, foundAnswered = card, true
+		}
+	}
+	if recovering && foundAnswered {
+		return answered, true, nil
+	}
+	return db.DecisionRequest{}, false, nil
+}
+
 // requireNoDuplicateParentDecision refuses opening a decision card on a child
 // issue when an ancestor issue already has an open card of the same escalation
 // class and scope key (CHE-11088).

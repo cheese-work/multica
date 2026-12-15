@@ -23,6 +23,9 @@ const (
 	wakeupChainLimit        = 32
 	wakeupLoopRepeats       = 2
 	wakeupActivityCreated   = "wakeup_created"
+	wakeupActivityEnabled   = "wakeup_enabled"
+	wakeupActivityDisabled  = "wakeup_disabled"
+	wakeupActivityDeleted   = "wakeup_deleted"
 	wakeupActivityTriggered = "wakeup_triggered"
 	wakeupActivityTimedOut  = "wakeup_timed_out"
 	wakeupActivityCheckin   = "wakeup_checkin"
@@ -30,7 +33,8 @@ const (
 	wakeupActivitySkipped   = "wakeup_skipped"
 	wakeupActivityRearmed   = "wakeup_rearmed"
 	// CHE-12141: a runtime recovery woke a blocked issue; see runtime_recovery_wake.go.
-	wakeupActivityRuntimeRecovery = "runtime_recovery_wake"
+	wakeupActivityRuntimeRecovery       = "runtime_recovery_wake"
+	wakeupActivityGitHubRateLimitResume = "github_rate_limit_resume"
 	// CHE-6991: a live-joined firing fell back to today's run.
 	wakeupActivityJoinFallback = "wakeup_join_fallback"
 	// CHE-6992: warn-mode preview of a condition firing that block would join live.

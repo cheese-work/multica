@@ -80,7 +80,7 @@ function MinimapTree({ hierarchy, catalog, onOpenCanvas }: { hierarchy: Hierarch
 function MinimapSkeleton() {
   const { t } = useT("issues");
   return (
-    <div role="status" aria-label={t(($) => $.hierarchy.loading)} className="flex flex-col motion-safe:animate-pulse">
+    <div role="status" aria-label={t(($) => $.hierarchy.loading)} className="flex flex-col motion-safe:animate-pulse motion-reduce:animate-none">
       <span className="sr-only">{t(($) => $.hierarchy.loading)}</span>
       <div className="h-[52px] rounded-lg bg-muted" />
       <span className="mx-auto h-3 w-0.5 bg-muted" />

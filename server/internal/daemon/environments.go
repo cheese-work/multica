@@ -46,6 +46,8 @@ type environmentService struct {
 	workspacesRoot string
 	stateDir       string
 	wake           chan struct{}
+	// onTick observes completed ticks when set by a test before the loop starts.
+	onTick func()
 
 	mu sync.Mutex
 	// tasks maps the env root of each running task to its identity, so a
@@ -129,24 +131,70 @@ func (s *environmentService) trackTask(envRoot string, task localenv.Task) func(
 	}
 }
 
+func resolveEnvDirPath(dir string) string {
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		return resolved
+	}
+	return dir
+}
+
 // servesFrom reports whether a live environment runs from inside dir, so GC
 // leaves the directory alone until it stops.
 func (s *environmentService) servesFrom(dir string) bool {
 	if s == nil {
 		return false
 	}
-	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
-		dir = resolved
-	}
+	dir = resolveEnvDirPath(dir)
 	for _, env := range s.manager.Snapshot() {
-		if (env.State == localenv.StateStarting || env.State == localenv.StateRunning) && pathWithin(env.Dir, dir) {
+		if (env.State == localenv.StateStarting || env.State == localenv.StateRunning) && pathWithin(resolveEnvDirPath(env.Dir), dir) {
 			return true
 		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, env := range s.detected {
-		if pathWithin(env.Dir, dir) {
+		if pathWithin(resolveEnvDirPath(env.Dir), dir) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasActive reports whether any supervised or detected local environment is
+// currently running.
+func (s *environmentService) hasActive() bool {
+	if s == nil {
+		return false
+	}
+	for _, env := range s.manager.Snapshot() {
+		if env.State == localenv.StateStarting || env.State == localenv.StateRunning {
+			return true
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.detected) > 0
+}
+
+// usesPath reports whether any live local environment overlaps dir (either
+// running inside dir or owning a parent directory containing dir).
+func (s *environmentService) usesPath(dir string) bool {
+	if s == nil {
+		return false
+	}
+	dir = resolveEnvDirPath(dir)
+	for _, env := range s.manager.Snapshot() {
+		envDir := resolveEnvDirPath(env.Dir)
+		if (env.State == localenv.StateStarting || env.State == localenv.StateRunning) &&
+			(pathWithin(envDir, dir) || pathWithin(dir, envDir)) {
+			return true
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, env := range s.detected {
+		envDir := resolveEnvDirPath(env.Dir)
+		if pathWithin(envDir, dir) || pathWithin(dir, envDir) {
 			return true
 		}
 	}
@@ -187,14 +235,25 @@ func (s *environmentService) run(ctx context.Context) {
 	if s == nil {
 		return
 	}
+	s.load()
+	s.runLoaded(ctx)
+}
+
+func (s *environmentService) load() {
 	if err := s.manager.Load(); err != nil {
 		s.logger.Warn("environments: load state failed", "error", err)
 	}
 	s.loadReported()
+}
+
+func (s *environmentService) runLoaded(ctx context.Context) {
 	ticker := time.NewTicker(environmentTickInterval)
 	defer ticker.Stop()
 	for tick := 0; ; tick++ {
 		s.manager.Tick()
+		if s.onTick != nil {
+			s.onTick()
+		}
 		if tick%environmentDetectEvery == 0 {
 			s.detect(ctx)
 		}
@@ -456,6 +515,10 @@ func (d *Daemon) environmentStartHandler() http.HandlerFunc {
 			http.Error(w, "invalid request body: "+err.Error(), http.StatusBadRequest)
 			return
 		}
+		if d.supervisorCaller() != nil {
+			d.serveSupervisorEnvironment(w, r, supervisorEnvironmentRequest{Task: task, Action: "start", Start: req})
+			return
+		}
 		if req.Dir == "" {
 			req.Dir = task.RootDir
 		}
@@ -490,6 +553,10 @@ func (d *Daemon) environmentStopHandler() http.HandlerFunc {
 			http.Error(w, "invalid request body: "+err.Error(), http.StatusBadRequest)
 			return
 		}
+		if d.supervisorCaller() != nil {
+			d.serveSupervisorEnvironment(w, r, supervisorEnvironmentRequest{Task: task, Action: "stop", Stop: req})
+			return
+		}
 		env, err := d.environments.manager.Stop(task, strings.TrimSpace(req.Name))
 		if errors.Is(err, localenv.ErrNotFound) {
 			http.Error(w, fmt.Sprintf("no running environment named %q on this issue", req.Name), http.StatusNotFound)
@@ -508,6 +575,10 @@ func (d *Daemon) environmentListHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		task, ok := d.environmentTask(w, r)
 		if !ok {
+			return
+		}
+		if d.supervisorCaller() != nil {
+			d.serveSupervisorEnvironment(w, r, supervisorEnvironmentRequest{Task: task, Action: "list"})
 			return
 		}
 		envs := d.environments.manager.List(task)

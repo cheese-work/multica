@@ -181,6 +181,22 @@ LEFT JOIN github_pull_request pull ON pull.id = revision.pull_request_id AND pul
 WHERE receipt.workspace_id = $1 AND receipt.task_id = $2 AND receipt.state = 'dispatched'
 LIMIT 1;
 
+-- name: GetPRContinuationPinForTask :one
+-- The open or draft same-repository PR this task's issue already has, for a run
+-- of the issue's own assignee (CHE-12232). Only an agent-owned head ref
+-- qualifies, so a default or human branch is never pinned. No row: no pin.
+SELECT pull.branch::text AS branch, pull.repo_owner::text AS repo_owner, pull.repo_name::text AS repo_name, pull.html_url::text AS html_url
+FROM agent_task_queue task
+JOIN issue ON issue.id = task.issue_id AND issue.workspace_id = sqlc.arg(workspace_id)
+ AND issue.assignee_type = 'agent' AND issue.assignee_id = task.agent_id
+JOIN issue_pull_request link ON link.issue_id = issue.id
+JOIN github_pull_request pull ON pull.id = link.pull_request_id AND pull.workspace_id = issue.workspace_id
+WHERE task.id = sqlc.arg(task_id)
+  AND pull.state IN ('open', 'draft') AND pull.head_repo_same
+  AND pull.branch LIKE 'agent/%'
+ORDER BY pull.pr_updated_at DESC
+LIMIT 1;
+
 -- name: ListGitHubWebhookIntakeScan :many
 -- Intake rows for the read-only intake check (CHE-2669). Selects the payload so
 -- the handler can resolve the workspace; the handler never returns it.

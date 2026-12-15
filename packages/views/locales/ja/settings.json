@@ -248,6 +248,10 @@
       "full": "元のサイズ",
       "hint": "サムネイルにすると長いスレッドも短く収まります。画像をクリックすると元のサイズで表示します。"
     },
+    "auto_fold_comments": {
+      "title": "長いコメントを自動で折りたたむ",
+      "hint": "過去の長いコメントを折りたたんでタイムラインを見やすく保ちます。最新・ピン留め・リンク先のコメントは展開したままになります。"
+    },
     "comments_title": "コメントとチャット",
     "region_title": "言語と地域",
     "issue_fields_title": "タスク作成時に表示するフィールド",
@@ -628,6 +632,14 @@
       "showShortcuts": {
         "label": "キーボードショートカットを表示",
         "description": "ショートカットの一覧を開きます。今のページのものが先頭です。"
+      },
+      "copyIssueLink": {
+        "label": "タスクのリンクをコピー",
+        "description": "タスクの共有リンクをコピーします。"
+      },
+      "copyIssueId": {
+        "label": "タスク ID をコピー",
+        "description": "タスクの識別子（例: MUL-123）をコピーします。"
       }
     },
     "fixed": {
@@ -671,6 +683,13 @@
         "list_clear": "選択を解除",
         "editor_leave": "入力欄から出る"
       }
+    },
+    "fixed_conflicts": {
+      "listMoveDown": "下へ移動（リスト）",
+      "listMoveUp": "上へ移動（リスト）",
+      "listSelect": "選択（リスト）",
+      "listPeek": "プレビュー（リスト）",
+      "collectionSearch": "リストを絞り込む"
     }
   },
   "chat": {
@@ -757,6 +776,7 @@
       "channels": "メッセージング",
       "workflows": "ワークフロー",
       "voice_input": "音声入力",
+      "multica_mcp": "Multica MCP",
       "provider_breakers": "プロバイダーのブレーカー",
       "guard": "Guard",
       "background_agents": "バックグラウンドエージェント",
@@ -1026,7 +1046,7 @@
         "to_delete_title": "アカウントと一緒に削除",
         "to_delete_hint": "メンバーがあなただけのワークスペースです。",
         "to_leave_title": "退出するワークスペース",
-        "to_leave_hint": "そこに書いた内容は残り、\"削除済みユーザー\"として表示されます。",
+        "to_leave_hint": "そこに書いた内容は残りますが、作成者としてあなたの名前は表示されなくなります。",
         "private_data": "プライベートなチャット、個人の認可、トークンは削除されます。",
         "sign_out": "すべてのデバイスからログアウトされます。",
         "continue": "続行",
@@ -1049,6 +1069,38 @@
         "submit": "アカウントを完全に削除",
         "deleting": "削除中..."
       }
+    },
+    "git_identity": {
+      "section_title": "Git ID",
+      "section_description": "エージェントが代わりにコミットや PR を作成する際、共同作成者としてあなたを記載し GitHub アカウントを紐づけるために使用します。",
+      "github_label": "GitHub",
+      "status_connected": "連携済み",
+      "status_not_connected": "未連携",
+      "github_connect_hint": "連携すると GitHub ユーザー名と noreply メールを自動同期し、コントリビューションに反映されます。",
+      "github_connect": "GitHub を連携",
+      "github_connecting": "開いています...",
+      "github_sync": "同期",
+      "github_disconnect": "連携解除",
+      "github_disconnecting": "解除中...",
+      "co_author_label": "Co-authored-by 署名",
+      "customize": "カスタマイズ",
+      "done_customizing": "完了",
+      "manual_label": "手動でコミット署名を設定",
+      "manual_hint": "GitLab やセルフホスト Git を利用する場合、名前とメールアドレスを手動で設定できます。",
+      "manual_action": "設定",
+      "git_name_label": "Git コミット名",
+      "git_name_hint": "Co-authored-by に記載される表示名です。",
+      "git_name_placeholder": "氏名",
+      "git_email_label": "Git コミットメール",
+      "git_email_hint": "Git ホストに登録されたメールアドレスを入力してください（Multica のログインメールは自動使用されません）。",
+      "git_email_placeholder": "you@example.com",
+      "preview_label": "署名プレビュー",
+      "toast_connected": "GitHub ID を連携しました",
+      "toast_disconnected": "GitHub ID の連携を解除しました",
+      "toast_connect_failed": "GitHub ID の連携に失敗しました",
+      "toast_disconnect_failed": "GitHub ID の解除に失敗しました",
+      "toast_not_configured": "この環境では GitHub 連携が設定されていません",
+      "toast_save_failed": "Git ID の保存に失敗しました"
     }
   },
   "notifications": {
@@ -1286,6 +1338,9 @@
     "auto_compact_readonly_on": "オン（{{threshold}}%）",
     "auto_compact_readonly_on_tokens": "オン、{{small}} / {{large}} トークン",
     "auto_compact_readonly_off": "オフ",
+    "run_guards_effective_label": "Run guards in force",
+    "run_guards_effective_hint": "What the server enforces, after every precedence rule. A guard set to off stays off when the runaway guard is on.",
+    "run_guards_effective_value": "Runaway {{runaway}} · run budget {{runBudget}} · weekly {{weekly}} (max {{weeklyMax}} runs) · stop-loss {{stopLoss}} ({{stopLossRuns}} runs, {{stopLossTokens}} tokens)",
     "agent_decisions_label": "エージェントの判断",
     "agent_decisions_hint": "エージェントは許可リストにあるゲートをあなたに代わって判断できます。各判断は日次ブリーフに表示され、24時間以内なら拒否できます。",
     "agent_decisions_stopped_title": "判断は自動的に停止されました",
@@ -1297,13 +1352,19 @@
     "runtime_profile_managed": "マネージド",
     "runtime_profile_inherit": "ワークスペース既定",
     "idle_guard_label": "アイドル課題ガード",
-    "idle_guard_hint": "実行もウェイクアップもない開始済みの課題を N 時間後に移動します。Shadow は記録のみ行います。",
+    "idle_guard_hint": "実行もウェイクアップもない開始済みの課題を N 時間後に移動します。未完了のサブ課題に実行中の run・ウェイクアップ・保留中の PR チェック・未解決の判断依頼がない親課題も対象です。Shadow は記録のみ行います。",
     "idle_guard_off": "オフ",
     "idle_guard_shadow": "Shadow",
     "idle_guard_act": "Act",
     "idle_guard_hours_label": "経過時間（時間）",
     "idle_guard_hours_invalid": "1 から 72 の整数を入力してください。",
     "idle_guard_readonly": "{{mode}}、{{hours}} 時間後",
+    "idle_guard_minutes_label": "経過時間（分、任意）",
+    "idle_guard_minutes_invalid": "30〜4320 の整数を入力するか、時間を使うには空欄にしてください。",
+    "idle_guard_readonly_minutes": "{{mode}}、{{minutes}} 分後",
+    "idle_guard_action_label": "アイドル時の動作",
+    "idle_guard_action_move": "課題を移動",
+    "idle_guard_action_redispatch": "一度だけ再実行",
     "slug_hint": "ワークスペースの URL に使われます。作成後は変更できません。",
     "copy_slug": "slug をコピー",
     "copy_failed": "コピーできませんでした",
@@ -1392,6 +1453,24 @@
     "toast_failed": "GitHub 設定を更新できませんでした",
     "feature_auto_link_description": "プルリクエストのブランチ名やタイトルにタスク ID が含まれる場合、または説明に「Closes {{example}}」と記載されている場合に、自動的にタスクを関連付けます。",
     "status_paused": "一時停止中",
+    "rate_limit_label": "GitHub API クォータ",
+    "rate_limit_remaining": "残り {{remaining}} / {{limit}} リクエスト · {{time}} にリセット",
+    "rate_limit_graphql": "GraphQL: 残り {{remaining}} / {{limit}} リクエスト",
+    "rate_limit_throttled": "制限中",
+    "rate_limit_throttled_hint": "プッシュやプルリクエストの書き込みに余裕を残すため、バックグラウンドの読み取りを一時停止しています。",
+    "rate_limit_no_data": "サーバー起動後に GitHub 呼び出しはありません。",
+    "rate_limit_callers": "クォータを消費したリクエスト: {{callers}}",
+    "repo_ids_label": "リポジトリ ID",
+    "repo_ids_summary": "紐付け済み {{bound}} · 未紐付け {{unbound}}",
+    "repo_ids_hint": "未紐付けのリポジトリは接続済みの GitHub App インストールの対象外のため、エージェントはチェックアウトできません。",
+    "repo_ids_sync": "リポジトリを同期",
+    "repo_ids_syncing": "同期中...",
+    "repo_ids_done": "リポジトリ ID を同期しました",
+    "repo_ids_failed": "リポジトリの同期に失敗しました",
+    "repo_ids_partial": "一部のインストールを取得できませんでした。該当リポジトリは次回の同期まで未紐付けのままです。",
+    "repo_ids_bound": "ID {{id}}",
+    "repo_ids_unbound": "未紐付け",
+    "repo_ids_unconfigured": "このサーバーには GitHub App の認証情報が設定されていないため、リポジトリを同期できません。",
     "pause": "GitHub 機能を一時停止",
     "resume": "GitHub 機能を再開",
     "add_account": "アカウントまたは組織を追加",
@@ -1404,7 +1483,8 @@
       "bad_workspace": "接続先のワークスペースが見つかりません。対象のワークスペースを開き、設定 → コードから再試行してください。",
       "verification_failed": "GitHub インストールへの管理権限を確認できませんでした。再接続し、繰り返す場合は Multica の運用担当者に GitHub App の設定確認を依頼してください。",
       "persist_failed": "GitHub 接続を保存できませんでした。設定 → コードから再試行し、繰り返す場合は Multica の運用担当者に連絡してください。"
-    }
+    },
+    "feature_co_author_bot_description": "マネージド Bot モードではエージェントが主作成者となり、トリガーした人を Co-authored-by に追記します（未連携や自動実行時は省略）。"
   },
   "vcs": {
     "section_title": "セルフホスト Git",
@@ -1601,7 +1681,6 @@
     "deleted_agent": "削除済みのエージェント",
     "loading": "読み込み中…",
     "empty_title": "まだボットが接続されていません",
-    "identity_label": "連携済みの Staff ID：{{identity}}",
     "disconnect": "切断",
     "disconnecting": "切断中…",
     "disconnect_confirm_title": "この DingTalk ボットを切断しますか？",
@@ -1851,6 +1930,8 @@
       "auto_start_description": "Multica Desktop の起動時にローカルデーモンを自動起動します",
       "auto_stop_title": "終了時に自動停止",
       "auto_stop_description": "デスクトップ版を閉じるとデーモンを停止します。",
+      "show_tray_task_count_title": "メニューバーに実行中タスク数を表示",
+      "show_tray_task_count_description": "有効にすると、ローカルタスクの実行中にメニューバーアイコンの横に件数を表示します。",
       "cli_status": "CLI の状態",
       "cli_checking": "確認中…",
       "cli_download_progress": "ランタイムをダウンロード中… {{done}} / {{total}} MB",
@@ -1925,6 +2006,48 @@
       "reload": "再読み込み",
       "close_window": "ウィンドウを閉じる",
       "unknown_route_error": "不明なルートエラー"
+    },
+    "storage": {
+      "title": "ストレージ",
+      "description": "Multica automatically clears completed task caches and idle workspaces.",
+      "description_with_quota": "Multica automatically clears completed task caches and frees idle workspaces above {{quota}}.",
+      "refresh": "更新",
+      "used_label": "used",
+      "reclaimable_summary": "{{size}} can be safely freed without affecting active tasks or uncommitted changes.",
+      "nothing_reclaimable": "No idle caches need cleanup right now.",
+      "clean_space": "Free up space ({{size}})",
+      "clean_space_short": "Free up space",
+      "legend_in_use": "In use & caches {{size}}",
+      "legend_cleanable": "Safe to clean {{size}}",
+      "auto_limit": "Auto-clean above {{quota}}",
+      "workspaces_title": "Local workspaces",
+      "filter_all": "すべて",
+      "filter_cleanable": "削除可能",
+      "status_running": "Running",
+      "status_dirty": "Unsaved changes",
+      "status_unpushed": "Unpushed commits",
+      "active_now": "Active now",
+      "action_reveal": "Reveal in file manager",
+      "action_delete": "Delete workspace",
+      "empty_title": "No local workspaces",
+      "empty_desc": "Local task directories created on this device will appear here.",
+      "offline_notice": "Start the local daemon to clean up storage.",
+      "loading": "Checking local storage...",
+      "load_failed": "Unable to check storage",
+      "retry": "Retry",
+      "cleanup_title": "Free up local storage?",
+      "cleanup_desc": "This will clear completed caches and idle workspaces to free about {{size}}. Active tasks and uncommitted changes are kept.",
+      "cleanup_empty": "There is nothing to clean right now.",
+      "delete_title": "Delete {{name}}?",
+      "delete_desc": "This removes the local workspace directory and frees about {{size}}.",
+      "delete_dirty_warning": "This workspace has uncommitted or unpushed changes. Deleting it cannot be undone.",
+      "confirm_cancel": "キャンセル",
+      "confirm_cleanup": "削除を実行",
+      "confirm_delete": "削除",
+      "confirm_force_delete": "強制削除",
+      "toast_cleaned": "Freed {{size}} across {{count}} items",
+      "toast_cleaned_partial": "Freed {{size}} across {{count}} items ({{failed}} skipped: {{error}})",
+      "toast_clean_failed": "Cleanup failed: {{error}}"
     }
   },
   "members": {
@@ -2086,6 +2209,12 @@
     "description": "紐づいた PR がすべてマージされたときに適用され、今後のマージにのみ影響します。",
     "none": "変更しない"
   },
+  "claude_attribution": {
+    "section_title": "Claude のコミット署名",
+    "label": "コミットと PR から Claude の署名を削除",
+    "description": "Claude エージェントは、コミットに「Co-Authored-By: Claude」を、プルリクエストの説明に Claude の署名行を追加しなくなります。オンにした後に開始する実行に適用されます。認証情報の分離下の実行は Claude Code の既定のままです。オンの間、エージェント独自の --settings 引数はデーモン自身の設定ファイルに置き換わります。",
+    "toast_failed": "設定を保存できませんでした。"
+  },
   "layout": {
     "scope": {
       "account": "アカウント · 全デバイスで同期",
@@ -2106,7 +2235,22 @@
   "code": {
     "hosting_title": "コードホスティング",
     "pr_linking_title": "プルリクエストとタスク",
-    "github_actions": "GitHub の操作"
+    "github_actions": "GitHub の操作",
+    "agent_git_identity": {
+      "section_title": "エージェントの Git ID",
+      "section_description": "エージェントがコードのプッシュや PR 作成に使用する ID を選択します。既存ワークスペースは互換モードを維持します。",
+      "bot_label": "マネージド Bot ID（multica[bot]）",
+      "bot_badge": "推奨",
+      "bot_description": "接続済みリポジトリではローカル・クラウド共通で multica[bot] を使用し、コミット作成者をエージェント、トリガーした人を Co-authored-by に記録します。",
+      "host_label": "ランタイムホストの Git ID を使用",
+      "host_badge": "互換モード",
+      "host_description": "従来の動作を維持し、実行マシンのローカル Git 設定と認証情報を使用します。CLA やレビュー規則の移行期間に適しています。",
+      "upgrade_title": "マネージド Bot ID に切り替え",
+      "upgrade_description": "ローカルとクラウドの Git ID を multica[bot] に統一し、共有ランタイムでの帰属ずれを防ぎます。いつでも戻せます。",
+      "upgrade_action": "今すぐ切り替え",
+      "toast_updated": "エージェントの Git ID モードを更新しました",
+      "toast_failed": "エージェントの Git ID モードの更新に失敗しました"
+    }
   },
   "channels": {
     "breadcrumb": "パンくずリスト",
@@ -2631,6 +2775,133 @@
     "toast_joined": "{{title}} に参加しました",
     "toast_failed": "プロジェクトに参加できませんでした。"
   },
+  "multica_mcp": {
+    "description": "任意の MCP クライアント（OpenCode、Claude Code、Codex、Cursor、Claude.ai など）をこのワークスペースに接続します。",
+    "connect_title": "接続",
+    "connected_title": "接続済みクライアント",
+    "clients": {
+      "claude": "Claude Code",
+      "codex": "Codex",
+      "cursor": "Cursor",
+      "cli": "CLI (stdio)",
+      "http": "HTTP",
+      "claude_ai": "Claude.ai",
+      "json": "汎用 JSON"
+    },
+    "access_label": "権限",
+    "access": {
+      "rw": "読み書き",
+      "ro": "読み取り専用"
+    },
+    "connect_action": "接続する",
+    "copy": "コピー",
+    "copy_url": "URL をコピー",
+    "copied": "コピーしました",
+    "add_to_cursor": "Cursor に追加",
+    "cli_note": "ローカルの multica login セッションを使用するためキーは不要です。",
+    "shown_once_note": "一度だけ表示されます。今すぐコピーするか、いつでも下で接続解除できます。",
+    "empty": "接続済みの外部クライアントはまだありません。",
+    "load_failed": "接続済みクライアントを読み込めませんでした。ページを再読み込みしてください。",
+    "all_workspaces": "すべてのワークスペース",
+    "last_used_with_date": "最終使用: {{date}}",
+    "last_used_never": "未使用",
+    "disconnect": "接続解除",
+    "disconnect_dialog": {
+      "title": "クライアントの接続を解除しますか？",
+      "description": "{{name}} は Multica MCP へのアクセス権を直ちに失います。",
+      "cancel": "キャンセル",
+      "confirm": "接続解除"
+    },
+    "toast_load_failed": "接続済みクライアントの読み込みに失敗しました",
+    "toast_connect_failed": "クライアントの接続に失敗しました",
+    "toast_disconnected": "接続を解除しました",
+    "toast_disconnect_failed": "接続解除に失敗しました",
+    "connect_description": "標準 MCP OAuth 2.1 に対応。初回接続時にブラウザで許可するだけで、静的キーは不要です。",
+    "oauth_badge": "OAuth 2.1・キー不要",
+    "oauth_hint": {
+      "claude": "追加後に /mcp を実行すると、ブラウザで Multica の認可画面が開きます。",
+      "codex": "~/.codex/config.toml に貼り付け、初回接続時にブラウザで認可します。",
+      "cursor": "「Cursor に追加」または mcp.json に追加後、ブラウザで認可します。",
+      "claude_ai": "Claude.ai → Settings → Connectors → Add custom connector にこの URL を貼り付けます。",
+      "http": "MCP OAuth 2.1 ディスカバリ対応クライアントでこの URL を使用できます。",
+      "json": "OpenCode、Windsurf、Cline、Cursor、Claude Desktop など、標準の mcpServers JSON に対応するクライアントで使用できます。"
+    },
+    "static_fallback_toggle": "ブラウザがない環境ですか？静的トークンを使う",
+    "static_fallback_note": "スクリプトや非対話クライアント向けにワークスペース限定の静的トークンを発行します。",
+    "auth_type": {
+      "oauth": "OAuth 2.1",
+      "pat": "静的トークン"
+    },
+    "views": {
+      "connect": "接続",
+      "logs": "ログ"
+    },
+    "logs": {
+      "filter_label": "MCP ログを絞り込む",
+      "filters": {
+        "all": "すべて",
+        "write": "書き込み",
+        "failed": "失敗"
+      },
+      "client_filter_label": "クライアントで絞り込む",
+      "all_clients": "すべてのクライアント",
+      "refresh": "更新",
+      "retry": "再試行",
+      "load_more": "さらに読み込む",
+      "empty": "このワークスペースでは外部 MCP の呼び出しがまだ記録されていません。",
+      "load_failed": "MCP ログを読み込めませんでした。もう一度お試しください。",
+      "unknown_client": "外部 MCP",
+      "focused_comment_notice": "コメント #{{id}} に対応する MCP ログを表示中",
+      "show_all": "すべて表示",
+      "target_comment": "コメント",
+      "target_comment_suffix": "· コメント",
+      "kind": {
+        "read": "読取",
+        "write": "書込"
+      },
+      "status": {
+        "ok": "成功",
+        "error": "失敗",
+        "denied": "拒否"
+      },
+      "detail": {
+        "client": "クライアントと認証情報",
+        "status": "ステータスと所要時間",
+        "target": "対象",
+        "idempotency_key": "冪等キー",
+        "error": "エラー",
+        "summary": "概要",
+        "comment_summary": "コメント抜粋",
+        "caller": "実行ユーザー"
+      },
+      "tools": {
+        "list_workspaces": "ワークスペース一覧",
+        "search": "検索",
+        "get_project_context": "プロジェクト情報を取得",
+        "list_issues": "イシュー一覧",
+        "get_issue": "イシューを取得",
+        "list_docs": "ドキュメント一覧",
+        "get_doc": "ドキュメントを取得",
+        "list_agents_and_squads": "エージェント・スクワッド一覧",
+        "create_issue": "イシューを作成",
+        "update_issue": "イシューを更新",
+        "add_comment": "コメントを追加",
+        "create_doc": "ドキュメントを作成",
+        "edit_doc": "ドキュメントを編集",
+        "resources_read": "リソース読み取り",
+        "resources_list": "リソース一覧"
+      },
+      "duration_ms": "{{ms}}ms",
+      "scope_label": "表示範囲",
+      "scope_me": "自分",
+      "scope_workspace": "ワークスペース全体"
+    },
+    "endpoint_title": "MCP サーバーエンドポイント",
+    "endpoint_label": "Remote MCP Server URL",
+    "endpoint_badge": "Streamable HTTP · OAuth 2.1 · キー不要",
+    "endpoint_hint": "標準の MCP OAuth 2.1 に対応する任意のクライアント（OpenCode、Claude Code、Codex、Cursor、Claude.ai、Windsurf、Cline など）にこの URL を設定すると、ブラウザで認可できます。",
+    "quick_setup_title": "クライアント別クイック設定"
+  },
   "provider_breakers": {
     "description": "ブレーカーは、サーバーエラーが繰り返されたプロバイダーへの新しい作業を止め、自動で再度確認します。",
     "empty": "このワークスペースで作動したブレーカーはありません。",
@@ -2643,13 +2914,19 @@
       "failures": "失敗数",
       "opened": "開放時刻",
       "next_probe": "次の確認",
+      "last_probe": "前回のプローブ",
       "last_success": "最後の成功",
       "actions": "操作"
     },
     "states": {
       "closed": "閉",
       "open": "開",
-      "half_open": "半開"
+      "half_open": "半開",
+      "draining": "ドレイン中"
+    },
+    "probe_modes": {
+      "probe": "ヘルスプローブ",
+      "canary": "タスクカナリア"
     },
     "none": "—",
     "reset": "リセット",
@@ -2661,6 +2938,35 @@
     "resetting": "リセット中…",
     "reset_success": "ブレーカーをリセットしました。",
     "reset_error": "ブレーカーをリセットできませんでした。"
+  },
+  "process_routing": {
+    "title": "プロセス依頼のルーティング",
+    "description": "人の手を煩わせてよいのは、支出・デプロイ・公開・不可逆・プロダクト方針の依頼（CHE-584）だけです。可逆なプロセス依頼の送り先を選びます。",
+    "mode_label": "可逆な依頼",
+    "mode_off": "オフ",
+    "mode_warn": "警告のみ",
+    "mode_route": "リーダーに回す",
+    "mode_off_hint": "可逆な依頼は従来どおり依頼ガードに従います。",
+    "mode_warn_hint": "回送する依頼をサーバーが記録するだけで、何も変更しません。",
+    "mode_route_hint": "人にカードは届きません。リーダーエージェントが判断し、課題に記録します。委任された依頼は「判断」に一覧表示されます。",
+    "leader_label": "リーダーエージェント",
+    "leader_hint": "回送された依頼を受けるエージェントです。依頼元のエージェントは選べません。",
+    "leader_none": "リーダー未選択",
+    "needs_leader": "「警告のみ」か「リーダーに回す」を使うにはリーダーエージェントを選んでください。",
+    "save": "保存",
+    "saved": "プロセス依頼のルーティングを保存しました。",
+    "save_failed": "プロセス依頼のルーティングを保存できませんでした。",
+    "member_note": "変更できるのはワークスペースのオーナーと管理者だけです。"
+  },
+  "plan_review": {
+    "title": "プランレビューのラウンド数",
+    "description": "このラウンド以降、セキュリティ・データ損失・不可逆な契約に関わらない指摘は、再度の書き直しではなくフォローアップになります。",
+    "max_rounds_label": "プランレビューの最大ラウンド数",
+    "invalid": "1〜5の整数を入力してください。",
+    "save": "保存",
+    "saved": "プランレビューのラウンド数を保存しました。",
+    "save_failed": "プランレビューのラウンド数を保存できませんでした。",
+    "member_note": "変更できるのはワークスペースのオーナーと管理者のみです。"
   },
   "delegated_writes": {
     "title": "委任されたガバナンス対象の書き込み",

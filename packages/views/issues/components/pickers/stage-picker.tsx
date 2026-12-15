@@ -59,6 +59,8 @@ export function StagePicker({
   const { t } = useT("issues");
 
   const options = stageOptions(stage, maxStage);
+  const stageLabel =
+    stage == null ? t(($) => $.stage.none) : t(($) => $.stage.value, { n: stage });
 
   return (
     <PropertyPicker
@@ -68,16 +70,13 @@ export function StagePicker({
       align={align}
       triggerRender={triggerRender}
       tooltip={tooltip}
+      truncationTooltip={customTrigger == null ? stageLabel : undefined}
       header={header}
       trigger={
         customTrigger ?? (
           <>
             <Milestone className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-            <span className="truncate">
-              {stage == null
-                ? t(($) => $.stage.none)
-                : t(($) => $.stage.value, { n: stage })}
-            </span>
+            <span className="truncate">{stageLabel}</span>
           </>
         )
       }

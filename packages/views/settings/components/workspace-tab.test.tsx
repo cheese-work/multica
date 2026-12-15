@@ -101,6 +101,12 @@ vi.mock("./delegated-writes-section", () => ({
   ),
 }));
 
+vi.mock("./process-routing-section", () => ({
+  ProcessRoutingSection: ({ canEdit }: { canEdit: boolean }) => (
+    <div data-testid="process-routing-section" data-can-edit={String(canEdit)} />
+  ),
+}));
+
 vi.mock("../../billing/storage-limit-notice", () => ({ useStorageLimitToast: () => () => false }));
 vi.mock("./delete-workspace-dialog", () => ({
   DeleteWorkspaceDialog: ({ open, onConfirm }: { open: boolean; onConfirm: () => void }) =>
@@ -402,6 +408,7 @@ describe("WorkspaceTab — automatic updates", () => {
     render(<WorkspaceTab />, { wrapper: I18nWrapper });
 
     expect(screen.getByTestId("delegated-writes-section")).toHaveAttribute("data-can-edit", canEdit);
+    expect(screen.getByTestId("process-routing-section")).toHaveAttribute("data-can-edit", canEdit);
   });
 
   // CHE-1806: settings.auto_compact saves through its own request field.
@@ -606,7 +613,7 @@ describe("WorkspaceTab — automatic updates", () => {
     expect(screen.getByRole("spinbutton", { name: "After (hours)" })).toHaveValue(4);
     expect(
       screen.getByText(
-        "Moves started issues with no run and no wakeup after N hours. Shadow only logs.",
+        "Moves started issues with no run and no wakeup after N hours, including parents whose open sub-issues have no live run, wakeup, pending PR check or open decision. Shadow only logs.",
       ),
     ).toBeInTheDocument();
   });
@@ -717,6 +724,57 @@ describe("WorkspaceTab — automatic updates", () => {
       idle_started_guard: { mode: "act" },
     });
     releases[1]?.();
+  });
+
+  it("saves after_minutes alone, rejects values outside 30 to 4320 and clears it with an empty field", async () => {
+    const user = setupUser();
+    mockUpdateWorkspace.mockImplementation(async () => workspaceRef.current);
+    render(<WorkspaceTab />, { wrapper: I18nWrapper });
+    const minutes = screen.getByRole("spinbutton", { name: "After (minutes, optional)" });
+    expect(minutes).toHaveValue(null);
+
+    await user.type(minutes, "29");
+    await user.tab();
+    expect(screen.getByText("Enter a whole number from 30 to 4320, or leave empty to use hours.")).toBeInTheDocument();
+    expect(mockUpdateWorkspace).not.toHaveBeenCalled();
+
+    await user.clear(minutes);
+    await user.type(minutes, "30");
+    await user.tab();
+    await waitFor(() => expect(mockUpdateWorkspace).toHaveBeenCalledTimes(1));
+    expect(mockUpdateWorkspace).toHaveBeenLastCalledWith("workspace-1", {
+      idle_started_guard: { after_minutes: 30 },
+    });
+  });
+
+  it("clears a saved after_minutes with null", async () => {
+    const user = setupUser();
+    workspaceRef.current = {
+      ...workspaceRef.current,
+      settings: { idle_started_guard: { mode: "act", after_hours: 4, after_minutes: 45 } },
+    };
+    mockUpdateWorkspace.mockImplementation(async () => workspaceRef.current);
+    render(<WorkspaceTab />, { wrapper: I18nWrapper });
+    const minutes = screen.getByRole("spinbutton", { name: "After (minutes, optional)" });
+    expect(minutes).toHaveValue(45);
+    await user.clear(minutes);
+    await user.tab();
+    await waitFor(() => expect(mockUpdateWorkspace).toHaveBeenCalledTimes(1));
+    expect(mockUpdateWorkspace).toHaveBeenLastCalledWith("workspace-1", {
+      idle_started_guard: { after_minutes: null },
+    });
+  });
+
+  it("saves the idle guard action alone and shows the saved one", async () => {
+    const user = setupUser();
+    mockUpdateWorkspace.mockImplementation(async () => workspaceRef.current);
+    render(<WorkspaceTab />, { wrapper: I18nWrapper });
+    await user.click(screen.getByRole("combobox", { name: "When idle" }));
+    await user.click(await screen.findByRole("option", { name: "Redispatch once" }));
+    await waitFor(() => expect(mockUpdateWorkspace).toHaveBeenCalledTimes(1));
+    expect(mockUpdateWorkspace).toHaveBeenLastCalledWith("workspace-1", {
+      idle_started_guard: { action: "redispatch" },
+    });
   });
 
   it("shows the saved idle guard", () => {

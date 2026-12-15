@@ -282,3 +282,70 @@ func TestReviewRunSkipIsInRunList(t *testing.T) {
 	}
 	t.Fatalf("run list has no skipped run with reason review_head_answered: %s", w.Body.String())
 }
+
+// movedIntoStatus records a status_changed row into the issue's current status
+// at the given offset from now, as a move back to the review step writes.
+func movedIntoStatus(t *testing.T, c edgeCase, offset string) {
+	t.Helper()
+	dbfx.Exec(t, `INSERT INTO activity_log (workspace_id, issue_id, actor_type, action, details, created_at)
+		SELECT workspace_id, id, 'system', 'status_changed', jsonb_build_object('from', 'in_progress', 'to', status), now() + $2::interval
+		FROM issue WHERE id = $1`, c.issueID, offset)
+}
+
+// A verdict answers the review request it was posted under. When the author
+// fixes the findings or only the PR body and moves the issue back into the
+// review step on the same head, the review runs again; a verdict posted after
+// that move answers the new request.
+func TestReviewRunStartsAfterReRequestOnUnchangedHead(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	for name, verdict := range map[string]string{
+		"changes": verdictFor("CHANGES REQUESTED", headOld),
+		"fail":    verdictFor("FAIL", headOld),
+		"blocked": verdictFor("BLOCKED", headOld),
+		"not-run": verdictFor("NOT-RUN", headOld),
+	} {
+		t.Run(name+" then moved back", func(t *testing.T) {
+			c, agentID := reviewCase(t, 12301001)
+			linkPR(t, c.issueID, 12301001, headOld)
+			agentSays(t, c, agentID, verdict)
+			movedIntoStatus(t, c, "1 minute")
+			if err := enqueueReview(t, c); err != nil {
+				t.Fatalf("review run after a re-request on the same head = %v, want it started", err)
+			}
+			if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id=$1`, c.issueID); n != 1 {
+				t.Fatalf("task rows = %d, want 1", n)
+			}
+		})
+	}
+	t.Run("verdict after the move answers the new request", func(t *testing.T) {
+		c, agentID := reviewCase(t, 12301002)
+		linkPR(t, c.issueID, 12301002, headOld)
+		movedIntoStatus(t, c, "-1 minute")
+		agentSays(t, c, agentID, verdictFor("CHANGES REQUESTED", headOld))
+		if err := enqueueReview(t, c); !errors.Is(err, service.ErrReviewHeadAnswered) {
+			t.Fatalf("review run after a verdict on the current request = %v, want ErrReviewHeadAnswered", err)
+		}
+	})
+}
+
+// A second trigger for the same re-request starts no second run.
+func TestReviewRunReRequestKeepsPendingRunDedup(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	c, agentID := reviewCase(t, 12301003)
+	linkPR(t, c.issueID, 12301003, headOld)
+	agentSays(t, c, agentID, verdictFor("CHANGES REQUESTED", headOld))
+	movedIntoStatus(t, c, "1 minute")
+	if err := enqueueReview(t, c); err != nil {
+		t.Fatalf("first review run = %v, want it started", err)
+	}
+	if err := enqueueReview(t, c); !errors.Is(err, service.ErrDuplicatePendingTask) {
+		t.Fatalf("second review run = %v, want ErrDuplicatePendingTask", err)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id=$1`, c.issueID); n != 1 {
+		t.Fatalf("task rows = %d, want 1", n)
+	}
+}

@@ -84,6 +84,11 @@ func (handler *Handler) cancelDecisionLifecycle(ctx context.Context, workspaceID
 	if err != nil {
 		return result, err
 	}
+	if reason == "expired" && len(out.withdrawal.Comments) > 0 {
+		if err := handler.wakeOwnerOnExpiry(ctx, queries, out.withdrawal.Request, out.withdrawal.Comments[0].ID); err != nil {
+			return result, err
+		}
+	}
 	if forcedReason == "stale_archived" {
 		if err := queries.StampDecisionStaleArchiveAudit(ctx, db.StampDecisionStaleArchiveAuditParams{WorkspaceID: workspaceID, ID: requestID, Reason: auditNote, UserID: actor}); err != nil {
 			return result, err
@@ -138,10 +143,7 @@ func cancelDecisionLifecycleLocked(ctx context.Context, queries *db.Queries, cur
 		return out, err
 	}
 	if reason == "expired" {
-		content = decisionExpiryExplanation
-		if actionPending {
-			content = decisionActionExpiryExplanation
-		}
+		content = decisionExpiryContent(current, actionPending)
 	}
 	created, err := queries.CreateComment(ctx, db.CreateCommentParams{ID: dbid.NewV7(), WorkspaceID: workspaceID, IssueID: current.IssueID, ParentID: parentID, AuthorType: "agent", AuthorID: current.AskingAgentID, Type: "comment", Content: content, DecisionRequestID: current.ID, DecisionCommentKind: pgtype.Text{String: "cancel", Valid: true}})
 	if err != nil {
@@ -236,4 +238,26 @@ func decisionCancelNoteRequests(ctx context.Context, queries *db.Queries, reason
 	return slices.DeleteFunc(requests, func(request db.DecisionRequest) bool {
 		return request.Status != "open"
 	}), nil
+}
+
+// wakeOwnerOnExpiry records the wake that resumes the owner of an expired request
+// (CHE-12195). Expiry is not an answer, but the owner must not stay parked on a
+// card nobody will answer. A request bound to a wait episode is resumed by the
+// episode's own close, so it gets no second wake.
+//
+// A card that expires on a paused or parked issue stays expired: no wake, so the
+// owner does not ask the same question again on a project nobody is working.
+func (handler *Handler) wakeOwnerOnExpiry(ctx context.Context, queries *db.Queries, request db.DecisionRequest, cancelCommentID pgtype.UUID) error {
+	inactive, err := queries.IsDecisionIssueInactive(ctx, db.IsDecisionIssueInactiveParams{WorkspaceID: request.WorkspaceID, IssueID: request.IssueID})
+	if err != nil || inactive {
+		return err
+	}
+	_, err = queries.GetBindingDecisionWait(ctx, db.GetBindingDecisionWaitParams{WorkspaceID: request.WorkspaceID, RequestID: request.ID})
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	return handler.recordDecisionWakeEvent(ctx, queries, request, "expired", pgtype.UUID{}, cancelCommentID)
 }

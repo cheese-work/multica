@@ -90,7 +90,7 @@ multica daemon autostart disable
 登记的命令是这个 profile 的 `multica daemon start --foreground`，由系统在登录时拉起：Windows 写入当前用户的 Run 注册表项，macOS 写入 `~/Library/LaunchAgents` 下的 LaunchAgent，Linux 写入 systemd 用户单元，没有 systemd 用户会话时改用 XDG autostart 条目。使用命名 profile 时加 `--profile <name>`，每个 profile 单独登记。
 
 - 只有 `enable` 会创建登记。`multica daemon start` 不会自己登记，只在没有登记时提示一行；已有 Multica 创建的登记时，它会顺手更新其中的可执行文件路径，升级或挪动 CLI 后不必重新 `enable`。
-- 在 macOS 和 Linux 上，登录会话只带上 `enable` 时 shell 里的 `PATH`，shell 导出的其他变量（API key、`HTTPS_PROXY` 等）都不会带过去。守护进程配置用 `multica config set` 持久化，其他变量放进用户级环境。
+- 在 Windows 上，守护进程继承登录用户的环境，请将智能体 CLI 所在目录添加到 Windows 用户 `PATH`，以便登录时自动发现。在 macOS 和 Linux 上，登录会话只带上 `enable` 时 shell 里的 `PATH`（Multica 重写登记项时会同步刷新），shell 导出的其他变量（API key、`HTTPS_PROXY` 等）都不会带过去。守护进程配置用 `multica config set` 持久化，其他变量放进用户级环境。
 - Linux 的 systemd 用户单元在登录时启动。要在开机后不登录也启动，按 `enable` 输出的提示运行 `loginctl enable-linger <用户名>`。
 - `multica daemon stop` 只停止当前进程，不删除登记。
 - 同一位置已有不是 Multica 创建的文件（例如你自己写的 systemd 单元）时，`enable` 和 `disable` 都会拒绝修改它。
@@ -104,7 +104,7 @@ multica daemon autostart disable
 
 独立运行的 CLI 守护进程有新版本时，运行时所有者和工作区管理员可以在**运行时**页面点击**更新**。如果机器正在执行任务且守护进程支持排队更新，这次更新会被暂存，不中断或暂停当前工作；**运行时**页面会在该机器的所有运行时上显示**空闲后更新**、当前运行数和**取消**按钮。
 
-最后一个运行中的任务结束后，安装会自动开始。每台机器同一时间只允许一个未完成的更新；如果机器持续 24 小时未能空闲，排队会自动失效；在开始安装前随时可以取消。不支持排队的旧版守护进程在忙碌时会直接拒绝远程更新，需等空闲后重试。由 Multica 桌面端拉起的守护进程归桌面端管理，随桌面端一起升级。
+最后一个运行中的任务结束后，安装会自动开始。更新排队期间，守护进程会停止领取新任务，让正在运行的任务结束。若一小时后仍有任务在运行，它会恢复领取任务，更新仍保持排队；可用 `MULTICA_DAEMON_UPDATE_DRAIN_TIMEOUT` 调整该时限（负值表示不暂停领取）。每台机器同一时间只允许一个未完成的更新；如果机器持续 24 小时未能空闲，排队会自动失效；在开始安装前随时可以取消。不支持排队的旧版守护进程在忙碌时会直接拒绝远程更新，需等空闲后重试。由 Multica 桌面端拉起的守护进程归桌面端管理，随桌面端一起升级。
 
 ## 派发与在线状态
 
@@ -146,11 +146,11 @@ Claude Code 和 Codex 运行时的页面上还有**额度**：CLI 账号在套�
 
 1. 智能体 **MCP** 标签页中由 Multica 管理或从工作区 MCP 库分配的服务器；
 2. 工具的用户级配置文件；
-3. 仅 Claude Code：已启用的 Claude Code 插件自带的 MCP 服务器。插件取自 `~/.claude/settings.json` 的 `enabledPlugins`，读取插件目录下的 `.mcp.json` 和插件清单里声明的 MCP 文件。
+3. 仅 Claude Code：已启用的 Claude Code 插件自带的 MCP 服务器。插件取自 `~/.claude/settings.json`（或 `$CLAUDE_CONFIG_DIR/settings.json`）的 `enabledPlugins`，读取插件目录下的 `.mcp.json` 和插件清单里声明的 MCP 文件。
 
 | 工具 | 读取的用户级配置 |
 |---|---|
-| Claude Code | `~/.claude.json` 的 `mcpServers`，以及已启用插件的 MCP 服务器 |
+| Claude Code | `~/.claude.json`（守护进程环境或智能体的 `custom_env` 设置了 `CLAUDE_CONFIG_DIR` 时为 `$CLAUDE_CONFIG_DIR/.claude.json`；相对路径的 `CLAUDE_CONFIG_DIR` 不读取）的 `mcpServers`，以及已启用插件的 MCP 服务器 |
 | Codex | `$CODEX_HOME/config.toml`（默认 `~/.codex/config.toml`）的 `mcp_servers` |
 | Cursor Agent | `~/.cursor/mcp.json` 的 `mcpServers` |
 | OpenCode | `$XDG_CONFIG_HOME/opencode/opencode.json` 和同目录下 `opencode.jsonc` 的 `mcp`（默认目录为 `~/.config/opencode/`）。JSONC 文件优先。 |
@@ -199,14 +199,16 @@ cd ~/.multica/cursor-mcp-auth/<agent-id>/user-login/workdir && CURSOR_DATA_DIR=~
 
 | 运行来源 | 删除时机 |
 |---|---|
-| 任务 | 任务进入 `done` 或 `closed` 分类的状态，并且超过 24 小时没有更新 |
-| 聊天 | 会话归档 24 小时后；会话被删除后的下一轮清理。会话未归档时一直保留 |
+| 任务 | 任务进入 `done` 或 `closed` 分类的状态且超过 24 小时未更新；或未关闭任务的干净分支已合入远端默认分支且运行完成超过 24 小时 |
+| 聊天 | 会话归档 24 小时后；会话被删除后的下一轮清理。会话活跃时保留目录元数据与历史，干净且已推送的 `workdir/<repo>` 检出闲置 7 天后回收（后续按需重新检出） |
 | 自动化（仅运行）、快速创建 | 运行结束后的下一轮清理 |
 | 找不到归属（目录缺少元数据，或服务器上已没有对应记录） | 目录 72 小时没有改动 |
 
-任务仍未关闭时，运行完成 12 小时后只删可以重新生成的内容：目录中的 `node_modules`、`.next`、`.turbo`，以及 `codex-home` 下的四个精确路径：`.sandbox-bin`、`.tmp/plugins`、`.tmp/marketplaces`、`cache/remote_plugin_catalog`。其他文件（包括 SQLite 数据库和 WAL 文件）保留。托管的任务运行目录默认还会在运行完成 14 天后整体删除，不论任务是否关闭。
+任务仍未关闭时，运行完成 12 小时后只删可以重新生成的内容：`workdir/` 下匹配默认规则的构建与依赖缓存目录（如 `node_modules`、`.next`、`.turbo`、`target`、`.venv`、`dist`、`build`、`Pods`、`.gradle` 等；始终保护被 Git 跟踪的文件、嵌套仓库与符号链接，通用目录名还需在 Git 检出内经 `.gitignore` 确认），以及 `codex-home` 下的四个精确路径：`.sandbox-bin`、`.tmp/plugins`、`.tmp/marketplaces`、`cache/remote_plugin_catalog`。其他文件（包括 SQLite 数据库和 WAL 文件）保留。未关闭任务的干净只读 `workdir/<repo>` 检出在运行完成 24 小时后（`MULTICA_GC_UNCHANGED_CHECKOUT_TTL`）会仅回收代码目录，保留 `logs/` 与 `output/`。托管的任务运行目录默认还会在运行完成 14 天后整体删除，不论任务是否关闭。
 
-未归档的聊天如果使用 Multica 管理的工作目录，守护进程默认会在最后一次运行结束 12 小时后按同样的规则清理可重新生成的内容。清理成功后，守护进程会跳过该次运行的重复扫描。后续运行结束后，经过同样的等待时间便可再次清理。聊天直接在项目本地目录中运行时，只清理上述精确路径中的 Codex 缓存。
+未归档的聊天如果使用 Multica 管理的工作目录，守护进程默认会在最后一次运行结束 12 小时后按同样的规则清理可重新生成的内容，并在闲置超过 7 天（`MULTICA_GC_IDLE_CHAT_CHECKOUT_TTL`）后回收干净且已推送的 `workdir/<repo>` 检出，同时保留聊天元数据与历史。构建产物清理成功后，守护进程会跳过该次运行的重复扫描；后续运行结束后经过相同等待时间便可再次清理。聊天直接在项目本地目录中运行时，只清理上述精确路径中的 Codex 缓存。
+
+当工作目录根目录总占用超过 `MULTICA_GC_MAX_BYTES`（默认 `50GiB`，设 `0` 关闭）时，守护进程按 4 级安全优先级从最久未活跃开始 LRU 驱逐：已终态运行目录 → 可再生构建产物 → 干净无改动/已合入 worktree → 最久未活跃的干净已推送 worktree。运行中任务、活跃本地环境、直接运行记录目录以及含未提交或未推送改动的检出永不被驱逐。你也可以通过 `multica daemon gc`（支持 `--dry-run`、`--artifacts-only`、`--max-bytes`）按需预览或执行清理。
 
 直接运行时，项目的本地目录就是工作目录。守护进程清理时会保留这个目录。运行记录目录保留 daemon 日志和 `output/`。运行完成超过 `MULTICA_GC_COMPLETED_TASK_TTL`（默认 14 天）后，如果会话记录保存在记录目录外，就删除整个 `codex-home`；仍保存任务本地会话记录的 home 会保留。将该变量设为 `0` 可关闭 home 到期清理。后续运行会重建 home 并重新连接会话存储；会话存储仍遵循下文独立的保留策略。
 
@@ -218,9 +220,11 @@ cd ~/.multica/cursor-mcp-auth/<agent-id>/user-login/workdir && CURSOR_DATA_DIR=~
 
 新缓存目录名采用仓库名中最多 16 个 ASCII 字符加 12 位哈希，避免长远端地址拉长 Windows 上的 Git 元数据路径。同步或检出时，已有缓存若在清理失效记录后没有已注册的 worktree，且目标目录不存在，就会迁移到短名称，保留全部内容，无需重新克隆。仍有 worktree 注册的缓存保留原路径，确保关联检出继续可用。迁移失败时，守护进程会记录警告并继续使用已有缓存，后续操作可重试迁移。
 
-缓存在三个条件同时满足时删除：已经没有工作区或项目引用这个仓库，没有剩余 worktree，并且 30 天内没有运行从它检出。之后需要时会重新克隆。清理删掉过期的智能体分支后，守护进程会在没有运行执行时对缓存运行 `git reflog expire --expire=30.days --all` 和 `git gc --prune=30.days`。
+缓存在三个条件同时满足时删除：已经没有工作区或项目引用这个仓库，没有剩余 worktree，并且 30 天内没有运行从它检出。之后需要时会重新克隆。新建缓存默认使用 `--filter=blob:none` 部分克隆（`MULTICA_REPO_PARTIAL_CLONE`，远端不支持时自动回退完整克隆），拉取时执行 `git fetch --prune origin` 及时清理远端已删除分支。清理删掉过期的智能体分支后，守护进程会在该仓库没有活跃 worktree 或本地环境时按单仓粒度执行 `git reflog expire --expire=7.days --all` 和 `git gc --prune=7.days`（可通过 `MULTICA_GC_REPO_PRUNE_AGE` 调整），前台操作到达时自动抢占中止。
 
-当守护进程启用服务端签发的 GitHub 令牌（`MULTICA_BROKER_CONFIG` 中 `"token_source": "server"` 且服务端设置 `MULTICA_GITHUB_TOKEN_SOURCE=on`）时，缓存的远程克隆、拉取、远端清理以及隔离检出的源站回退操作都必须绑定正在执行的任务，并使用单次操作作用域的只读令牌（`contents:read`、`metadata:read`）进行认证，在 Git 命令完成后立即吊销。服务端模式对**公开与私有仓库均采取故障关闭（fail-closed）策略**：如果仓库缺少 `MULTICA_BROKER_CONFIG` 中 `repo_ids["owner/repo"]` 的正整数映射，或工作区未连接匹配的 GitHub App 安装，操作会在任何匿名 Git 调用、credential helper/PAT/本地私钥回退或缓存更新之前显式失败并报错（例如 `no GitHub repository ID configured for ...` 或 `mint_stage=repo_not_configured`）。已有的有效本地缓存会完整保留（仅本地缓存/陈旧恢复路径不访问网络），而无任务上下文的后台同步会跳过网络操作。要补全缺失的仓库映射，请在 `MULTICA_BROKER_CONFIG` 指向的 JSON 文件的 `repo_ids` 中添加 `"owner/repo": <数字仓库 ID>`，确认工作区在 **设置 → 代码** 中已连接对应的 GitHub App 安装，然后重启守护进程以加载配置。
+仓库还可以在 `.multica/worktree.toml`（支持 `cow`、`shared` 与可选 `copy_budget`）或 `.worktreeinclude` 中声明已被 `.gitignore` 忽略的依赖目录，使新建 worktree 复用大型依赖而无需每次重装：`cow` 项优先通过写时复制克隆（macOS APFS `clonefile`、Linux Btrfs/XFS `FICLONE`），不可用时回退为有上限的复制（默认 `2 GiB` / `50,000` 项）；`shared` 项创建符号链接（Windows 为目录联接），清理 worktree 前会安全解除链接。仅允许仓库内相对路径且已被忽略的未跟踪路径。
+
+当守护进程启用服务端签发的 GitHub 令牌（`MULTICA_BROKER_CONFIG` 中 `"token_source": "server"` 且服务端设置 `MULTICA_GITHUB_TOKEN_SOURCE=on`）时，缓存的远程克隆、拉取、远端清理以及隔离检出的源站回退操作都必须绑定正在执行的任务，并使用单次操作作用域的只读令牌（`contents:read`、`metadata:read`）进行认证，在 Git 命令完成后立即吊销。服务端模式对**公开与私有仓库均采取故障关闭（fail-closed）策略**：如果仓库缺少 `MULTICA_BROKER_CONFIG` 中 `repo_ids["owner/repo"]` 的正整数映射，或工作区未连接匹配的 GitHub App 安装，操作会在任何匿名 Git 调用、credential helper/PAT/本地私钥回退或缓存更新之前显式失败并报错（例如 `no GitHub repository ID configured for ...` 或 `mint_stage=repo_not_configured`）。已有的有效本地缓存会完整保留（仅本地缓存/陈旧恢复路径不访问网络），而无任务上下文的后台同步会跳过网络操作。仓库 ID 先取自 `MULTICA_BROKER_CONFIG` 中可选的本地 `repo_ids["owner/repo"]` 覆盖项，再取自服务端：工作区已连接的 GitHub App 安装会报告每个仓库的 ID，**设置 → 代码 → 仓库 ID**（或 `multica repo sync`）可刷新绑定，因此主机无需逐个仓库配置，`repo_ids` 可省略。两处都未映射的仓库仍会安全失败。
 
 启用沙箱的运行还会从任务启动起以只读、未锁定（unpinned）状态监听 broker 套接字（`MULTICA_BROKER_SOCKET`），并采用基于任务启动属性的权限边界：普通受限运行在检出前即可对已配置仓库执行只读 `gh` 命令；intake 运行严格将 `gh` 读取限制在已验证的固定仓库与 `repo_ids` 的交集内；提权（elevated）运行在检出前后一律以 `HTTP 403` 拒绝所有原始读令牌路由，同时保留受中介的只读代理。变更路由（`/pin`、`/push`、`/pr`、`/base-refresh`）在首次归属本任务的 `multica repo checkout` 原子固定写范围之前均返回 `HTTP 403`。
 
@@ -229,6 +233,7 @@ cd ~/.multica/cursor-mcp-auth/<agent-id>/user-login/workdir && CURSOR_DATA_DIR=~
 | 数据 | 位置 | 保留 |
 |---|---|---|
 | Codex 会话记录（每个智能体、每个任务一份） | Codex 目录（默认 `~/.codex`）下的 `multica-sessions/` | 14 天未使用后删除；之后这个任务的运行无法续接原来的 Codex 会话 |
+| Claude Code 孤立项目记录 | Claude 配置目录（`$CLAUDE_CONFIG_DIR` 或 `~/.claude`）下的 `projects/` | 仅匹配当前守护进程工作区根目录且对应任务目录已不存在的记录，14 天未使用后删除（`MULTICA_GC_CLAUDE_SESSION_TTL`；`0` 表示保留） |
 | Hermes 会话记录 | Multica 配置目录（默认 `~/.multica`，命名 profile 为 `~/.multica/profiles/<name>`）下的 `hermes-sessions/` | 14 天未使用后删除 |
 | Hermes 记忆（每个智能体一份） | 同一目录下的 `hermes-state/` | 90 天未使用后删除 |
 | Cursor 的 MCP 登录（每个智能体一份） | 同一目录下的 `cursor-mcp-auth/` | 保留 |
@@ -417,16 +422,44 @@ Qoder Cloud Agents 通过远端会话执行分配的任务。Multica 服务端�
 
 当某个服务商持续返回 5xx 错误时，Multica 会为工作区内的该服务商打开熔断器，并暂缓新的运行，而不是逐个让它们失败。使用该服务商的智能体会显示一条提示，包含服务商、熔断器打开时间和下次探测时间（均为 ICT）。请在该时间之后再次触发智能体，或请工作区管理员重置熔断器。
 
-冷却结束后，由一次探测运行决定熔断器关闭还是再次打开。每次自动 open、half-open、close、reopen 以及每次手动重置，都会写入审计日志，记录操作者、时间和之前的状态。
+冷却结束后，熔断器进入 half-open，由一次有时限的健康探测决定它开始排空已挂起的任务（随后关闭），还是以翻倍的冷却时间再次打开。服务商探测是通过网关向服务商发出的一次带认证的 1 token 请求（`MULTICA_PROVIDER_RECOVERY_BASE_URL`、`MULTICA_PROVIDER_RECOVERY_PROBE_MODEL` 和 `MULTICA_PROVIDER_PROBE_CREDENTIAL`），只有 2xx 响应才算恢复，且仅支持 Anthropic。未配置此类探测时，改由一次探测运行（金丝雀任务）决定。每次自动 open、half-open、close、reopen 以及每次手动重置，都会写入审计日志，记录操作者、时间和之前的状态。
 
 ```bash
 multica runtime breaker list
 multica runtime breaker reset <provider>
 ```
 
-`list` 显示各服务商的状态、失败次数、打开时间和下次探测时间。`reset` 强制关闭熔断器，仅工作区所有者和管理员可用。同样的数据也可通过 API 获取：`GET /api/workspaces/{id}/provider-breakers` 列出熔断器，`POST /api/workspaces/{id}/provider-breakers/{provider}/reset` 重置其中一个。
+`list` 显示各服务商的状态（`closed`、`open`、`half_open`、`draining`）、失败次数、打开时间、下次探测时间，以及上次探测时间和方式（`probe` 或 `canary`）。`reset` 强制关闭熔断器，仅工作区所有者和管理员可用。同样的数据也可通过 API 获取：`GET /api/workspaces/{id}/provider-breakers` 列出熔断器，`POST /api/workspaces/{id}/provider-breakers/{provider}/reset` 重置其中一个。
 
 在网页应用的 **设置 → 服务商熔断器** 中可以查看每个服务商的同样状态。所有者和管理员会看到带确认对话框的 **重置** 按钮；其他成员只能只读查看。
+
+## 工作流故障转移 [#workflow-failover]
+
+服务商的熔断器暂扣其运行期间，工作流仍可能把工作分配给该服务商上的智能体，这些工作会等到熔断器关闭。工作流故障转移是工作区的可选设置 `workflow_failover`，把工作流的自动分配改派给已配置的健康智能体。默认关闭。设置缺失、已关闭、格式错误，或没有该智能体的路由时，分配不变。
+
+只有工作流自动分配智能体时才生效（作者步骤，含固定作者；路由智能体；静态智能体处理人；`agent_review`），并且只在原智能体的服务商熔断器暂扣运行时生效。它从不改派明确指定的分配、人、小队、绑定到已签署 PASS 的智能体的步骤，或已经开始的运行。它不调用服务商，也不由模型决定，只是分配时的一次数据库检查。领取运行时的熔断器检查仍然适用于每次运行。
+
+```json
+{
+  "enabled": true,
+  "routes": {
+    "<original-agent-id>": [
+      { "agent_id": "<alternate-agent-id>", "runtime_id": "<alternate-runtime-id>" }
+    ]
+  }
+}
+```
+
+- 路由是某个原智能体的有序列表：第一个符合条件的备选胜出，因此把偏好的服务商放在最前。健康的原智能体保留其工作。一条路由最多 16 个备选，整个设置最多 128 条路由，备选自己的路由不会被跟随。
+- 每个备选都固定它必须运行的运行时，并且必须仍绑定到该运行时。不同类别的主机请使用不同的路由。
+- 备选必须属于该工作区，未归档、未暂停，运行时在线，没有服务商暂扣，满足该工作的角色与访问范围，并且所在服务商的熔断器允许运行。
+- 服务商取决于模型的来源，而不是承载它的运行时：任何运行时上的 Claude 模型都属于 Anthropic。身份未知的模型从不被视为健康或独立。
+- 对 `agent_review`，备选还必须在已配置的评审者列表中，并且现有的独立性规则仍会排除作者及作者所属的实验室。若所有独立评审者都被暂扣，任务会进入 `blocked`，原因是 `review-gate: provider diversity not satisfiable: reviewer pool exhausted by breaker`，且不会启动评审运行。工作流需要有 `blocked` 步骤。熔断器关闭后不会自动恢复：关闭后请把任务重新移到 `agent_review`。
+- 非评审的被暂扣工作若没有合格的备选，会像以前一样留在原智能体处等待。
+
+`workflow_failover` 只能通过由人批准的 `workspace.settings.patch` 决策修改。可以用 `multica config propose workspace.settings --set 'workflow_failover:=<json>' --dry-run` 预览。批准采用 compare-and-swap，提议之后已存储的值若有变化则会被拒绝。普通的设置保存会保留已存储的值。
+
+每个结果都会记录：任务上的 `workflow_failover` 活动（用 `multica issue timeline <issue> --action workflow_failover --output json` 读取）和一条持久的决策记录，由该决策创建的运行在上下文中带有相同的决策 ID。不启动运行的分配只记录决策，不创建运行。
 
 ## 运行时离线的排查
 

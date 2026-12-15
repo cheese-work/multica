@@ -38,10 +38,11 @@ func antigravityContextTokens(steps map[int]TokenUsage) int64 {
 // `agy conversations compact`. It only runs after the agy process of the turn
 // has exited, so the conversation is idle; agy keeps the original as a backup,
 // so a failure or a bad result loses nothing. It never fails the run: every
-// outcome is logged with the prompt size that triggered it.
-func compactAntigravityConversation(cfg Config, execPath, conversationID string, tokens, limit int64) {
+// outcome is logged with the prompt size that triggered it. It reports whether
+// the conversation was actually compacted.
+func compactAntigravityConversation(cfg Config, execPath, conversationID string, tokens, limit int64) bool {
 	if conversationID == "" || limit <= 0 || tokens < limit {
-		return
+		return false
 	}
 	logger := cfg.Logger
 	if logger == nil {
@@ -57,7 +58,8 @@ func compactAntigravityConversation(cfg Config, execPath, conversationID string,
 	attrs := []any{"conversation", conversationID, "context_tokens", tokens, "limit_tokens", limit, "duration", time.Since(start).Round(time.Millisecond).String()}
 	if err != nil {
 		logger.Warn("agy auto-compact failed; conversation left as is", append(attrs, "err", err, "output", strings.TrimSpace(string(out)))...)
-		return
+		return false
 	}
 	logger.Info("agy auto-compacted conversation", append(attrs, "output", strings.TrimSpace(string(out)))...)
+	return true
 }

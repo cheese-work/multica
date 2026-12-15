@@ -14,11 +14,13 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/multica-ai/multica/server/internal/cibroker/mint"
+	"github.com/multica-ai/multica/server/internal/integrations/ghsnapshot"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
 	"github.com/multica-ai/multica/server/internal/middleware"
 	"github.com/multica-ai/multica/server/internal/util"
@@ -46,6 +48,105 @@ type daemonGitHubTokenMinter interface {
 
 type githubAppDaemonTokenMinter struct{}
 
+// githubTokenAdmitter gates the installation tokens handed to agent runs on
+// the shared App quota (ghsnapshot.Client). It is the one place the push
+// broker, the gh read shim and the read proxy all pass through to get a token.
+type githubTokenAdmitter interface {
+	AdmitBrokerToken(ctx context.Context, installationID int64, kind ghsnapshot.BrokerTokenKind) error
+}
+
+func (h *Handler) githubTokenAdmission() githubTokenAdmitter {
+	if h.githubTokenAdmitter != nil {
+		return h.githubTokenAdmitter
+	}
+	if h.PRRefresh != nil {
+		if c := h.PRRefresh.Client(); c != nil {
+			return c
+		}
+	}
+	return nil
+}
+
+// daemonGitHubTokenKind classifies a token request by its permissions. Only
+// the read-only set is ever shed. A token that can write is never shed, and
+// neither is the metadata-only identity probe: the run's broker mints it at
+// start-up and closes without it, which would cost the run its pushes.
+func daemonGitHubTokenKind(permissions map[string]string) ghsnapshot.BrokerTokenKind {
+	for _, level := range permissions {
+		if level != "read" {
+			return ghsnapshot.BrokerTokenWrite
+		}
+	}
+	if len(permissions) == 1 && permissions["metadata"] == "read" {
+		return ghsnapshot.BrokerTokenIdentity
+	}
+	return ghsnapshot.BrokerTokenRead
+}
+
+// admitDaemonGitHubToken asks the quota gate about one installation. It
+// returns the wait and true when a read token must be refused; any other
+// answer admits, so a quota-read problem never blocks a run.
+func admitDaemonGitHubToken(ctx context.Context, admitter githubTokenAdmitter, installationID int64, permissions map[string]string) (time.Duration, bool) {
+	if admitter == nil {
+		return 0, false
+	}
+	var rl *ghsnapshot.RateLimitError
+	if err := admitter.AdmitBrokerToken(ctx, installationID, daemonGitHubTokenKind(permissions)); errors.As(err, &rl) && rl.Shed {
+		return rl.RetryAfter, true
+	}
+	return 0, false
+}
+
+type daemonTokenMintResult struct {
+	token    daemonGitHubToken
+	minted   bool
+	skipped  int
+	attempts []installationMintAttempt
+	// shedWait is the longest wait among installations whose quota gate
+	// refused the token; no mint was attempted for them.
+	shedWait time.Duration
+}
+
+// mintDaemonGitHubToken tries each allowed installation in turn. An
+// installation below its quota floor is skipped for a read token without
+// calling GitHub.
+func (h *Handler) mintDaemonGitHubToken(ctx context.Context, installations []db.GithubInstallation, configuredRepos []string, repoID int64, permissions map[string]string) daemonTokenMintResult {
+	minter := h.githubDaemonTokenMinter
+	if minter == nil {
+		minter = githubAppDaemonTokenMinter{}
+	}
+	admitter := h.githubTokenAdmission()
+	res := daemonTokenMintResult{attempts: make([]installationMintAttempt, 0, len(installations))}
+	for _, installation := range installations {
+		if !workspaceHasGitHubOwner(configuredRepos, installation.AccountLogin) || !h.githubInstallationAllowed(installation) {
+			res.skipped++
+			continue
+		}
+		if wait, shed := admitDaemonGitHubToken(ctx, admitter, installation.InstallationID, permissions); shed {
+			res.shedWait = max(res.shedWait, wait)
+			continue
+		}
+		candidate, mintErr := minter.Mint(ctx, installation.InstallationID, repoID, mint.Permissions(permissions), configuredRepos)
+		if mintErr == nil {
+			res.token, res.minted = candidate, true
+			return res
+		}
+		res.attempts = append(res.attempts, installationMintAttempt{
+			installationID: installation.InstallationID,
+			err:            classifyDaemonMintError(mintErr),
+		})
+	}
+	return res
+}
+
+// writeDaemonTokenShed answers a refused read token: 429 with Retry-After, so
+// the broker can pass the throttle on to the read shim.
+func writeDaemonTokenShed(w http.ResponseWriter, wait time.Duration) {
+	seconds := int(wait.Seconds() + 0.999)
+	w.Header().Set("Retry-After", strconv.Itoa(seconds))
+	writeError(w, http.StatusTooManyRequests, fmt.Sprintf("GitHub App quota is below the write-headroom floor; read tokens resume in about %ds. Push and PR writes are not affected.", seconds))
+}
+
 const (
 	mintStageNewMinter         = "new_minter"
 	mintStageMint              = "mint"
@@ -60,6 +161,25 @@ type daemonMintError struct {
 	upstreamOp     string
 	upstreamStatus int
 	upstreamReason string
+	upstreamMsg    string    // GitHub's message of a 403 or 429
+	upstreamReset  time.Time // when a rate limit lifts
+}
+
+// upstreamDetail is the structured form of a refused mint that the daemon
+// reads, so it can tell a rate limit from a permission refusal and say when
+// the limit lifts without parsing the sentence.
+func (e *daemonMintError) upstreamDetail() map[string]any {
+	d := map[string]any{"status": e.upstreamStatus}
+	if e.upstreamReason != "" {
+		d["reason"] = e.upstreamReason
+	}
+	if e.upstreamMsg != "" {
+		d["message"] = e.upstreamMsg
+	}
+	if !e.upstreamReset.IsZero() {
+		d["reset"] = e.upstreamReset.UTC().Format(time.RFC3339)
+	}
+	return d
 }
 
 func (e *daemonMintError) Error() string {
@@ -108,6 +228,7 @@ func wrapDaemonMintErr(stage string, err error) *daemonMintError {
 		out.upstreamOp = sanitizeUpstreamOp(up.Op)
 		out.upstreamStatus = up.Status
 		out.upstreamReason = sanitizeUpstreamReason(up.Reason)
+		out.upstreamMsg, out.upstreamReset = up.Message, up.Reset
 		if stage == mintStageMint && strings.HasPrefix(up.Op, "mint scope") {
 			out.stage = mintStageMintScope
 		}
@@ -136,6 +257,8 @@ func classifyDaemonMintError(err error) *daemonMintError {
 			upstreamOp:     sanitizeUpstreamOp(up.Op),
 			upstreamStatus: up.Status,
 			upstreamReason: sanitizeUpstreamReason(up.Reason),
+			upstreamMsg:    up.Message,
+			upstreamReset:  up.Reset,
 		}
 	}
 	return &daemonMintError{stage: mintStageMint}
@@ -357,29 +480,12 @@ func (h *Handler) RequestDaemonGitHubToken(w http.ResponseWriter, r *http.Reques
 		refuse("workspace GitHub installation is unavailable; retry after installation state is restored")
 		return
 	}
-	minter := h.githubDaemonTokenMinter
-	if minter == nil {
-		minter = githubAppDaemonTokenMinter{}
-	}
-	var token daemonGitHubToken
-	var minted bool
-	skippedInstallations = 0
-	attempts := make([]installationMintAttempt, 0, len(installations))
-	for _, installation := range installations {
-		if !workspaceHasGitHubOwner(configuredRepos, installation.AccountLogin) || !h.githubInstallationAllowed(installation) {
-			skippedInstallations++
-			continue
-		}
-		candidate, mintErr := minter.Mint(r.Context(), installation.InstallationID, repoID, mint.Permissions(req.Permissions), configuredRepos)
-		if mintErr == nil {
-			token = candidate
-			minted = true
-			break
-		}
-		attempts = append(attempts, installationMintAttempt{
-			installationID: installation.InstallationID,
-			err:            classifyDaemonMintError(mintErr),
-		})
+	result := h.mintDaemonGitHubToken(r.Context(), installations, configuredRepos, repoID, req.Permissions)
+	token, minted, attempts, skippedInstallations := result.token, result.minted, result.attempts, result.skipped
+	if !minted && len(attempts) == 0 && result.shedWait > 0 {
+		outcome = "shed"
+		writeDaemonTokenShed(w, result.shedWait)
+		return
 	}
 	if !minted {
 		if bestErr := selectBestDaemonMintError(attempts); bestErr != nil {
@@ -390,7 +496,10 @@ func (h *Handler) RequestDaemonGitHubToken(w http.ResponseWriter, r *http.Reques
 			if len(attempts) > 1 {
 				installationAttempts = formatInstallationMintAttempts(attempts)
 			}
-			refuse(bestErr.refusalMessage(installationAttempts))
+			writeJSON(w, http.StatusForbidden, map[string]any{
+				"error":    bestErr.refusalMessage(installationAttempts),
+				"upstream": bestErr.upstreamDetail(),
+			})
 			return
 		}
 		refuse(fmt.Sprintf("no allowed GitHub App installation covers the configured repository (skipped_installations=%d); connect or select the matching workspace installation", skippedInstallations))

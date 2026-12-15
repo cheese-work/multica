@@ -392,6 +392,12 @@
       "label": "Preset",
       "inherit": "Inherit",
       "base": "Base"
+    },
+    "runtime": {
+      "label": "Entorno de ejecución",
+      "override": "anulado",
+      "offline": "sin conexión",
+      "reset": "Restablecer al predeterminado"
     }
   },
   "decision_banner": {
@@ -456,6 +462,15 @@
       "active": "Active",
       "paused_parked": "Paused / Parked",
       "all": "All"
+    },
+    "source": {
+      "label": "Origen de la decisión",
+      "human": "Humano / CHE-584",
+      "leader": "Delegado al líder",
+      "empty": "Ninguna solicitud delegada al líder.",
+      "handled_by": "Lo gestiona {{name}}",
+      "chip_delegated": "Delegado al líder: {{count}}",
+      "load_more": "Cargar más"
     },
     "archive": {
       "button": "Archive stale cards",

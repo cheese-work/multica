@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  useInfiniteQuery,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -21,7 +20,6 @@ import {
 } from "@multica/core/agents";
 import {
   chatSessionsOptions,
-  chatMessagesPageOptions,
   pendingChatTaskOptions,
   chatKeys,
   isTaskMessageTaskId,
@@ -36,6 +34,7 @@ import { DRAFT_NEW_SESSION, classifySendFailure, sendWithPendingId, useChatStore
 import { useCommentComposerStore } from "@multica/core/issues/stores/comment-composer-store";
 import { upsertChatMessageToCaches } from "@multica/core/chat/message-cache";
 import { refetchChatSessionsAfterCommit } from "@multica/core/chat/session-list";
+import { useChatMessageRows } from "@multica/core/chat/use-chat-message-rows";
 import {
   enqueuePendingChatTask,
   hideQueuedChatMessages,
@@ -211,22 +210,18 @@ export function useChatController(opts?: { isActive?: boolean }) {
     projectListOptions(wsId),
   );
   const {
-    data: rawMessagePages,
-    isLoading: messagesLoading,
-    isSuccess: messagesFetched,
-    error: messagesError,
-    fetchNextPage: fetchOlderMessages,
-    hasNextPage: hasOlderMessages,
-    isFetchingNextPage: isFetchingOlderMessages,
-  } = useInfiniteQuery({
-    ...chatMessagesPageOptions(activeSessionId ?? ""),
+    query: {
+      isLoading: messagesLoading,
+      isSuccess: messagesFetched,
+      error: messagesError,
+      fetchNextPage: fetchOlderMessages,
+      hasNextPage: hasOlderMessages,
+      isFetchingNextPage: isFetchingOlderMessages,
+    },
+    messages: allMessages,
     // The floating window stays mounted while closed; it must not load a
     // persisted session's transcript nobody is looking at.
-    enabled: !!activeSessionId && isActive,
-  });
-
-  const messagePages = activeSessionId ? rawMessagePages?.pages ?? [] : [];
-  const allMessages = [...messagePages].reverse().flatMap((page) => page.messages);
+  } = useChatMessageRows(activeSessionId ?? "", { enabled: !!activeSessionId && isActive });
 
   const { data: pendingTask, isLoading: pendingTaskLoading } = useQuery(
     pendingChatTaskOptions(activeSessionId ?? ""),
@@ -372,6 +367,22 @@ export function useChatController(opts?: { isActive?: boolean }) {
   // (MUL-6380). Same rule the server enforces, via the shared predicate.
   const isAgentAccessRevoked =
     !!activeAgent && !canAssignAgent(activeAgent, user?.id, memberRole);
+
+  // Skills the `/` picker lists. An open chat only offers its own agent's: while
+  // the session row or agent list is still loading, or once that agent is
+  // archived or no longer invocable, the picker stays empty rather than falling
+  // back to the stored preference like `activeAgent` does. A new chat offers
+  // the skills of the agent its first send goes to.
+  const slashSkillAgent = activeSessionId
+    ? sessionAgent &&
+      !sessionAgent.archived_at &&
+      canAssignAgent(sessionAgent, user?.id, memberRole)
+      ? sessionAgent
+      : null
+    : activeAgent;
+  const slashSkills = (slashSkillAgent?.skills ?? []).filter(
+    (skill) => skill.enabled !== false,
+  );
 
   const agentAvailability = useWorkspaceAgentAvailability();
   const noAgent = agentAvailability === "none";
@@ -926,6 +937,7 @@ export function useChatController(opts?: { isActive?: boolean }) {
     isAgentAccessRevoked,
     isAgentRuntimeBound,
     activeAgent,
+    slashSkills,
     noAgent,
     availability,
     // messages
@@ -970,5 +982,3 @@ export function useChatController(opts?: { isActive?: boolean }) {
     setSelectedAgentId,
   };
 }
-
-export type ChatController = ReturnType<typeof useChatController>;

@@ -152,6 +152,7 @@ services:
       # Managed Cloud stays off for self-hosting. All managed Cloud clients use
       # this single URL when it is configured.
       MULTICA_CLOUD_URL: ${MULTICA_CLOUD_URL:-}
+      MULTICA_CLOUD_SERVICE_TOKEN: ${MULTICA_CLOUD_SERVICE_TOKEN:-}
       GITHUB_APP_SLUG: ${GITHUB_APP_SLUG:-}
       # Comma-separated GitHub account IDs allowed to connect. Empty = policy
       # off (every account allowed, with a startup warning).
@@ -298,6 +299,8 @@ services:
       # 401 = healthy) before it lets skipped recurring autopilots run again.
       # Empty (the default) leaves the probe unconfigured; see .env.example.
       MULTICA_PROVIDER_RECOVERY_BASE_URL: ${MULTICA_PROVIDER_RECOVERY_BASE_URL:-}
+      MULTICA_PROVIDER_RECOVERY_PROBE_MODEL: ${MULTICA_PROVIDER_RECOVERY_PROBE_MODEL:-}
+      MULTICA_PROVIDER_PROBE_CREDENTIAL: ${MULTICA_PROVIDER_PROBE_CREDENTIAL:-}
       MULTICA_WEIXIN_SECRET_KEY: ${MULTICA_WEIXIN_SECRET_KEY:-}
       # Tool steps shown in the streamed reply: auto (default; details in
       # private chats, kind of work in groups), off, summary or detail.

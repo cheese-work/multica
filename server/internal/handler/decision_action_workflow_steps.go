@@ -129,6 +129,13 @@ func invalidWorkflowSteps(code, message string) decisionIntentRefusal {
 // store, or refuses with the reason. The result is read back through the stored
 // encoding, so its digest is the digest of the row after Apply.
 func workflowStepsAfter(ctx context.Context, queries *db.Queries, workflow db.IssueWorkflow, raw json.RawMessage) ([]issueworkflow.Step, error) {
+	return workflowStepsAfterWith(ctx, queries, workflow, raw, nil, true)
+}
+
+// workflowStepsAfterWith resolves and validates a complete candidate using
+// the caller's catalog. Governed callers keep the action-specific prohibitions
+// on adding a PR-merged edge and removing statuses.
+func workflowStepsAfterWith(ctx context.Context, queries *db.Queries, workflow db.IssueWorkflow, raw json.RawMessage, catalog map[string]issueworkflow.CatalogEntry, governed bool) ([]issueworkflow.Step, error) {
 	var inputs []IssueWorkflowStepInput
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
@@ -154,25 +161,30 @@ func workflowStepsAfter(ctx context.Context, queries *db.Queries, workflow db.Is
 	keepStoredEntry(steps, live)
 	keepStoredWaits(steps, inputs, live)
 	name, description, steps := issueworkflow.Normalize(workflow.Name, workflow.Description, steps)
-	catalog, err := workflowSteps.workflowStatusCatalog(ctx, queries, workflow.WorkspaceID)
-	if err != nil {
-		return nil, err
+	if catalog == nil {
+		var err error
+		catalog, err = workflowSteps.workflowStatusCatalog(ctx, queries, workflow.WorkspaceID)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if err := issueworkflow.Validate(name, description, steps, workflow.IsDefault, catalog); err != nil {
 		return nil, invalidWorkflowSteps("invalid_workflow", err.Error())
 	}
-	if message, err := workflowSteps.refuseNewPRMergedEdge(ctx, queries, workflow.WorkspaceID, live, steps); err != nil {
-		return nil, err
-	} else if message != "" {
-		return nil, invalidWorkflowSteps("invalid_workflow", message)
-	}
-	kept := make([]string, len(steps))
-	for i, step := range steps {
-		kept[i] = step.StatusKey
-	}
-	for _, step := range live {
-		if !slices.Contains(kept, step.StatusKey) {
-			return nil, invalidWorkflowSteps("status_removed", "this action may not remove a status; use the workflow editor")
+	if governed {
+		if message, err := workflowSteps.refuseNewPRMergedEdge(ctx, queries, workflow.WorkspaceID, live, steps); err != nil {
+			return nil, err
+		} else if message != "" {
+			return nil, invalidWorkflowSteps("invalid_workflow", message)
+		}
+		kept := make([]string, len(steps))
+		for i, step := range steps {
+			kept[i] = step.StatusKey
+		}
+		for _, step := range live {
+			if !slices.Contains(kept, step.StatusKey) {
+				return nil, invalidWorkflowSteps("status_removed", "this action may not remove a status; use the workflow editor")
+			}
 		}
 	}
 	if status, message := validateChangedHandlers(ctx, queries, workflow.WorkspaceID, live, steps, func(db.Agent) bool { return true }); status != 0 {

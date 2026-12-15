@@ -130,7 +130,7 @@ func (p *taskSlotPool) TryAcquire(ctx context.Context) (*taskSlotLease, error) {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
-		_ = f.Close()
+		closeFlockFile(f)
 		p.broadcastRelease()
 		return nil, err
 	}
@@ -264,7 +264,7 @@ func (s *taskSlotLease) release() {
 	s.mu.Unlock()
 
 	if f != nil {
-		_ = f.Close()
+		closeFlockFile(f)
 		pool.broadcastRelease()
 	} else if pool != nil && !pool.isFlock() {
 		pool.slots <- idx
@@ -365,6 +365,23 @@ func (s *taskSlotLease) tryAcquire(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+type taskSlotLeaseContextKey struct{}
+
+func withTaskSlotLease(ctx context.Context, slot *taskSlotLease) context.Context {
+	if slot == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, taskSlotLeaseContextKey{}, slot)
+}
+
+func taskSlotLeaseFromContext(ctx context.Context) *taskSlotLease {
+	if ctx == nil {
+		return nil
+	}
+	slot, _ := ctx.Value(taskSlotLeaseContextKey{}).(*taskSlotLease)
+	return slot
 }
 
 func (s *taskSlotLease) adopt(ctx context.Context, index int, file *os.File) error {

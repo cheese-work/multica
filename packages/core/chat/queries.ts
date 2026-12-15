@@ -7,9 +7,16 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { api } from "../api";
-import { ingestChatMessages, ingestChatMessagesPage } from "./message-cache";
+import {
+  ingestChatMessages,
+  ingestChatMessagesPage,
+  selectChatMessagePageRows,
+  type ChatMessageIds,
+} from "./message-cache";
+import type { EntityTable } from "../normalized/entity-table";
 import type { TaskMessagePayload } from "../types/events";
 import type {
+  ChatMessage,
   ChatMessagesPage,
   ChatQuickActionsFailureState,
   ChatQuickActionsPendingState,
@@ -55,7 +62,8 @@ export const chatKeys = {
   /** By-id store: one row per chat message across sessions (B1a.1). */
   messageEntities: () => ["chat", "message-entities"] as const,
   /** Ordered message ids of one session; the rows live in `messageEntities`. */
-  messageIds: (sessionId: string) => ["chat", "message-ids", sessionId] as const,
+  messageIdsAll: () => ["chat", "message-ids"] as const,
+  messageIds: (sessionId: string) => [...chatKeys.messageIdsAll(), sessionId] as const,
   messagesPageAll: () => ["chat", "messages-page"] as const,
   messagesPage: (sessionId: string) => [...chatKeys.messagesPageAll(), sessionId] as const,
   pendingTaskAll: () => ["chat", "pending-task"] as const,
@@ -139,6 +147,23 @@ export function openDecisionRequestsOptions(wsId: string, scope: OpenDecisionSco
   return queryOptions({
     queryKey: [...chatKeys.openDecisions(wsId), scope] as const,
     queryFn: () => api.listOpenDecisionRequests(scope),
+    staleTime: Infinity,
+    enabled: !!wsId,
+  });
+}
+
+export const DELEGATED_DECISIONS_PAGE = 50;
+
+/** Process asks routed to the leader agent, newest first, paged by the last row's (created_at, id). */
+export function delegatedDecisionsOptions(wsId: string) {
+  return infiniteQueryOptions({
+    queryKey: [...chatKeys.openDecisions(wsId), "delegated"] as const,
+    queryFn: ({ pageParam }) => api.listDelegatedDecisions({ before: pageParam ?? undefined, limit: DELEGATED_DECISIONS_PAGE }),
+    initialPageParam: null as { created_at: string; id: string } | null,
+    getNextPageParam: (lastPage) => {
+      const last = lastPage[lastPage.length - 1];
+      return last && lastPage.length >= DELEGATED_DECISIONS_PAGE ? { created_at: last.created_at, id: last.id } : undefined;
+    },
     staleTime: Infinity,
     enabled: !!wsId,
   });
@@ -379,9 +404,13 @@ export async function prefetchChatSession(
     qc.prefetchQuery(chatWakeupsOptions(sessionId)),
   ]);
 
+  // Rows come from the by-id store; the page cache only gives the page order.
   const newestMessages =
-    qc.getQueryData<InfiniteData<ChatMessagesPage>>(chatKeys.messagesPage(sessionId))
-      ?.pages?.[0]?.messages ?? [];
+    selectChatMessagePageRows(
+      qc.getQueryData<EntityTable<ChatMessage>>(chatKeys.messageEntities()),
+      qc.getQueryData<ChatMessageIds>(chatKeys.messageIds(sessionId)),
+      qc.getQueryData<InfiniteData<ChatMessagesPage>>(chatKeys.messagesPage(sessionId))?.pageParams,
+    )[0] ?? [];
   const tailTaskIds: string[] = [];
   const seen = new Set<string>();
   for (let i = newestMessages.length - 1; i >= 0 && tailTaskIds.length < PREFETCH_TAIL_TASK_LIMIT; i--) {

@@ -192,3 +192,19 @@ describe("runtime_recovery_wake rows name the runtime change and the outcome", (
     );
   });
 });
+
+describe("github_rate_limit_resume rows say whether the assignee was woken", () => {
+  it("is a wakeup timeline action", () => {
+    expect(activity.WAKEUP_ACTIVITY_ACTIONS.has("github_rate_limit_resume")).toBe(true);
+  });
+
+  it("names the wake and a skip with its reason", () => {
+    const format = read();
+    expect(format(entry("github_rate_limit_resume", { outcome: "woke", reset_at: "2026-12-11T09:05:00Z", resume_task_id: "t2" }))).toBe(
+      "GitHub rate limit reset · woke the assignee",
+    );
+    expect(format(entry("github_rate_limit_resume", { outcome: "skipped", reason: "issue is closed, held or waiting on a decision" }))).toBe(
+      "GitHub rate limit reset · assignee not woken: issue is closed, held or waiting on a decision",
+    );
+  });
+});
