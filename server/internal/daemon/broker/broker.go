@@ -49,6 +49,10 @@ type Pin struct {
 	// on every push so an admin edit applies at once. An error or an empty list
 	// refuses the push: no policy is never "no protected paths".
 	Policy func(context.Context) ([]string, error) `json:"-"`
+	// Exceptions returns the live one-time exceptions for this run (CHE-13084),
+	// read on a push that changes a protected path. An error covers nothing. Nil
+	// means the run has none.
+	Exceptions func(context.Context) ([]Exception, error) `json:"-"`
 	// ReceiptLog, when set, is a JSON-lines file each receipt is appended to.
 	ReceiptLog string `json:"-"`
 	// MaxCommits caps the commits one push may add; zero means the default.
@@ -574,7 +578,7 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 			return "", status, err
 		}
 	}
-	if status, err := b.checkProtected(ctx, work, defRef, sha, patterns, auth); err != nil {
+	if status, err := b.checkProtected(ctx, work, defRef, sha, patterns, auth, b.exemption(ctx, ref, sha)); err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			return expired(sha)
 		}
