@@ -189,6 +189,7 @@ Approved dispositions (CHE-11951):
 | W37 | fork-only | - | no | high | `server/internal/intakehold` and `cmd_system1.go` absent from upstream/main. |
 | W38 | fork-only | - | no | high | `server/internal/capabilityrouting`, `server/internal/queueorder`, `server/internal/queuerank`, and `cmd_workspace_queue_order.go` absent from upstream/main. |
 | W39 | fork-only | - | no | high | `server/internal/workflowfailover` and `workspace_workflow_failover.go` absent from upstream/main. |
+| W40 | fork-only | - | no | high | `workflow_failover_selector.go`, `workflow_dispatch_decision.go`, `issue_workflow_failover_*.go` and migration `workflow_dispatch_decision` absent from upstream/main (`git ls-tree` and `git grep` at `origin/upstream-main` `73500c3594`: no path or text matching `failover` or `workflow_dispatch_decision`). |
 | G01 | fork-only | - | no | high | No governed_instruction_* handlers upstream. |
 | G02 | fork-only | - | no | high | No owner CAS digest columns/verbs upstream. |
 | G03 | fork-only | - | no | medium | Upstream cmd_squad.go has no byte-exact file/stdin resolveSquadInstructions. |
