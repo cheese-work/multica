@@ -216,6 +216,8 @@ Pour consigner ce qu'attend une tâche bloquée, ajoutez `--blocked-on <ref>` au
 
 La référence est validée dans l'espace de travail : une tâche ou une demande de décision d'un autre espace est refusée, ainsi que toute autre forme. Une personne n'est pas une forme de référence. La ligne `Blockers:` de la description reste l'endroit pour le responsable et l'événement de fin ; indiquez-y la référence sous la forme `--blocked-on <ref>`.
 
+Pour indiquer pourquoi une tâche est bloquée, ajoutez `--reason-code <code>` au changement : `multica issue status MUL-124 blocked --reason-code dependency --blocked-on pr:merged`. L'option n'est acceptée qu'avec `blocked` ; le code est `human`, `dependency`, `host`, `access`, `review_gate`, `obsolete` ou `other`. Tant que la tâche est bloquée, le serveur le conserve dans la clé de métadonnées `blocked_reason_code` et écrit une activité `blocked_reason_recorded`. `human` et `access` déplacent la tâche vers `need_decision`, `obsolete` vers `cancelled`, sans lancer d'exécution. `dependency` exige `--blocked-on` ; si le responsable de l'étape a un réveil actif sur cette référence, aucune exécution ne démarre. `review_gate` choisit un relecteur d'un laboratoire qui n'est l'auteur d'aucun commit de la tâche et la déplace vers `agent_review`, ou vers `need_decision` s'il n'y en a pas. Un code qui lance encore une exécution en lance au plus une par 24 heures, par tâche et par code. Si le workflow ne liste pas le statut cible, la tâche reste `blocked`.
+
 ### Router une tâche
 
 `issue route` change le statut d'une tâche et enregistre pourquoi, en un seul appel. Une étape de routage s'en sert pour décider où la tâche va ensuite. `--status`, `--reason` (1 à 500 caractères) et `--confidence` (0 à 1) sont obligatoires :
@@ -772,7 +774,7 @@ Migration depuis l'ancien découpage CSV : remplacez `--attachment a,b` par `--a
 | | `batch update <id>...` | Appliquer une même modification à plusieurs tâches | `--ids-stdin`, `--status`, `--priority`, `--assignee` / `--assignee-id` / `--unassign`, `--project`, `--start-date`, `--due-date`, `--parent`, `--stage`, `--add-label`, `--remove-label`, `--clear-labels`, `--property`, `--unset-property`, `--no-start`, `--dry-run` |
 | | `delete <id>...` | Supprimer définitivement une ou plusieurs tâches | `--yes` ignore la confirmation ; accepte les identifiants de tâche ou UUID complets; `--dry-run` |
 | | `assign <id>` | Assigner ou désassigner | `--to` (correspondance approximative sur le nom parmi les membres, les agents et les squads), `--to-id`, `--unassign`, `--no-start` |
-| | `status <id> <status>` | Changer le statut | `--no-start`, `--duplicate-of`, `--blocked-on`, `--waiting-on`, `--decision-request-id` |
+| | `status <id> <status>` | Changer le statut | `--no-start`, `--duplicate-of`, `--blocked-on`, `--reason-code`, `--waiting-on`, `--decision-request-id` |
 | | `reorder <id>` | Déplacer au sein d'une colonne | |
 | | `search <query>` | Rechercher des tâches | `--limit`, `--include-closed`, `--project` |
 | | `children <id>` | Lister les sous-tâches regroupées par étape | |

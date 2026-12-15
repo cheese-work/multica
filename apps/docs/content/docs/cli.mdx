@@ -256,6 +256,8 @@ To record what a blocked issue waits for, add `--blocked-on <ref>` to the move: 
 
 The ref is validated against the workspace: an issue or decision request from another workspace is refused, and so is any other form. A person is not a ref form. The `Blockers:` line of the issue description stays the place for the owner and the ending event; show the ref there as `--blocked-on <ref>`.
 
+To say why an issue is blocked, add `--reason-code <code>` to the move: `multica issue status MUL-124 blocked --reason-code dependency --blocked-on pr:merged`. The flag is accepted only with `blocked`; the code is one of `human`, `dependency`, `host`, `access`, `review_gate`, `obsolete` or `other`. The server stores it in the issue metadata key `blocked_reason_code` while the issue is blocked and writes a `blocked_reason_recorded` activity row. `human` and `access` move the issue to `need_decision` and `obsolete` moves it to `cancelled`, each without a run. `dependency` requires `--blocked-on`; when the step owner has a live wakeup on that ref, no run starts. `review_gate` picks a reviewer of a lab that no author of the issue belongs to and moves the issue to `agent_review`, or to `need_decision` when none exists. A code that still starts a run starts at most one per 24 hours per issue and code. A route whose status the workflow does not list leaves the issue `blocked`.
+
 ### Route an issue
 
 `issue route` moves an issue's status and records why, in one call. A routing step uses it to decide where an issue goes next. `--status`, `--reason` (1 to 500 characters) and `--confidence` (0 to 1) are required:
@@ -936,7 +938,7 @@ Migration from CSV parsing: replace `--attachment a,b` with `--attachment a --at
 | | `batch update <id>...` | Apply one change to several issues | `--ids-stdin`, `--status`, `--priority`, `--assignee` / `--assignee-id` / `--unassign`, `--project`, `--start-date`, `--due-date`, `--parent`, `--stage`, `--add-label`, `--remove-label`, `--clear-labels`, `--property`, `--unset-property`, `--no-start`, `--dry-run` |
 | | `delete <id>...` | Permanently delete one or more issues | `--yes` skips confirmation; accepts issue keys or full UUIDs; `--dry-run` |
 | | `assign <id>` | Assign or unassign | `--to` (fuzzy name match against members, agents, and squads), `--to-id`, `--unassign`, `--no-start` |
-| | `status <id> <status>` | Change status | `--no-start`, `--duplicate-of`, `--blocked-on`, `--waiting-on`, `--decision-request-id` |
+| | `status <id> <status>` | Change status | `--no-start`, `--duplicate-of`, `--blocked-on`, `--reason-code`, `--waiting-on`, `--decision-request-id` |
 | | `reorder <id>` | Move within a column | |
 | | `search <query>` | Search issues | `--limit`, `--include-closed`, `--project` |
 | | `children <id>` | List sub-issues grouped by stage | |

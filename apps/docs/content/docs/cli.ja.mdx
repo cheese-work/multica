@@ -216,6 +216,8 @@ multica issue delete MUL-123 MUL-124 --dry-run --output json
 
 ref はワークスペースに対して検証されます。別のワークスペースのタスクや決定リクエスト、および他の形式は拒否されます。人は ref の形式ではありません。担当者と終了イベントは、これまでどおりタスク説明の `Blockers:` 行に書き、ref は `--blocked-on <ref>` の形で示してください。
 
+タスクがなぜブロックされているかを示すには、移動に `--reason-code <code>` を付けます：`multica issue status MUL-124 blocked --reason-code dependency --blocked-on pr:merged`。このフラグは `blocked` のときだけ使え、code は `human`、`dependency`、`host`、`access`、`review_gate`、`obsolete`、`other` のいずれかです。サーバーは、タスクが `blocked` の間はメタデータキー `blocked_reason_code` に保存し、`blocked_reason_recorded` アクティビティを書き込みます。`human` と `access` は `need_decision` に、`obsolete` は `cancelled` に、いずれも実行を開始せずに移動します。`dependency` には `--blocked-on` が必要で、ステップ担当者がその ref に有効なウェイクアップを持つ場合は実行を開始しません。`review_gate` は、タスクのどの作者にも属さないラボのレビュアーを選んで `agent_review` に移し、いなければ `need_decision` に移します。実行を開始する code は、タスクと code ごとに 24 時間に最大 1 回です。ワークフローに移動先のステータスがない場合、タスクは `blocked` のままです。
+
 ### タスクをルーティングする
 
 `issue route` は、タスクのステータスを変更し、その理由を 1 回の呼び出しで記録します。ルーティングステップが、タスクの次の行き先を決めるときに使います。`--status`、`--reason`（1〜500 文字）、`--confidence`（0〜1）は必須です。
@@ -764,7 +766,7 @@ CSV 形式からの移行: 2 つのファイルを添付する場合は `--attac
 | | `batch update <id>...` | 複数のタスクに同じ変更を適用 | `--ids-stdin`, `--status`, `--priority`, `--assignee` / `--assignee-id` / `--unassign`, `--project`, `--start-date`, `--due-date`, `--parent`, `--stage`, `--add-label`, `--remove-label`, `--clear-labels`, `--property`, `--unset-property`, `--no-start`, `--dry-run` |
 | | `delete <id>...` | 1 件以上のタスクを完全に削除 | `--yes` で確認を省略。タスク番号または完全な UUID を指定; `--dry-run` |
 | | `assign <id>` | 割り当てまたは割り当て解除 | `--to`（メンバー、エージェント、スクワッドを名前であいまいマッチ）、`--to-id`、`--unassign`、`--no-start` |
-| | `status <id> <status>` | ステータスを変更 | `--no-start`、`--duplicate-of`、`--blocked-on`、`--waiting-on`、`--decision-request-id` |
+| | `status <id> <status>` | ステータスを変更 | `--no-start`、`--duplicate-of`、`--blocked-on`、`--reason-code`、`--waiting-on`、`--decision-request-id` |
 | | `reorder <id>` | カラム内で移動 | |
 | | `search <query>` | タスクを検索 | `--limit`、`--include-closed`、`--project` |
 | | `children <id>` | サブタスクをステージごとに一覧 | |

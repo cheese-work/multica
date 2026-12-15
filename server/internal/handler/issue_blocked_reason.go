@@ -1,0 +1,247 @@
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/issuestatus"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
+	"github.com/multica-ai/multica/server/pkg/dbid"
+)
+
+// Reason-coded blocked (CHE-13181). `multica issue status <id> blocked
+// --reason-code <code>` names why an issue is blocked from a closed set, and
+// the server routes the move without a Leader run where the code allows it:
+//
+//	human, access -> need_decision, no run
+//	dependency    -> stays blocked; needs a blocked_on ref; the owner's live
+//	                 wakeup on that ref links the entry and no run starts
+//	review_gate   -> agent_review with a reviewer of a lab absent from every
+//	                 author of the issue, else need_decision
+//	obsolete      -> cancelled
+//	host, other   -> stays blocked
+//
+// Whatever run a code still starts is capped at one per 24 hours per
+// (issue, code); see blockedReasonOnDispatch.
+const (
+	blockedReasonMetadataKey = "blocked_reason_code"
+	// activityBlockedReasonRecorded is the event row of every coded move.
+	activityBlockedReasonRecorded = "blocked_reason_recorded"
+	activityBlockedReasonRunPre   = "blocked_reason_run:"
+	activityBlockedReasonLoop     = "blocked_reason_loop_breaker"
+	activityBlockedReasonUnbound  = "blocked_reason_dependency_unbound"
+	// blockedReasonRunWindow is the loop-breaker window.
+	blockedReasonRunWindow = 24 * time.Hour
+
+	blockedReasonDependencyRefusal = "reason_code dependency requires blocked_on: name what the issue waits for (" + blockedOnForms + ")"
+)
+
+// blockedReasonCodes is the validated enum, in the order the CLI lists it.
+var blockedReasonCodes = []string{"human", "dependency", "host", "access", "review_gate", "obsolete", "other"}
+
+// blockedReasonFacts is what the router reads about the issue and its workflow.
+type blockedReasonFacts struct {
+	HasBlockedOn          bool
+	NeedDecisionAvailable bool
+	CancelledAvailable    bool
+	AgentReviewAvailable  bool
+	// ReviewerFound is whether the independent-reviewer pick found one.
+	ReviewerFound bool
+}
+
+// blockedReasonRoute is the routing decision. An empty Status keeps the issue
+// blocked.
+type blockedReasonRoute struct {
+	Status       string
+	SuppressRun  bool
+	PickReviewer bool
+	Note         string
+	Refusal      string
+}
+
+// routeBlockedReason is the deterministic router: no model, no I/O.
+func routeBlockedReason(code string, f blockedReasonFacts) blockedReasonRoute {
+	switch code {
+	case "human", "access":
+		if f.NeedDecisionAvailable {
+			return blockedReasonRoute{Status: idleGuardNeedDecision, SuppressRun: true}
+		}
+	case "dependency":
+		if !f.HasBlockedOn {
+			return blockedReasonRoute{Refusal: blockedReasonDependencyRefusal}
+		}
+	case "review_gate":
+		if f.AgentReviewAvailable && f.ReviewerFound {
+			return blockedReasonRoute{Status: statusAgentReview, PickReviewer: true}
+		}
+		if f.NeedDecisionAvailable {
+			return blockedReasonRoute{Status: idleGuardNeedDecision, SuppressRun: true, Note: reviewGateDiversityNotSatisfiable}
+		}
+	case "obsolete":
+		if f.CancelledAvailable {
+			return blockedReasonRoute{Status: issuestatus.Cancelled, SuppressRun: true}
+		}
+	}
+	return blockedReasonRoute{}
+}
+
+// parseBlockedReason validates the request's reason_code. It returns "" when
+// the field is absent. The code is refused on any move that does not end in
+// blocked and when it is outside the enum.
+func parseBlockedReason(w http.ResponseWriter, req *UpdateIssueRequest, rawFields map[string]json.RawMessage, statusKey string) (string, bool) {
+	if _, present := rawFields["reason_code"]; !present {
+		return "", true
+	}
+	if statusKey != issuestatus.Blocked {
+		writeError(w, http.StatusBadRequest, "reason_code is only accepted on a move to blocked")
+		return "", false
+	}
+	if req.ReasonCode != nil && slices.Contains(blockedReasonCodes, *req.ReasonCode) {
+		return *req.ReasonCode, true
+	}
+	writeError(w, http.StatusBadRequest, "reason_code must be one of: "+strings.Join(blockedReasonCodes, ", "))
+	return "", false
+}
+
+// blockedReasonPlan is a routing decision applied to one write.
+type blockedReasonPlan struct {
+	code     string
+	route    blockedReasonRoute
+	reviewer pgtype.UUID
+}
+
+// planBlockedReason reads the facts and routes. It is read-only, so a refusal
+// leaves the issue unchanged.
+func (h *Handler) planBlockedReason(ctx context.Context, prev db.Issue, code, blockedOn string) (blockedReasonPlan, error) {
+	plan := blockedReasonPlan{code: code}
+	facts := blockedReasonFacts{HasBlockedOn: blockedOn != ""}
+	available := func(status string, into *bool) error {
+		ok, err := statusAvailableToIssue(ctx, h.Queries, prev, status)
+		*into = ok
+		return err
+	}
+	switch code {
+	case "human", "access":
+		if err := available(idleGuardNeedDecision, &facts.NeedDecisionAvailable); err != nil {
+			return plan, err
+		}
+	case "obsolete":
+		if err := available(issuestatus.Cancelled, &facts.CancelledAvailable); err != nil {
+			return plan, err
+		}
+	case "review_gate":
+		if err := available(idleGuardNeedDecision, &facts.NeedDecisionAvailable); err != nil {
+			return plan, err
+		}
+		if err := available(statusAgentReview, &facts.AgentReviewAvailable); err != nil {
+			return plan, err
+		}
+		if facts.AgentReviewAvailable {
+			guard, err := h.loadReviewerGuard(ctx, h.Queries, prev.ID)
+			if err != nil {
+				return plan, err
+			}
+			picked, found, refusal := h.pickReviewer(ctx, h.Queries, prev.WorkspaceID, prev.Title, prev.ParentIssueID, guard)
+			var notIndependent *ReviewIndependenceError
+			if refusal != nil && !errors.As(refusal, &notIndependent) {
+				return plan, refusal
+			}
+			facts.ReviewerFound, plan.reviewer = found, picked
+		}
+	}
+	plan.route = routeBlockedReason(code, facts)
+	if plan.route.Note != "" {
+		plan.route.Note = reviewGateDiversityNotSatisfiable
+	}
+	return plan, nil
+}
+
+// recordBlockedReason runs in the status write's transaction. It stores the
+// code in metadata while the issue is blocked, removes a stale one otherwise,
+// and writes the event row of a coded move. It returns the issue to publish.
+func recordBlockedReason(ctx context.Context, q *db.Queries, issue db.Issue, from, code, note string) (db.Issue, error) {
+	had := metadataString(issue.Metadata, blockedReasonMetadataKey) != ""
+	switch {
+	case issue.Status == issuestatus.Blocked && code != "":
+		if _, err := setIssueMetadataValue(ctx, q, issue.WorkspaceID, issue.ID, blockedReasonMetadataKey, code); err != nil {
+			return issue, err
+		}
+	case had:
+		if _, err := q.DeleteIssueMetadataKey(ctx, db.DeleteIssueMetadataKeyParams{WorkspaceID: issue.WorkspaceID, ID: issue.ID, Key: blockedReasonMetadataKey}); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return issue, err
+		}
+	default:
+		if code == "" {
+			return issue, nil
+		}
+	}
+	if code != "" {
+		details := map[string]string{"reason_code": code, "from": from, "to": issue.Status}
+		if note != "" {
+			details["note"] = note
+		}
+		raw, _ := json.Marshal(details)
+		if _, err := q.CreateActivity(ctx, db.CreateActivityParams{
+			ID: dbid.NewV7(), WorkspaceID: issue.WorkspaceID, IssueID: issue.ID,
+			ActorType: strToText("system"), Action: activityBlockedReasonRecorded, Details: raw,
+		}); err != nil {
+			return issue, err
+		}
+	}
+	return q.GetIssue(ctx, issue.ID)
+}
+
+// blockedReasonOnDispatch runs for a blocked entry before its run starts.
+//   - dependency: an owner's live wakeup on the blocked_on ref links the entry
+//     in any blocked_run_skip mode, so no run starts. Without one the entry
+//     keeps its run, so nothing is stranded, and an activity row says why.
+//   - every code: at most one run per 24 hours per (issue, code). A repeat
+//     starts no run.
+//
+// It returns skip = true when no run may start, else a func the caller runs
+// with whether a run started.
+func (h *Handler) blockedReasonOnDispatch(ctx context.Context, issue db.Issue, agentID, intentID pgtype.UUID) (skip bool, after func(started bool)) {
+	code := metadataString(issue.Metadata, blockedReasonMetadataKey)
+	if code == "" || issue.Status != issuestatus.Blocked {
+		return false, nil
+	}
+	if code == "dependency" {
+		_, details, linked, err := h.linkBlockedEntryInTx(ctx, h.Queries, issue, agentID)
+		if err != nil {
+			h.logBlockedReason("dependency link not recorded; the run starts", issue, err)
+		} else if linked {
+			h.recordReviewActivity(ctx, issue.ID, "system", "", activityBlockedEntryLinked, details)
+			h.skipHandoffIntent(ctx, intentID, "blocked_entry_linked")
+			return true, nil
+		} else {
+			h.recordReviewActivity(ctx, issue.ID, "system", "", activityBlockedReasonUnbound, map[string]string{"blocked_on": metadataString(issue.Metadata, blockedOnMetadataKey)})
+		}
+	}
+	prior, err := h.Queries.GetLatestIssueActivityByAction(ctx, db.GetLatestIssueActivityByActionParams{IssueID: issue.ID, Action: activityBlockedReasonRunPre + code})
+	switch {
+	case err == nil && time.Since(prior.CreatedAt.Time) < blockedReasonRunWindow:
+		h.recordReviewActivity(ctx, issue.ID, "system", "", activityBlockedReasonLoop, map[string]string{"reason_code": code})
+		h.skipHandoffIntent(ctx, intentID, "blocked_reason_loop_breaker")
+		return true, nil
+	case err != nil && !errors.Is(err, pgx.ErrNoRows):
+		h.logBlockedReason("loop-breaker read failed; the run starts", issue, err)
+		return false, nil
+	}
+	return false, func(started bool) {
+		if started {
+			h.recordReviewActivity(ctx, issue.ID, "system", "", activityBlockedReasonRunPre+code, map[string]string{"reason_code": code})
+		}
+	}
+}
+
+func (h *Handler) logBlockedReason(msg string, issue db.Issue, err error) {
+	slog.Warn("blocked reason: "+msg, "err", err, "issue_id", uuidToString(issue.ID))
+}

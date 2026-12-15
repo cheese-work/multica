@@ -253,6 +253,11 @@ func (h *Handler) dispatchIssueRunOutcome(ctx context.Context, issue db.Issue, t
 		return DispatchBlocked, ReasonAlreadyActive, false
 	}
 	if trigger.BlockedEntry {
+		if skip, after := h.blockedReasonOnDispatch(ctx, issue, trigger.AgentID, intentID); skip {
+			return DispatchDeferred, ReasonDeferred, false
+		} else if after != nil {
+			defer func() { after(started) }()
+		}
 		skip, after := h.blockedEntryOnDispatch(ctx, issue, trigger.AgentID, intentID)
 		if skip {
 			return DispatchDeferred, ReasonDeferred, false

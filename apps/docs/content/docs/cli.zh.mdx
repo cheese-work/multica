@@ -216,6 +216,8 @@ multica issue delete MUL-123 MUL-124 --dry-run --output json
 
 ref 会按工作区校验：其他工作区的任务或决策请求会被拒绝，其他形式也会被拒绝。人不是 ref 形式。负责人和结束事件仍写在任务描述的 `Blockers:` 行，ref 以 `--blocked-on <ref>` 的形式写在那里。
 
+要说明任务为何被阻塞，在状态变更时加上 `--reason-code <code>`：`multica issue status MUL-124 blocked --reason-code dependency --blocked-on pr:merged`。该参数只能与 `blocked` 一起使用；code 取 `human`、`dependency`、`host`、`access`、`review_gate`、`obsolete` 或 `other`。任务处于 `blocked` 时，服务器把它保存到任务元数据键 `blocked_reason_code`，并写入一条 `blocked_reason_recorded` 活动。`human` 和 `access` 将任务移到 `need_decision`，`obsolete` 移到 `cancelled`，均不启动运行。`dependency` 必须带 `--blocked-on`；步骤负责人在该 ref 上有有效唤醒时不启动运行。`review_gate` 选择一个其所属实验室不在任务任何作者中的评审者并移到 `agent_review`，没有则移到 `need_decision`。仍会启动运行的 code，每个任务每个 code 每 24 小时最多启动一次。工作流未列出目标状态时，任务保持 `blocked`。
+
 ### 路由任务
 
 `issue route` 在一次调用中修改任务状态并记录原因。路由步骤用它决定任务下一步去哪里。`--status`、`--reason`（1 到 500 个字符）和 `--confidence`（0 到 1）为必填：
@@ -764,7 +766,7 @@ CLI 配置文件包含可代表你访问 Multica 的令牌。不要提交到仓�
 | | `batch update <id>...` | 对多条任务应用相同修改 | `--ids-stdin`, `--status`, `--priority`, `--assignee` / `--assignee-id` / `--unassign`, `--project`, `--start-date`, `--due-date`, `--parent`, `--stage`, `--add-label`, `--remove-label`, `--clear-labels`, `--property`, `--unset-property`, `--no-start`, `--dry-run` |
 | | `delete <id>...` | 永久删除一条或多条任务 | `--yes` 跳过确认；接受任务编号或完整 UUID; `--dry-run` |
 | | `assign <id>` | 指派或取消指派 | `--to`（名称模糊匹配成员、智能体或小队）、`--to-id`、`--unassign`、`--no-start` |
-| | `status <id> <status>` | 修改状态 | `--no-start`、`--duplicate-of`、`--blocked-on`、`--waiting-on`、`--decision-request-id` |
+| | `status <id> <status>` | 修改状态 | `--no-start`、`--duplicate-of`、`--blocked-on`、`--reason-code`、`--waiting-on`、`--decision-request-id` |
 | | `reorder <id>` | 在列内移动 | |
 | | `search <query>` | 搜索任务 | `--limit`、`--include-closed`、`--project` |
 | | `children <id>` | 按阶段分组列出子任务 | |
