@@ -302,6 +302,14 @@ class DeployApprovalTests(unittest.TestCase):
             with self.subTest(job=name):
                 self.assertEqual(self.jobs[name]["environment"], RUNTIME)
 
+    def test_deploy_passes_the_run_bound_observation_owner_to_cutover(self):
+        # The controller commits this identity as the observation owner on a
+        # real transition; readback, confirm and rollback check against it.
+        deploy = self.jobs["deploy"]
+        step = next(s for s in deploy["steps"] if s.get("name") == C00_LOCAL_DEPLOY_STEP)
+        self.assertEqual(step["env"]["OBSERVATION_ID"], "${{ github.run_id }}-${{ github.run_attempt }}")
+        self.assertIn("--generation '$OBSERVATION_ID-$SOURCE_SHA' --observation '$OBSERVATION_ID'", step["run"])
+
     def test_deploy_pulls_with_the_job_token_not_a_stored_pat(self):
         # The registry login uses the job's own short-lived token, so no
         # personal access token has to be stored, rotated or revoked.
@@ -628,7 +636,7 @@ else:
         environment = {
             **os.environ, "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
             "HOME": str(self.home), "DEPLOY_LOG": str(self.log), "LIVE_TUPLE": str(live_path),
-            "CANDIDATE_SHA": candidate, "SOURCE_SHA": candidate,
+            "CANDIDATE_SHA": candidate, "SOURCE_SHA": candidate, "OBSERVATION_ID": "4242-1",
             "GITHUB_REPOSITORY": "cheese-work/multica", "GITHUB_OUTPUT": str(output),
             "GITHUB_STEP_SUMMARY": str(summary), "STUB_MAIN": main,
             "C00_COMPOSE_DIR": "/synthetic/compose", "RUNNER_TEMP": str(self.directory),
