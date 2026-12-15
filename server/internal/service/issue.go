@@ -721,8 +721,11 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 	}
 	// An agent's create directly in a started status is a start: it takes the
 	// assignee's WIP slot, so it is admitted before the row exists (CHE-12167).
+	var wipBypass *WIPBypass
 	if p.CreatorType == "agent" {
-		if err := AdmitWIPCreate(ctx, qtx, p.WorkspaceID, issueID, p.Status, p.AssigneeType, p.AssigneeID, p.Priority); err != nil {
+		var err error
+		wipBypass, err = AdmitWIPCreate(ctx, qtx, p.WorkspaceID, issueID, p.Status, p.AssigneeType, p.AssigneeID, p.Priority)
+		if err != nil {
 			return IssueCreateResult{}, err
 		}
 	}
@@ -796,6 +799,10 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 		// whether to heal and retry, and the transport reports a board-integrity
 		// problem instead of a generic create failure.
 		return IssueCreateResult{}, classifyIssueNumberCollision(fmt.Errorf("create issue: %w", err), issueNumber)
+	}
+
+	if err := wipBypass.Audit(ctx, qtx, issue); err != nil {
+		return IssueCreateResult{}, err
 	}
 
 	for _, blockerID := range p.BlockedBy {
