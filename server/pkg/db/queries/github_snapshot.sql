@@ -440,7 +440,7 @@ WHERE installation_id = sqlc.arg('installation_id')
   AND state IN ('open', 'draft')
   AND pr_number <> sqlc.arg('merged_pr_number')
   AND (snapshot_base_ref = sqlc.arg('base_ref') OR snapshot_base_ref = sqlc.arg('head_ref') OR snapshot_base_ref IS NULL)
-RETURNING installation_id, repo_owner, repo_name, pr_number;
+RETURNING id, workspace_id, installation_id, repo_owner, repo_name, pr_number;
 
 -- name: InvalidateGitHubPRMergeState :exec
 -- CHE-2796: a base-branch swap (pull_request.edited with changes.base) makes the

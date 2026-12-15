@@ -1584,6 +1584,38 @@ func (h *Handler) DeleteGitHubInstallation(w http.ResponseWriter, r *http.Reques
 
 // ── List PRs for an issue ───────────────────────────────────────────────────
 
+type viewRefresh int
+
+const (
+	// viewRefreshTTL refreshes only when the snapshot is missing or older than
+	// the view TTL.
+	viewRefreshTTL viewRefresh = iota
+	// viewRefreshSkip never refreshes: the PR is settled.
+	viewRefreshSkip
+	// viewRefreshPriority refreshes now: an open PR whose mergeability is
+	// undecided must converge while someone is looking at it.
+	viewRefreshPriority
+)
+
+// viewRefreshFor decides what opening an issue does for one linked PR. A merged
+// or closed PR whose snapshot already matches its head is final: re-fetching it
+// on every view only spends installation quota that open PRs need. An open or
+// draft PR with no merge verdict (cleared by a base-branch merge, or GitHub's
+// lazy "UNKNOWN") takes the priority path instead of waiting for the TTL.
+func viewRefreshFor(state string, snapshotCurrent bool, apiMergeable pgtype.Text) viewRefresh {
+	switch state {
+	case "merged", "closed":
+		if snapshotCurrent {
+			return viewRefreshSkip
+		}
+	case "open", "draft":
+		if !apiMergeable.Valid || strings.EqualFold(apiMergeable.String, "UNKNOWN") {
+			return viewRefreshPriority
+		}
+	}
+	return viewRefreshTTL
+}
+
 func (h *Handler) ListPullRequestsForIssue(w http.ResponseWriter, r *http.Request) {
 	issue, ok := h.loadIssueForUser(w, r, chi.URLParam(r, "id"))
 	if !ok {
@@ -1613,13 +1645,19 @@ func (h *Handler) ListPullRequestsForIssue(w http.ResponseWriter, r *http.Reques
 		// older than the view TTL, kick an async refresh. Non-blocking — the
 		// current (possibly stale) response is returned immediately and the
 		// fresh snapshot arrives via the pull_request:updated realtime event.
-		h.PRRefresh.MaybeEnqueueOnView(
-			row.InstallationID, row.RepoOwner, row.RepoName, row.PrNumber,
-			row.SnapshotFetchedAt.Time,
-			row.SnapshotFetchedAt.Valid &&
-				row.SnapshotHeadSha != "" &&
-				row.SnapshotHeadSha == row.HeadSha,
-		)
+		snapshotCurrent := row.SnapshotFetchedAt.Valid &&
+			row.SnapshotHeadSha != "" &&
+			row.SnapshotHeadSha == row.HeadSha
+		switch viewRefreshFor(row.State, snapshotCurrent, row.ApiMergeable) {
+		case viewRefreshSkip:
+		case viewRefreshPriority:
+			h.PRRefresh.EnqueuePriority(row.InstallationID, row.RepoOwner, row.RepoName, row.PrNumber)
+		default:
+			h.PRRefresh.MaybeEnqueueOnView(
+				row.InstallationID, row.RepoOwner, row.RepoName, row.PrNumber,
+				row.SnapshotFetchedAt.Time, snapshotCurrent,
+			)
+		}
 	}
 	// PRs from token-based providers (Forgejo / Gitea / GitLab) share the same
 	// card list. They live in their own provider-tagged tables, so they merge
@@ -2831,8 +2869,29 @@ func (h *Handler) refreshOpenPRsOnBase(ctx context.Context, p *ghPullRequestPayl
 		h.PRRefresh.EnqueueIfConsumed(ctx, r.InstallationID, r.RepoOwner, r.RepoName, r.PrNumber)
 		// CHE-4143: the layers above the merge are re-evaluated for stack linking.
 		h.enqueueStackLinkNumber(r.InstallationID, r.RepoOwner, r.RepoName, r.PrNumber)
+		// The cleared verdict is already stored: tell open issue pages now, so
+		// they stop showing the old merge state while the refresh is pending.
+		h.publishInvalidatedPullRequest(ctx, r.ID, r.WorkspaceID)
 	}
 	return nil
+}
+
+// publishInvalidatedPullRequest makes open issue pages refetch the PR list for
+// a pull request whose stored merge state was just cleared.
+func (h *Handler) publishInvalidatedPullRequest(ctx context.Context, prID, workspaceID pgtype.UUID) {
+	issueIDs, err := h.Queries.ListIssueIDsForPullRequest(ctx, prID)
+	if err != nil {
+		slog.Warn("github: failed to list issues of invalidated pull request", "err", err, "pr_id", uuidToString(prID))
+		return
+	}
+	linked := make([]string, 0, len(issueIDs))
+	for _, id := range issueIDs {
+		linked = append(linked, uuidToString(id))
+	}
+	h.publish(protocol.EventPullRequestUpdated, uuidToString(workspaceID), "system", "", map[string]any{
+		"pr_id":            uuidToString(prID),
+		"linked_issue_ids": linked,
+	})
 }
 
 func dispatchMergedPRWakeups(issueIDs []pgtype.UUID, dispatch func(pgtype.UUID) error, publish func()) error {
