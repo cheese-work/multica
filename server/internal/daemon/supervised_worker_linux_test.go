@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +29,8 @@ type workerServer struct {
 	register map[string]int // daemon id -> registrations
 	claims   map[string]int // daemon id -> claim polls
 	dereg    map[string]int // runtime id -> deregistrations
+	// rejectRegister makes every registration fail with a server error.
+	rejectRegister atomic.Bool
 }
 
 func newWorkerServer(t *testing.T) *workerServer {
@@ -46,6 +49,8 @@ func newWorkerServer(t *testing.T) *workerServer {
 			_ = json.NewEncoder(w).Encode(WorkspaceReposResponse{WorkspaceID: "ws-1", ReposVersion: "v1"})
 		case r.URL.Path == "/api/daemon/workspaces/ws-1/runtime-profiles":
 			_ = json.NewEncoder(w).Encode(RuntimeProfilesResponse{WorkspaceID: "ws-1"})
+		case r.URL.Path == "/api/daemon/register" && s.rejectRegister.Load():
+			http.Error(w, "registration refused", http.StatusInternalServerError)
 		case r.URL.Path == "/api/daemon/register":
 			s.mu.Lock()
 			s.register[id]++
@@ -132,6 +137,11 @@ func workerTestConfig(t *testing.T, serverURL, daemonID, profile string) Config 
 	}
 }
 
+// staticConfig is a config loader that always returns cfg.
+func staticConfig(cfg Config) func() (Config, error) {
+	return func() (Config, error) { return cfg, nil }
+}
+
 func writeProfileToken(t *testing.T, profile string) {
 	t.Helper()
 	home, err := os.UserHomeDir()
@@ -168,13 +178,14 @@ func attachedClient(t *testing.T, gen string) *supervisor.ServiceClient {
 	return client
 }
 
-// A prepared candidate holds its task listener and nothing else: no
-// registration, no claim, until the supervisor activates it.
-func TestSupervisedWorkerClaimsNothingUntilActivated(t *testing.T) {
+// A prepared candidate holds its task listener and nothing else. Activation
+// proves it can register, and it still claims nothing until the supervisor has
+// committed it and attached the budget.
+func TestSupervisedWorkerClaimsNothingUntilCommitted(t *testing.T) {
 	redirectTestHome(t, t.TempDir())
 	writeProfileToken(t, "sw-activate")
 	srv := newWorkerServer(t)
-	w := NewSupervisedWorker(workerTestConfig(t, srv.URL, "gen-a", "sw-activate"), quietLogger())
+	w := NewSupervisedWorker(staticConfig(workerTestConfig(t, srv.URL, "gen-a", "sw-activate")), quietLogger())
 	cb := w.Callbacks()
 
 	info, err := cb.OnPrepared()
@@ -192,10 +203,44 @@ func TestSupervisedWorkerClaimsNothingUntilActivated(t *testing.T) {
 	if err := cb.OnActivate(context.Background(), 1); err != nil {
 		t.Fatalf("OnActivate: %v", err)
 	}
+	if srv.registered("gen-a") == 0 {
+		t.Fatal("activation returned before the candidate registered")
+	}
+	time.Sleep(300 * time.Millisecond)
+	if n := srv.claimed("gen-a"); n != 0 {
+		t.Fatalf("activated but uncommitted candidate claimed %d times", n)
+	}
+
 	cb.OnServiceClient(attachedClient(t, "gen-a"))
-	waitUntil(t, "first claim after activation", 5*time.Second, func() bool { return srv.claimed("gen-a") > 0 })
+	waitUntil(t, "first claim after commit", 5*time.Second, func() bool { return srv.claimed("gen-a") > 0 })
 	if err := cb.OnShutdown(context.Background()); err != nil {
 		t.Fatalf("OnShutdown: %v", err)
+	}
+}
+
+// A candidate whose registration fails must fail activation, so the supervisor
+// never commits it, and stopping it must leave the shared runtimes online.
+func TestSupervisedWorkerActivationFailsWhenRegistrationFails(t *testing.T) {
+	redirectTestHome(t, t.TempDir())
+	writeProfileToken(t, "sw-regfail")
+	srv := newWorkerServer(t)
+	srv.rejectRegister.Store(true)
+	w := NewSupervisedWorker(staticConfig(workerTestConfig(t, srv.URL, "shared", "sw-regfail")), quietLogger())
+	cb := w.Callbacks()
+	if _, err := cb.OnPrepared(); err != nil {
+		t.Fatal(err)
+	}
+	if err := cb.OnActivate(context.Background(), 1); err == nil {
+		t.Fatal("OnActivate succeeded although registration failed")
+	}
+	if err := cb.OnShutdown(context.Background()); err != nil {
+		t.Fatalf("OnShutdown: %v", err)
+	}
+	if n := srv.claimed("shared"); n != 0 {
+		t.Fatalf("failed candidate claimed %d times", n)
+	}
+	if n := srv.deregistered("shared"); n != 0 {
+		t.Fatalf("failed candidate deregistered runtimes it did not own (%d)", n)
 	}
 }
 
@@ -203,7 +248,7 @@ func TestSupervisedWorkerQuiesceStopsClaimsAndResumeRestartsThem(t *testing.T) {
 	redirectTestHome(t, t.TempDir())
 	writeProfileToken(t, "sw-quiesce")
 	srv := newWorkerServer(t)
-	w := NewSupervisedWorker(workerTestConfig(t, srv.URL, "gen-q", "sw-quiesce"), quietLogger())
+	w := NewSupervisedWorker(staticConfig(workerTestConfig(t, srv.URL, "gen-q", "sw-quiesce")), quietLogger())
 	cb := w.Callbacks()
 	info, err := cb.OnPrepared()
 	if err != nil {
@@ -237,45 +282,134 @@ func TestSupervisedWorkerQuiesceStopsClaimsAndResumeRestartsThem(t *testing.T) {
 	}
 }
 
-// The active worker deregisters its runtimes on stop. A drainer, which the
-// successor already registered over, must leave them online.
-func TestSupervisedWorkerShutdownDeregistersOnlyWhenActive(t *testing.T) {
+// Who deregisters on stop is decided by ownership, not by whether claims are
+// paused: the active worker does, and so does an incumbent that was only
+// quiesced (a maintenance hold). A retired drainer and a candidate that never
+// committed must not, because their successor or incumbent owns the runtimes.
+func TestSupervisedWorkerShutdownDeregistersOnlyWhenItOwnsTheRuntimes(t *testing.T) {
 	redirectTestHome(t, t.TempDir())
 	writeProfileToken(t, "sw-stop")
-	run := func(id string, drainer bool) *workerServer {
-		srv := newWorkerServer(t)
-		w := NewSupervisedWorker(workerTestConfig(t, srv.URL, id, "sw-stop"), quietLogger())
-		cb := w.Callbacks()
-		if _, err := cb.OnPrepared(); err != nil {
-			t.Fatal(err)
-		}
-		if err := cb.OnActivate(context.Background(), 1); err != nil {
-			t.Fatal(err)
-		}
-		cb.OnServiceClient(attachedClient(t, id))
-		waitUntil(t, "registration", 5*time.Second, func() bool { return srv.claimed(id) > 0 })
-		if drainer {
-			if _, err := cb.OnQuiesce(context.Background()); err != nil {
+	for _, tc := range []struct {
+		name      string
+		commit    bool
+		quiesce   bool
+		retire    bool
+		wantDereg bool
+	}{
+		{"active", true, false, false, true},
+		{"quiesced incumbent without a successor", true, true, false, true},
+		{"retired drainer", true, true, true, false},
+		{"uncommitted candidate", false, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newWorkerServer(t)
+			w := NewSupervisedWorker(staticConfig(workerTestConfig(t, srv.URL, "shared", "sw-stop")), quietLogger())
+			cb := w.Callbacks()
+			if _, err := cb.OnPrepared(); err != nil {
 				t.Fatal(err)
 			}
-		}
-		if err := cb.OnShutdown(context.Background()); err != nil {
-			t.Fatalf("OnShutdown(%s): %v", id, err)
-		}
-		return srv
+			if err := cb.OnActivate(context.Background(), 1); err != nil {
+				t.Fatal(err)
+			}
+			if tc.commit {
+				cb.OnServiceClient(attachedClient(t, "shared"))
+				waitUntil(t, "claims", 5*time.Second, func() bool { return srv.claimed("shared") > 0 })
+			}
+			if tc.quiesce {
+				if _, err := cb.OnQuiesce(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.retire {
+				cb.OnRetire()
+			}
+			if err := cb.OnShutdown(context.Background()); err != nil {
+				t.Fatalf("OnShutdown: %v", err)
+			}
+			if got := srv.deregistered("shared") > 0; got != tc.wantDereg {
+				t.Fatalf("deregistered = %v, want %v", got, tc.wantDereg)
+			}
+		})
 	}
-	if srv := run("active", false); srv.deregistered("active") == 0 {
-		t.Fatal("stopping the active worker left its runtimes online")
+}
+
+// A retired drainer stops registering and polling at once, before Shutdown, and
+// keeps no claim loop alive.
+func TestSupervisedWorkerRetireStopsControlLoopsImmediately(t *testing.T) {
+	redirectTestHome(t, t.TempDir())
+	writeProfileToken(t, "sw-retire")
+	srv := newWorkerServer(t)
+	w := NewSupervisedWorker(staticConfig(workerTestConfig(t, srv.URL, "gen-r", "sw-retire")), quietLogger())
+	cb := w.Callbacks()
+	if _, err := cb.OnPrepared(); err != nil {
+		t.Fatal(err)
 	}
-	if srv := run("drainer", true); srv.deregistered("drainer") != 0 {
-		t.Fatal("stopping a drainer deregistered runtimes its successor owns")
+	if err := cb.OnActivate(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	cb.OnServiceClient(attachedClient(t, "gen-r"))
+	waitUntil(t, "claims", 5*time.Second, func() bool { return srv.claimed("gen-r") > 0 })
+	if _, err := cb.OnQuiesce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	cb.OnRetire()
+	waitUntil(t, "control loops stop", 5*time.Second, func() bool {
+		n := srv.claimed("gen-r")
+		time.Sleep(100 * time.Millisecond)
+		return srv.claimed("gen-r") == n
+	})
+	if err := cb.OnResume(context.Background(), 2); err == nil {
+		t.Fatal("a retired drainer resumed claiming")
+	}
+	if err := cb.OnShutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if srv.deregistered("gen-r") != 0 {
+		t.Fatal("retired drainer deregistered runtimes")
+	}
+}
+
+// Legacy self-reload and release polling are off in a supervised worker, and
+// the daemon ending without a stop request ends the worker.
+func TestSupervisedWorkerLegacyReloadOffAndUnexpectedExitIsReported(t *testing.T) {
+	redirectTestHome(t, t.TempDir())
+	writeProfileToken(t, "sw-life")
+	srv := newWorkerServer(t)
+	cfg := workerTestConfig(t, srv.URL, "gen-l", "sw-life")
+	cfg.AutoUpdateEnabled = true
+	cfg.AutoReloadEnabled = true
+	w := NewSupervisedWorker(staticConfig(cfg), quietLogger())
+	failed := make(chan error, 1)
+	w.onRunFailed = func(err error) { failed <- err }
+	cb := w.Callbacks()
+	if _, err := cb.OnPrepared(); err != nil {
+		t.Fatal(err)
+	}
+	if w.daemon().cfg.AutoUpdateEnabled || w.daemon().cfg.AutoReloadEnabled {
+		t.Fatal("supervised worker kept legacy update or self-reload on")
+	}
+	if err := cb.OnActivate(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	cb.OnServiceClient(attachedClient(t, "gen-l"))
+	waitUntil(t, "claims", 5*time.Second, func() bool { return srv.claimed("gen-l") > 0 })
+
+	// What triggerRestart does: cancel the daemon's own context.
+	w.daemon().cancelFunc()
+	select {
+	case <-failed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("daemon exit without a stop request was not reported")
+	}
+	if err := cb.OnShutdown(context.Background()); err != nil {
+		t.Fatalf("OnShutdown: %v", err)
 	}
 }
 
 func TestSupervisedWorkerPrepareFailsClosedWithoutCredentials(t *testing.T) {
 	redirectTestHome(t, t.TempDir())
 	srv := newWorkerServer(t)
-	w := NewSupervisedWorker(workerTestConfig(t, srv.URL, "gen-x", "sw-nocreds"), quietLogger())
+	w := NewSupervisedWorker(staticConfig(workerTestConfig(t, srv.URL, "gen-x", "sw-nocreds")), quietLogger())
 	cb := w.Callbacks()
 	if _, err := cb.OnPrepared(); err == nil {
 		t.Fatal("OnPrepared succeeded without credentials")
@@ -290,7 +424,7 @@ func TestSupervisedWorkerPrepareFailsClosedWithoutCredentials(t *testing.T) {
 }
 
 func TestSupervisedWorkerActivateBeforePrepareIsRefused(t *testing.T) {
-	w := NewSupervisedWorker(Config{}, quietLogger())
+	w := NewSupervisedWorker(staticConfig(Config{}), quietLogger())
 	if err := w.Callbacks().OnActivate(context.Background(), 1); err == nil {
 		t.Fatal("OnActivate succeeded before OnPrepared")
 	}
@@ -304,9 +438,12 @@ func TestSupervisedWorkerHelperMain(t *testing.T) {
 	}
 	// TestMain isolated HOME for this process; the parent's holds the token.
 	redirectTestHome(t, os.Getenv("SUPERVISED_WORKER_HOME"))
-	cfg := workerTestConfig(t, os.Getenv("SUPERVISED_WORKER_SERVER"), os.Getenv("SUPERVISED_WORKER_ID"), "sw-real")
-	cfg.WorkspacesRoot = os.Getenv("SUPERVISED_WORKER_ROOT")
-	err := RunSupervisedWorker(context.Background(), os.Getenv, cfg, quietLogger())
+	load := func() (Config, error) {
+		cfg := workerTestConfig(t, os.Getenv("SUPERVISED_WORKER_SERVER"), os.Getenv("SUPERVISED_WORKER_ID"), "sw-real")
+		cfg.WorkspacesRoot = os.Getenv("SUPERVISED_WORKER_ROOT")
+		return cfg, nil
+	}
+	err := RunSupervisedWorker(context.Background(), os.Getenv, load, quietLogger())
 	if err != nil && !errors.Is(err, supervisor.ErrSupervisorLost) {
 		os.Stderr.WriteString(err.Error() + "\n")
 		os.Exit(1)
@@ -314,11 +451,19 @@ func TestSupervisedWorkerHelperMain(t *testing.T) {
 	os.Exit(0)
 }
 
-// The CHE-11948 handover transaction starts a real worker process, hands over
-// to a second one and stops both. The first stops claiming when it is
-// quiesced, the second claims only once active, and stopping the supervisor
-// leaves nothing running.
-func TestSupervisedWorkerRealProcessHandover(t *testing.T) {
+type realWorkers struct {
+	t      *testing.T
+	srv    *workerServer
+	sup    *supervisor.Supervisor
+	exe    string
+	digest string
+	stop   func()
+}
+
+// startRealWorkers runs a supervisor whose first generation is a real worker
+// process, labelled id at the fake control plane, and waits for it to be active.
+func startRealWorkers(t *testing.T, id string) *realWorkers {
+	t.Helper()
 	home := t.TempDir()
 	redirectTestHome(t, home)
 	writeProfileToken(t, "sw-real")
@@ -327,11 +472,10 @@ func TestSupervisedWorkerRealProcessHandover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := supervisor.VerifyBinaryFile(exe, "")
+	bid, err := supervisor.VerifyBinaryFile(exe, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	root := filepath.Join(t.TempDir(), "workspaces")
 	workerLog := filepath.Join(t.TempDir(), "workers.log")
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -342,14 +486,14 @@ func TestSupervisedWorkerRealProcessHandover(t *testing.T) {
 	sup, err := supervisor.New(supervisor.Config{
 		StateDir:     t.TempDir(),
 		WorkerBinary: exe,
-		ExpectedHash: id.Digest,
+		ExpectedHash: bid.Digest,
 		WorkerArgs:   []string{"-test.run=^TestSupervisedWorkerHelperMain$"},
 		WorkerEnv: []string{
 			"SUPERVISED_WORKER_HELPER=1",
 			"SUPERVISED_WORKER_HOME=" + home,
 			"SUPERVISED_WORKER_SERVER=" + srv.URL,
-			"SUPERVISED_WORKER_ROOT=" + root,
-			"SUPERVISED_WORKER_ID=gen-1",
+			"SUPERVISED_WORKER_ROOT=" + filepath.Join(t.TempDir(), "workspaces"),
+			"SUPERVISED_WORKER_ID=" + id,
 		},
 		MaxConcurrentTasks: 2,
 		AttemptTimeout:     20 * time.Second,
@@ -373,40 +517,93 @@ func TestSupervisedWorkerRealProcessHandover(t *testing.T) {
 			if err != nil && !errors.Is(err, context.Canceled) {
 				t.Errorf("supervisor stop: %v", err)
 			}
-		case <-time.After(20 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Error("supervisor did not stop")
 		}
 	}
-	defer stop()
-
+	t.Cleanup(stop)
 	waitUntil(t, "first generation active", 20*time.Second, func() bool { return sup.Snapshot().State == supervisor.StateActive })
-	waitUntil(t, "first generation claims", 10*time.Second, func() bool { return srv.claimed("gen-1") > 0 })
-	if n := srv.claimed("gen-2"); n != 0 {
+	waitUntil(t, "first generation claims", 10*time.Second, func() bool { return srv.claimed(id) > 0 })
+	return &realWorkers{t: t, srv: srv, sup: sup, exe: exe, digest: bid.Digest, stop: stop}
+}
+
+func (r *realWorkers) handoverTo(id string) supervisor.HandoverReceipt {
+	r.t.Helper()
+	n := len(r.sup.Snapshot().Handovers)
+	if err := r.sup.RequestHandover(supervisor.Target{
+		WorkerBinary: r.exe,
+		ExpectedHash: r.digest,
+		WorkerEnv:    []string{"SUPERVISED_WORKER_ID=" + id},
+	}); err != nil {
+		r.t.Fatalf("RequestHandover: %v", err)
+	}
+	waitUntil(r.t, "handover receipt", 40*time.Second, func() bool { return len(r.sup.Snapshot().Handovers) > n })
+	return r.sup.Snapshot().Handovers[n]
+}
+
+// The CHE-11948 handover transaction starts a real worker process, hands over to
+// a second one and stops both. The first stops claiming when it is quiesced,
+// the second claims only once active, and the drainer never deregisters.
+func TestSupervisedWorkerRealProcessHandover(t *testing.T) {
+	r := startRealWorkers(t, "gen-1")
+	if n := r.srv.claimed("gen-2"); n != 0 {
 		t.Fatalf("second generation claimed %d times before it exists", n)
 	}
-
-	if err := sup.RequestHandover(supervisor.Target{
-		WorkerBinary: exe,
-		ExpectedHash: id.Digest,
-		WorkerEnv:    []string{"SUPERVISED_WORKER_ID=gen-2"},
-	}); err != nil {
-		t.Fatalf("RequestHandover: %v", err)
-	}
-	waitUntil(t, "handover receipt", 30*time.Second, func() bool { return len(sup.Snapshot().Handovers) > 0 })
-	rec := sup.Snapshot().Handovers[0]
+	rec := r.handoverTo("gen-2")
 	if rec.Outcome != supervisor.HandoverCompleted {
 		t.Fatalf("handover outcome = %s (%s), want completed", rec.Outcome, rec.Reason)
 	}
-	waitUntil(t, "second generation claims", 10*time.Second, func() bool { return srv.claimed("gen-2") > 0 })
-	first := srv.claimed("gen-1")
+	waitUntil(t, "second generation claims", 10*time.Second, func() bool { return r.srv.claimed("gen-2") > 0 })
+	first := r.srv.claimed("gen-1")
 	time.Sleep(300 * time.Millisecond)
-	if after := srv.claimed("gen-1"); after != first {
+	if after := r.srv.claimed("gen-1"); after != first {
 		t.Fatalf("drained first generation kept claiming (%d -> %d)", first, after)
 	}
+	waitUntil(t, "drainer retired", 20*time.Second, func() bool { return r.sup.Snapshot().Drainer == nil })
 
-	stop()
-	waitUntil(t, "active worker deregistered", 5*time.Second, func() bool { return srv.deregistered("gen-2") > 0 })
-	if n := srv.deregistered("gen-1"); n != 0 {
+	r.stop()
+	waitUntil(t, "active worker deregistered", 5*time.Second, func() bool { return r.srv.deregistered("gen-2") > 0 })
+	if n := r.srv.deregistered("gen-1"); n != 0 {
 		t.Fatalf("drained generation deregistered runtimes it no longer owns (%d)", n)
+	}
+}
+
+// Both generations are the same daemon identity, as in production: the runtimes
+// are shared, so a drainer stopping must leave them online until the active
+// worker stops.
+func TestSupervisedWorkerRealProcessDrainerLeavesSharedRuntimesOnline(t *testing.T) {
+	r := startRealWorkers(t, "shared")
+	rec := r.handoverTo("shared")
+	if rec.Outcome != supervisor.HandoverCompleted {
+		t.Fatalf("handover outcome = %s (%s), want completed", rec.Outcome, rec.Reason)
+	}
+	waitUntil(t, "drainer retired", 20*time.Second, func() bool { return r.sup.Snapshot().Drainer == nil })
+	if n := r.srv.deregistered("shared"); n != 0 {
+		t.Fatalf("drainer shutdown deregistered the shared runtimes (%d)", n)
+	}
+	r.stop()
+	waitUntil(t, "active worker deregistered", 5*time.Second, func() bool { return r.srv.deregistered("shared") > 0 })
+}
+
+// A candidate whose registration fails never commits: the supervisor rolls back,
+// the incumbent keeps claiming, and the shared runtimes stay online.
+func TestSupervisedWorkerRealProcessFailedCandidateRollsBack(t *testing.T) {
+	r := startRealWorkers(t, "shared")
+	incumbent := r.sup.Snapshot().ActiveWorker.GenerationID
+	r.srv.rejectRegister.Store(true)
+	rec := r.handoverTo("shared")
+	if rec.Outcome != supervisor.HandoverRolledBack && rec.Outcome != supervisor.HandoverAbortedPrepare {
+		t.Fatalf("handover outcome = %s (%s), want the candidate refused", rec.Outcome, rec.Reason)
+	}
+	r.srv.rejectRegister.Store(false)
+	snap := r.sup.Snapshot()
+	if snap.State != supervisor.StateActive || snap.ActiveWorker == nil || snap.ActiveWorker.GenerationID != incumbent {
+		t.Fatalf("incumbent not active after a failed candidate: %+v", snap)
+	}
+	waitUntil(t, "incumbent resumed", 20*time.Second, func() bool { return len(r.sup.Snapshot().Handovers) > 0 })
+	before := r.srv.claimed("shared")
+	waitUntil(t, "incumbent claims again", 10*time.Second, func() bool { return r.srv.claimed("shared") > before })
+	if n := r.srv.deregistered("shared"); n != 0 {
+		t.Fatalf("failed candidate deregistered the incumbent's runtimes (%d)", n)
 	}
 }

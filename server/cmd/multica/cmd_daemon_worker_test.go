@@ -72,14 +72,21 @@ func TestBuiltMulticaBinarySupervisorSmokeAndDirectWorkerRefusal(t *testing.T) {
 		t.Fatalf("go build cmd/multica failed: %v\n%s", err, out)
 	}
 
-	// Direct launch of the real compiled binary in worker mode must fail closed.
-	directCmd := exec.Command(binPath, supervisor.WorkerHelperArg)
+	// Direct launch of the real compiled binary in worker mode must fail closed
+	// and leave no state behind: no profile, no daemon id, no config.
+	untouched := t.TempDir()
+	directCmd := exec.Command(binPath, supervisor.WorkerHelperArg, "--profile", "direct")
+	directCmd.Env = append(os.Environ(), "HOME="+untouched, "USERPROFILE="+untouched)
 	out, err := directCmd.CombinedOutput()
 	if err == nil {
 		t.Fatalf("direct launch of %s %s unexpectedly succeeded: %s", binPath, supervisor.WorkerHelperArg, out)
 	}
 	if !strings.Contains(string(out), supervisor.ErrMissingParentChannel.Error()) {
 		t.Fatalf("direct worker launch output = %q, want %q", string(out), supervisor.ErrMissingParentChannel)
+	}
+
+	if entries, err := os.ReadDir(untouched); err != nil || len(entries) != 0 {
+		t.Fatalf("direct worker launch touched its home: %v (err %v)", entries, err)
 	}
 
 	// The worker is a real daemon: it needs a profile with credentials and a

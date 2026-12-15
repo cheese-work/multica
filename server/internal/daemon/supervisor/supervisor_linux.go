@@ -785,7 +785,11 @@ type WorkerCallbacks struct {
 	OnQuiesce       func(ctx context.Context) (QuiescedPayload, error)
 	OnResume        func(ctx context.Context, epoch uint64) error
 	OnShutdown      func(ctx context.Context) error
-	OnParentDeath   func()
+	// OnRetire runs when the supervisor commits a successor. The worker is a
+	// drainer from then on. It is sent after the commit, so a worker that is
+	// rolled back or stopped without a successor never receives it.
+	OnRetire      func()
+	OnParentDeath func()
 }
 
 // RunWorker executes the worker side of the Slice 1 supervisor socketpair
@@ -994,6 +998,10 @@ func RunWorker(ctx context.Context, getenv func(string) string, cb WorkerCallbac
 				}
 				if merr := sendWorkerEnvelope(MsgActiveAck, epochs.Current(), ActiveAckPayload{Epoch: epochs.Current()}); merr != nil {
 					return fmt.Errorf("send resume active ack: %w", merr)
+				}
+			case MsgRetire:
+				if cb.OnRetire != nil {
+					cb.OnRetire()
 				}
 			case MsgShutdown:
 				var cleanErr error

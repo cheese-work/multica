@@ -56,21 +56,17 @@ func daemonWorkerConfig(profile string) (daemon.Config, error) {
 }
 
 // runDaemonWorker is the worker a supervisor starts, hands over to and stops.
-// It refuses to run without the supervisor's inherited channel, and nothing in
-// the default start path launches it.
+// It refuses to run without the supervisor's inherited channel, before it reads
+// or writes any config or state, and nothing in the default start path
+// launches it.
 func runDaemonWorker(args []string) int {
 	profile, ok := parseDaemonWorkerArgs(args)
 	if !ok {
 		fmt.Fprintln(os.Stderr, "daemon worker accepts only --profile <name>")
 		return 2
 	}
-	cfg, err := daemonWorkerConfig(profile)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
-	}
 	logger := logger_pkg.NewWriterLoggerDefault("daemon", os.Stderr, resolveDaemonLogLevel(""), true)
-	if err := daemon.RunSupervisedWorker(context.Background(), os.Getenv, cfg, logger); err != nil {
+	if err := daemon.RunSupervisedWorker(context.Background(), os.Getenv, func() (daemon.Config, error) { return daemonWorkerConfig(profile) }, logger); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}

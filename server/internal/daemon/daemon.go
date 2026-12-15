@@ -895,6 +895,10 @@ type Daemon struct {
 	// and cleared by trySelfReload, read by /health. Diagnostic only.
 	reloadPendingReason atomic.Pointer[string]
 
+	// startupGate, when set, runs after startup preflight and blocks until the
+	// daemon may start its loops. Set before Run; supervised workers only.
+	startupGate func(ctx context.Context) error
+
 	// claimMu guards pauseClaims and claimsInFlight. It is held only for the
 	// microseconds it takes to make a decision; ClaimTask itself runs without
 	// the lock so a slow per-runtime claim cannot stall auto-update or any
@@ -2623,6 +2627,14 @@ func (d *Daemon) run(ctx context.Context, healthLn net.Listener) error {
 			d.deregisterRuntimes()
 		}
 	}()
+
+	// A supervised worker holds here until its handover commits, so a candidate
+	// that registered cannot claim, poll or report before it is the active one.
+	if d.startupGate != nil {
+		if err := d.startupGate(controlCtx); err != nil {
+			return err
+		}
+	}
 
 	// Start workspace sync loop to discover newly created workspaces.
 	go d.workspaceSyncLoop(controlCtx)

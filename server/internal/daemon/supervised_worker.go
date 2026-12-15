@@ -12,27 +12,45 @@ import (
 	"github.com/multica-ai/multica/server/internal/daemon/supervisor"
 )
 
-// supervisedWorkerStopTimeout bounds how long a stop waits for the daemon's
-// own shutdown (in-flight task cleanup) before reporting it unconfirmed.
-const supervisedWorkerStopTimeout = 30 * time.Second
+const (
+	// supervisedWorkerStopTimeout bounds how long a stop waits for the daemon's
+	// own shutdown (in-flight task cleanup) before reporting it unconfirmed.
+	supervisedWorkerStopTimeout = 30 * time.Second
+	// supervisedWorkerStartTimeout bounds daemon startup during activation. The
+	// supervisor enforces its own, shorter deadline; this only stops a hung
+	// startup from outliving it.
+	supervisedWorkerStartTimeout = 30 * time.Second
+)
 
 // SupervisedWorker adapts a Daemon to the supervisor's worker protocol so the
 // handover transaction can start it, hand over to it and stop it.
 //
 // The phases map onto the protocol one to one:
 //
-//   - Prepare resolves credentials and binds the generation-private task
-//     listener. It registers nothing and claims nothing.
-//   - Activate, then the service client the supervisor attaches right after
-//     the active acknowledgement, start the daemon. Claiming begins here and
-//     never earlier, so an unused candidate stays inert.
+//   - Prepare loads the config, resolves credentials and binds the
+//     generation-private task listener. It registers and claims nothing.
+//   - Activate starts the daemon and returns only once startup, including
+//     runtime registration, succeeded. The daemon then waits at a gate. A
+//     candidate whose startup fails fails its activation, so the supervisor
+//     never commits it and resumes the incumbent. The supervisor does not
+//     serve a candidate before it commits, so nothing here may call it.
+//   - The service client the supervisor attaches right after the active
+//     acknowledgement is the commit: the budget is attached and the gate
+//     opens, so claiming begins here and never earlier.
 //   - Quiesce and Resume pause and restore claiming without touching tasks.
-//   - Shutdown stops the daemon. A quiesced worker is a drainer: its
-//     successor owns the runtime registrations, so it leaves them online.
+//   - Retire follows a successor's commit. The worker is a drainer: it stops
+//     registering, heartbeating and polling at once and finishes its tasks.
+//   - Shutdown stops the daemon. Only a worker that owns the runtimes
+//     deregisters them: the active one, or an incumbent that was merely
+//     quiesced. A retired drainer and a candidate that never committed leave
+//     them to their successor or incumbent.
+//
+// Legacy auto-update and self-reload are off: they restart the process by
+// cancelling the daemon, which a supervised worker cannot do.
 //
 // Nothing in the default start path constructs a SupervisedWorker.
 type SupervisedWorker struct {
-	cfg    Config
+	load   func() (Config, error)
 	logger *slog.Logger
 
 	// d is set by Prepare and read by the later callbacks, which the
@@ -44,24 +62,38 @@ type SupervisedWorker struct {
 	runCtx  context.Context
 	stopRun context.CancelFunc
 	runDone chan struct{}
+	runErr  error
 
-	// quiesced is true between a successful Quiesce and the Resume that undoes
-	// it: the worker is a drainer and no longer owns the runtimes.
-	quiesced atomic.Bool
+	// startupDone closes once the daemon finished startup and holds at its
+	// gate. gate closes at commit.
+	startupDone chan struct{}
+	gate        chan struct{}
+
+	// committed is true once the supervisor made this worker active. retired is
+	// true once a successor committed over it.
+	committed atomic.Bool
+	retired   atomic.Bool
+	// expectExit is set before anything the adapter does that ends the daemon
+	// (retire, stop), so that ending is not reported as a failure.
+	expectExit atomic.Bool
 
 	// onRunFailed reports an unexpected end of the daemon so the worker
 	// process can exit and the supervisor sees it lost.
 	onRunFailed func(error)
 }
 
-// NewSupervisedWorker returns an adapter for cfg. WorkerMode is forced on, and
-// claiming is gated by the adapter, never by cfg.
-func NewSupervisedWorker(cfg Config, logger *slog.Logger) *SupervisedWorker {
-	cfg.WorkerMode = true
-	cfg.StartPaused = false
-	cfg.BudgetClient = nil
+// NewSupervisedWorker returns an adapter. load runs at Prepare, after the
+// supervisor channel is adopted, so a direct launch never reaches it. The
+// adapter forces WorkerMode and turns legacy update and self-reload off.
+func NewSupervisedWorker(load func() (Config, error), logger *slog.Logger) *SupervisedWorker {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &SupervisedWorker{cfg: cfg, logger: logger, runCtx: ctx, stopRun: cancel, runDone: make(chan struct{})}
+	return &SupervisedWorker{
+		load: load, logger: logger,
+		runCtx: ctx, stopRun: cancel,
+		runDone:     make(chan struct{}),
+		startupDone: make(chan struct{}),
+		gate:        make(chan struct{}),
+	}
 }
 
 // Callbacks returns the supervisor worker callbacks backed by w.
@@ -72,13 +104,23 @@ func (w *SupervisedWorker) Callbacks() supervisor.WorkerCallbacks {
 		OnServiceClient: w.attach,
 		OnQuiesce:       w.quiesce,
 		OnResume:        w.resume,
+		OnRetire:        w.retire,
 		OnShutdown:      w.shutdown,
 		OnParentDeath:   w.parentDeath,
 	}
 }
 
 func (w *SupervisedWorker) prepare() (supervisor.PreparedInfo, error) {
-	d := New(w.cfg, w.logger)
+	cfg, err := w.load()
+	if err != nil {
+		return supervisor.PreparedInfo{}, err
+	}
+	cfg.WorkerMode = true
+	cfg.StartPaused = false
+	cfg.BudgetClient = nil
+	cfg.AutoUpdateEnabled = false
+	cfg.AutoReloadEnabled = false
+	d := New(cfg, w.logger)
 	if err := d.resolveAuth(); err != nil {
 		return supervisor.PreparedInfo{}, err
 	}
@@ -86,49 +128,110 @@ func (w *SupervisedWorker) prepare() (supervisor.PreparedInfo, error) {
 	if err != nil {
 		return supervisor.PreparedInfo{}, err
 	}
+	d.startupGate = w.holdAtGate
 	w.mu.Lock()
 	w.d = d
 	w.mu.Unlock()
 	return supervisor.PreparedInfo{
-		CLIVersion:     w.cfg.CLIVersion,
-		CLICommit:      w.cfg.CLICommit,
+		CLIVersion:     cfg.CLIVersion,
+		CLICommit:      cfg.CLICommit,
 		TaskListenAddr: addr,
 		Ready:          true,
 	}, nil
 }
 
-func (w *SupervisedWorker) activate(_ context.Context, _ uint64) error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.d == nil {
-		return errors.New("supervised worker activated before it was prepared")
+// holdAtGate is the daemon's startup gate: startup succeeded, now wait for the
+// commit.
+func (w *SupervisedWorker) holdAtGate(ctx context.Context) error {
+	close(w.startupDone)
+	select {
+	case <-w.gate:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-	return nil
 }
 
-// attach receives the supervisor service client and starts the daemon on it.
-// The client exists only once the worker is active, which is why starting the
-// daemon waits for it: every claim goes through the supervisor's budget.
-func (w *SupervisedWorker) attach(client *supervisor.ServiceClient) {
+func (w *SupervisedWorker) activate(ctx context.Context, _ uint64) error {
 	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.d == nil || w.started {
-		return
+	d := w.d
+	if d == nil {
+		w.mu.Unlock()
+		return errors.New("supervised worker activated before it was prepared")
+	}
+	if w.started {
+		w.mu.Unlock()
+		return errors.New("supervised worker activated twice")
 	}
 	w.started = true
-	d := w.d
-	d.cfg.BudgetClient = client
-	d.attachOwnershipSignals()
+	w.mu.Unlock()
+
 	go func() {
-		defer close(w.runDone)
 		err := d.Run(w.runCtx)
-		if err != nil && !errors.Is(err, context.Canceled) && w.runCtx.Err() == nil {
+		w.mu.Lock()
+		w.runErr = err
+		w.mu.Unlock()
+		// Only a stop the adapter asked for is expected. The daemon cancelling
+		// itself, as its legacy restart does, or returning nil is a lost worker.
+		requested := w.expectExit.Load() || w.runCtx.Err() != nil
+		close(w.runDone)
+		if !requested {
+			if err == nil {
+				err = errors.New("daemon returned without a stop request")
+			}
 			w.logger.Error("supervised worker daemon stopped", "error", err)
 			if w.onRunFailed != nil {
 				w.onRunFailed(err)
 			}
 		}
 	}()
+
+	timeout := time.NewTimer(supervisedWorkerStartTimeout)
+	defer timeout.Stop()
+	select {
+	case <-w.startupDone:
+		return nil
+	case <-w.runDone:
+		w.mu.Lock()
+		err := w.runErr
+		w.mu.Unlock()
+		w.retireOnFailedActivation(d)
+		if err == nil {
+			err = errors.New("daemon stopped during activation")
+		}
+		return fmt.Errorf("daemon startup failed: %w", err)
+	case <-ctx.Done():
+		w.retireOnFailedActivation(d)
+		return ctx.Err()
+	case <-timeout.C:
+		w.retireOnFailedActivation(d)
+		return errors.New("daemon startup did not finish in time")
+	}
+}
+
+// retireOnFailedActivation stops a candidate that did not become active
+// without letting it deregister runtimes its incumbent still serves.
+func (w *SupervisedWorker) retireOnFailedActivation(d *Daemon) {
+	w.expectExit.Store(true)
+	d.RetireControl()
+	w.stopRun()
+}
+
+// attach receives the supervisor service client, which exists only once the
+// worker is active. It is the commit: the budget is attached, ownership is
+// published, and the daemon leaves its gate to start claiming.
+func (w *SupervisedWorker) attach(client *supervisor.ServiceClient) {
+	w.mu.Lock()
+	d, started := w.d, w.started
+	w.mu.Unlock()
+	if d == nil || !started || w.committed.Load() {
+		return
+	}
+	d.cfg.BudgetClient = client
+	d.attachOwnershipSignals()
+	d.publishOwnership(w.runCtx)
+	w.committed.Store(true)
+	close(w.gate)
 }
 
 func (w *SupervisedWorker) quiesce(ctx context.Context) (supervisor.QuiescedPayload, error) {
@@ -140,7 +243,6 @@ func (w *SupervisedWorker) quiesce(ctx context.Context) (supervisor.QuiescedPayl
 	if err != nil {
 		return supervisor.QuiescedPayload{}, err
 	}
-	w.quiesced.Store(true)
 	return supervisor.QuiescedPayload{
 		TaskListenAddr:       state.TaskListenAddr,
 		ActiveTasks:          state.ActiveTasks,
@@ -155,11 +257,26 @@ func (w *SupervisedWorker) resume(ctx context.Context, _ uint64) error {
 	if d == nil {
 		return errors.New("supervised worker resumed before it was prepared")
 	}
-	if err := d.Resume(ctx); err != nil {
-		return err
+	return d.Resume(ctx)
+}
+
+// retire runs after a successor committed. The runtimes belong to the
+// successor from here on, so this worker stops registering, heartbeating and
+// polling now rather than at Shutdown; its tasks keep running.
+func (w *SupervisedWorker) retire() {
+	d := w.daemon()
+	if d == nil {
+		return
 	}
-	w.quiesced.Store(false)
-	return nil
+	w.retired.Store(true)
+	w.expectExit.Store(true)
+	d.RetireControl()
+}
+
+// ownsRuntimes reports whether stopping this worker should deregister the
+// profile's runtimes.
+func (w *SupervisedWorker) ownsRuntimes() bool {
+	return w.committed.Load() && !w.retired.Load()
 }
 
 func (w *SupervisedWorker) shutdown(ctx context.Context) error {
@@ -168,8 +285,8 @@ func (w *SupervisedWorker) shutdown(ctx context.Context) error {
 		w.stopRun()
 		return nil
 	}
-	if w.quiesced.Load() {
-		// A drainer must not deregister runtimes its successor now owns.
+	w.expectExit.Store(true)
+	if !w.ownsRuntimes() {
 		d.RetireControl()
 	}
 	w.stopRun()
@@ -198,6 +315,10 @@ func (w *SupervisedWorker) shutdown(ctx context.Context) error {
 // parentDeath stops the daemon when the supervisor is gone. The process is
 // about to exit, so this only gives tasks the usual cancellation path.
 func (w *SupervisedWorker) parentDeath() {
+	w.expectExit.Store(true)
+	if d := w.daemon(); d != nil && !w.ownsRuntimes() {
+		d.RetireControl()
+	}
 	w.stopRun()
 	w.mu.Lock()
 	started := w.started
@@ -217,10 +338,11 @@ func (w *SupervisedWorker) daemon() *Daemon {
 	return w.d
 }
 
-// RunSupervisedWorker runs cfg as a supervised worker over the channel the
-// supervisor inherited into this process. It refuses to run without one.
-func RunSupervisedWorker(ctx context.Context, getenv func(string) string, cfg Config, logger *slog.Logger) error {
-	w := NewSupervisedWorker(cfg, logger)
+// RunSupervisedWorker runs the worker over the channel the supervisor inherited
+// into this process. It refuses to run without one, and does so before load
+// reads or writes any local state.
+func RunSupervisedWorker(ctx context.Context, getenv func(string) string, load func() (Config, error), logger *slog.Logger) error {
+	w := NewSupervisedWorker(load, logger)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	// The daemon dying on its own ends the worker, so the supervisor sees it

@@ -138,6 +138,9 @@ func runHandoverHelperWorker() int {
 			ev("claim-on " + strconv.FormatUint(epoch, 10))
 			return nil
 		},
+		OnRetire: func() {
+			ev("retire")
+		},
 		OnShutdown: func(ctx context.Context) error {
 			ev("shutdown")
 			hoMarker(label, "shutdown")
@@ -473,6 +476,11 @@ func TestHandoverPromotesCandidateAndOldTaskSurvives(t *testing.T) {
 		t.Fatalf("old task or old worker ended during the swap: %v", evs)
 	}
 	hoNeverTwoClaimers(t, evs)
+	// The commit tells the old incumbent, and only it, that it is a drainer.
+	hoWait(t, 5*time.Second, "old worker told to retire", func() bool { return hoHas(hoReadEvents(t, e.events), "A", "retire") })
+	if hoHas(evs, "B", "retire") {
+		t.Fatalf("the new active worker was told to retire: %v", evs)
+	}
 
 	hoReleaseTasks(t, e)
 	hoWait(t, 15*time.Second, "drainer retirement", func() bool { return r.sup.Snapshot().Drainer == nil })
@@ -620,6 +628,9 @@ func TestHandoverMissingActiveAckRevokesCandidateAndResumesIncumbent(t *testing.
 	evs := hoReadEvents(t, e.events)
 	if hoHas(evs, "B", "claim-on") {
 		t.Fatalf("revoked candidate claimed: %v", evs)
+	}
+	if hoHas(evs, "A", "retire") {
+		t.Fatalf("a rolled-back incumbent was told to retire: %v", evs)
 	}
 	hoNeverTwoClaimers(t, evs)
 	hoWait(t, 10*time.Second, "candidate reaped", func() bool { return len(hoWorkerPIDs(t)) == 1 })
