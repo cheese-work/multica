@@ -36,16 +36,21 @@ export function WipCapSection({ workspace, canEdit }: { workspace: Workspace; ca
   const label = t(($) => $.wip_cap.limit_label);
 
   const save = async () => {
+    const submitted = text;
     setSaving(true);
     try {
-      // settings is replaced as one object: send the others back untouched.
+      // The server replaces settings as one object. Merge the limit into the
+      // stored settings read just now, not the cached copy, so another admin's
+      // newer change to a different key is not reverted.
+      const current = await api.getWorkspace(workspace.id);
       const updated = await api.updateWorkspace(workspace.id, {
-        settings: withWipCapLimit(workspace.settings, value),
+        settings: withWipCapLimit(current.settings, value),
       });
       qc.setQueryData(workspaceKeys.list(), (old: Workspace[] | undefined) =>
         old?.map((ws) => (ws.id === updated.id ? updated : ws)),
       );
-      setDraft(null);
+      // Keep an edit typed while the save was in flight.
+      setDraft((latest) => (latest === submitted ? null : latest));
       toast.success(t(($) => $.wip_cap.saved));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t(($) => $.wip_cap.save_failed));
@@ -69,7 +74,7 @@ export function WipCapSection({ workspace, canEdit }: { workspace: Workspace; ca
             aria-invalid={invalid || undefined}
             value={text}
             onChange={(event) => setDraft(event.target.value)}
-            disabled={!canEdit}
+            disabled={!canEdit || saving}
           />
           {saved === 0 && draft === null ? (
             <p className="mt-1 text-caption text-muted-foreground">{t(($) => $.wip_cap.off)}</p>
