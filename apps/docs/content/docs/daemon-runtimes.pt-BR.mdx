@@ -100,7 +100,7 @@ O comando registrado é `multica daemon start --foreground` para aquele perfil, 
 
 Quando uma versão mais recente estiver disponível para um daemon standalone da CLI, proprietários do runtime e administradores do espaço de trabalho podem clicar em **Atualizar** na página **Runtimes**. Se a máquina estiver executando tarefas e o daemon suportar atualizações em fila, a atualização fica aguardando sem interromper o trabalho ativo, e a página **Runtimes** mostra **Atualiza quando ocioso** com a contagem de tarefas em execução e um botão **Cancelar** em todos os runtimes daquela máquina.
 
-A instalação começa automaticamente assim que a última tarefa em execução termina. Apenas uma atualização inacabada é permitida por máquina; uma atualização na fila expira após 24 horas se a máquina nunca ficar ociosa, e pode ser cancelada até que a instalação comece. Daemons em versões mais antigas da CLI sem suporte a fila recusam atualizações remotas enquanto estão ocupados; tente novamente quando a máquina estiver ociosa. Daemons iniciados pelo Multica Desktop são gerenciados pelo Desktop e atualizados junto com o aplicativo Desktop.
+A instalação começa automaticamente assim que a última tarefa em execução termina. Enquanto uma atualização está na fila, o daemon para de assumir novas tarefas para que o trabalho em execução termine. Se ainda houver tarefas em execução após uma hora, ele volta a assumir tarefas e mantém a atualização na fila; defina `MULTICA_DAEMON_UPDATE_DRAIN_TIMEOUT` para alterar esse limite (um valor negativo desativa a pausa). Apenas uma atualização inacabada é permitida por máquina; uma atualização na fila expira após 24 horas se a máquina nunca ficar ociosa, e pode ser cancelada até que a instalação comece. Daemons em versões mais antigas da CLI sem suporte a fila recusam atualizações remotas enquanto estão ocupados; tente novamente quando a máquina estiver ociosa. Daemons iniciados pelo Multica Desktop são gerenciados pelo Desktop e atualizados junto com o aplicativo Desktop.
 
 ## Despacho e status online
 
@@ -411,6 +411,34 @@ Execuções além do limite de concorrência aguardam na fila. Uma continuação
 Esta primeira versão suporta execuções de tarefas, chat, líderes de squad, criação de tarefas com agente, relato de progresso, cancelamento e recuperação a partir de um diário de execução persistido. Configure modelos, ferramentas e skills no Qoder. Arquivos e imagens anexados a tarefas e mensagens de chat chegam à sessão, incluindo PDFs e documentos do Office, até 5 MB por arquivo; arquivos maiores não são encaminhados, e o agente é avisado de que eles existem. Diretórios locais e criação de agentes no Qoder Cloud Agents a partir do Multica não são suportados. A página Runtimes separa runtimes remotos de computadores conectados. No chat, arquivos que o agente entrega com DeliverArtifacts, de até 10 MB cada, são anexados à resposta dele.
 
 Para configuração de ponte standalone e limitações operacionais, veja o [README do runtime Qoder](https://github.com/multica-ai/multica/blob/main/server/cmd/qoder-runtime/README.md).
+
+## Failover de workflow [#workflow-failover]
+
+Enquanto o disjuntor de um provedor retém suas execuções, um workflow ainda pode atribuir trabalho a um agente desse provedor, e esse trabalho espera pelo disjuntor. O failover de workflow é uma configuração opcional do workspace, `workflow_failover`, que entrega as atribuições automáticas do workflow a um agente saudável configurado. Vem desativado por padrão. Se a configuração estiver ausente, desativada, malformada ou sem rota para o agente, a atribuição não muda.
+
+Ele só se aplica quando um workflow atribui um agente automaticamente (etapa de autor, incluindo um autor fixo, agente de roteamento, manipulador de agente estático e `agent_review`), e apenas enquanto o disjuntor do provedor do agente original retém execuções. Nunca redireciona uma atribuição explícita, uma pessoa, um squad, uma etapa presa ao agente que assinou um PASS, nem uma execução já iniciada. Não chama o provedor e nenhum modelo decide: é uma verificação no banco de dados no momento da atribuição. A barreira do disjuntor na hora de pegar a execução continua valendo para toda execução.
+
+```json
+{
+  "enabled": true,
+  "routes": {
+    "<original-agent-id>": [
+      { "agent_id": "<alternate-agent-id>", "runtime_id": "<alternate-runtime-id>" }
+    ]
+  }
+}
+```
+
+- Uma rota é uma lista ordenada para um agente original: vence a primeira alternativa elegível, então coloque primeiro o provedor preferido. Um agente original saudável mantém o trabalho. Uma rota tem no máximo 16 alternativas, a configuração no máximo 128 rotas, e a rota de uma alternativa nunca é seguida.
+- Cada alternativa fixa o runtime em que deve rodar e precisa continuar vinculada a ele. Use rotas separadas para classes de host diferentes.
+- Uma alternativa precisa estar no workspace, não arquivada nem pausada, com runtime online, sem retenção de provedor, com papel e acesso permitidos para o trabalho e em um provedor cujo disjuntor admite execuções.
+- O provedor é a origem do modelo, não o runtime que o transporta: um modelo Claude em qualquer runtime é Anthropic. Um modelo de identidade desconhecida nunca é tratado como saudável nem como independente.
+- Em `agent_review`, a alternativa também precisa estar em uma lista de revisores configurada, e as regras de independência de sempre continuam excluindo o autor e o laboratório do autor. Se todos os revisores independentes estiverem retidos, a tarefa vai para `blocked` com o motivo `review-gate: provider diversity not satisfiable: reviewer pool exhausted by breaker` e nenhuma execução de revisão começa. O workflow precisa de uma etapa `blocked`. Fechar o disjuntor não retoma a tarefa: mova-a de novo para `agent_review` depois que o disjuntor fechar.
+- Trabalho retido que não seja revisão e não tenha alternativa elegível fica com o seu agente e espera, como antes.
+
+`workflow_failover` só muda por uma decisão `workspace.settings.patch` que uma pessoa aprova. Veja a prévia com `multica config propose workspace.settings --set 'workflow_failover:=<json>' --dry-run`. A aprovação é compare-and-swap: é recusada se o valor armazenado mudou desde a proposta. Um salvamento genérico das configurações mantém o valor armazenado.
+
+Cada resultado é registrado: uma atividade `workflow_failover` na tarefa (leia com `multica issue timeline <issue> --action workflow_failover --output json`) e uma linha de decisão durável; uma execução criada a partir da decisão leva o mesmo ID de decisão no contexto. Uma atribuição feita sem iniciar execução registra a decisão e não cria execução.
 
 ## Solucionando um runtime offline
 

@@ -171,7 +171,8 @@ func (q *Queries) CancelUnstartedIssueWakeupTasks(ctx context.Context, issueID p
 
 const cancelUnstartedReassignedTasks = `-- name: CancelUnstartedReassignedTasks :many
 UPDATE agent_task_queue SET status='cancelled',completed_at=now(),prepare_lease_expires_at=NULL,
-  cancelled_by_type='system',cancelled_by_id=NULL,cancelled_by_name=NULL,error='Issue reassigned'
+  cancelled_by_type='system',cancelled_by_id=NULL,cancelled_by_name=NULL,error='Issue reassigned',
+  failure_reason='superseded_by_reassignment'
 WHERE issue_id= $1 AND agent_id= $2
   AND status IN ('queued','deferred') AND started_at IS NULL
   AND ((trigger_evidence_kind='issue_assignment' AND COALESCE(cardinality(coalesced_comment_ids),0)=0) OR context->>'wakeup_id'=ANY($3::text[]))
@@ -188,6 +189,8 @@ type CancelUnstartedReassignedTasksParams struct {
 // of the wakeups that moved to the new assignee. Running work, comment and
 // mention runs are not touched, nor is an assignment run that absorbed a
 // mention (CHE-12369: its coalesced_comment_ids are the only copy).
+// CHE-12527: failure_reason names the cause, so a run withdrawn this way
+// reads as superseded, not as an unexplained cancel.
 func (q *Queries) CancelUnstartedReassignedTasks(ctx context.Context, arg CancelUnstartedReassignedTasksParams) ([]AgentTaskQueue, error) {
 	rows, err := q.db.Query(ctx, cancelUnstartedReassignedTasks, arg.IssueID, arg.OldAgentID, arg.WakeupIds)
 	if err != nil {

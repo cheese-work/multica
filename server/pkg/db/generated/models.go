@@ -3495,6 +3495,17 @@ type LarkUserBinding struct {
 	BoundAt        pgtype.Timestamptz `json:"bound_at"`
 }
 
+type LivenessReconcile struct {
+	IssueID          pgtype.UUID        `json:"issue_id"`
+	WorkspaceID      pgtype.UUID        `json:"workspace_id"`
+	Status           string             `json:"status"`
+	Attempts         int32              `json:"attempts"`
+	LastReconciledAt pgtype.Timestamptz `json:"last_reconciled_at"`
+	Refusals         int32              `json:"refusals"`
+	LastRefusal      pgtype.Text        `json:"last_refusal"`
+	TaskID           pgtype.UUID        `json:"task_id"`
+}
+
 type LoadSmoothingHourlyRollup struct {
 	WorkspaceID            pgtype.UUID        `json:"workspace_id"`
 	HourUtc                pgtype.Timestamptz `json:"hour_utc"`
@@ -4094,6 +4105,7 @@ type Project struct {
 	ArchivedByType    pgtype.Text        `json:"archived_by_type"`
 	ArchivedByID      pgtype.UUID        `json:"archived_by_id"`
 	FolderID          pgtype.UUID        `json:"folder_id"`
+	WipLimit          int32              `json:"wip_limit"`
 }
 
 type ProjectFolder struct {

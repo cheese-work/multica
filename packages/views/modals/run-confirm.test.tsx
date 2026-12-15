@@ -157,6 +157,50 @@ describe("RunConfirmModal", () => {
     expect(mockBatch).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])("single assign sends stop_previous_assignee_runs=%s when the picker chose it", async (stop) => {
+    render(<RunConfirmModal onClose={vi.fn()} data={{ ...single, stopPreviousAssigneeRuns: stop }} />);
+    fireEvent.click(confirmButton());
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledTimes(1));
+    expect(mockUpdate).toHaveBeenCalledWith({
+      id: "issue-1",
+      assignee_type: "agent",
+      assignee_id: "agent-1",
+      stop_previous_assignee_runs: stop,
+    });
+  });
+
+  it("'don't start yet' keeps the picker's cleared stop box", async () => {
+    render(<RunConfirmModal onClose={vi.fn()} data={{ ...single, stopPreviousAssigneeRuns: false }} />);
+    fireEvent.click(screen.getByText("Don't start yet"));
+    await waitFor(() => expect(mockUpdate).toHaveBeenCalledTimes(1));
+    expect(mockUpdate).toHaveBeenCalledWith({
+      id: "issue-1",
+      assignee_type: "agent",
+      assignee_id: "agent-1",
+      stop_previous_assignee_runs: false,
+      suppress_run: true,
+    });
+  });
+
+  it("batch assign sends the cleared stop box in the batch updates", async () => {
+    render(
+      <RunConfirmModal
+        onClose={vi.fn()}
+        data={{ ...single, issueIds: ["issue-1", "issue-2"], stopPreviousAssigneeRuns: false }}
+      />,
+    );
+    fireEvent.click(confirmButton());
+    await waitFor(() => expect(mockBatch).toHaveBeenCalledTimes(1));
+    expect(mockBatch).toHaveBeenCalledWith({
+      ids: ["issue-1", "issue-2"],
+      updates: {
+        assignee_type: "agent",
+        assignee_id: "agent-1",
+        stop_previous_assignee_runs: false,
+      },
+    });
+  });
+
   it("completes silently on success — closes with no result toast", async () => {
     // Final scope: the dialog only confirms the assignment. The assignee and any
     // run surface through the issue's normal updates, so submit adds no toast.
