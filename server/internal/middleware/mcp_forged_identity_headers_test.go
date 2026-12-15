@@ -15,7 +15,7 @@ import (
 // identity headers never survive the MCP / OAuth-consent auth middleware.
 //
 // Synthetic identities only: random UUIDs, httptest, a redismock PAT cache.
-// There is no database, no network and live deployment or account involved,
+// There is no database, no network, live deployment or account involved,
 // so this is NOT a live deployment proof.
 
 // forgedIdentityHeaders returns the three server-set-only identity headers
