@@ -213,21 +213,24 @@ test("keeps the reading block in place when async hydration replaces its text", 
 // hold and Virtuoso write the same scroller.
 const straddleCase = (name: string, shrinkText: boolean) =>
   test(name, async ({ page }) => {
-    // Virtuoso only compensates resizes while the reader scrolls up: arrive at the paragraph from below.
+    // Virtuoso only compensates resizes while the reader scrolls up: pass a tall paragraph going down,
+    // then come back up to it so it straddles the viewport top by 8px.
     await page.evaluate(() => {
-      const el = document.querySelector<HTMLElement>("[data-tab-scroll-root]")!;
-      el.dispatchEvent(new Event("wheel"));
-      el.scrollTop += 300;
-    });
-    await frames(page, 8);
-    await page.evaluate(() => {
+      const w = window as unknown as W & { tall: HTMLElement };
       const el = document.querySelector<HTMLElement>("[data-tab-scroll-root]")!;
       el.dispatchEvent(new Event("wheel"));
       const top = el.getBoundingClientRect().top;
-      const p = [...el.querySelectorAll<HTMLElement>("[data-message-id] p")].find(
-        (candidate) => candidate.getBoundingClientRect().top < top - 8 && candidate.getBoundingClientRect().bottom > top + 80,
+      w.tall = [...el.querySelectorAll<HTMLElement>("[data-message-id] p")].find(
+        (candidate) => candidate.getBoundingClientRect().height > 120 && candidate.getBoundingClientRect().top > top,
       )!;
-      el.scrollTop += p.getBoundingClientRect().top - top + 8; // up: the paragraph straddles the viewport top by 8px
+      el.scrollTop += w.tall.getBoundingClientRect().top - top + 60;
+    });
+    await frames(page, 8);
+    await page.evaluate(() => {
+      const w = window as unknown as W & { tall: HTMLElement };
+      const el = document.querySelector<HTMLElement>("[data-tab-scroll-root]")!;
+      el.dispatchEvent(new Event("wheel"));
+      el.scrollTop += w.tall.getBoundingClientRect().top - el.getBoundingClientRect().top + 8;
     });
     await frames(page, 8);
     // Virtuoso compensates a resize only within 50 ms of an upward scroll, and the scroll event of a
