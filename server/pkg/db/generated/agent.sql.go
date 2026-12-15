@@ -3763,10 +3763,13 @@ WHERE id = (
               WHERE ctd.task_id = atq.id AND ctd.chat_type = 'group'
           )
       ))
+      -- CHE-12916: a daemon holding claims under disk pressure takes chat tasks
+      -- (DM and group) only. Any other task waits in the queue.
+      AND (NOT $12::boolean OR atq.chat_session_id IS NOT NULL)
       -- CHE-11904: when a lab is above its calibrated ceiling, protected classes
       -- (human chat/direct_human, RGS-1 agent_review, need_decision, urgent/incident)
       -- claim ahead of deferrable work.
-      AND (NOT $12::boolean OR (
+      AND (NOT $13::boolean OR (
           atq.chat_session_id IS NOT NULL
           OR lower(COALESCE(atq.originator_source, '')) = 'direct_human'
           OR COALESCE(atq.workflow_step, '') IN ('agent_review', 'need_decision')
@@ -3780,23 +3783,23 @@ WHERE id = (
       -- candidate. Bound priority and workflow step are aged with the same now()
       -- as the row's own so the bound row compares equal to itself.
       AND (
-          $13::int IS NULL
+          $14::int IS NULL
           OR ff.rank > bf.rank
           OR ((bf.rank IS NULL OR ff.rank = bf.rank) AND (
-          GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($14::double precision, 0))::int, 0), 3)) > GREATEST($13::int, LEAST($13::int + COALESCE(floor(extract(epoch FROM now() - $15::timestamptz) / NULLIF($14::double precision, 0))::int, 0), 3))
-          OR (GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($14::double precision, 0))::int, 0), 3)) = GREATEST($13::int, LEAST($13::int + COALESCE(floor(extract(epoch FROM now() - $15::timestamptz) / NULLIF($14::double precision, 0))::int, 0), 3)) AND (
-              LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($14::double precision, 0))::int, 0), 2) >
-              LEAST((CASE $16::text WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - $15::timestamptz) / NULLIF($14::double precision, 0))::int, 0), 2)
-              OR (LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($14::double precision, 0))::int, 0), 2) =
-                  LEAST((CASE $16::text WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - $15::timestamptz) / NULLIF($14::double precision, 0))::int, 0), 2)
-                  AND (atq.created_at < $15::timestamptz
-                       OR (atq.created_at = $15::timestamptz AND atq.id <= $2::uuid)))
+          GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($15::double precision, 0))::int, 0), 3)) > GREATEST($14::int, LEAST($14::int + COALESCE(floor(extract(epoch FROM now() - $16::timestamptz) / NULLIF($15::double precision, 0))::int, 0), 3))
+          OR (GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($15::double precision, 0))::int, 0), 3)) = GREATEST($14::int, LEAST($14::int + COALESCE(floor(extract(epoch FROM now() - $16::timestamptz) / NULLIF($15::double precision, 0))::int, 0), 3)) AND (
+              LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($15::double precision, 0))::int, 0), 2) >
+              LEAST((CASE $17::text WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - $16::timestamptz) / NULLIF($15::double precision, 0))::int, 0), 2)
+              OR (LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($15::double precision, 0))::int, 0), 2) =
+                  LEAST((CASE $17::text WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - $16::timestamptz) / NULLIF($15::double precision, 0))::int, 0), 2)
+                  AND (atq.created_at < $16::timestamptz
+                       OR (atq.created_at = $16::timestamptz AND atq.id <= $2::uuid)))
           ))
           ))
       )
     ORDER BY ff.rank DESC,
-        GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($14::double precision, 0))::int, 0), 3)) DESC,
-        LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($14::double precision, 0))::int, 0), 2) DESC,
+        GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($15::double precision, 0))::int, 0), 3)) DESC,
+        LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($15::double precision, 0))::int, 0), 2) DESC,
         atq.created_at ASC, atq.id ASC
     LIMIT 1
     FOR UPDATE OF atq SKIP LOCKED
@@ -3816,6 +3819,7 @@ type ClaimAgentTaskParams struct {
 	WipUnlockedProjectIds []pgtype.UUID      `json:"wip_unlocked_project_ids"`
 	MinPriority           int32              `json:"min_priority"`
 	ChatOnly              bool               `json:"chat_only"`
+	HoldNonChat           bool               `json:"hold_non_chat"`
 	ProtectedOnly         bool               `json:"protected_only"`
 	UptoPriority          pgtype.Int4        `json:"upto_priority"`
 	AgingStepSecs         float64            `json:"aging_step_secs"`
@@ -3852,6 +3856,7 @@ func (q *Queries) ClaimAgentTask(ctx context.Context, arg ClaimAgentTaskParams) 
 		arg.WipUnlockedProjectIds,
 		arg.MinPriority,
 		arg.ChatOnly,
+		arg.HoldNonChat,
 		arg.ProtectedOnly,
 		arg.UptoPriority,
 		arg.AgingStepSecs,
@@ -15083,10 +15088,11 @@ WITH candidates AS MATERIALIZED (
       AND atq.status = 'dispatched'
       AND atq.started_at IS NULL
       AND NOT (atq.id = ANY(COALESCE($2::uuid[], '{}'::uuid[])))
-      AND atq.dispatched_at < now() - make_interval(secs => $3::double precision)
+      AND (NOT $3::boolean OR atq.chat_session_id IS NOT NULL)
+      AND atq.dispatched_at < now() - make_interval(secs => $4::double precision)
       AND (atq.prepare_lease_expires_at IS NULL OR atq.prepare_lease_expires_at < now())
       AND (atq.first_dispatched_at IS NULL
-           OR atq.first_dispatched_at >= now() - make_interval(secs => $4::double precision))
+           OR atq.first_dispatched_at >= now() - make_interval(secs => $5::double precision))
       AND EXISTS (
           -- Keep the dispatched-reclaim owner fence intentionally stricter
           -- than the queued claim carve-out below.
@@ -15119,7 +15125,7 @@ WITH candidates AS MATERIALIZED (
             )
       )
     ORDER BY atq.priority DESC, atq.dispatched_at ASC
-    LIMIT $5::int
+    LIMIT $6::int
     FOR UPDATE SKIP LOCKED
 ),
 upd AS (
@@ -15132,7 +15138,7 @@ SET dispatched_at = now(),
     claimed_service_tier = NULL, claimed_context_args = NULL,
     applied_model = NULL, applied_thinking_level = NULL,
     applied_service_tier = NULL, applied_context_args = NULL, applied_reported_at = NULL,
-    prepare_lease_expires_at = now() + make_interval(secs => $6::double precision)
+    prepare_lease_expires_at = now() + make_interval(secs => $7::double precision)
 WHERE id IN (SELECT id FROM candidates)
 RETURNING id, agent_id, issue_id, status, priority, dispatched_at, started_at, completed_at, result, error, created_at, context, runtime_id, session_id, work_dir, trigger_comment_id, chat_session_id, autopilot_run_id, attempt, max_attempts, parent_task_id, failure_reason, trigger_summary, force_fresh_session, is_leader_task, wait_reason, initiator_user_id, handoff_note, prepare_lease_expires_at, squad_id, runtime_mcp_overlay, escalation_for_task_id, fire_at, originator_user_id, runtime_connected_apps, coalesced_comment_ids, delivered_comment_ids, chat_input_task_id, chat_finalize_deferred_at, originator_source, delegated_from_task_id, retry_of_task_id, rerun_of_task_id, rule_version_id, trigger_evidence_kind, trigger_evidence_ref_id, accountable_user_id, session_rollout_missing, retired_session_id, quick_actions_disabled, regenerate_quick_actions_for, branch_name, durable_work_dir, channel_context_revision, comment_thread_id, cancelled_by_type, cancelled_by_id, cancelled_by_name, issue_snapshot, context_tokens, context_window, task_kind, compact_reason, compact_trigger_tokens, workflow_step, claimed_model, chat_compaction_epoch, preset_name, preset_source, preset_skips, claimed_thinking_level, claimed_service_tier, claimed_context_args, cancel_acked_at, stop_unconfirmed_at, pull_request_id, replacement_released_at, stop_hold_issue_wide, taint_ids, applied_model, applied_thinking_level, applied_service_tier, applied_context_args, applied_reported_at, external_read, purpose, cancel_ack_reason, source_chat_session_id, trigger_kind, handoff_dispatch_id, first_dispatched_at, usage_squad_id, doc_id, doc_thread_id, doc_comment_id, transcript_purged_at, transcript_purged_by, eligible_at
 ),
@@ -15147,6 +15153,7 @@ SELECT id, agent_id, issue_id, status, priority, dispatched_at, started_at, comp
 type ReclaimStaleDispatchedTasksForRuntimesParams struct {
 	RuntimeIds         []pgtype.UUID `json:"runtime_ids"`
 	ExcludeTaskIds     []pgtype.UUID `json:"exclude_task_ids"`
+	HoldNonChat        bool          `json:"hold_non_chat"`
 	ClaimRecoverySecs  float64       `json:"claim_recovery_secs"`
 	DeliveryWindowSecs float64       `json:"delivery_window_secs"`
 	MaxTasks           int32         `json:"max_tasks"`
@@ -15270,6 +15277,7 @@ func (q *Queries) ReclaimStaleDispatchedTasksForRuntimes(ctx context.Context, ar
 	rows, err := q.db.Query(ctx, reclaimStaleDispatchedTasksForRuntimes,
 		arg.RuntimeIds,
 		arg.ExcludeTaskIds,
+		arg.HoldNonChat,
 		arg.ClaimRecoverySecs,
 		arg.DeliveryWindowSecs,
 		arg.MaxTasks,
@@ -15536,8 +15544,9 @@ WITH candidates AS MATERIALIZED (
       AND atq.status = 'dispatched'
       AND atq.started_at IS NULL
       AND NOT (atq.id = ANY($3::uuid[]))
+      AND (NOT $4::boolean OR atq.chat_session_id IS NOT NULL)
       AND (atq.first_dispatched_at IS NULL
-           OR atq.first_dispatched_at >= now() - make_interval(secs => $4::double precision))
+           OR atq.first_dispatched_at >= now() - make_interval(secs => $5::double precision))
       AND EXISTS (
           -- Same owner fence as the stale-dispatched reclaim.
           SELECT 1
@@ -15561,7 +15570,7 @@ WITH candidates AS MATERIALIZED (
             AND r.status = 'online'
       )
     ORDER BY atq.priority DESC, atq.dispatched_at ASC
-    LIMIT $5::int
+    LIMIT $6::int
     FOR UPDATE SKIP LOCKED
 )
 UPDATE agent_task_queue
@@ -15580,6 +15589,7 @@ type RecoverUndeliveredDispatchedTasksParams struct {
 	PrepareLeaseSecs   float64       `json:"prepare_lease_secs"`
 	RuntimeIds         []pgtype.UUID `json:"runtime_ids"`
 	HeldTaskIds        []pgtype.UUID `json:"held_task_ids"`
+	HoldNonChat        bool          `json:"hold_non_chat"`
 	DeliveryWindowSecs float64       `json:"delivery_window_secs"`
 	MaxTasks           int32         `json:"max_tasks"`
 }
@@ -15600,6 +15610,7 @@ func (q *Queries) RecoverUndeliveredDispatchedTasks(ctx context.Context, arg Rec
 		arg.PrepareLeaseSecs,
 		arg.RuntimeIds,
 		arg.HeldTaskIds,
+		arg.HoldNonChat,
 		arg.DeliveryWindowSecs,
 		arg.MaxTasks,
 	)
