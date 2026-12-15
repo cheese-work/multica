@@ -408,6 +408,8 @@ var concurrentIndexCleanups = map[string]string{
 	"99zzzz53_issue_notify_cursor_workspace_idx": "idx_issue_notify_cursor_workspace_id",
 	// v0.15.0 upstream sync (CHE-12509): upstream 789-813 renumbered to
 	// 99zzzz58-99zzzz82 (same suffixes).
+	// CHE-12943: per-owner WIP start stamp.
+	"99zzzz85_issue_wip_owner_idx":                              "idx_issue_wip_owner",
 	"99zzzz82_mcp_call_log_user_idx":                            "idx_mcp_call_log_user",
 	"99zzzz81_mcp_oauth_grant_user_id_idx":                      "idx_mcp_oauth_grant_user_id",
 	"99zzzz80_mcp_oauth_token_user_idx":                         "idx_mcp_oauth_token_user",

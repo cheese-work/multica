@@ -10,9 +10,11 @@ import (
 	"github.com/multica-ai/multica/server/internal/util"
 )
 
-// CHE-12093: workspace in_progress WIP cap, enforced at claim time on the todo
-// path only. The cap lives in workspace.settings.wip_cap; absent or limit 0
-// means off, so a fresh workspace behaves as before.
+// CHE-12093 / CHE-12943: per-owner WIP cap, enforced at claim time on runs of
+// unstarted issues only. The cap lives in workspace.settings.wip_cap; absent or
+// limit 0 means off, so a fresh workspace behaves as before. An issue counts
+// against its owner (the assignee agent when it was started) from the start
+// stamp the issue_wip_stamp trigger writes.
 
 type wipFixture struct {
 	*claimDecisionFixture
@@ -34,7 +36,15 @@ func (f *wipFixture) setSettings(t *testing.T, settings string) {
 // is queued on the fixture agent with the given priority.
 func (f *wipFixture) issue(t *testing.T, title, status string) string {
 	t.Helper()
-	return f.fx.Issue(t, title, testutil.Cols{"status": status})
+	return f.owned(t, title, testutil.Cols{"status": status})
+}
+
+// owned makes an issue assigned to the fixture agent, which owns it once started.
+func (f *wipFixture) owned(t *testing.T, title string, cols testutil.Cols) string {
+	t.Helper()
+	cols["assignee_type"] = "agent"
+	cols["assignee_id"] = util.UUIDToString(f.agentID)
+	return f.fx.Issue(t, title, cols)
 }
 
 func (f *wipFixture) task(t *testing.T, issueID, status string, prio int) string {
@@ -113,9 +123,9 @@ func TestWIPCapHoldsTodoPathAtCap(t *testing.T) {
 }
 
 func TestWIPCapLeavesOtherEntryPathsAlone(t *testing.T) {
-	// Slice 1 gates only the todo path; continuation of started work and the
-	// other entry statuses are CHE-12167.
-	for _, status := range []string{"in_progress", "agent_review", "blocked", "need_decision"} {
+	// Only runs of unstarted issues are held. Reviews, merges, decision resumes
+	// and handoffs run on started issues and are never gated.
+	for _, status := range []string{"in_progress", "in_review", "agent_review", "blocked", "need_decision"} {
 		f := newWIPFixture(t, wipCap1)
 		f.issue(t, "busy", "in_progress")
 		queued := f.task(t, f.issue(t, "work", status), "queued", 2)
@@ -300,50 +310,26 @@ func (f *wipFixture) claimOn(t *testing.T, runtimeID pgtype.UUID) string {
 	return util.UUIDToString(got.ID)
 }
 
-// A held run on one runtime is admitted before a lower-priority run that
-// another runtime polls first, once the slot frees (FIFO across runtimes).
-func TestWIPCapFIFOAcrossRuntimes(t *testing.T) {
+// The cap is per owner: another agent's started issues do not hold this agent's
+// runs, and this agent's held runs do not hold the other agent's.
+func TestWIPCapOwnersAreIndependent(t *testing.T) {
 	f := newWIPFixture(t, wipCap1)
-	busy := f.issue(t, "busy", "in_progress")
 	runtimeB := f.fx.Runtime(t, "wip-runtime-b", testutil.Cols{"visibility": "public"})
 	agentB := f.fx.Agent(t, "wip-agent-b", runtimeB)
-	high := f.task(t, f.issue(t, "high", "todo"), "queued", 3)
-	low := f.taskOn(t, agentB, runtimeB, f.issue(t, "low", "todo"), 1)
+	f.issue(t, "busy of A", "in_progress")
+	held := f.task(t, f.issue(t, "fresh of A", "todo"), "queued", 3)
+	free := f.taskOn(t, agentB, runtimeB, f.fx.Issue(t, "fresh of B", testutil.Cols{
+		"status": "todo", "assignee_type": "agent", "assignee_id": agentB,
+	}), 1)
 
 	if got := f.claim(t); got != "" {
-		t.Fatalf("runtime A claimed %q at the cap", got)
+		t.Fatalf("agent A claimed %q at its cap", got)
 	}
-	if f.holdMarker(t, high) == nil {
-		t.Fatal("high-priority run was not held on runtime A")
+	if f.holdMarker(t, held) == nil {
+		t.Fatal("agent A's run was not held")
 	}
-
-	f.fx.Exec(t, `UPDATE issue SET status = 'done' WHERE id = $1`, busy)
-	if got := f.claimOn(t, util.MustParseUUID(runtimeB)); got != "" {
-		t.Fatalf("runtime B claimed %q ahead of the held run %s", got, high)
-	}
-	if got := f.claim(t); got != high {
-		t.Fatalf("runtime A claimed %q, want the held run %s", got, high)
-	}
-	if got := f.claimOn(t, util.MustParseUUID(runtimeB)); got != "" {
-		t.Fatalf("runtime B claimed %q past the cap (low %s)", got, low)
-	}
-}
-
-// A hold older than the FIFO window no longer orders other runs, so one stale
-// hold cannot starve the workspace.
-func TestWIPCapStaleHoldDoesNotOrder(t *testing.T) {
-	f := newWIPFixture(t, wipCap1)
-	busy := f.issue(t, "busy", "in_progress")
-	runtimeB := f.fx.Runtime(t, "wip-runtime-b", testutil.Cols{"visibility": "public"})
-	agentB := f.fx.Agent(t, "wip-agent-b", runtimeB)
-	stale := f.task(t, f.issue(t, "stale", "todo"), "queued", 3)
-	fresh := f.taskOn(t, agentB, runtimeB, f.issue(t, "fresh", "todo"), 1)
-	f.claim(t)
-	// Held for longer than the FIFO window: it must stop ordering fresh work.
-	f.fx.Exec(t, `UPDATE agent_task_queue SET context = jsonb_set(context, '{wip_hold,since}', '"2020-01-01T00:00:00Z"') WHERE id = $1`, stale)
-	f.fx.Exec(t, `UPDATE issue SET status = 'done' WHERE id = $1`, busy)
-	if got := f.claimOn(t, util.MustParseUUID(runtimeB)); got != fresh {
-		t.Fatalf("runtime B claimed %q, want %s: a stale hold must not hold back fresh work", got, fresh)
+	if got := f.claimOn(t, util.MustParseUUID(runtimeB)); got != free {
+		t.Fatalf("agent B claimed %q, want %s: A's started issue must not count against B", got, free)
 	}
 }
 
@@ -353,9 +339,9 @@ func TestWIPCapProjectLimitHoldsOwnProject(t *testing.T) {
 	f := newWIPFixture(t, `{}`)
 	capped := f.fx.Project(t, "capped", testutil.Cols{"wip_limit": 1})
 	other := f.fx.Project(t, "other")
-	f.fx.Issue(t, "busy in capped", testutil.Cols{"status": "in_progress", "project_id": capped})
-	held := f.task(t, f.fx.Issue(t, "fresh in capped", testutil.Cols{"status": "todo", "project_id": capped}), "queued", 2)
-	free := f.task(t, f.fx.Issue(t, "fresh elsewhere", testutil.Cols{"status": "todo", "project_id": other}), "queued", 1)
+	f.owned(t, "busy in capped", testutil.Cols{"status": "in_progress", "project_id": capped})
+	held := f.task(t, f.owned(t, "fresh in capped", testutil.Cols{"status": "todo", "project_id": capped}), "queued", 2)
+	free := f.task(t, f.owned(t, "fresh elsewhere", testutil.Cols{"status": "todo", "project_id": other}), "queued", 1)
 
 	if got := f.claim(t); got != free {
 		t.Fatalf("claimed %q, want the run in the other project %s", got, free)
@@ -365,14 +351,14 @@ func TestWIPCapProjectLimitHoldsOwnProject(t *testing.T) {
 	}
 }
 
-// Both caps must admit: a project with room is still held by a full workspace cap.
-func TestWIPCapWorkspaceAndProjectBothApply(t *testing.T) {
+// Both caps must admit: a project with room is still held by a full owner cap.
+func TestWIPCapOwnerAndProjectBothApply(t *testing.T) {
 	f := newWIPFixture(t, wipCap1)
 	roomy := f.fx.Project(t, "roomy", testutil.Cols{"wip_limit": 5})
 	f.issue(t, "busy", "in_progress")
-	held := f.task(t, f.fx.Issue(t, "fresh", testutil.Cols{"status": "todo", "project_id": roomy}), "queued", 2)
+	held := f.task(t, f.owned(t, "fresh", testutil.Cols{"status": "todo", "project_id": roomy}), "queued", 2)
 	if got := f.claim(t); got != "" {
-		t.Fatalf("claimed %q past the workspace cap (task %s)", got, held)
+		t.Fatalf("claimed %q past the owner cap (task %s)", got, held)
 	}
 }
 
@@ -381,25 +367,25 @@ func TestWIPCapHeldFullProjectDoesNotBlockOthers(t *testing.T) {
 	f := newWIPFixture(t, `{}`)
 	capped := f.fx.Project(t, "capped", testutil.Cols{"wip_limit": 1})
 	other := f.fx.Project(t, "other")
-	f.fx.Issue(t, "busy in capped", testutil.Cols{"status": "in_progress", "project_id": capped})
-	f.task(t, f.fx.Issue(t, "held in capped", testutil.Cols{"status": "todo", "project_id": capped}), "queued", 3)
-	free := f.task(t, f.fx.Issue(t, "other", testutil.Cols{"status": "todo", "project_id": other}), "queued", 1)
+	f.owned(t, "busy in capped", testutil.Cols{"status": "in_progress", "project_id": capped})
+	f.task(t, f.owned(t, "held in capped", testutil.Cols{"status": "todo", "project_id": capped}), "queued", 3)
+	free := f.task(t, f.owned(t, "other", testutil.Cols{"status": "todo", "project_id": other}), "queued", 1)
 	if got := f.claim(t); got != free {
 		t.Fatalf("claimed %q, want %s: a held run in a full project must not order others", got, free)
 	}
 }
 
-// A todo run whose issue blocks open work is admitted past the cap regardless
-// of urgency, and audited as unblocks_open_work (CHE-12093 review).
+// A run of an unstarted issue that blocks one of the owner's started issues is
+// admitted past the cap regardless of urgency, and audited as
+// unblocks_owner_wip. A run that blocks work nobody started is held.
 func TestWIPCapUnblockingRunBypassIsAudited(t *testing.T) {
 	f := newWIPFixture(t, wipCap1)
-	f.issue(t, "busy", "in_progress")
 	prereq := f.issue(t, "prerequisite", "todo")
-	blocked := f.issue(t, "blocked work", "todo")
+	started := f.issue(t, "started work", "in_progress")
 	f.fx.Exec(t, `INSERT INTO issue_blocker (workspace_id, issue_id, blocker_issue_id, created_by_type, created_by_id)
-		VALUES ($1, $2, $3, 'member', $1)`, f.fx.WorkspaceID, blocked, prereq)
+		VALUES ($1, $2, $3, 'member', $1)`, f.fx.WorkspaceID, started, prereq)
 	prereqTask := f.task(t, prereq, "queued", 2)
-	f.task(t, blocked, "queued", 2)
+	f.task(t, f.issue(t, "unrelated", "todo"), "queued", 2)
 
 	if got := f.claim(t); got != prereqTask {
 		t.Fatalf("claimed %q, want the prerequisite run %s admitted past the cap", got, prereqTask)
@@ -407,6 +393,56 @@ func TestWIPCapUnblockingRunBypassIsAudited(t *testing.T) {
 	if n := f.activityCount(t, prereq, "wip_cap_bypass"); n != 1 {
 		t.Fatalf("wip_cap_bypass audit rows = %d, want 1", n)
 	}
+	if got := f.claim(t); got != "" {
+		t.Fatalf("claimed %q past the cap", got)
+	}
+}
+
+func TestWIPCapBlockerOfNobodysWorkIsHeld(t *testing.T) {
+	f := newWIPFixture(t, wipCap1)
+	f.issue(t, "busy", "in_progress")
+	prereq := f.issue(t, "prerequisite", "todo")
+	waiting := f.issue(t, "waiting work", "todo")
+	f.fx.Exec(t, `INSERT INTO issue_blocker (workspace_id, issue_id, blocker_issue_id, created_by_type, created_by_id)
+		VALUES ($1, $2, $3, 'member', $1)`, f.fx.WorkspaceID, waiting, prereq)
+	prereqTask := f.task(t, prereq, "queued", 2)
+	if got := f.claim(t); got != "" {
+		t.Fatalf("claimed %q: a blocker of unstarted work must not pass the cap (task %s)", got, prereqTask)
+	}
+}
+
+// Open human decisions younger than 72 h do not count; older ones and blocked
+// issues do.
+func TestWIPCapDecisionAndBlockedCounting(t *testing.T) {
+	setup := func(t *testing.T, age string) (*wipFixture, string) {
+		f := newWIPFixture(t, wipCap1)
+		waiting := f.issue(t, "waiting on a human", "blocked")
+		f.fx.Exec(t, `INSERT INTO decision_request (id, workspace_id, issue_id, asking_agent_id, human_user_id, chat_session_id, ask, escalation_class, origin, status, created_at)
+			VALUES (gen_random_uuid(), $1, $2, $3, $4, gen_random_uuid(), 'ask', 'reversible', 'asked', 'open', now() - $5::interval)`,
+			f.fx.WorkspaceID, waiting, util.UUIDToString(f.agentID), f.fx.UserID, age)
+		queued := f.task(t, f.issue(t, "fresh", "todo"), "queued", 2)
+		return f, queued
+	}
+	t.Run("a fresh open decision does not count", func(t *testing.T) {
+		f, queued := setup(t, "1 hour")
+		if got := f.claim(t); got != queued {
+			t.Fatalf("claimed %q, want %s", got, queued)
+		}
+	})
+	t.Run("a decision open for 72 h counts again", func(t *testing.T) {
+		f, queued := setup(t, "73 hours")
+		if got := f.claim(t); got != "" {
+			t.Fatalf("claimed %q, want hold (task %s)", got, queued)
+		}
+	})
+	t.Run("blocked counts", func(t *testing.T) {
+		f := newWIPFixture(t, wipCap1)
+		f.issue(t, "stuck", "blocked")
+		queued := f.task(t, f.issue(t, "fresh", "todo"), "queued", 2)
+		if got := f.claim(t); got != "" {
+			t.Fatalf("claimed %q, want hold (task %s)", got, queued)
+		}
+	})
 }
 
 // A status write that no handler hook sees (SQL, a scheduler) frees a slot

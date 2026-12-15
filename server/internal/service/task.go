@@ -5265,18 +5265,18 @@ func (s *TaskService) claimTaskOutcome(ctx context.Context, agentID, runtimeID p
 			ChatOnly:         scope.chatOnly,
 			AgingStepSecs:    queueAgingStep.Seconds(),
 		}
-		// CHE-12093: at the workspace WIP cap, todo-path runs are not claimable.
-		// The workspace lock is held to commit, so claims admit one run per free slot.
+		// CHE-12093 / CHE-12943: at the owner's WIP cap, runs of unstarted issues
+		// are not claimable. The agent row lock taken above is held to commit, so
+		// the claims of one owner admit one run per free slot.
 		var wip wipAdmission
 		if !scope.chatOnly {
-			if wip, err = wipAdmissionFor(ctx, qtx, agent.WorkspaceID); err != nil {
+			if wip, err = wipAdmissionFor(ctx, qtx, agent.WorkspaceID, agent.ID); err != nil {
 				outcome = "error_claim"
 				return err
 			}
 			claimParams.WipGated = wip.gated
-			claimParams.WipTodoBlocked = wip.blocked()
+			claimParams.WipOwnerBlocked = wip.blocked()
 			claimParams.WipBlockedProjectIds = wip.blockedProjects
-			claimParams.WipWorkspaceID = agent.WorkspaceID
 			claimParams.WipUrgentBypass = wip.cap.UrgentBypass
 		}
 		if b := scope.upto; b != nil {

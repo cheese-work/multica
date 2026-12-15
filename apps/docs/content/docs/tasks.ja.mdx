@@ -215,9 +215,9 @@ Trae CLI で `llm response empty stream` による切断が確認された場合
 
 `multica issue budget get` は `run_guard_mode` と `stop_loss_mode` も表示します。`off` は対応する上限が適用されないことを意味します。開始済みの課題で期限後に派生実行またはウェイクアップが受け付けられると、Multica は課題ごとに ICT の日単位で延滞シグナルを一件記録し、課題と期限をエージェントの意思決定ブリーフに表示します。プロバイダーのサイバーセキュリティ拒否のみの応答は、完了した回答ではなく失敗として記録されます。
 
-## ワークスペースの WIP 上限
+## オーナー単位の WIP 上限
 
-ワークスペースの `settings.wip_cap` で、実行枠を占有する Issue の数を制限します: `{"limit": 8, "exclude_coordinators": true, "urgent_bypass": true}`。`limit` が 0(既定)なら無効です。上限に達している間、`todo` Issue の実行は取得されず、実行に `wip_hold` の理由(`limit`、`in_flight`、`since`)が付いてキューに残ります。Issue が `in_progress` を離れると、保留中の実行が優先度順、同順位は古い順に解放されます。`exclude_coordinators` が有効な間、受動的なコーディネーター(未完了のサブ Issue があり、実行中の run がない Issue)は数えません。`urgent_bypass` が有効なら `urgent` の実行は上限を超えて受理され、`wip_cap_bypass` アクティビティとして記録されます。他の入口(`blocked`、`need_decision`、`agent_review`)はまだ対象外です。設定フォームとボードの表示は今回のリリースには含まれません。 未完了の作業をブロックしている Issue の `todo` 実行は、常に上限を超えて割り当てられ、理由 `unblocks_open_work` 付きで `wip_cap_bypass` として記録されます。
+ワークスペースの `settings.wip_cap` で、各エージェントが同時に開始できる Issue の数を制限します: `{"limit": 3, "exclude_coordinators": true, "urgent_bypass": true}`。`limit` はオーナーごとの上限で、0(デフォルト)は無効です。Issue は、開始済みステータスに入ったときに割り当てられていたエージェント(オーナー)の枠を、完了・キャンセル・未開始ステータスへの復帰まで使います。レビュー、`blocked`、判断、引き継ぎのステータスでも枠は維持されます。受動的なコーディネーター(`exclude_coordinators` が有効なとき、未完了のサブ Issue があり実行中の run がない Issue)と、開いてから 72 時間未満の人による判断待ちの Issue は数えません。上限に達すると、未開始の Issue を開始済みステータスに移そうとしたエージェントは `409 wip_full` を受け取り、Issue は変更されません。メンバーとシステムによる書き込みは拒否されず、カウントされます。未開始 Issue の run は、そのエージェントが上限にある間は取得されず、`wip_hold` の理由(`limit`、`in_flight`、`since`)付きでキューに残り、枠が空くと優先度、次に古い順で解放されます。開始済み Issue の run(レビュー、マージ、判断への回答、引き継ぎ)は保留されません。`urgent` の Issue(`urgent_bypass` が有効なとき)と、オーナーの開始済み Issue をブロックしている Issue は上限を超えて受け入れられ、`wip_cap_bypass` として記録されます。設定フォームとボードの表示はこのリリースには含まれません。
 
 ## 次のステップ
 
