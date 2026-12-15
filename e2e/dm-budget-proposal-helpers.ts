@@ -97,14 +97,16 @@ export async function addVirtualAuthenticator(page: Page, passkey: TestPasskey) 
  * Serves the web app on the https origin the passkey is bound to. Each request
  * is fetched from the real web server and fulfilled, so no certificate is needed.
  * `onApiRequest` sees every API call first; it may take the route (return true).
+ * `webOrigin` is where the web app really listens; only a test of the proxy itself sets it.
  */
 export async function serveOverHttps(
   context: BrowserContext,
   onApiRequest?: (route: import("@playwright/test").Route) => Promise<boolean>,
+  { webOrigin = WEB_ORIGIN }: { webOrigin?: string } = {},
 ) {
   // The dev server's HMR socket is bridged to the real server: the app does not finish loading without it.
   await context.routeWebSocket(/\/_next\/.*hmr/, (page) => {
-    const upstream = new WebSocket(page.url().replace(HTTPS_ORIGIN.replace("https:", "wss:"), WEB_ORIGIN.replace("http:", "ws:")));
+    const upstream = new WebSocket(page.url().replace(HTTPS_ORIGIN.replace("https:", "wss:"), webOrigin.replace("http:", "ws:")));
     const backlog: (string | Buffer)[] = [];
     page.onMessage((message) => (upstream.readyState === WebSocket.OPEN ? upstream.send(message) : backlog.push(message)));
     upstream.onopen = () => backlog.splice(0).forEach((message) => upstream.send(message));
@@ -134,7 +136,7 @@ export async function serveOverHttps(
     await route.fulfill({ status: response.status(), headers, body: await response.body() });
   }));
   await context.route(`${HTTPS_ORIGIN}/**`, (route) => ignoreClosedTarget(async () => {
-    const url = route.request().url().replace(HTTPS_ORIGIN, WEB_ORIGIN);
+    const url = route.request().url().replace(HTTPS_ORIGIN, webOrigin);
     const response = await fetchUpstream(route, { url });
     // fetch() already inflated the body; keeping content-encoding would make the browser inflate it again.
     const headers = { ...response.headers() };

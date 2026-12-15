@@ -14,7 +14,9 @@ interface FetchableRoute<R> {
 
 const IDEMPOTENT = new Set(["GET", "HEAD"]);
 const TRANSIENT = /socket hang up|ECONNRESET|EPIPE/i;
-const TARGET_CLOSED = /Target (page, context or browser|closed)|has been closed/i;
+// Playwright's own wording only. A bare "has been closed" would also swallow an upstream error such as
+// "upstream connection has been closed unexpectedly", which must fail the test.
+const TARGET_CLOSED = /Target page, context or browser has been closed|Target closed|\b(Browser|Context|Page) has been closed/;
 
 export const ROUTE_FETCH_ATTEMPTS = 4;
 

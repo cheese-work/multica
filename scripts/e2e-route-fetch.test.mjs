@@ -93,12 +93,14 @@ test("a GET that never recovers gives up after the attempt limit", async () => {
   assert.equal(up.hits.count, 4);
 });
 
-test("ignoreClosedTarget drops a closed page and rethrows other errors", async () => {
+test("ignoreClosedTarget drops a closed page and rethrows every other error, closed-connection errors included", async () => {
   const r = await runScenario(`
     import { ignoreClosedTarget } from ${JSON.stringify(MODULE)};
     await ignoreClosedTarget(async () => { throw new Error("route.fetch: Target page, context or browser has been closed"); });
-    try { await ignoreClosedTarget(async () => { throw new Error("assertion failed"); }); console.log("swallowed"); }
-    catch (e) { console.log("rethrown: " + e.message); }`);
+    for (const text of ["assertion failed", "route.fetch: upstream connection has been closed unexpectedly"]) {
+      try { await ignoreClosedTarget(async () => { throw new Error(text); }); console.log("swallowed: " + text); }
+      catch (e) { console.log("rethrown: " + e.message); }
+    }`);
   assert.equal(r.status, 0, r.err);
-  assert.equal(r.out, "rethrown: assertion failed");
+  assert.deepEqual(r.out.split("\n"), ["rethrown: assertion failed", "rethrown: route.fetch: upstream connection has been closed unexpectedly"]);
 });
