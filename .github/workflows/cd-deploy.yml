@@ -704,6 +704,9 @@ jobs:
         shell: bash
         env:
           SOURCE_SHA: ${{ needs.admission.outputs.source_sha }}
+          # The operation identity the controller commits as observation
+          # owner on a real transition; readback/confirm/rollback check it.
+          OBSERVATION_ID: ${{ github.run_id }}-${{ github.run_attempt }}
           # The only C00 deployment inputs in this repository. Scoped to this
           # workflow/job only — cd-qualification.yml (D1) has none of these
           # and must stay that way (see its own header comment).
@@ -819,7 +822,7 @@ jobs:
           set +e
           bash deploy/cd/render-cutover-remote-script.sh \
             --router-state-dir "$router_state_dir" \
-            -- bash -c "cd '$remote_dir' && sha256sum -c cutover-controller.tar.sha256 && tar -xf cutover-controller.tar && bash cutover-controller/deploy/cd/verify-cutover-bundle.sh cutover-controller && cd '$C00_COMPOSE_DIR' && . ./.env && export CUTOVER_DATABASE_URL=\"postgres://\${POSTGRES_USER:-multica}:\${POSTGRES_PASSWORD:-multica}@postgres:5432/\${POSTGRES_DB:-multica}?sslmode=disable\" && bash '$remote_dir/cutover-controller/deploy/cd/cutover.sh' cutover --manifest '$remote_dir/cutover-controller/evidence/manifest.json' --packet '$remote_dir/cutover-controller/evidence/release-packet.json' --compose-dir '$C00_COMPOSE_DIR' --state-dir '$C00_CUTOVER_STATE_DIR'" \
+            -- bash -c "cd '$remote_dir' && sha256sum -c cutover-controller.tar.sha256 && tar -xf cutover-controller.tar && bash cutover-controller/deploy/cd/verify-cutover-bundle.sh cutover-controller && cd '$C00_COMPOSE_DIR' && . ./.env && export CUTOVER_DATABASE_URL=\"postgres://\${POSTGRES_USER:-multica}:\${POSTGRES_PASSWORD:-multica}@postgres:5432/\${POSTGRES_DB:-multica}?sslmode=disable\" && bash '$remote_dir/cutover-controller/deploy/cd/cutover.sh' cutover --manifest '$remote_dir/cutover-controller/evidence/manifest.json' --packet '$remote_dir/cutover-controller/evidence/release-packet.json' --compose-dir '$C00_COMPOSE_DIR' --state-dir '$C00_CUTOVER_STATE_DIR' --generation '$OBSERVATION_ID-$SOURCE_SHA' --observation '$OBSERVATION_ID'" \
             | env -i HOME="$HOME" PATH="$PATH" bash -s
           deploy_status=$?
           set -e

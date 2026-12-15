@@ -55,6 +55,11 @@ w_web_digest="sha256:$(printf '8%.0s' {1..64})"
 # What the pre-drain incumbent's /health reports — distinct from source_sha
 # so recovery must prove it restarted the incumbent, not the candidate.
 incumbent_commit="1111111111111111111111111111111111111111"
+# Observation ownership the workflow passes to the controller: run id and
+# attempt, and the generation that binds them to the candidate commit.
+test_observation="4242-1"
+test_generation="$test_observation-$source_sha"
+owner_args=(--generation "$test_generation" --observation "$test_observation")
 
 # The mock ledger uses REAL server/migrations version strings throughout —
 # never fabricated placeholders — so ledger_at_or_after (deploy-lib.sh),
@@ -205,6 +210,17 @@ if [ "\$1" = "inspect" ]; then
       else
         printf '[]\n'
       fi
+      exit 0 ;;
+    # --format '{{.Id}} {{.Image}}' <container id>: the exact identity the
+    # controller commits as observation authority. Deterministic 64-hex ids
+    # derive from the container name and the image it was created from, so a
+    # recreated container (new image-<service>) gets a different identity.
+    *'{{.Id}} {{.Image}}'*)
+      img="\$(cat "\$control_dir/image-\${ref#cid-}" 2>/dev/null)" || exit 1
+      [ -n "\$img" ] || exit 1
+      printf '%s sha256:%s\\n' \\
+        "\$(printf 'cid:%s:%s' "\${ref#cid-}" "\$img" | sha256sum | cut -c1-64)" \\
+        "\$(printf 'img:%s' "\$img" | sha256sum | cut -c1-64)"
       exit 0 ;;
     *'{{.Image}}'*) cat "\$control_dir/image-\${ref#cid-}" 2>/dev/null; exit 0 ;;
     *'--format {{.Id}}'*) printf '%s\n' "\$id"; exit 0 ;;
@@ -810,7 +826,8 @@ run_cutover() {
     --manifest "$manifest" \
     --packet "$packet" \
     --compose-dir "${2:-$compose_dir}" \
-    --state-dir "$state_dir"
+    --state-dir "$state_dir" \
+    "${owner_args[@]}"
 }
 
 # bootstrap_incumbent models a live host on first use of a scenario dir:
@@ -899,7 +916,7 @@ for role in backend web; do
     export MOCK_WEB_DIGEST="sha256:$(printf 'e%.0s' {1..64})"
   fi
   set +e
-  output="$(bash deploy/cd/cutover.sh cutover --manifest "$manifest" --packet "$packet" --compose-dir "$compose_dir" --state-dir "$state_dir" 2>&1)"
+  output="$(bash deploy/cd/cutover.sh cutover --manifest "$manifest" --packet "$packet" --compose-dir "$compose_dir" --state-dir "$state_dir" "${owner_args[@]}" 2>&1)"
   status=$?
   set -e
   expect_exit 1 "$status" "${role}-digest-mismatch"
@@ -1102,7 +1119,7 @@ export CUTOVER_TEST_CONTROL_DIR="$state_dir/control"
 export MOCK_BACKEND_DIGEST="$backend_digest"
 export CUTOVER_DATABASE_URL="postgres://multica:multica@127.0.0.1:5432/multica?sslmode=disable"
 set +e
-output="$(bash deploy/cd/cutover.sh cutover --manifest "$manifest" --packet "$bad_packet" --compose-dir "$compose_dir" --state-dir "$state_dir" 2>&1)"
+output="$(bash deploy/cd/cutover.sh cutover --manifest "$manifest" --packet "$bad_packet" --compose-dir "$compose_dir" --state-dir "$state_dir" "${owner_args[@]}" 2>&1)"
 status=$?
 set -e
 expect_exit 1 "$status" bad-packet
@@ -1228,7 +1245,7 @@ mkdir -p "$state_dir"
 exec 8>"$state_dir/deploy.lock"
 flock 8
 set +e
-output="$(CUTOVER_LOCK_WAIT_SECONDS=2 bash deploy/cd/cutover.sh cutover --manifest "$manifest" --packet "$packet" --compose-dir "$compose_dir" --state-dir "$state_dir" 2>&1)"
+output="$(CUTOVER_LOCK_WAIT_SECONDS=2 bash deploy/cd/cutover.sh cutover --manifest "$manifest" --packet "$packet" --compose-dir "$compose_dir" --state-dir "$state_dir" "${owner_args[@]}" 2>&1)"
 status=$?
 set -e
 exec 8>&-
@@ -1260,7 +1277,7 @@ fi
 state_dir="$(fresh_scenario_dir rollback-after-real-migration-cutover)"
 run_cutover "$state_dir" >/dev/null 2>&1
 set +e
-output="$(bash deploy/cd/cutover.sh rollback --compose-dir "$compose_dir" --state-dir "$state_dir" 2>&1)"
+output="$(bash deploy/cd/cutover.sh rollback --compose-dir "$compose_dir" --state-dir "$state_dir" "${owner_args[@]}" 2>&1)"
 status=$?
 set -e
 expect_exit 0 "$status" rollback-after-real-migration-cutover
@@ -1303,11 +1320,105 @@ fi
 state_dir="$(fresh_scenario_dir rollback-no-state)"
 mkdir -p "$state_dir"
 set +e
-output="$(bash deploy/cd/cutover.sh rollback --compose-dir "$compose_dir" --state-dir "$state_dir" 2>&1)"
+output="$(bash deploy/cd/cutover.sh rollback --compose-dir "$compose_dir" --state-dir "$state_dir" "${owner_args[@]}" 2>&1)"
 status=$?
 set -e
 expect_exit 1 "$status" rollback-no-state
 expect_contains "$output" "nothing recorded to roll back from" rollback-no-state
+
+# ---------------------------------------------------------------------------
+# Observation-ownership producer (CHE-12035 slot 9). A real cutover commits
+# the operation's generation, observation owner, source SHA and the exact
+# container/image tuple of the colour it activated; that record is the only
+# authority a later rollback accepts.
+# ---------------------------------------------------------------------------
+state_dir="$(fresh_scenario_dir owner-committed-by-cutover)"
+run_cutover "$state_dir" >/dev/null 2>&1
+node - "$state_dir/cutover-state.json" "$test_generation" "$test_observation" "$source_sha" <<'NODE' || exit 1
+const fs = require('node:fs');
+const [file, generation, observation, sha] = process.argv.slice(2);
+const s = JSON.parse(fs.readFileSync(file, 'utf8'));
+const fail = (m) => { console.error(`scenario owner-committed-by-cutover: ${m}`); process.exit(1); };
+if (s.generation !== generation) fail(`generation is ${s.generation}, want ${generation}`);
+if (s.observation_owner !== observation) fail(`observation_owner is ${s.observation_owner}, want ${observation}`);
+if (s.source_sha !== sha) fail(`source_sha is ${s.source_sha}, want ${sha}`);
+for (const k of ['backend', 'frontend']) if (!/^[0-9a-f]{64}$/.test(s.container_tuple?.[k] ?? '')) fail(`container_tuple.${k} is not an exact container id`);
+for (const k of ['backend', 'web']) if (!/^sha256:[0-9a-f]{64}$/.test(s.image_id_tuple?.[k] ?? '')) fail(`image_id_tuple.${k} is not an image id`);
+if (s.active_colour !== 'green') fail(`active_colour is ${s.active_colour}, want green`);
+NODE
+if [ "$(stat -c %a "$state_dir/cutover-state.json")" != 600 ]; then
+  echo "scenario owner-committed-by-cutover: cutover-state.json is not mode 0600" >&2; exit 1
+fi
+if compgen -G "$state_dir/cutover-state.json.*" >/dev/null; then
+  echo "scenario owner-committed-by-cutover: a temporary state file was left behind" >&2; exit 1
+fi
+
+# A cutover without a well-formed operation identity bound to the manifest
+# commit must refuse before any runtime mutation: it could never commit an
+# owner, so a later failure would have no rollback authority.
+for bad in "none" "--generation 1-1-$source_sha" "--generation 1-1-$incumbent_commit --observation 1-1" \
+           "--generation 0-1-$source_sha --observation 0-1" "--generation 4242-1-$source_sha --observation 4242-2"; do
+  state_dir="$(fresh_scenario_dir "cutover-owner-refused-${bad//[^a-z0-9]/}")"
+  mkdir -p "$state_dir/control"
+  export CUTOVER_TEST_CONTROL_DIR="$state_dir/control" ROUTER_STATE_DIR="$state_dir/router-state"
+  bootstrap_incumbent "$compose_dir"
+  bad_args=()
+  [ "$bad" = none ] || read -r -a bad_args <<<"$bad"
+  set +e
+  output="$(bash deploy/cd/cutover.sh cutover --manifest "$manifest" --packet "$packet" --compose-dir "$compose_dir" --state-dir "$state_dir" "${bad_args[@]}" 2>&1)"
+  status=$?
+  set -e
+  expect_exit 1 "$status" "cutover-owner-refused ($bad)"
+  expect_contains "$output" "cutover refused: --generation/--observation missing or not bound" "cutover-owner-refused ($bad)"
+  if grep -qE ' (up|stop|start|rm|run) ' "$state_dir/control/docker-calls.log" 2>/dev/null; then
+    echo "scenario cutover-owner-refused ($bad): Docker was mutated despite the refused owner" >&2; exit 1
+  fi
+  if [ -f "$state_dir/cutover-state.json" ]; then
+    echo "scenario cutover-owner-refused ($bad): cutover-state.json was written" >&2; exit 1
+  fi
+done
+
+# A rollback request from an older (stale) owner of the same SHA is
+# non-actionable: exit 0, no Docker mutation, state byte-identical.
+state_dir="$(fresh_scenario_dir rollback-stale-owner)"
+run_cutover "$state_dir" >/dev/null 2>&1
+before="$(sha256sum "$state_dir/cutover-state.json")"
+: >"$state_dir/control/docker-calls.log"
+set +e
+output="$(bash deploy/cd/cutover.sh rollback --compose-dir "$compose_dir" --state-dir "$state_dir" --generation "4241-1-$source_sha" --observation 4241-1 2>&1)"
+status=$?
+set -e
+expect_exit 0 "$status" rollback-stale-owner
+expect_contains "$output" "stale observation owner; rollback is non-actionable" rollback-stale-owner
+if grep -qE ' (up|stop|start|rm|run) ' "$state_dir/control/docker-calls.log"; then
+  echo "scenario rollback-stale-owner: a stale owner mutated Docker" >&2; exit 1
+fi
+[ "$(sha256sum "$state_dir/cutover-state.json")" = "$before" ] || { echo "scenario rollback-stale-owner: state changed" >&2; exit 1; }
+
+# A malformed requested owner, and a committed state without an owner (the
+# pre-repair format), both refuse rollback with no Docker mutation.
+set +e
+output="$(bash deploy/cd/cutover.sh rollback --compose-dir "$compose_dir" --state-dir "$state_dir" --generation "4242-1-$incumbent_commit" --observation 4242-1 2>&1)"
+status=$?
+set -e
+expect_exit 0 "$status" rollback-other-sha-owner
+expect_contains "$output" "stale observation owner" rollback-other-sha-owner
+set +e
+output="$(bash deploy/cd/cutover.sh rollback --compose-dir "$compose_dir" --state-dir "$state_dir" --generation "garbage" --observation 4242-1 2>&1)"
+status=$?
+set -e
+expect_exit 1 "$status" rollback-malformed-owner
+expect_contains "$output" "invalid requested owner" rollback-malformed-owner
+node -e 'const f=process.argv[1];const s=JSON.parse(require("fs").readFileSync(f));for(const k of ["generation","observation_owner","source_sha"])delete s[k];require("fs").writeFileSync(f,JSON.stringify(s))' "$state_dir/cutover-state.json"
+set +e
+output="$(bash deploy/cd/cutover.sh rollback --compose-dir "$compose_dir" --state-dir "$state_dir" "${owner_args[@]}" 2>&1)"
+status=$?
+set -e
+expect_exit 1 "$status" rollback-ownerless-state
+expect_contains "$output" "missing or malformed committed authority" rollback-ownerless-state
+if grep -qE ' (up|stop|start|rm|run) ' "$state_dir/control/docker-calls.log"; then
+  echo "scenario rollback-ownerless-state: refused rollback mutated Docker" >&2; exit 1
+fi
 
 # ---------------------------------------------------------------------------
 # Scenario 10: a SECOND real cutover (green -> a new candidate on blue) runs
@@ -1331,7 +1442,7 @@ if [ "$active_after_two" != "blue" ]; then
   exit 1
 fi
 set +e
-output="$(bash deploy/cd/cutover.sh rollback --compose-dir "$compose_dir" --state-dir "$state_dir" 2>&1)"
+output="$(bash deploy/cd/cutover.sh rollback --compose-dir "$compose_dir" --state-dir "$state_dir" "${owner_args[@]}" 2>&1)"
 status=$?
 set -e
 expect_exit 0 "$status" rollback-after-two-real-cutovers
@@ -1358,7 +1469,7 @@ state_dir="$(fresh_scenario_dir rollback-ledger-behind-floor)"
 run_cutover "$state_dir" >/dev/null 2>&1
 echo "$pre_cutover_baseline" >"$state_dir/control/ledger-version"
 set +e
-output="$(bash deploy/cd/cutover.sh rollback --compose-dir "$compose_dir" --state-dir "$state_dir" 2>&1)"
+output="$(bash deploy/cd/cutover.sh rollback --compose-dir "$compose_dir" --state-dir "$state_dir" "${owner_args[@]}" 2>&1)"
 status=$?
 set -e
 expect_exit 1 "$status" rollback-ledger-behind-floor
@@ -1443,7 +1554,7 @@ remote_parent_script="$work_dir/remote-parent.sh"
 GHCR_PULL_TOKEN='' bash deploy/cd/render-cutover-remote-script.sh \
   --router-state-dir "$durable_router_state" \
   -- bash "$relocated_root/deploy/cd/cutover.sh" cutover \
-    --manifest "$manifest" --packet "$packet" --compose-dir "$compose_dir" --state-dir "$state_dir" \
+    --manifest "$manifest" --packet "$packet" --compose-dir "$compose_dir" --state-dir "$state_dir" "${owner_args[@]}" \
   >"$remote_parent_script"
 
 # A fresh shell is load-bearing: this must prove inheritance across the
@@ -1505,7 +1616,7 @@ run_cd_shaped() {
     MOCK_BACKEND_DIGEST="$backend_digest" MOCK_WEB_DIGEST="$web_digest" \
     MOCK_INCUMBENT_BACKEND_DIGEST="$incumbent_backend_digest" MOCK_INCUMBENT_WEB_DIGEST="$incumbent_web_digest" \
     MOCK_EXPECTED_COMMIT="$source_sha" MOCK_LEDGER_VERSION_AFTER_MIGRATE="${MOCK_LEDGER_VERSION_AFTER_MIGRATE:-}" \
-    bash -c "cd '$c00_compose_dir' && . ./.env && export CUTOVER_DATABASE_URL=postgres://multica:multica@postgres:5432/multica && bash '$root_dir/deploy/cd/cutover.sh' cutover --manifest '$manifest' --packet '$packet' --compose-dir '$c00_compose_dir' --state-dir '$state_dir'"
+    bash -c "cd '$c00_compose_dir' && . ./.env && export CUTOVER_DATABASE_URL=postgres://multica:multica@postgres:5432/multica && bash '$root_dir/deploy/cd/cutover.sh' cutover --manifest '$manifest' --packet '$packet' --compose-dir '$c00_compose_dir' --state-dir '$state_dir' --generation '$test_generation' --observation '$test_observation'"
 }
 
 json_field() {
@@ -1803,6 +1914,7 @@ jev_full_env() {
 run_jev() { # run_jev <state_dir> <cutover|rollback>
   local state_dir=$1 command=$2 extra=()
   [ "$command" = cutover ] && extra=(--manifest "$manifest" --packet "$packet")
+  extra+=("${owner_args[@]}")
   mkdir -p "$state_dir/control"
   export CUTOVER_TEST_CONTROL_DIR="$state_dir/control" ROUTER_STATE_DIR="$state_dir/router-state"
   bootstrap_incumbent "$jev_dir"
@@ -2497,7 +2609,7 @@ n5b2_rollback() {
   rm -f "$n5b1_dir/control/stop-calls.log" "$n5b1_dir/control/start-calls.log"
   set +e
   n5b1_output="$(MULTICA_BACKEND_IMAGE="$n5b2_registry/multica-backend" MULTICA_WEB_IMAGE="$n5b2_registry/multica-web" \
-    MULTICA_IMAGE_TAG="$n5b2_pin_tag" bash deploy/cd/cutover.sh rollback --compose-dir "$compose_dir" --state-dir "$n5b1_dir" 2>&1)"
+    MULTICA_IMAGE_TAG="$n5b2_pin_tag" bash deploy/cd/cutover.sh rollback --compose-dir "$compose_dir" --state-dir "$n5b1_dir" "${owner_args[@]}" 2>&1)"
   n5b1_status=$?
   set -e
 }

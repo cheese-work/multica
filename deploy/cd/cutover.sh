@@ -33,6 +33,7 @@ usage: cutover.sh <command> [options]
 
 Commands:
   cutover --manifest PATH --packet PATH --compose-dir PATH --state-dir PATH
+          --generation ID --observation ID
       Full forward cutover: quiesce the currently-active colour, run the
       standalone migrator against the INACTIVE colour's image, start the
       inactive colour through the migration-free path, verify /health +
@@ -690,18 +691,75 @@ contract_snapshot_gate() {
   echo "==> contract snapshot written: attempt $contract_attempt_id ($versions_csv)"
 }
 
+# exact_container_identity prints "<container id> <image id>" for the one
+# container Compose knows for SERVICE (running or stopped). More or fewer
+# than one container, or an unreadable identity, fails: the committed tuple
+# must name exactly the containers this transition left in place.
+exact_container_identity() {
+  local service=$1 cids identity
+  cids="$(compose ps --all -q "$service" 2>/dev/null)" || return 1
+  cids="$(printf '%s\n' "$cids" | sed '/^$/d')"
+  [ "$(printf '%s\n' "$cids" | sed '/^$/d' | wc -l)" -eq 1 ] || return 1
+  identity="$(docker inspect --format '{{.Id}} {{.Image}}' "$cids" 2>/dev/null)" || return 1
+  [[ "$identity" =~ ^[0-9a-f]{64}\ sha256:[0-9a-f]{64}$ ]] || return 1
+  printf '%s\n' "$identity"
+}
+
+# write_cutover_state commits the active tuple atomically (temp file, fsync,
+# rename). With OWNER_GENERATION/OWNER_OBSERVATION/OWNER_SOURCE_SHA set it
+# also commits the observation owner and the exact container/image tuple of
+# COLOUR, which is the only authority a later `rollback` accepts. Without
+# them (a rollback's own terminal state) no owner is recorded, so nothing can
+# claim the restored predecessor as its observation.
 write_cutover_state() {
   local colour=$1 backend_image=$2 web_image=$3 ledger_version=$4 minimum_rollback_version=$5
-  cat >"$cutover_state_file" <<JSON
-{
-  "active_colour": "$colour",
-  "image_tuple": { "backend": "$backend_image", "web": "$web_image" },
-  "migration_ledger_version": "$ledger_version",
-  "minimum_rollback_version": "$minimum_rollback_version",
-  "router_generation_colour": "$colour",
-  "updated_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  local tmp backend_identity="" frontend_identity=""
+  backend_identity="$(exact_container_identity "backend-$colour")" || backend_identity=""
+  frontend_identity="$(exact_container_identity "frontend-$colour")" || frontend_identity=""
+  if [ -n "${OWNER_GENERATION:-}" ] && { [ -z "$backend_identity" ] || [ -z "$frontend_identity" ]; }; then
+    echo "!! cannot resolve one exact backend/frontend container for colour=$colour; refusing to commit an unbound observation owner" >&2
+    return 1
+  fi
+  tmp="$(mktemp "$cutover_state_file.XXXXXX")" || return 1
+  if ! node - "$tmp" "$colour" "$backend_image" "$web_image" "$ledger_version" "$minimum_rollback_version" \
+      "${OWNER_GENERATION:-}" "${OWNER_OBSERVATION:-}" "${OWNER_SOURCE_SHA:-}" "$backend_identity" "$frontend_identity" <<'NODE'
+const fs = require('node:fs');
+const [out, colour, backend, web, ledger, floor, generation, observation, sourceSha, backendId, frontendId] = process.argv.slice(2);
+const state = {
+  active_colour: colour,
+  image_tuple: { backend, web },
+  migration_ledger_version: ledger,
+  minimum_rollback_version: floor,
+  router_generation_colour: colour,
+};
+const [backendCid, backendImage] = backendId.split(' ');
+const [frontendCid, frontendImage] = frontendId.split(' ');
+if (backendCid && frontendCid) {
+  state.container_tuple = { backend: backendCid, frontend: frontendCid };
+  state.image_id_tuple = { backend: backendImage, web: frontendImage };
 }
-JSON
+if (generation) {
+  if (!/^[1-9][0-9]*-[1-9][0-9]*$/.test(observation) || !/^[0-9a-f]{40}$/.test(sourceSha) ||
+      generation !== `${observation}-${sourceSha}` || !state.container_tuple) {
+    console.error('!! refusing to commit malformed observation ownership');
+    process.exit(1);
+  }
+  state.generation = generation;
+  state.observation_owner = observation;
+  state.source_sha = sourceSha;
+}
+state.updated_at = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+const fd = fs.openSync(out, 'w', 0o600);
+fs.writeSync(fd, `${JSON.stringify(state, null, 2)}\n`);
+fs.fsyncSync(fd);
+fs.closeSync(fd);
+NODE
+  then
+    rm -f "$tmp"
+    return 1
+  fi
+  mv -f "$tmp" "$cutover_state_file" || { rm -f "$tmp"; return 1; }
+  sync "$state_dir" 2>/dev/null || true
 }
 
 # A second cutover/rollback invocation while one is already running must not
@@ -727,6 +785,10 @@ fi
 # This admission is inside deploy.lock and precedes even the Compose overlay
 # probes. A valid stale owner is non-actionable; unknown authority fails shut.
 if [ "$command" = rollback ]; then
+  if [ ! -f "$cutover_state_file" ]; then
+    echo "rollback refused: no cutover-state.json in $state_dir; nothing recorded to roll back from" >&2
+    exit 1
+  fi
   if ! owner_result="$(node - "$cutover_state_file" "$generation" "$observation" <<'NODE'
 const fs = require('node:fs');
 const [file, generation, observation] = process.argv.slice(2);
@@ -862,6 +924,13 @@ case "$command" in
     source_sha="$(json_field "$manifest" source_sha)"
     if [ ! "$backend_image" ] || [ ! "$web_image" ] || [ ! "$source_sha" ]; then
       echo "manifest is missing images.backend / images.web / source_sha" >&2
+      exit 1
+    fi
+    # The operation identity is validated before any runtime mutation: a
+    # cutover that cannot later commit a well-formed owner must not start.
+    if ! [[ "$observation" =~ ^[1-9][0-9]*-[1-9][0-9]*$ && "$source_sha" =~ ^[0-9a-f]{40}$ \
+        && "$generation" = "$observation-$source_sha" ]]; then
+      echo "cutover refused: --generation/--observation missing or not bound to manifest source_sha" >&2
       exit 1
     fi
     backend_repo="$(image_repo "$backend_image")"
@@ -1181,7 +1250,11 @@ case "$command" in
     fi
 
     ledger_version="$(current_ledger_version)"
-    write_cutover_state "$to_colour" "$backend_image" "$web_image" "$ledger_version" "$packet_minimum_rollback_version"
+    if ! OWNER_GENERATION="$generation" OWNER_OBSERVATION="$observation" OWNER_SOURCE_SHA="$source_sha" \
+        write_cutover_state "$to_colour" "$backend_image" "$web_image" "$ledger_version" "$packet_minimum_rollback_version"; then
+      echo "!! $to_colour is serving commit $source_sha but its observation ownership could not be committed to $cutover_state_file — automatic rollback has no authority; MANUAL INTERVENTION REQUIRED" >&2
+      exit 1
+    fi
     echo "==> cutover complete: $to_colour is now active (ledger version: $ledger_version; rollback compatibility floor: $packet_minimum_rollback_version)"
     ;;
 
@@ -1338,7 +1411,10 @@ case "$command" in
     # floor a future rollback attempt would need to verify against is still
     # exactly right — nothing has moved the schema since it was last
     # recorded and just re-verified.
-    write_cutover_state "$to_colour" "$backend_image" "$web_image" "$current_version" "$minimum_rollback_version"
+    if ! write_cutover_state "$to_colour" "$backend_image" "$web_image" "$current_version" "$minimum_rollback_version"; then
+      echo "!! $to_colour is healthy and serving, but $cutover_state_file could not be written; MANUAL INTERVENTION REQUIRED" >&2
+      exit 1
+    fi
     echo "==> rollback complete: $to_colour restored and healthy (all acknowledged data/uploads on shared Postgres/volume preserved — no restore performed)"
     ;;
 
