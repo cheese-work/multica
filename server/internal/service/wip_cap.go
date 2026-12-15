@@ -115,8 +115,9 @@ func (a wipAdmission) projectBlocked(projectID pgtype.UUID) bool {
 
 // wipAdmissionFor counts the slots of every cap for one claim by agentID. With
 // no cap on, it returns a zero value. The caller holds the agent row lock
-// (GetAgentForClaimUpdate), which serializes the claims of one owner, so
-// concurrent claims admit one run per free slot. The owner count includes its
+// (GetAgentForClaimUpdate), which serializes the claims of one owner; the
+// project admission locks serialize the claims of different owners into one
+// capped project. Concurrent claims admit one run per free slot. The owner count includes its
 // unstarted issues with a dispatched run: admitted, not yet started.
 func wipAdmissionFor(ctx context.Context, q *db.Queries, workspaceID, agentID pgtype.UUID) (wipAdmission, error) {
 	ws, err := q.GetWorkspace(ctx, workspaceID)
@@ -132,6 +133,15 @@ func wipAdmissionFor(ctx context.Context, q *db.Queries, workspaceID, agentID pg
 		return wipAdmission{cap: cap}, nil
 	}
 	adm := wipAdmission{cap: cap, gated: true}
+	// A project ceiling spans owners, which the agent row lock does not
+	// serialize: take every capped project's admission lock, in id order, before
+	// counting. The locks are held to commit, so the run this claim admits is
+	// counted (dispatched) by the next claim.
+	for _, p := range projects {
+		if err := q.LockWIPProject(ctx, p.ID); err != nil {
+			return wipAdmission{}, fmt.Errorf("lock wip project: %w", err)
+		}
+	}
 	if cap.enabled() {
 		adm.inFlight, err = countWIPInFlight(ctx, q, workspaceID, agentID, pgtype.UUID{}, cap, true)
 		if err != nil {
@@ -261,10 +271,11 @@ func LockWIPOwner(ctx context.Context, q *db.Queries, ownerID pgtype.UUID) error
 // AdmitWIPStart decides an agent's write that moves issue from an unstarted to
 // a started category and gives the owner its first slot. It must run in the
 // write's transaction, after the issue row is locked, and take LockWIPOwner
-// first. It returns *ErrWIPFull at the cap. An urgent issue and an issue that
+// first. priority is the issue's priority after the write. It returns
+// *ErrWIPFull at the cap. An urgent issue and an issue that
 // blocks one of the owner's started issues pass and are audited. With the cap
 // off, or without an owner, it admits.
-func AdmitWIPStart(ctx context.Context, q *db.Queries, issue db.Issue, ownerID pgtype.UUID) error {
+func AdmitWIPStart(ctx context.Context, q *db.Queries, issue db.Issue, ownerID pgtype.UUID, priority string) error {
 	if !ownerID.Valid {
 		return nil
 	}
@@ -285,7 +296,7 @@ func AdmitWIPStart(ctx context.Context, q *db.Queries, issue db.Issue, ownerID p
 	}
 	reason := ""
 	switch {
-	case cap.UrgentBypass && issue.Priority == "urgent":
+	case cap.UrgentBypass && priority == "urgent":
 		reason = "urgent"
 	default:
 		unblocks, err := q.IssueUnblocksOwnerWIP(ctx, db.IssueUnblocksOwnerWIPParams{IssueID: issue.ID, OwnerID: ownerID})

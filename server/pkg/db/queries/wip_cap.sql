@@ -11,11 +11,20 @@
 -- (MUL-9501); the claim path serializes on the agent row it already holds.
 SELECT pg_advisory_xact_lock(hashtextextended('wip-owner:' || sqlc.arg('owner_id')::uuid::text, 0));
 
+-- name: LockWIPProject :exec
+-- Serializes the admission of runs into one capped project across owners: two
+-- owners on different runtimes cannot both count a free slot. Callers take the
+-- locks of all capped projects in id order (ListWIPCappedProjects), so two
+-- claims never wait on each other in a cycle. Held to commit.
+SELECT pg_advisory_xact_lock(hashtextextended('wip-project:' || sqlc.arg('project_id')::uuid::text, 0));
+
 -- name: ListWIPCappedProjects :many
+-- Ordered by id: the order the project admission locks are taken in.
 SELECT id, wip_limit FROM project
 WHERE workspace_id = sqlc.arg('workspace_id')
   AND wip_limit > 0
-  AND archived_at IS NULL;
+  AND archived_at IS NULL
+ORDER BY id;
 
 -- name: CountWIPInFlight :one
 -- Issues holding a slot: started issues stamped with the owner (owner_id) or,

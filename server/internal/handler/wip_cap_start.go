@@ -21,7 +21,7 @@ const wipFullCode = "wip_full"
 // terminal status are never gated. It runs in the write's transaction, after
 // the issue row is locked, so the status it reads is the one the write replaces.
 //
-// The owner is the issue's assignee agent after the write. The starts of one
+// The owner is the assignee agent the write leaves on the issue. The starts of one
 // owner are serialized by an advisory lock, not by the agent row: a status
 // write already holds the issue row, and every other path takes the agent row
 // before issue rows (MUL-9501), so locking the agent here could deadlock.
@@ -41,18 +41,22 @@ func guardAgentWIPStart(ctx context.Context, q *db.Queries, params db.UpdateIssu
 		issuestatus.Category(ctx, q, issue.WorkspaceID, params.Status.String) != issuestatus.CategoryStarted {
 		return nil
 	}
-	assigneeType, assigneeID := issue.AssigneeType, issue.AssigneeID
-	if params.AssigneeType.Valid || params.AssigneeID.Valid {
-		assigneeType, assigneeID = params.AssigneeType, params.AssigneeID
-	}
-	owner := service.WIPStartOwner(assigneeType, assigneeID)
+	// The write's resolved assignee pair: the write path has already filled
+	// every omitted field from the locked row, so a cleared pair is a real
+	// clear (an ownerless start), not a fallback to the old owner.
+	owner := service.WIPStartOwner(params.AssigneeType, params.AssigneeID)
 	if !owner.Valid {
 		return nil
 	}
 	if err := service.LockWIPOwner(ctx, q, owner); err != nil {
 		return err
 	}
-	return service.AdmitWIPStart(ctx, q, issue, owner)
+	// The priority the issue has after the write decides the urgent bypass.
+	priority := issue.Priority
+	if params.Priority.Valid {
+		priority = params.Priority.String
+	}
+	return service.AdmitWIPStart(ctx, q, issue, owner, priority)
 }
 
 // writeWIPFullError answers a refused start with 409 wip_full.

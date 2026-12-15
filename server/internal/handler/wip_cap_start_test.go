@@ -202,3 +202,92 @@ func TestAgentStartDoesNotWaitForTheAgentRow(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func (f wipStartFixture) agentRequest(method, path string, body any) *http.Request {
+	return agentRequest(method, path, body, f.agentID, f.taskID)
+}
+
+// The priority the write leaves on the issue decides the urgent bypass, in both
+// directions: promoting to urgent in the same write passes (audited);
+// downgrading an urgent issue in the same write does not.
+func TestAgentStartUsesThePriorityOfTheWrite(t *testing.T) {
+	f := newWIPStartFixture(t, 1)
+
+	promoted := f.todo(t, "promoted", testutil.Cols{"priority": "low"})
+	testutil.Call(t, testHandler.UpdateIssue, f.agentMove(promoted, map[string]any{"status": "in_progress", "priority": "urgent"})).Want(http.StatusOK)
+	var n int
+	dbfx.QueryRow(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'wip_cap_bypass'`, promoted).Scan(&n)
+	if n != 1 {
+		t.Fatalf("promoted to urgent: wip_cap_bypass rows = %d, want 1", n)
+	}
+
+	downgraded := f.todo(t, "downgraded", testutil.Cols{"priority": "urgent"})
+	testutil.Call(t, testHandler.UpdateIssue, f.agentMove(downgraded, map[string]any{"status": "in_progress", "priority": "low"})).Want(http.StatusConflict)
+	if status, stamped, _ := wipRow(t, downgraded); status != "todo" || stamped {
+		t.Fatalf("refused start changed the row: status %s stamped %v", status, stamped)
+	}
+	dbfx.QueryRow(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'wip_cap_bypass'`, downgraded).Scan(&n)
+	if n != 0 {
+		t.Fatalf("downgraded: wip_cap_bypass rows = %d, want 0", n)
+	}
+}
+
+// The owner is the assignee the write leaves: clearing the assignee in the
+// start makes it ownerless (not refused, not counted); leaving it alone keeps
+// the old owner and the cap applies.
+func TestAgentStartOwnerIsTheAssigneeTheWriteLeaves(t *testing.T) {
+	f := newWIPStartFixture(t, 1)
+
+	cleared := f.todo(t, "cleared")
+	testutil.Call(t, testHandler.UpdateIssue, f.agentMove(cleared, map[string]any{"status": "in_progress", "assignee_type": nil, "assignee_id": nil})).Want(http.StatusOK)
+	if status, stamped, owner := wipRow(t, cleared); status != "in_progress" || !stamped || owner != "" {
+		t.Fatalf("ownerless start: status %s stamped %v owner %q, want in_progress, stamped, no owner", status, stamped, owner)
+	}
+
+	kept := f.todo(t, "kept")
+	testutil.Call(t, testHandler.UpdateIssue, f.agentMove(kept, map[string]any{"status": "in_progress"})).Want(http.StatusConflict)
+}
+
+// The batch endpoint skips a refused start with code wip_full and writes
+// nothing for it; the issue under the cap in the same batch is still written.
+func TestBatchStartAtOwnerCapIsSkipped(t *testing.T) {
+	f := newWIPStartFixture(t, 1)
+	refused := f.todo(t, "refused")
+	req := f.agentRequest(http.MethodPost, "/api/issues/batch?workspace_id="+testWorkspaceID, map[string]any{
+		"issue_ids": []string{refused}, "updates": map[string]any{"status": "in_progress"},
+	})
+	var out struct {
+		Results []struct {
+			IssueID string `json:"issue_id"`
+			Outcome string `json:"outcome"`
+			Code    string `json:"code"`
+		} `json:"results"`
+	}
+	testutil.Call(t, testHandler.BatchUpdateIssues, req).Want(http.StatusOK).JSON(&out)
+	if len(out.Results) != 1 || out.Results[0].Outcome != "skipped" || out.Results[0].Code != "wip_full" {
+		t.Fatalf("results = %+v, want one skipped wip_full", out.Results)
+	}
+	if status, stamped, _ := wipRow(t, refused); status != "todo" || stamped {
+		t.Fatalf("skipped start changed the row: status %s stamped %v", status, stamped)
+	}
+}
+
+// The route endpoint answers a refused start with 409 wip_full and leaves the
+// row unchanged.
+func TestRouteStartAtOwnerCapIsRefused(t *testing.T) {
+	f := newWIPStartFixture(t, 1)
+	refused := f.todo(t, "refused")
+	req := withURLParam(f.agentRequest(http.MethodPost, "/api/issues/"+refused+"/route", map[string]any{
+		"status": "in_progress", "reason": "start", "confidence": 0.9,
+	}), "id", refused)
+	var got struct {
+		Code string `json:"code"`
+	}
+	testutil.Call(t, testHandler.RouteIssue, req).Want(http.StatusConflict).JSON(&got)
+	if got.Code != "wip_full" {
+		t.Fatalf("code = %q, want wip_full", got.Code)
+	}
+	if status, stamped, _ := wipRow(t, refused); status != "todo" || stamped {
+		t.Fatalf("refused route changed the row: status %s stamped %v", status, stamped)
+	}
+}

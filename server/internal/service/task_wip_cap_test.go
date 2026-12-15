@@ -464,3 +464,38 @@ func TestWIPCapSlotFreedByAnyWriterIsClaimed(t *testing.T) {
 		t.Fatalf("claimed %q past the cap (second %s)", got, second)
 	}
 }
+
+// A project ceiling spans owners. Two owners on different runtimes claim into a
+// project limited to one at the same moment: the project admission lock makes
+// the count and the dispatch one step, so exactly one run is admitted.
+func TestWIPCapProjectCeilingAdmitsOneOfTwoOwners(t *testing.T) {
+	for round := 0; round < 5; round++ {
+		f := newWIPFixture(t, `{}`)
+		project := f.fx.Project(t, "ceiling", testutil.Cols{"wip_limit": 1})
+		runtimeB := f.fx.Runtime(t, "wip-runtime-b", testutil.Cols{"visibility": "public"})
+		agentB := f.fx.Agent(t, "wip-agent-b", runtimeB)
+		f.task(t, f.owned(t, "of A", testutil.Cols{"status": "todo", "project_id": project}), "queued", 2)
+		f.taskOn(t, agentB, runtimeB, f.fx.Issue(t, "of B", testutil.Cols{
+			"status": "todo", "project_id": project, "assignee_type": "agent", "assignee_id": agentB,
+		}), 2)
+
+		claimed := make(chan string, 2)
+		start := make(chan struct{})
+		for _, runtime := range []pgtype.UUID{f.runtimeID, util.MustParseUUID(runtimeB)} {
+			go func() {
+				<-start
+				claimed <- f.claimOn(t, runtime)
+			}()
+		}
+		close(start)
+		admitted := 0
+		for i := 0; i < 2; i++ {
+			if <-claimed != "" {
+				admitted++
+			}
+		}
+		if admitted != 1 {
+			t.Fatalf("round %d: %d runs admitted into a project limited to one, want 1", round, admitted)
+		}
+	}
+}

@@ -111,6 +111,7 @@ SELECT id, wip_limit FROM project
 WHERE workspace_id = $1
   AND wip_limit > 0
   AND archived_at IS NULL
+ORDER BY id
 `
 
 type ListWIPCappedProjectsRow struct {
@@ -118,6 +119,7 @@ type ListWIPCappedProjectsRow struct {
 	WipLimit int32       `json:"wip_limit"`
 }
 
+// Ordered by id: the order the project admission locks are taken in.
 func (q *Queries) ListWIPCappedProjects(ctx context.Context, workspaceID pgtype.UUID) ([]ListWIPCappedProjectsRow, error) {
 	rows, err := q.db.Query(ctx, listWIPCappedProjects, workspaceID)
 	if err != nil {
@@ -288,6 +290,19 @@ SELECT pg_advisory_xact_lock(hashtextextended('wip-owner:' || $1::uuid::text, 0)
 // (MUL-9501); the claim path serializes on the agent row it already holds.
 func (q *Queries) LockWIPOwnerAdmission(ctx context.Context, ownerID pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, lockWIPOwnerAdmission, ownerID)
+	return err
+}
+
+const lockWIPProject = `-- name: LockWIPProject :exec
+SELECT pg_advisory_xact_lock(hashtextextended('wip-project:' || $1::uuid::text, 0))
+`
+
+// Serializes the admission of runs into one capped project across owners: two
+// owners on different runtimes cannot both count a free slot. Callers take the
+// locks of all capped projects in id order (ListWIPCappedProjects), so two
+// claims never wait on each other in a cycle. Held to commit.
+func (q *Queries) LockWIPProject(ctx context.Context, projectID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, lockWIPProject, projectID)
 	return err
 }
 
