@@ -3197,6 +3197,7 @@
         "hint": "事项需要决策时唤醒路由代理。已有未处理决策卡的事项不会唤醒它。"
       }
     },
+    "routing_override_note": "主代理已关闭，但覆盖设置仍会在此步骤唤醒一个代理。",
     "toast_conflict": "编辑期间后台代理已被更改。你的更改未保存，请重试。"
   },
   "personal_background_agents": {

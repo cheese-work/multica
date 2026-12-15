@@ -54,6 +54,17 @@ function routingStatuses(chain: BackgroundAgentChain | undefined): string[] {
   return stored as string[];
 }
 
+// True when an override still wakes an agent for this step although the step
+// is off in the list: the override for the status in every workflow ("blocked")
+// or in one workflow ("<workflow id>:blocked"). An empty override means no agent.
+function routingStepOverridden(chain: BackgroundAgentChain | undefined, step: string): boolean {
+  const overrides = (chain as { overrides?: unknown } | undefined)?.overrides;
+  if (!overrides || typeof overrides !== "object" || Array.isArray(overrides)) return false;
+  return Object.entries(overrides).some(
+    ([key, agent]) => (key === step || key.endsWith(`:${step}`)) && typeof agent === "string" && agent !== "",
+  );
+}
+
 /**
  * Workspace picks for the background jobs: one row per job, an agent and a
  * fallback that takes over on a provider error. The server stores one object
@@ -305,21 +316,29 @@ export function BackgroundAgentsTab() {
           </SettingsCard>
           {job === "routing" ? (
             <SettingsCard>
-              {ROUTING_STEPS.map((step) => (
+              {ROUTING_STEPS.map((step) => {
+                const on = routingStatuses(value?.routing).includes(step);
+                const overridden = !on && routingStepOverridden(value?.routing, step);
+                return (
                 <SettingsRow
                   key={step}
                   anchor={`background-agents-routing-step-${step}`}
                   label={t(($) => $.background_agents.routing_steps[step].label)}
-                  description={t(($) => $.background_agents.routing_steps[step].hint)}
+                  description={
+                    overridden
+                      ? t(($) => $.background_agents.routing_override_note)
+                      : t(($) => $.background_agents.routing_steps[step].hint)
+                  }
                 >
                   <Switch
                     aria-label={t(($) => $.background_agents.routing_steps[step].label)}
-                    checked={routingStatuses(value?.routing).includes(step)}
+                    checked={on}
                     disabled={!writable || !value?.routing?.agent_id}
                     onCheckedChange={(on) => saveRoutingStep(step, on)}
                   />
                 </SettingsRow>
-              ))}
+                );
+              })}
             </SettingsCard>
           ) : null}
         </SettingsSection>

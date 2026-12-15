@@ -3224,6 +3224,7 @@
         "hint": "Réveille l'agent de routage quand un ticket demande une décision. Un ticket avec une carte de décision ouverte ne le réveille jamais."
       }
     },
+    "routing_override_note": "Désactivé pour l’agent principal, mais une exception réveille encore un agent à cette étape.",
     "toast_conflict": "Les agents d'arrière-plan ont changé pendant votre modification. Votre changement n'a pas été enregistré ; réessayez."
   },
   "personal_background_agents": {

@@ -3197,6 +3197,7 @@
         "hint": "事項需要決策時喚醒路由代理。已有未處理決策卡的事項不會喚醒它。"
       }
     },
+    "routing_override_note": "主要代理已關閉，但覆寫設定仍會在此步驟喚醒一個代理。",
     "toast_conflict": "編輯期間背景代理已被變更。你的變更未儲存，請重試。"
   },
   "personal_background_agents": {

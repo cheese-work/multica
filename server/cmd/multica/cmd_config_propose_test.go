@@ -277,6 +277,59 @@ func TestProposeSettingsPatchStepWatchdogObjectMerge(t *testing.T) {
 	}
 }
 
+const routingStatusesStored = `{"dm_title":{"agent_id":"a1"},"routing":{"agent_id":"r1","fallback_agent_id":"r2","statuses":["todo","blocked"],"overrides":{"todo":"r3"}}}`
+
+// The CLI's digests must be the ones the server recomputes: the server lays
+// statuses over the stored object and keeps agent_id and the other fields.
+func TestProposeBackgroundAgentsStatusesKeepsTheStoredRoutingFields(t *testing.T) {
+	var stored map[string]any
+	_ = json.Unmarshal([]byte(routingStatusesStored), &stored)
+	proposeServer(t, map[string]any{"/api/workspaces/ws-1": map[string]any{"settings": map[string]any{"background_agents": stored}}})
+	out := filepath.Join(t.TempDir(), "action.json")
+	flags := map[string]string{"out": out, "set": `background_agents:={"routing":{"statuses":["todo","merged"]}}`}
+	if _, err := propose(t, flags, "workspace.settings"); err != nil {
+		t.Fatal(err)
+	}
+	action := readAction(t, out)
+	wantBase, _ := decisionaction.SettingsDigest("ws-1", map[string]json.RawMessage{"background_agents": json.RawMessage(routingStatusesStored)})
+	wantAfter, _ := decisionaction.SettingsDigest("ws-1", map[string]json.RawMessage{"background_agents": json.RawMessage(
+		`{"dm_title":{"agent_id":"a1"},"routing":{"agent_id":"r1","fallback_agent_id":"r2","statuses":["todo","merged"],"overrides":{"todo":"r3"}}}`)})
+	if action.str(t, "base_sha256") != wantBase || action.str(t, "after_sha256") != wantAfter {
+		t.Fatalf("digests = %s / %s, want %s / %s", action.str(t, "base_sha256"), action.str(t, "after_sha256"), wantBase, wantAfter)
+	}
+}
+
+func TestProposeBackgroundAgentsRefusesWhatTheServerRefuses(t *testing.T) {
+	var stored map[string]any
+	_ = json.Unmarshal([]byte(routingStatusesStored), &stored)
+	for name, set := range map[string]string{
+		"agent slot":   `background_agents:={"routing":{"agent_id":"x"}}`,
+		"null":         `background_agents:=null`,
+		"empty":        `background_agents:={"routing":{"statuses":[]}}`,
+		"long key":     `background_agents:={"routing":{"statuses":["` + strings.Repeat("a", 33) + `"]}}`,
+		"upper case":   `background_agents:={"routing":{"statuses":["Blocked"]}}`,
+		"repeated key": `background_agents:={"routing":{"statuses":["todo","todo"]}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			proposeServer(t, map[string]any{"/api/workspaces/ws-1": map[string]any{"settings": map[string]any{"background_agents": stored}}})
+			out := filepath.Join(t.TempDir(), "action.json")
+			if _, err := propose(t, map[string]string{"out": out, "set": set}, "workspace.settings"); err == nil {
+				t.Fatalf("%s was accepted", set)
+			}
+			if _, err := os.Stat(out); err == nil {
+				t.Fatal("an action file was written")
+			}
+		})
+	}
+	t.Run("no routing agent", func(t *testing.T) {
+		proposeServer(t, map[string]any{"/api/workspaces/ws-1": map[string]any{"settings": map[string]any{}}})
+		flags := map[string]string{"out": filepath.Join(t.TempDir(), "action.json"), "set": `background_agents:={"routing":{"statuses":["todo"]}}`}
+		if _, err := propose(t, flags, "workspace.settings"); err == nil || !strings.Contains(err.Error(), "routing agent") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+}
+
 func TestProposeRefusesDeniedFieldsAndKeysBeforeReadingAnything(t *testing.T) {
 	seen := proposeServer(t, map[string]any{})
 	input := writeInput(t, "x")

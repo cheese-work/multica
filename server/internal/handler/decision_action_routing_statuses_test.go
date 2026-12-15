@@ -68,6 +68,34 @@ func TestRoutingStatusesPatchRefusesAnythingElse(t *testing.T) {
 	}
 }
 
+// Status keys have the shape issue_status.key allows: 1 to 32 characters of
+// lowercase letters, digits and underscore, starting with a letter or digit.
+func TestRoutingStatusesAcceptsEveryStatusKeyShape(t *testing.T) {
+	for name, key := range map[string]string{
+		"leading digit": "2nd_review",
+		"32 characters": strings.Repeat("a", 32),
+		"one character": "x",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := patchBackgroundAgents(t, routingStored, `{"routing":{"statuses":["`+key+`"]}}`); err != nil {
+				t.Fatalf("%q refused: %v", key, err)
+			}
+		})
+	}
+	for name, key := range map[string]string{
+		"33 characters": strings.Repeat("a", 33),
+		"leading _":     "_review",
+		"upper case":    "Review",
+		"hyphen":        "in-review",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := patchBackgroundAgents(t, routingStored, `{"routing":{"statuses":["`+key+`"]}}`); err == nil {
+				t.Fatalf("%q accepted", key)
+			}
+		})
+	}
+}
+
 func TestRoutingStatusesPatchNeedsAConfiguredRoutingAgent(t *testing.T) {
 	for name, stored := range map[string]string{
 		"nothing stored":   ``,

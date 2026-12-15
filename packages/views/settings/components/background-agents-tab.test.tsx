@@ -169,6 +169,33 @@ describe("BackgroundAgentsTab", () => {
     expect(write).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["a status-wide override", { blocked: "a-haiku" }],
+    ["a workflow override", { "11111111-1111-4111-8111-111111111111:blocked": "a-haiku" }],
+  ])("a step that is off but has %s says the override still wakes an agent", async (_name, overrides) => {
+    read.mockResolvedValue({
+      value: { routing: { agent_id: "a-luna", statuses: ["todo"], overrides } },
+      etag: '"v1"',
+    } as never);
+    mount();
+    const blocked = await screen.findByRole("switch", { name: "Blocked" });
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Todo" })).toBeChecked());
+    expect(blocked).not.toBeChecked();
+    expect(screen.getByText(/an override still wakes an agent for this step/)).toBeInTheDocument();
+    // The other off step has no override and keeps its own hint.
+    expect(screen.getByText(/Wake the routing agent when a linked pull request merges/)).toBeInTheDocument();
+  });
+
+  it("an empty override or one for another step does not claim the step still wakes an agent", async () => {
+    read.mockResolvedValue({
+      value: { routing: { agent_id: "a-luna", statuses: ["todo"], overrides: { blocked: "", merged_later: "a-haiku" } } },
+      etag: '"v1"',
+    } as never);
+    mount();
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Todo" })).toBeChecked());
+    expect(screen.queryByText(/an override still wakes an agent for this step/)).not.toBeInTheDocument();
+  });
+
   it("routing step switches wait for a routing agent", async () => {
     read.mockResolvedValue({ value: { routing: { agent_id: null } }, etag: '"v1"' } as never);
     mount();

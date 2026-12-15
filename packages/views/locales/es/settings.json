@@ -3136,6 +3136,7 @@
         "hint": "Wake the routing agent when an issue needs a decision. An issue with an open decision card never wakes it."
       }
     },
+    "routing_override_note": "Desactivado para el agente principal, pero una sustitución sigue despertando a un agente en este paso.",
     "toast_conflict": "The background agents changed while you edited. Your change was not saved; try again."
   },
   "personal_background_agents": {

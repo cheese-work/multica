@@ -1,13 +1,17 @@
-package handler
+package decisionaction
 
 import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"strings"
+
+	"github.com/multica-ai/multica/server/internal/issuestatus"
 )
 
+// The server and "multica config propose" both read the patch through these
+// two functions, so the CLI's after digest is the server's.
+//
 // A workspace settings patch may name background_agents, but only to change
 // background_agents.routing.statuses: which workflow steps the routing agent
 // wakes for. Agent slots, fallbacks and overrides keep their own validated
@@ -17,12 +21,10 @@ import (
 
 const maxRoutingStatuses = 32
 
-var routingStatusKey = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
-
-// parseRoutingStatusesPatch returns the statuses of {"routing":{"statuses":[...]}}
+// ParseRoutingStatusesPatch returns the statuses of {"routing":{"statuses":[...]}}
 // and refuses any other shape, an empty list (it would read as the defaults)
 // and a non-canonical or repeated status key.
-func parseRoutingStatusesPatch(raw json.RawMessage) ([]string, error) {
+func ParseRoutingStatusesPatch(raw json.RawMessage) ([]string, error) {
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &top); err != nil || top == nil {
 		return nil, fmt.Errorf("background_agents must be an object")
@@ -48,7 +50,7 @@ func parseRoutingStatusesPatch(raw json.RawMessage) ([]string, error) {
 	}
 	seen := make(map[string]bool, len(statuses))
 	for _, status := range statuses {
-		if !routingStatusKey.MatchString(status) {
+		if !issuestatus.IsKeyShape(status) {
 			return nil, fmt.Errorf("background_agents.routing.statuses: %q is not a status key", status)
 		}
 		if seen[status] {
@@ -59,10 +61,10 @@ func parseRoutingStatusesPatch(raw json.RawMessage) ([]string, error) {
 	return statuses, nil
 }
 
-// mergeRoutingStatuses lays statuses over the stored background_agents value.
+// MergeRoutingStatuses lays statuses over the stored background_agents value.
 // Routing needs a configured agent: a statuses-only routing job would read as
 // routing off, so the patch is refused instead of storing it.
-func mergeRoutingStatuses(stored json.RawMessage, statuses []string) (json.RawMessage, error) {
+func MergeRoutingStatuses(stored json.RawMessage, statuses []string) (json.RawMessage, error) {
 	jobs := map[string]json.RawMessage{}
 	if len(stored) > 0 {
 		if err := json.Unmarshal(stored, &jobs); err != nil || jobs == nil {
