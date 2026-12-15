@@ -760,6 +760,10 @@ deleted_agent_invocation_targets AS (
     DELETE FROM agent_invocation_target
     WHERE agent_id IN (SELECT id FROM ws_agents)
 ),
+deleted_agent_runtime_pools AS (
+    DELETE FROM agent_runtime_pool
+    WHERE agent_id IN (SELECT id FROM ws_agents)
+),
 deleted_agent_presets AS (
     DELETE FROM agent_preset WHERE workspace_id = $1
 ),
