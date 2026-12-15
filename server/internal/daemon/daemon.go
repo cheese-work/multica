@@ -11374,6 +11374,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	runLaunch, err := d.startRunLaunchForPolicy(policy, runLaunchInput{
 		Task: task, Provider: provider, WorkDir: env.WorkDir, TempDir: taskTempDir, Env: agentEnv,
 		ManagedClaudeConfigDir: managedClaude.ConfigDir,
+		ClaudeSettingsPath:     env.ClaudeSettingsPath,
 		AgentExe:               agentExe, GuardShimDir: guardShimDir, Broker: runBrk, DaemonExe: selfBin,
 		CredentialSocket: func() string {
 			if credentialBoundary != nil {
