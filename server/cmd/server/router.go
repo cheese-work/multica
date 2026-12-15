@@ -2314,6 +2314,9 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.With(handler.RequireHumanActor).Put("/protected-path-policies/{name}", h.SetProtectedPathPolicy)
 					// CHE-13084: live one-time exceptions of the workspace, for the settings screen.
 					r.With(handler.RequireHumanActor).Get("/protected-path-grants", h.ListWorkspaceProtectedPathExceptions)
+					r.With(handler.RequireHumanActor).Get("/protected-path-policies", h.ListProtectedPathPolicies)
+					r.With(handler.RequireHumanActor).Get("/protected-path-policies/{name}", h.GetProtectedPathPolicy)
+					r.With(handler.RequireHumanActor).Delete("/protected-path-policies/{name}", h.DeleteProtectedPathPolicy)
 					// Curating the shared MCP library is an admin action.
 					// Creating an entry binds it to no agent; an agent owner
 					// adds it to their own agent through the agent routes.
