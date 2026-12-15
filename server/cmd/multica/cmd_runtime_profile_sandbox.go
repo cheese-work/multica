@@ -101,7 +101,13 @@ func runRuntimeProfileShowSandbox(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("load CLI config: %w", err)
 	}
 
-	daemonDefaultMode, err := sandbox.ParseMode(os.Getenv("MULTICA_SANDBOX_MODE"))
+	// Same precedence the daemon uses: MULTICA_SANDBOX_MODE env, then the
+	// profile's config.json sandbox_mode, then off.
+	rawDaemonMode := os.Getenv("MULTICA_SANDBOX_MODE")
+	if strings.TrimSpace(rawDaemonMode) == "" {
+		rawDaemonMode = cfg.SandboxMode
+	}
+	daemonDefaultMode, err := sandbox.ParseMode(rawDaemonMode)
 	daemonDefault := string(daemonDefaultMode)
 	if err != nil {
 		daemonDefault = fmt.Sprintf("invalid (%v)", err)

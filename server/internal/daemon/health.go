@@ -118,6 +118,9 @@ type HealthResponse struct {
 	// DiskPressure is true while the disk-pressure breaker holds new issue
 	// claims because a watched filesystem is critically low on space or inodes.
 	DiskPressure bool `json:"disk_pressure,omitempty"`
+	// Hygiene is the host-hygiene drift block: effective values with source
+	// tags, breaker state, trash failures and retained-root totals.
+	Hygiene HygieneStatus `json:"hygiene"`
 }
 
 // HealthTaskSummary is the sanitized per-task metadata surfaced on local /health.
@@ -659,6 +662,7 @@ func (d *Daemon) healthHandler(startedAt time.Time) http.HandlerFunc {
 			ReservedChatSlots:     d.cfg.ReservedChatSlots,
 			ReservedChatSlotsFree: d.reservedChatSlotsFree(),
 			DiskPressure:          d.pressure.Tripped(),
+			Hygiene:               d.HygieneStatus(),
 			RunningTaskCount:      d.runningTasks.Load(),
 			ResourceWaitTaskCount: d.resourceWaitTasks.Load(),
 			Agents:                agents,

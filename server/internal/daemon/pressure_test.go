@@ -242,3 +242,56 @@ func TestPressureMonitor_WarnInsideGapSweepsImmediately(t *testing.T) {
 		t.Fatalf("warn one second after a healthy sample must sweep: %+v", o)
 	}
 }
+
+// disk_min_free_pct moves the trip level and keeps the default 7/4 point gaps
+// for warn and recovery.
+func TestThresholdsForMinFree(t *testing.T) {
+	if got := thresholdsForMinFree(0); got != defaultPressureThresholds {
+		t.Fatalf("unset -> %+v", got)
+	}
+	if got := thresholdsForMinFree(DefaultDiskMinFreePct); got != defaultPressureThresholds {
+		t.Fatalf("default value must equal the built-in thresholds, got %+v", got)
+	}
+	th := thresholdsForMinFree(15)
+	if th.tripFree != 15 || th.warnFree != 22 || th.recoverFree != 19 {
+		t.Fatalf("15%% -> %+v", th)
+	}
+	// 1000 GiB volume, 18% free: ok at the default (trip 8), warn at trip 15
+	// (warn 22), and tripped at trip 20.
+	s := fsOf(1000, 180, 0, 0)
+	if lvl, _ := classifyFSWith(s, defaultPressureThresholds); lvl != pressureOK {
+		t.Fatalf("default: %v", lvl)
+	}
+	if lvl, _ := classifyFSWith(s, thresholdsForMinFree(15)); lvl != pressureWarn {
+		t.Fatalf("trip 15: %v", lvl)
+	}
+	if lvl, _ := classifyFSWith(s, thresholdsForMinFree(20)); lvl != pressureTrip {
+		t.Fatalf("trip 20: %v", lvl)
+	}
+	if recoveredFSWith(fsOf(1000, 230, 0, 0), thresholdsForMinFree(20)) {
+		t.Fatal("23% must not recover a trip-20 breaker (needs 24%)")
+	}
+	if !recoveredFSWith(fsOf(1000, 250, 0, 0), thresholdsForMinFree(20)) {
+		t.Fatal("25% should recover a trip-20 breaker")
+	}
+}
+
+func TestBreakerStateReportsLimitingMount(t *testing.T) {
+	m := newPressureMonitor()
+	now := time.Unix(1_700_000_000, 0)
+	ok := fsSample{Path: "/a", Total: 500 * gib, Avail: 300 * gib, Files: 1000, FilesFree: 900}
+	low := fsSample{Path: "/b", Total: 500 * gib, Avail: 10 * gib, Files: 1000, FilesFree: 900}
+
+	m.Observe(now, []fsSample{ok, ok})
+	if lvl, mount := m.breakerState(); lvl != "ok" || mount != "" {
+		t.Fatalf("healthy: %s %q", lvl, mount)
+	}
+	m.Observe(now.Add(time.Minute), []fsSample{ok, low})
+	if lvl, mount := m.breakerState(); lvl != "trip" || mount != "/b" {
+		t.Fatalf("tripped: %s %q", lvl, mount)
+	}
+	var nilMonitor *pressureMonitor
+	if lvl, mount := nilMonitor.breakerState(); lvl != "ok" || mount != "" {
+		t.Fatalf("nil monitor: %s %q", lvl, mount)
+	}
+}

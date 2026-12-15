@@ -173,6 +173,19 @@ type CLIConfig struct {
 	// already sets tlsmlkem, this field, Go's default (key share on).
 	DisableTLSMLKEM bool `json:"disable_tls_mlkem,omitempty"`
 
+	// Portable host hygiene (CHE-12901). Each key resolves env > this file >
+	// built-in default, so a host needs no systemd drop-in to be safe:
+	//   sandbox_mode          MULTICA_SANDBOX_MODE           off | audit | on
+	//   gc_max_bytes          MULTICA_GC_MAX_BYTES           byte size, e.g. "50GiB"; "0" disables
+	//   gc_completed_task_ttl MULTICA_GC_COMPLETED_TASK_TTL  duration, e.g. "14d"; "0" disables
+	//   disk_min_free_pct     MULTICA_DISK_MIN_FREE_PCT      1-40; free-space percent that trips the breaker
+	// Empty (or 0 for the percentage) means "not set". The daemon reports the
+	// effective value and its source in `multica daemon status --output json`.
+	SandboxMode        string  `json:"sandbox_mode,omitempty"`
+	GCMaxBytes         string  `json:"gc_max_bytes,omitempty"`
+	GCCompletedTaskTTL string  `json:"gc_completed_task_ttl,omitempty"`
+	DiskMinFreePct     float64 `json:"disk_min_free_pct,omitempty"`
+
 	// Backends contains per-backend overrides for users who want to point
 	// the daemon at non-default tool installations (e.g. an OpenClaw bundled
 	// inside another desktop app, or multiple isolated profiles on the same

@@ -556,3 +556,41 @@ func TestPollIntervalRoundTripThroughDuration(t *testing.T) {
 		t.Fatalf("parsed = %v, want %v", got, want)
 	}
 }
+
+func TestApplyConfigSetHygieneKeys(t *testing.T) {
+	t.Parallel()
+
+	cfg := cli.CLIConfig{}
+	for _, p := range []struct{ key, val string }{
+		{"sandbox_mode", "ON"},
+		{"gc_max_bytes", "20GiB"},
+		{"gc_completed_task_ttl", "7d"},
+		{"disk_min_free_pct", "10"},
+	} {
+		if err := applyConfigSet(&cfg, p.key, p.val); err != nil {
+			t.Fatalf("applyConfigSet(%s=%s): %v", p.key, p.val, err)
+		}
+	}
+	if cfg.SandboxMode != "on" || cfg.GCMaxBytes != "20GiB" || cfg.GCCompletedTaskTTL != "7d" || cfg.DiskMinFreePct != 10 {
+		t.Fatalf("cfg after set = %+v", cfg)
+	}
+	for _, key := range []string{"sandbox_mode", "gc_max_bytes", "gc_completed_task_ttl", "disk_min_free_pct"} {
+		if err := applyConfigSet(&cfg, key, ""); err != nil {
+			t.Fatalf("clear %s: %v", key, err)
+		}
+	}
+	if cfg.SandboxMode != "" || cfg.GCMaxBytes != "" || cfg.GCCompletedTaskTTL != "" || cfg.DiskMinFreePct != 0 {
+		t.Fatalf("cfg after clear = %+v", cfg)
+	}
+	for _, p := range []struct{ key, val string }{
+		{"sandbox_mode", "maybe"},
+		{"gc_max_bytes", "lots"},
+		{"gc_completed_task_ttl", "-1h"},
+		{"disk_min_free_pct", "0"},
+		{"disk_min_free_pct", "95"},
+	} {
+		if err := applyConfigSet(&cfg, p.key, p.val); err == nil {
+			t.Errorf("applyConfigSet(%s=%s): want error", p.key, p.val)
+		}
+	}
+}
