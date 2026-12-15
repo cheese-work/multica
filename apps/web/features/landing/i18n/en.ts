@@ -338,7 +338,7 @@ export function createEnDict(): LandingDict {
           "Agents can read back earlier Telegram chats, and bots now answer members without access and /new for offline agents.",
           "Lark replies with many tables still arrive, falling back to plain text when Lark refuses the card.",
           "Agents are told when a comment they post starts no other agent, so fewer handoffs are missed.",
-          "Kimi, Hermes, and other ACP agents report abnormal stops as failed, and usage includes GPT-6.2 and GPT-6.3 prices.",
+          "Kimi, Hermes, and other ACP agents report abnormal stops as failed, and usage includes GPT-6.2 and GPT-6.3 Astra prices.",
           "Agents using multica[bot] can push from reused sessions and write to GitHub issues when the GitHub App allows it.",
           "OpenCode runs no longer fail on your own OpenCode MCP config, and repository checkouts work across disks and slow networks.",
           "Autopilots and recurring wakeups set for a fixed time run exactly once on days the clocks change.",

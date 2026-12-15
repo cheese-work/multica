@@ -323,7 +323,7 @@ export function createZhDict(): LandingDict {
           "智能体能回读 Telegram 历史对话；成员没有权限或对离线智能体发 /new 时，机器人会给出回复。",
           "飞书回复包含多个表格时也能送达，卡片被飞书拒收时会改用纯文本重发。",
           "智能体发出的评论没有触发任何其他智能体时会收到提示，减少漏掉的交接。",
-          "Kimi、Hermes 等 ACP 智能体异常停止时显示为失败，用量估算新增 GPT-6.2 和 GPT-6.3 价格。",
+          "Kimi、Hermes 等 ACP 智能体异常停止时显示为失败，用量估算新增 GPT-6.2 和 GPT-6.3 Astra 价格。",
           "使用 multica[bot] 的智能体在复用的会话中也能推送代码，GitHub App 允许时还能写入 GitHub Issue。",
           "你本机的 OpenCode MCP 配置不再导致 OpenCode 运行失败，仓库检出在跨磁盘和慢速网络下也能完成。",
           "设在固定时间的自动化和定时唤醒，在夏令时切换当天恰好运行一次。",
