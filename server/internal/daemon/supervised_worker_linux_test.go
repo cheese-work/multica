@@ -37,6 +37,9 @@ type workerServer struct {
 	// recovered counts recover-orphans calls, which fail the server's live
 	// tasks on the runtime.
 	recovered atomic.Int32
+	// recoverHold, when set, holds every recover-orphans response open until it
+	// is closed.
+	recoverHold atomic.Pointer[chan struct{}]
 }
 
 func newWorkerServer(t *testing.T) *workerServer {
@@ -60,6 +63,12 @@ func newWorkerServer(t *testing.T) *workerServer {
 			http.Error(w, "registration refused", http.StatusInternalServerError)
 		case strings.HasSuffix(r.URL.Path, "/recover-orphans"):
 			s.recovered.Add(1)
+			if hold := s.recoverHold.Load(); hold != nil {
+				select {
+				case <-*hold:
+				case <-r.Context().Done():
+				}
+			}
 			_, _ = w.Write([]byte(`{}`))
 		case r.URL.Path == "/api/daemon/register":
 			s.mu.Lock()
@@ -284,6 +293,44 @@ func TestSupervisedWorkerDefersOrphanRecoveryUntilOwnershipIsKnown(t *testing.T)
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// The deferred recovery fails the server's dispatched and running tasks on the
+// runtime, so it must finish before the first claim: a task claimed first would
+// be failed by it. Hold the recovery response open and prove no claim happens.
+func TestSupervisedWorkerColdStartRecoversBeforeItClaims(t *testing.T) {
+	redirectTestHome(t, t.TempDir())
+	writeProfileToken(t, "sw-order")
+	srv := newWorkerServer(t)
+	hold := make(chan struct{})
+	srv.recoverHold.Store(&hold)
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			close(hold)
+		}
+	}
+	defer release()
+	w := NewSupervisedWorker(staticConfig(workerTestConfig(t, srv.URL, "shared", "sw-order")), quietLogger())
+	cb := w.Callbacks()
+	if _, err := cb.OnPrepared(); err != nil {
+		t.Fatal(err)
+	}
+	if err := cb.OnActivate(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	cb.OnServiceClient(attachedClient(t, "shared"))
+	waitUntil(t, "recovery started", 5*time.Second, func() bool { return srv.recovered.Load() > 0 })
+	time.Sleep(400 * time.Millisecond)
+	if n := srv.claimed("shared"); n != 0 {
+		t.Fatalf("claimed %d times while startup recovery was still running", n)
+	}
+	release()
+	waitUntil(t, "claims after recovery", 5*time.Second, func() bool { return srv.claimed("shared") > 0 })
+	if err := cb.OnShutdown(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 }
 

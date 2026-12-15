@@ -147,10 +147,18 @@ func (w *SupervisedWorker) holdAtGate(ctx context.Context) error {
 	close(w.startupDone)
 	select {
 	case <-w.gate:
-		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+	// Startup recovery was deferred. With the ownership client attached the
+	// supervisor can say whether a peer generation still holds tasks. It fails
+	// the server's dispatched and running tasks on these runtimes, so it runs
+	// here, before the daemon starts polling: a task claimed first would be
+	// failed by it.
+	if d := w.daemon(); d != nil {
+		d.recoverTrackedOrphans(ctx)
+	}
+	return nil
 }
 
 func (w *SupervisedWorker) activate(ctx context.Context, _ uint64) error {
@@ -233,9 +241,6 @@ func (w *SupervisedWorker) attach(client *supervisor.ServiceClient) {
 	d.publishOwnership(w.runCtx)
 	w.committed.Store(true)
 	close(w.gate)
-	// Startup recovery was deferred: with the ownership client attached the
-	// supervisor can now say whether a peer generation still holds tasks.
-	go d.recoverTrackedOrphans(w.runCtx)
 }
 
 func (w *SupervisedWorker) quiesce(ctx context.Context) (supervisor.QuiescedPayload, error) {
