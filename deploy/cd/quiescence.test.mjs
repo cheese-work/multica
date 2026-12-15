@@ -6,6 +6,7 @@ import {
   advisoryLockHolderKeys,
   runPassivePreflight,
   evaluateFinalGate,
+  runLaunchGate,
 } from "./quiescence.mjs";
 
 const NOW = Date.parse("2026-11-17T15:50:35Z");
@@ -352,4 +353,85 @@ test("CHE-13038 a fenced migrator session alongside a routine worker admits norm
   const s = avState([activity("50", { xactStart: new Date(NOW - 50).toISOString() }), avWorker("7")], [avLock("7"), avLock("50")]);
   assert.equal(evaluateFinalGate(s, { fencedPids: ["50"] }).admit, true);
   assert.equal(evaluateFinalGate(s, { fencedPids: ["50"], strictAutovacuum: true }).admit, false);
+});
+
+// CHE-13038 review round 2: runLaunchGate owns the bounded launch wait.
+function launchHarness(samples, { stepMs = 0 } = {}) {
+  let t = NOW;
+  const seen = [];
+  const r = (waitMs) => runLaunchGate({
+    waitMs,
+    observe: (remainingMs) => {
+      seen.push(remainingMs);
+      t += stepMs;
+      return samples.length > 1 ? samples.shift() : samples[0];
+    },
+    now: () => t, sleep: (ms) => { t += ms; },
+  });
+  return { run: r, seen, elapsed: () => t - NOW };
+}
+const avBusy = () => avState([avWorker("7")], [avLock("7")]);
+
+test("CHE-13038 launch gate admits when a routine worker finishes within the wait", () => {
+  const h = launchHarness([avBusy(), avBusy(), avState([])]);
+  const r = h.run(4000);
+  assert.equal(r.admit, true);
+  assert.equal(h.elapsed(), 500);
+});
+
+test("CHE-13038 launch gate denies without launching when a routine worker persists, within the wait", () => {
+  const h = launchHarness([avBusy()]);
+  const r = h.run(4000);
+  assert.equal(r.admit, false);
+  assert.equal(r.decision, "final_gate_denied");
+  assert.match(r.reason, /routine autovacuum worker still present within the 4000ms launch wait/);
+  assert.ok(h.elapsed() <= 4000, `waited ${h.elapsed()}ms`);
+  assert.ok(h.seen.every((ms) => ms <= 4000), "every probe is bounded by the wait deadline");
+});
+
+test("CHE-13038 launch gate bounds each probe by what remains of the deadline", () => {
+  const h = launchHarness([avBusy()], { stepMs: 100 });
+  h.run(1000);
+  for (let i = 1; i < h.seen.length; i++) assert.ok(h.seen[i] < h.seen[i - 1]);
+});
+
+test("CHE-13038 launch gate rejects a clean sample that finished after the deadline", () => {
+  const h = launchHarness([avBusy(), avState([])], { stepMs: 3000 });
+  const r = h.run(4000);
+  assert.equal(r.admit, false);
+  assert.match(r.reason, /finished after its 4000ms wait deadline/);
+});
+
+test("CHE-13038 launch gate never retries a failed observation into an admission", () => {
+  const h = launchHarness([{ ok: false, reason: "psql timed out" }, avState([])]);
+  const r = h.run(4000);
+  assert.equal(r.admit, false);
+  assert.match(r.reason, /observation failed/);
+  assert.equal(h.elapsed(), 0);
+});
+
+test("CHE-13038 launch gate denies at once on non-autovacuum contention", () => {
+  const h = launchHarness([avState([avWorker("7"), activity("9")], [avLock("7")]), avState([])]);
+  const r = h.run(4000);
+  assert.equal(r.admit, false);
+  assert.deepEqual(r.evidence.openTransactionsOrSnapshots.map((row) => row.pid), ["9"]);
+  assert.equal(h.elapsed(), 0);
+});
+
+test("CHE-13038 launch gate denies a wraparound worker at once", () => {
+  const wrap = avState([avWorker("7", { query: "autovacuum: VACUUM public.issues (to prevent wraparound)" })], [avLock("7")]);
+  const h = launchHarness([wrap, avState([])]);
+  assert.equal(h.run(4000).admit, false);
+  assert.equal(h.elapsed(), 0);
+});
+
+test("CHE-13038 launch gate with a zero wait probes once, strictly", () => {
+  const h = launchHarness([avBusy()]);
+  assert.equal(h.run(0).admit, false);
+  assert.equal(h.seen.length, 1);
+});
+
+test("CHE-13038 launch gate with a zero wait admits a clean first sample", () => {
+  const h = launchHarness([avState([])], { stepMs: 50 });
+  assert.equal(h.run(0).admit, true);
 });

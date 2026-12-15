@@ -645,14 +645,14 @@ run_final_gate() {
   local deadline_arg="$1"
   local fenced_pids="$2"
   local fenced_sessions="${3:-}"
-  local strict_autovacuum="${4:-}"
+  local launch_wait_ms="${4:-}"
   local budget_ms
   budget_ms="$(remaining_ms_before "$deadline_arg")"
   local inner_budget_ms=$((budget_ms > 200 ? budget_ms - 100 : budget_ms))
   local gate_args=(deploy/cd/quiescence.mjs final-gate "${quiescence_args_common[@]}" \
     --query-timeout-ms "$inner_budget_ms")
-  if [ -n "$strict_autovacuum" ]; then
-    gate_args+=(--strict-autovacuum)
+  if [ -n "$launch_wait_ms" ]; then
+    gate_args+=(--launch-wait-ms "$launch_wait_ms")
   fi
   if [ -n "$fenced_pids" ]; then
     gate_args+=(--fenced-pids "$fenced_pids")
@@ -832,32 +832,20 @@ EOF
 # exempt. This is inside the same monotonic work-deadline budget as
 # everything else; it is not a separate unbounded pre-check.
 #
-# CHE-13038: this is the one gate that runs with the autovacuum exemption OFF
-# (--strict-autovacuum). A routine autovacuum worker's snapshot and
-# ShareUpdateExclusiveLock can stall a CREATE INDEX CONCURRENTLY past the 1s
-# statement/lock limits, so launch waits for it. The wait is bounded: it polls
-# every 250ms for at most prelaunch_autovacuum_wait_ms and never past the work
-# deadline, then falls through to the existing denial (exit 3, no migrator
-# started, no mutation). Wraparound workers never clear on their own, so
-# preflight already refuses them before any drain. The fencing and rollback
-# gates keep the exemption.
-prelaunch_autovacuum_wait_ms=4000
-prelaunch_gate_deadline_ms=$(( $(monotonic_ms) + prelaunch_autovacuum_wait_ms ))
-if [ "$prelaunch_gate_deadline_ms" -gt "$work_deadline_monotonic_ms" ]; then
-  prelaunch_gate_deadline_ms="$work_deadline_monotonic_ms"
-fi
-prelaunch_admitted=""
-while :; do
-  if run_final_gate "$work_deadline_monotonic_ms" "" "" strict; then
-    prelaunch_admitted=1
-    break
-  fi
-  if [ "$(remaining_ms_before "$prelaunch_gate_deadline_ms")" -le 0 ]; then
-    break
-  fi
-  sleep_clamped_to 250 "$prelaunch_gate_deadline_ms"
-done
-if [ -z "$prelaunch_admitted" ]; then
+# CHE-13038: this is the one gate that runs with the autovacuum exemption OFF.
+# A routine autovacuum worker's snapshot and ShareUpdateExclusiveLock can stall
+# a CREATE INDEX CONCURRENTLY past the 1s statement/lock limits, so launch
+# waits for it. quiescence.mjs `final-gate --launch-wait-ms N` (runLaunchGate)
+# owns the wait: it retries only while a routine worker is the sole blocker,
+# bounds every probe by one absolute deadline and rejects a late clean sample.
+# The wait is capped at 4000ms and at what remains of the work deadline (less
+# a margin for the node process itself). A denial falls through to the
+# existing exit 3 with no migrator started. The fencing and rollback gates
+# keep the exemption.
+prelaunch_wait_ms=$(( $(remaining_ms_before "$work_deadline_monotonic_ms") - 500 ))
+if [ "$prelaunch_wait_ms" -gt 4000 ]; then prelaunch_wait_ms=4000; fi
+if [ "$prelaunch_wait_ms" -lt 0 ]; then prelaunch_wait_ms=0; fi
+if ! run_final_gate "$work_deadline_monotonic_ms" "" "" "$prelaunch_wait_ms"; then
   echo "che372-d2: pre-launch final-gate did not admit — database is not quiescent, refusing to start migrator (deny entry)" >&2
   write_decision "denied_not_quiescent"
   exit 3

@@ -569,6 +569,56 @@ export function evaluateFinalGate(state, opts = {}) {
   return { admit: true, decision: "final_gate_admitted", reason: "zero non-operation transactions, snapshots, prepared xacts, foreign locks, or unfenced sessions", evidence: {} };
 }
 
+const LAUNCH_RECHECK_INTERVAL_MS = 250;
+
+// runLaunchGate is the final gate for the instant before a migrator starts
+// (CHE-13038). It admits only a STRICT sample (no autovacuum exemption): a
+// routine worker's snapshot and ShareUpdateExclusiveLock can stall a
+// CREATE INDEX CONCURRENTLY past the migrator's 1s statement and lock limits.
+//
+// It retries only when the normal (exempting) gate would admit, i.e. the one
+// remaining blocker is a routine autovacuum worker. Any other denial, and any
+// failed observation, denies at once and is never retried into an admission.
+// The wait ends at one absolute deadline (start + waitMs): each probe is
+// bounded by what remains of it, and a clean retry sample that finished after
+// the deadline is not accepted.
+//
+// observe(remainingMs) must return a state bounded by remainingMs.
+export function runLaunchGate({ observe, now = () => Date.now(), sleep, waitMs, opts = {} }) {
+  const deadlineMs = now() + Math.max(0, waitMs);
+  let lastDenial = null;
+  let retries = 0;
+  for (;;) {
+    const remainingMs = deadlineMs - now();
+    if (lastDenial && remainingMs <= 0) return lastDenial;
+    const state = observe(Math.max(1, remainingMs));
+    const endMs = now();
+
+    const exempting = evaluateFinalGate(state, opts);
+    if (!exempting.admit) return exempting;
+
+    // The first sample is an ordinary final-gate sample. Only a RETRY must
+    // land inside the wait: a clean sample that arrives after it is late.
+    if (retries > 0 && endMs > deadlineMs) {
+      return {
+        admit: false, decision: "final_gate_denied",
+        reason: `launch gate sample finished after its ${waitMs}ms wait deadline; not accepted`, evidence: {},
+      };
+    }
+    const strict = evaluateFinalGate(state, { ...opts, strictAutovacuum: true });
+    if (strict.admit) return strict;
+
+    lastDenial = {
+      ...strict,
+      reason: `${strict.reason} (routine autovacuum worker still present within the ${waitMs}ms launch wait)`,
+    };
+    const sleepMs = Math.min(LAUNCH_RECHECK_INTERVAL_MS, deadlineMs - endMs);
+    if (sleepMs <= 0) return lastDenial;
+    sleep(sleepMs);
+    retries += 1;
+  }
+}
+
 // SampleTracker enforces the sampling/coverage rule during quiesce/migration:
 // samples every <=250ms, and two consecutive missing samples OR a sample
 // older than 1000ms is a hard failure. It never substitutes an assumed-
@@ -1094,8 +1144,27 @@ function cliFinalGate(args) {
     }
   }
 
-  const state = observeQuiescenceState({ connInfo, queryTimeoutMs });
-  const result = evaluateFinalGate(state, { fencedPids, strictAutovacuum: args.includes("--strict-autovacuum") });
+  // --launch-wait-ms N: the pre-migrator-launch gate (see runLaunchGate).
+  // It is strict about autovacuum and waits at most N ms for a routine
+  // worker to finish. Without it, a final-gate exempts routine autovacuum.
+  const launchWaitRaw = option("--launch-wait-ms", args, { required: false, fallback: undefined });
+  let result;
+  if (launchWaitRaw !== undefined) {
+    if (!/^\d+$/.test(launchWaitRaw)) {
+      process.stdout.write(`${JSON.stringify({ admit: false, decision: "final_gate_denied", reason: "--launch-wait-ms must be a non-negative integer (unknown state fails closed)", evidence: {} })}\n`);
+      process.exitCode = 1;
+      return;
+    }
+    result = runLaunchGate({
+      observe: (remainingMs) => observeQuiescenceState({ connInfo, queryTimeoutMs: Math.max(100, Math.min(queryTimeoutMs, remainingMs)) }),
+      sleep: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
+      waitMs: Number(launchWaitRaw),
+      opts: { fencedPids },
+    });
+  } else {
+    const state = observeQuiescenceState({ connInfo, queryTimeoutMs });
+    result = evaluateFinalGate(state, { fencedPids, strictAutovacuum: args.includes("--strict-autovacuum") });
+  }
   if (droppedSessions.length > 0) {
     result.evidence = { ...result.evidence, droppedFencedSessions: droppedSessions };
   }

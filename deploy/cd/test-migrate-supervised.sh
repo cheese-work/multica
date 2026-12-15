@@ -167,16 +167,9 @@ bypass_url="postgres://$db_user:$db_pass@localhost:${host_port}/$db_name?sslmode
   && { echo "PASS: Go-level enforcement defeats the connection-string options= bypass"; pass=$((pass + 1)); } \
   || { echo "FAIL: Go-level enforcement did not defeat the connection-string bypass"; fail=$((fail + 1)); }
 
-echo "==> CHE-13038: the pre-launch gate is strict about autovacuum and waits a bounded time"
-if grep -qF -- '--strict-autovacuum' deploy/cd/migrate-supervised.sh \
-  && grep -qF 'run_final_gate "$work_deadline_monotonic_ms" "" "" strict' deploy/cd/migrate-supervised.sh \
-  && ! grep -F '"$migrator_verified_sessions" strict' deploy/cd/migrate-supervised.sh >/dev/null; then
-  echo "PASS: only the pre-launch gate passes strict; fencing and rollback gates keep the routine-autovacuum exemption"
-  pass=$((pass + 1))
-else
-  echo "FAIL: expected --strict-autovacuum on the pre-launch gate only (CHE-13038)"
-  fail=$((fail + 1))
-fi
+# CHE-13038: the strict, bounded pre-launch autovacuum wait is exercised
+# against the real supervisor by test-quiescence-launch-gate.sh (scripted
+# observations; transient, persistent and late-sample cases).
 
 echo "==> positive control: full migration set completes within a generous deadline, real enforced timeouts"
 if bash deploy/cd/migrate-supervised.sh \
