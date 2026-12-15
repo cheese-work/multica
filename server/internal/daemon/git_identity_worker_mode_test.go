@@ -211,10 +211,15 @@ func TestBrokerConfinedPushInStandaloneAndWorkerModes(t *testing.T) {
 			if resp.StatusCode != http.StatusOK {
 				t.Fatalf("checkout status = %d; body = %s", resp.StatusCode, body)
 			}
-			if len(r.cache.params) != 1 || r.cache.params[0].GitIdentity != nil {
-				t.Fatalf("broker-configured checkout must keep host identity, got %+v", r.cache.params)
+			// CHE-12616: bot attribution stays, but nothing wires a credential
+			// helper or an HTTPS push URL: pushes go through the broker.
+			if len(r.cache.params) != 1 || r.cache.params[0].GitIdentity == nil {
+				t.Fatalf("broker-routed checkout must keep bot attribution, got %+v", r.cache.params)
 			}
-			if !r.rb.isPinned() {
+			if gi := r.cache.params[0].GitIdentity; gi.CredentialHelperURL != "" || gi.RemoteHTTPSURL != "" {
+				t.Fatalf("broker-routed checkout must wire no credential helper or push URL, got %+v", gi)
+			}
+			if !r.rb.isPinned("https://github.com/acme/demo") {
 				t.Fatal("the checkout must pin the broker")
 			}
 			baseSHA := r.remoteRef(t, "refs/heads/main")
