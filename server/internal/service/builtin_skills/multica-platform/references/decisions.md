@@ -24,9 +24,8 @@ multica issue human-in-charge <issue> --output json   # who to address; `human` 
   `answer_source`, `chosen_option_index` (null for a text-only answer),
   `content_snapshot` (the person's words), `created_at` and `disclaimed_at`.
   `status: answered` with no `answer` means a batch card covered it: read
-  `answered_by_batch_request_id`. A text-only answer on an
-  option card is still an answer: read `content_snapshot`, do not treat the
-  card as open.
+  `answered_by_batch_request_id`. A text-only answer on an option card is
+  still an answer: read `content_snapshot`, do not treat the card as open.
 
 - `--ask-file` is UTF-8 JSON: `agent_did`, `decision`, `options`,
   `recommendation`, `recommended_option` (the exact label of the recommended
