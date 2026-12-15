@@ -46,14 +46,14 @@ export const CONFIG_CHANGE_FIELDS = [
   "agent.instructions", "squad.instructions", "workspace.context",
   "workflow.steps", "workflow.instructions", "workspace.settings", "workflow.budget",
   "workspace.routing_agent", "workspace.delegated_writes", "agent.skills",
-  "agent.skills_trim_batch", "config.batch_delete",
+  "agent.skills_trim_batch", "config.batch_delete", "config.batch_write",
 ] as const;
 
 const CONFIG_CHANGE_ACTION_TYPES = [
   "agent.instructions.set", "squad.instructions.set", "workspace.context.set",
   "workflow.steps.set", "workflow.step.instructions.set", "workspace.settings.patch", "workflow.budget.set",
   "workspace.routing_agent.set", "workspace.delegated_writes.set", "agent.skills.set",
-  "agent.skills.trim_batch", "config.batch.delete",
+  "agent.skills.trim_batch", "config.batch.delete", "config.batch_write",
 ] as const;
 
 export function isConfigChangeActionType(type: string): boolean {

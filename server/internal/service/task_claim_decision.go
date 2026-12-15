@@ -116,6 +116,10 @@ type claimScope struct {
 	// chatOnly restricts the claim to DM tasks (not issue or group channel
 	// tasks): the daemon's non-DM budget under reserved_chat_slots is spent.
 	chatOnly bool
+	// holdNonChat restricts the claim to chat tasks, DM and group: the daemon is
+	// holding new work because a filesystem it writes to is critically full
+	// (CHE-12916).
+	holdNonChat bool
 	// upto, when set, bounds the claim to rows not after this key in claim
 	// order (CHE-10088): a runtime poll walking candidates across agents passes
 	// the last key of one agent's consecutive group, so the claim never starts a
