@@ -324,3 +324,32 @@ test("CHE-13038 captured CD run 49476174567 state: preflight admits and final ga
   assert.equal(evaluatePassivePreflight(s).admit, true);
   assert.equal(evaluateFinalGate(s).admit, true);
 });
+
+// CHE-13038 review round 1: the migrator launch gate runs with the exemption
+// off, because a routine worker's snapshot and ShareUpdateExclusiveLock can
+// stall a CREATE INDEX CONCURRENTLY past the supervisor's 1s limits.
+test("CHE-13038 strictAutovacuum denies a routine autovacuum ANALYZE with its lock", () => {
+  const s = avState([avWorker("1514164")], [avLock("1514164")]);
+  assert.equal(evaluateFinalGate(s).admit, true);
+  const r = evaluateFinalGate(s, { strictAutovacuum: true });
+  assert.equal(r.admit, false);
+  assert.equal(r.decision, "final_gate_denied");
+});
+
+test("CHE-13038 strictAutovacuum denies an idle routine worker as an unfenced session", () => {
+  const s = avState([avWorker("7", { xactStart: null, backendXmin: null })]);
+  assert.equal(evaluateFinalGate(s).admit, true);
+  const r = evaluateFinalGate(s, { strictAutovacuum: true });
+  assert.equal(r.admit, false);
+  assert.match(r.reason, /unfenced foreign session/);
+});
+
+test("CHE-13038 strictAutovacuum admits once the worker is gone", () => {
+  assert.equal(evaluateFinalGate(avState([]), { strictAutovacuum: true }).admit, true);
+});
+
+test("CHE-13038 a fenced migrator session alongside a routine worker admits normally and denies strictly", () => {
+  const s = avState([activity("50", { xactStart: new Date(NOW - 50).toISOString() }), avWorker("7")], [avLock("7"), avLock("50")]);
+  assert.equal(evaluateFinalGate(s, { fencedPids: ["50"] }).admit, true);
+  assert.equal(evaluateFinalGate(s, { fencedPids: ["50"], strictAutovacuum: true }).admit, false);
+});

@@ -497,7 +497,16 @@ export function evaluateFinalGate(state, opts = {}) {
   // wraparound worker is never exempt. The exemption is by pid taken from
   // this same observation's activity rows, so a lock whose pid has no
   // routine-autovacuum activity row still denies.
-  const autovacuumPids = new Set(foreignActivity.filter(isRoutineAutovacuum).map((row) => String(row.pid)));
+  //
+  // opts.strictAutovacuum turns the exemption off. migrate-supervised.sh
+  // uses it immediately before the migrator launches: a routine worker's
+  // snapshot (backend_xmin) and ShareUpdateExclusiveLock can make a
+  // CREATE INDEX CONCURRENTLY wait past the supervisor's 1s statement and
+  // lock limits, so launch waits (bounded) for the worker to finish. Fencing
+  // and rollback gates keep the exemption.
+  const autovacuumPids = opts.strictAutovacuum
+    ? new Set()
+    : new Set(foreignActivity.filter(isRoutineAutovacuum).map((row) => String(row.pid)));
   const isExempt = (pid) => fencedPids.has(String(pid)) || autovacuumPids.has(String(pid));
 
   // Zero non-operation transactions/retained snapshots: any foreign
@@ -1086,7 +1095,7 @@ function cliFinalGate(args) {
   }
 
   const state = observeQuiescenceState({ connInfo, queryTimeoutMs });
-  const result = evaluateFinalGate(state, { fencedPids });
+  const result = evaluateFinalGate(state, { fencedPids, strictAutovacuum: args.includes("--strict-autovacuum") });
   if (droppedSessions.length > 0) {
     result.evidence = { ...result.evidence, droppedFencedSessions: droppedSessions };
   }
