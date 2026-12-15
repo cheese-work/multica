@@ -167,6 +167,10 @@ bypass_url="postgres://$db_user:$db_pass@localhost:${host_port}/$db_name?sslmode
   && { echo "PASS: Go-level enforcement defeats the connection-string options= bypass"; pass=$((pass + 1)); } \
   || { echo "FAIL: Go-level enforcement did not defeat the connection-string bypass"; fail=$((fail + 1)); }
 
+# CHE-13038: the strict, bounded pre-launch autovacuum wait is exercised
+# against the real supervisor by test-quiescence-launch-gate.sh (scripted
+# observations; transient, persistent and late-sample cases).
+
 echo "==> positive control: full migration set completes within a generous deadline, real enforced timeouts"
 if bash deploy/cd/migrate-supervised.sh \
   --database-url "$host_db_url" \
