@@ -11,6 +11,28 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const deleteProtectedPathPolicy = `-- name: DeleteProtectedPathPolicy :one
+DELETE FROM protected_path_policy WHERE workspace_id = $1 AND name = $2 RETURNING workspace_id, name, patterns, updated_by_member_id, updated_at
+`
+
+type DeleteProtectedPathPolicyParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	Name        string      `json:"name"`
+}
+
+func (q *Queries) DeleteProtectedPathPolicy(ctx context.Context, arg DeleteProtectedPathPolicyParams) (ProtectedPathPolicy, error) {
+	row := q.db.QueryRow(ctx, deleteProtectedPathPolicy, arg.WorkspaceID, arg.Name)
+	var i ProtectedPathPolicy
+	err := row.Scan(
+		&i.WorkspaceID,
+		&i.Name,
+		&i.Patterns,
+		&i.UpdatedByMemberID,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getProtectedPathPolicy = `-- name: GetProtectedPathPolicy :one
 SELECT workspace_id, name, patterns, updated_by_member_id, updated_at FROM protected_path_policy WHERE workspace_id = $1 AND name = $2
 `
@@ -65,6 +87,36 @@ func (q *Queries) ListActiveRunCapabilityGrants(ctx context.Context, arg ListAct
 			&i.RevokedAt,
 			&i.PinnedBaseSha,
 			&i.PinnedHeadSha,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProtectedPathPolicies = `-- name: ListProtectedPathPolicies :many
+SELECT workspace_id, name, patterns, updated_by_member_id, updated_at FROM protected_path_policy WHERE workspace_id = $1 ORDER BY name
+`
+
+func (q *Queries) ListProtectedPathPolicies(ctx context.Context, workspaceID pgtype.UUID) ([]ProtectedPathPolicy, error) {
+	rows, err := q.db.Query(ctx, listProtectedPathPolicies, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ProtectedPathPolicy{}
+	for rows.Next() {
+		var i ProtectedPathPolicy
+		if err := rows.Scan(
+			&i.WorkspaceID,
+			&i.Name,
+			&i.Patterns,
+			&i.UpdatedByMemberID,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
