@@ -238,6 +238,32 @@ it("keeps the edit open and reports the error when the save is refused", async (
   expect(screen.getByLabelText("Edit pattern a/**")).toBeTruthy();
 });
 
+it("keeps an unsent edit when another row is opened, and across a remount", async () => {
+  const first = mount();
+  fireEvent.click(await screen.findByRole("button", { name: "Edit a/**" }));
+  fireEvent.change(screen.getByLabelText("Edit pattern a/**"), { target: { value: "keep/**" } });
+  fireEvent.click(screen.getByRole("button", { name: "Edit b/**" }));
+  expect((screen.getByLabelText("Edit pattern a/**") as HTMLInputElement).value).toBe("keep/**");
+  expect((screen.getByLabelText("Edit pattern b/**") as HTMLInputElement).value).toBe("b/**");
+  first.unmount();
+  mount();
+  expect(((await screen.findByLabelText("Edit pattern a/**")) as HTMLInputElement).value).toBe("keep/**");
+  expect(put).not.toHaveBeenCalled();
+});
+
+it("drops the unsent edit only on Cancel or after a successful Save", async () => {
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: "Edit a/**" }));
+  fireEvent.click(screen.getByRole("button", { name: "Edit b/**" }));
+  fireEvent.click(within(screen.getByLabelText("Edit pattern a/**").closest("form") as HTMLElement).getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByLabelText("Edit pattern a/**")).toBeNull();
+  expect(screen.getByLabelText("Edit pattern b/**")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Edit pattern b/**"), { target: { value: "z/**" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(put).toHaveBeenCalledWith("ws", "default", ["a/**", "z/**"]));
+  await waitFor(() => expect(screen.queryByLabelText("Edit pattern b/**")).toBeNull());
+});
+
 describe("expiry while the panel stays open", () => {
   afterEach(() => vi.useRealTimers());
 

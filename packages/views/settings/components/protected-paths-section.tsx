@@ -73,7 +73,6 @@ function PolicyCard({ wsId, policy }: { wsId: string; policy: ProtectedPathPolic
   const reset = useResetProtectedPathPolicy(wsId);
   const [draft, patchDraft, clearDraft] = usePersistedDraft(useProtectedPathDraftStore, `${wsId}:${policy.name}`, EMPTY_DRAFT);
   const [confirmReset, setConfirmReset] = useState(false);
-  const [editing, setEditing] = useState<{ from: string; value: string } | null>(null);
   const pattern = draft.pattern ?? "";
   const trimmed = pattern.trim();
   const busy = set.isPending || reset.isPending;
@@ -85,12 +84,22 @@ function PolicyCard({ wsId, policy }: { wsId: string; policy: ProtectedPathPolic
     : null;
   const fail = (e: unknown) => toast.error(e instanceof Error ? e.message : t(($) => $.guard.protected_paths.save_error));
 
-  const editValue = editing?.value.trim() ?? "";
-  const editError = !editing || editValue === "" || editValue === editing.from ? null
-    : !validPattern(editValue) ? t(($) => $.guard.protected_paths.invalid)
-    : policy.patterns.includes(editValue) ? t(($) => $.guard.protected_paths.duplicate)
-    : null;
-  const canSaveEdit = !!editing && editValue !== "" && editValue !== editing.from && !editError;
+  // An open edit lives in the draft store under `edit:<pattern>`, so opening another row, a refetch or a
+  // remount never drops what was typed; it ends on Save (success) or Cancel.
+  const editKey = (p: string) => `edit:${p}`;
+  const editOf = (p: string): string | undefined => draft[editKey(p)];
+  const closeEdit = (p: string) => patchDraft({ [editKey(p)]: undefined });
+  const editErrorOf = (p: string): string | null => {
+    const v = editOf(p)?.trim() ?? "";
+    return v === "" || v === p ? null
+      : !validPattern(v) ? t(($) => $.guard.protected_paths.invalid)
+      : policy.patterns.includes(v) ? t(($) => $.guard.protected_paths.duplicate)
+      : null;
+  };
+  const canSaveEdit = (p: string) => {
+    const v = editOf(p)?.trim() ?? "";
+    return v !== "" && v !== p && !editErrorOf(p);
+  };
 
   const save = (patterns: string[], after?: () => void) =>
     set.mutate({ name: policy.name, patterns }, { onSuccess: after, onError: fail });
@@ -107,31 +116,31 @@ function PolicyCard({ wsId, policy }: { wsId: string; policy: ProtectedPathPolic
         )}
       </div>
       <ul aria-label={t(($) => $.guard.protected_paths.patterns_label, { name: policy.name })} className="space-y-1">
-        {policy.patterns.map((p) => editing?.from === p ? (
+        {policy.patterns.map((p) => editOf(p) !== undefined ? (
           <li key={p} className="space-y-1">
             <form
               className="flex flex-wrap items-start gap-2"
               onSubmit={(e) => {
                 e.preventDefault();
-                if (!canSaveEdit) return;
-                save(policy.patterns.map((x) => (x === p ? editValue : x)), () => setEditing(null));
+                if (!canSaveEdit(p)) return;
+                save(policy.patterns.map((x) => (x === p ? (editOf(p) ?? p).trim() : x)), () => closeEdit(p));
               }}
             >
               <div className="min-w-0 flex-1 space-y-1">
                 <Input
                   autoFocus
-                  value={editing.value}
-                  onChange={(e) => setEditing({ from: p, value: e.target.value })}
+                  value={editOf(p) ?? ""}
+                  onChange={(e) => patchDraft({ [editKey(p)]: e.target.value })}
                   aria-label={t(($) => $.guard.protected_paths.edit_label, { pattern: p })}
-                  aria-invalid={editError ? true : undefined}
+                  aria-invalid={editErrorOf(p) ? true : undefined}
                   disabled={busy}
                 />
-                {editError && <p role="alert" className="text-caption text-destructive">{editError}</p>}
+                {editErrorOf(p) && <p role="alert" className="text-caption text-destructive">{editErrorOf(p)}</p>}
               </div>
-              <Button type="submit" size="sm" className="min-h-11 md:min-h-0" disabled={busy || !canSaveEdit}>
+              <Button type="submit" size="sm" className="min-h-11 md:min-h-0" disabled={busy || !canSaveEdit(p)}>
                 {t(($) => $.guard.protected_paths.edit_save)}
               </Button>
-              <Button type="button" size="sm" variant="outline" className="min-h-11 md:min-h-0" disabled={busy} onClick={() => setEditing(null)}>
+              <Button type="button" size="sm" variant="outline" className="min-h-11 md:min-h-0" disabled={busy} onClick={() => closeEdit(p)}>
                 {t(($) => $.guard.protected_paths.reset_cancel)}
               </Button>
             </form>
@@ -147,7 +156,7 @@ function PolicyCard({ wsId, policy }: { wsId: string; policy: ProtectedPathPolic
                 className="min-h-11 md:min-h-0"
                 disabled={busy}
                 aria-label={t(($) => $.guard.protected_paths.edit_pattern, { pattern: p })}
-                onClick={() => setEditing({ from: p, value: p })}
+                onClick={() => patchDraft({ [editKey(p)]: p })}
               >
                 {t(($) => $.guard.protected_paths.edit)}
               </Button>
