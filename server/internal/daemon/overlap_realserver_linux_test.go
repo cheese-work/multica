@@ -60,6 +60,9 @@ func freePort(t *testing.T) int {
 	return l.Addr().(*net.TCPAddr).Port
 }
 
+// serverBuildTimeout bounds the one-time cmd/server build.
+const serverBuildTimeout = 5 * time.Minute
+
 var (
 	serverBinOnce sync.Once
 	serverBinPath string
@@ -81,7 +84,11 @@ func buildServerBinary(t *testing.T) string {
 			return
 		}
 		serverBinPath = filepath.Join(dir, "server")
-		cmd := exec.Command("go", "build", "-o", serverBinPath, "github.com/multica-ai/multica/server/cmd/server")
+		// Bound the build: on a loaded CI runner it was the 157 s part of this
+		// test, and an unbounded hang would stall the whole package.
+		buildCtx, cancel := context.WithTimeout(context.Background(), serverBuildTimeout)
+		defer cancel()
+		cmd := exec.CommandContext(buildCtx, "go", "build", "-o", serverBinPath, "github.com/multica-ai/multica/server/cmd/server")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			serverBinErr = fmt.Errorf("build server: %w\n%s", err, out)
 		}
