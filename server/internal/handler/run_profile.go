@@ -1,11 +1,8 @@
 package handler
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -172,75 +169,6 @@ func validPolicyPattern(p string) bool {
 		!strings.HasPrefix(p, "/") && !slices.Contains(strings.Split(p, "/"), "..")
 }
 
-type setProtectedPathPolicyRequest struct {
-	Patterns []string `json:"patterns"`
-}
-
-// SetProtectedPathPolicy replaces one named policy. Human owner/admin only: any
-// agent credential gets 403, because a policy an agent can write is no policy.
-func (h *Handler) SetProtectedPathPolicy(w http.ResponseWriter, r *http.Request) {
-	id := workspaceIDFromURL(r, "id")
-	actorType, _ := h.resolveActor(r, requestUserID(r), id)
-	if isGovernedFieldMachineActor(r, actorType) {
-		writeError(w, http.StatusForbidden, "only a person can write a protected-path policy")
-		return
-	}
-	member, ok := h.requireWorkspaceRole(w, r, id, "workspace not found", "owner", "admin")
-	if !ok {
-		return
-	}
-	name := chi.URLParam(r, "name")
-	if !policyName.MatchString(name) {
-		writeError(w, http.StatusBadRequest, "invalid policy name")
-		return
-	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "failed to read request body")
-		return
-	}
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.DisallowUnknownFields()
-	var req setProtectedPathPolicyRequest
-	if err := dec.Decode(&req); err != nil || len(req.Patterns) == 0 || len(req.Patterns) > maxPolicyPatterns || slices.ContainsFunc(req.Patterns, func(p string) bool { return !validPolicyPattern(p) }) {
-		writeError(w, http.StatusBadRequest, "patterns must hold 1 to 64 relative paths without '..'")
-		return
-	}
-	tx, err := h.TxStarter.Begin(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to save the policy")
-		return
-	}
-	defer tx.Rollback(r.Context())
-	qtx := h.Queries.WithTx(tx)
-	var before map[string]any
-	if prev, err := qtx.GetProtectedPathPolicy(r.Context(), db.GetProtectedPathPolicyParams{WorkspaceID: member.WorkspaceID, Name: name}); err == nil {
-		before = protectedPathPolicyAuditFields(prev.Name, prev.Patterns)
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		writeError(w, http.StatusInternalServerError, "failed to save the policy")
-		return
-	}
-	row, err := qtx.UpsertProtectedPathPolicy(r.Context(), db.UpsertProtectedPathPolicyParams{
-		WorkspaceID: member.WorkspaceID, Name: name, Patterns: req.Patterns, UpdatedByMemberID: member.ID,
-	})
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to save the policy")
-		return
-	}
-	if err := h.writeAudit(r.Context(), qtx, r, auditInput{
-		Kind: "workspace.protected_path_policy.update", WorkspaceID: member.WorkspaceID, TargetID: member.WorkspaceID,
-		Before: before, After: protectedPathPolicyAuditFields(row.Name, row.Patterns),
-	}); err != nil {
-		writeAuditFailure(w, r, err, "workspace.protected_path_policy.update")
-		return
-	}
-	if err := tx.Commit(r.Context()); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to save the policy")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"name": row.Name, "patterns": row.Patterns})
-}
-
 // protectedPathPolicyView is one policy as people see it. Source is
 // "workspace" for a stored row and "initial" for the built-in policy a name
 // has until an admin writes it.
@@ -249,10 +177,15 @@ type protectedPathPolicyView struct {
 	Patterns  []string `json:"patterns"`
 	Source    string   `json:"source"`
 	UpdatedAt *string  `json:"updated_at,omitempty"`
+	// SHA256 is the version a write names as its base (CHE-13171).
+	SHA256 string `json:"sha256"`
 }
 
 func storedPolicyView(row db.ProtectedPathPolicy) protectedPathPolicyView {
-	v := protectedPathPolicyView{Name: row.Name, Patterns: row.Patterns, Source: "workspace"}
+	v := protectedPathPolicyView{
+		Name: row.Name, Patterns: row.Patterns, Source: "workspace",
+		SHA256: protectedPathPolicyDigest(row.WorkspaceID, row.Name, row.Patterns),
+	}
 	if row.UpdatedAt.Valid {
 		s := row.UpdatedAt.Time.UTC().Format(time.RFC3339)
 		v.UpdatedAt = &s
@@ -260,8 +193,11 @@ func storedPolicyView(row db.ProtectedPathPolicy) protectedPathPolicyView {
 	return v
 }
 
-func initialPolicyView(name string) protectedPathPolicyView {
-	return protectedPathPolicyView{Name: name, Patterns: slices.Clone(initialProtectedPaths), Source: "initial"}
+func initialPolicyView(workspaceID pgtype.UUID, name string) protectedPathPolicyView {
+	return protectedPathPolicyView{
+		Name: name, Patterns: slices.Clone(initialProtectedPaths), Source: "initial",
+		SHA256: protectedPathPolicyDigest(workspaceID, name, nil),
+	}
 }
 
 // requirePolicyAdmin lets a person with the owner or admin role through. An
@@ -296,7 +232,7 @@ func (h *Handler) ListProtectedPathPolicies(w http.ResponseWriter, r *http.Reque
 		views = append(views, storedPolicyView(row))
 	}
 	if !hasDefault {
-		views = append([]protectedPathPolicyView{initialPolicyView(brokerPolicyName)}, views...)
+		views = append([]protectedPathPolicyView{initialPolicyView(member.WorkspaceID, brokerPolicyName)}, views...)
 	}
 	slices.SortStableFunc(views, func(a, b protectedPathPolicyView) int { return strings.Compare(a.Name, b.Name) })
 	writeJSON(w, http.StatusOK, map[string]any{"policies": views})
@@ -315,7 +251,7 @@ func (h *Handler) GetProtectedPathPolicy(w http.ResponseWriter, r *http.Request)
 	}
 	row, err := h.Queries.GetProtectedPathPolicy(r.Context(), db.GetProtectedPathPolicyParams{WorkspaceID: member.WorkspaceID, Name: name})
 	if errors.Is(err, pgx.ErrNoRows) {
-		writeJSON(w, http.StatusOK, initialPolicyView(name))
+		writeJSON(w, http.StatusOK, initialPolicyView(member.WorkspaceID, name))
 		return
 	}
 	if err != nil {
@@ -323,48 +259,6 @@ func (h *Handler) GetProtectedPathPolicy(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, storedPolicyView(row))
-}
-
-// DeleteProtectedPathPolicy removes a stored policy. The name then serves the
-// initial policy again, so the workspace is never left with no protection.
-func (h *Handler) DeleteProtectedPathPolicy(w http.ResponseWriter, r *http.Request) {
-	member, ok := h.requirePolicyAdmin(w, r, "delete")
-	if !ok {
-		return
-	}
-	name := chi.URLParam(r, "name")
-	if !policyName.MatchString(name) {
-		writeError(w, http.StatusBadRequest, "invalid policy name")
-		return
-	}
-	tx, err := h.TxStarter.Begin(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to delete the policy")
-		return
-	}
-	defer tx.Rollback(r.Context())
-	qtx := h.Queries.WithTx(tx)
-	row, err := qtx.DeleteProtectedPathPolicy(r.Context(), db.DeleteProtectedPathPolicyParams{WorkspaceID: member.WorkspaceID, Name: name})
-	if errors.Is(err, pgx.ErrNoRows) {
-		writeError(w, http.StatusNotFound, "no stored policy with that name")
-		return
-	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to delete the policy")
-		return
-	}
-	if err := h.writeAudit(r.Context(), qtx, r, auditInput{
-		Kind: "workspace.protected_path_policy.delete", WorkspaceID: member.WorkspaceID, TargetID: member.WorkspaceID,
-		Before: protectedPathPolicyAuditFields(row.Name, row.Patterns),
-	}); err != nil {
-		writeAuditFailure(w, r, err, "workspace.protected_path_policy.delete")
-		return
-	}
-	if err := tx.Commit(r.Context()); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to delete the policy")
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // intakePinForTask reports whether an intake item dispatched this task, the PR

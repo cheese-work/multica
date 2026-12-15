@@ -23,7 +23,7 @@ import (
 func init() {
 	brief := &cobra.Command{Use: "brief", Short: "Read agent-made decisions for the daily brief: records, delivery failures and pilot metrics", Args: cobra.NoArgs, RunE: runAgentDecisionBrief}
 	brief.Flags().String("format", "json", "json, or markdown for the brief section \"Agents decided — veto?\"")
-	brief.Flags().String("jev-shadow-log", "", "path to the Jev shadow log (JSONL); default $JEV_STATE_DIR/shadow.jsonl, the Jev decider's own log")
+	brief.Flags().String("jev-shadow-log", "", "path to the Jev shadow log (JSONL); default $JEV_STATE_DIR/shadow.jsonl, the decider's own log")
 	setting := &cobra.Command{Use: "agent-setting", Short: "Turn agent decisions on or off for the workspace (owner only; default off)", Args: cobra.NoArgs, RunE: runAgentDecisionSetting}
 	setting.Flags().Bool("enabled", false, "true turns agent decisions on, false turns them off")
 	_ = setting.MarkFlagRequired("enabled")
@@ -85,6 +85,7 @@ var ictZone = time.FixedZone("ICT", 7*60*60)
 // never inside it. Times are ICT.
 func writeAgentDecisionMarkdown(w io.Writer, feed map[string]any, shadow *jevShadowLog) error {
 	records, _ := feed["decisions"].([]any)
+	jevDecisions, _ := feed["jev_decisions"].([]any)
 	failures, _ := feed["notice_failures"].([]any)
 	askFailures, _ := feed["ask_failures"].([]any)
 	stopped, isStopped := feed["stopped"].(map[string]any)
@@ -92,7 +93,7 @@ func writeAgentDecisionMarkdown(w io.Writer, feed map[string]any, shadow *jevSha
 	// earlier stay vetoable, so they and a stop or failed notice still print.
 	waivers, _ := feed["waivers"].([]any)
 	jev, _ := feed["jev"].(map[string]any)
-	if enabled, _ := feed["enabled"].(bool); !enabled && len(records) == 0 && len(failures) == 0 && len(askFailures) == 0 && !isStopped && len(waivers) == 0 && jevNumber(jev["decisions"]) == 0 && (shadow == nil || shadow.Missing != "") {
+	if enabled, _ := feed["enabled"].(bool); !enabled && len(records) == 0 && len(jevDecisions) == 0 && len(failures) == 0 && len(askFailures) == 0 && !isStopped && len(waivers) == 0 && jevNumber(jev["decisions"]) == 0 && (shadow == nil || shadow.Missing != "") {
 		return nil
 	}
 	var b strings.Builder
@@ -100,7 +101,7 @@ func writeAgentDecisionMarkdown(w io.Writer, feed map[string]any, shadow *jevSha
 	if isStopped {
 		fmt.Fprintf(&b, "Agent decisions are stopped: %v (%s).\n\n", stopped["reason"], ictTime(stopped["at"]))
 	}
-	if len(records) == 0 {
+	if len(records) == 0 && len(jevDecisions) == 0 {
 		b.WriteString("No agent decisions to review.\n")
 	}
 	for _, raw := range records {
@@ -122,6 +123,24 @@ func writeAgentDecisionMarkdown(w io.Writer, feed map[string]any, shadow *jevSha
 			continue
 		}
 		fmt.Fprintf(&b, "  Review by %s (a target, not an expiry).\n  To veto, comment on the issue:\n  `%v` followed by your reason.\n", ictTime(rec["review_target_at"]), rec["veto_line"])
+	}
+	if len(jevDecisions) > 0 {
+		b.WriteString("\nJev decisions:\n")
+		for _, raw := range jevDecisions {
+			rec, _ := raw.(map[string]any)
+			fmt.Fprintf(&b, "- %v · %v · %v\n  Record: %v\n", rec["identifier"], rec["option"], rec["state"], rec["link"])
+			if decider, _ := rec["decider"].(string); decider != "" {
+				if display, _ := rec["decider_display"].(string); display != "" {
+					decider = display
+				}
+				fmt.Fprintf(&b, "  Decided by %s (agent decision, confidence %v).\n", decider, rec["confidence"])
+			}
+			if rec["state"] == "disclaimed" {
+				fmt.Fprintf(&b, "  Disclaimed: %v\n", rec["disclaim_reason"])
+				continue
+			}
+			fmt.Fprintf(&b, "  Review by %s (a target, not an expiry).\n", ictTime(rec["review_target_at"]))
+		}
 	}
 	if len(failures) > 0 {
 		b.WriteString("\nNotice delivery failed:\n")

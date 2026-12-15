@@ -29,9 +29,9 @@ type writeFamily struct {
 // without naming it in an /api/issues path; the middleware resolves each one to
 // its issue (task_token_write_scope_indirect.go). The four human-only,
 // per-user or task-derived ones (comment sub-issues, feed ack,
-// retry-source-context, decision ask) resolve to no issue and are pinned so a
+// retry-source-context, decision ask, jev-answer) resolve to no issue and are pinned so a
 // change is reviewed; decision ask names its issue only through the running
-// task, never a body field. POST /api/decisions/ci names its issue in the body
+// task, never a body field, and jev-answer gates strictly on the registered Jev agent in live mode. POST /api/decisions/ci names its issue in the body
 // but needs a decisions:ci_request PAT (requireScopedPATOwner), which a run
 // token never is, so it resolves to no issue here.
 var scopedWriteRoutes = []string{
@@ -55,6 +55,7 @@ var scopedWriteRoutes = []string{
 	"POST /api/decisions/ask",
 	"POST /api/decisions/ci",
 	"POST /api/decisions/open/archive-stale",
+	"POST /api/decisions/{id}/jev-answer",
 	"POST /api/decisions/{id}/supersede",
 	"POST /api/decisions/{id}/withdraw",
 	"POST /api/plugin-bridge/v1/hooks/{key}",
@@ -171,7 +172,7 @@ var otherWriteFamilies = map[string]writeFamily{
 	"api/wakeup-definitions":       {4, byWorkspace},
 	"api/webhooks":                 {5, byPublic},
 	"api/wecom":                    {1, byPublic},
-	"api/workspaces":               {84, byWorkspace + "; the browser gateway credential issue and revoke routes and the GitHub repository ID sync are RequireHumanActor, the browser login lease routes (mint, renew, release), the guard-policy and decision-gate passkey edits, provider-breaker reset and recovery-claim reconcile are RequireHumanActor, and the scheduling pause or resume and browser-lease revoke-all routes refuse agent and machine credentials in the handler"},
+	"api/workspaces":               {85, byWorkspace + "; the browser gateway credential issue and revoke routes and the GitHub repository ID sync are RequireHumanActor, the browser login lease routes (mint, renew, release), the guard-policy, protected-path-policy and decision-gate passkey edits, provider-breaker reset and recovery-claim reconcile are RequireHumanActor, and the scheduling pause or resume and browser-lease revoke-all routes refuse agent and machine credentials in the handler"},
 	"auth/google":                  {1, byPublic},
 	"auth/logout":                  {1, byPublic},
 	"auth/send-code":               {1, byPublic},
