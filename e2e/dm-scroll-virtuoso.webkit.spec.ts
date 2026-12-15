@@ -81,6 +81,7 @@ const LAYOUT_CSS = `
   .flex{display:flex}.flex-col{flex-direction:column}.flex-1{flex:1 1 0%}.min-h-0{min-height:0}
   .relative{position:relative}.absolute{position:absolute}.h-0{height:0}.shrink-0{flex-shrink:0}.items-center{align-items:center}.justify-center{justify-content:center}.overflow-hidden{overflow:hidden}.overflow-y-auto{overflow-y:auto}
   [data-tab-scroll-root]{overflow-y:auto}
+  p{margin:0}
   *{overflow-anchor:none}`; // WebKit has no scroll anchoring; make Chromium match
 
 const frames = (page: Page, n: number) =>

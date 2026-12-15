@@ -293,7 +293,7 @@ function ChatListHeader({ context }: { context?: ChatListContext }) {
       <div data-older-loading-slot="" className="relative h-0" aria-live="polite">
         {context?.isFetchingOlderMessages ? (
           <div className="pointer-events-none absolute inset-x-0 top-1 z-10 flex justify-center">
-            <span className="rounded-full bg-background/90 px-3 py-0.5 text-caption text-muted-foreground shadow-sm">
+            <span className="rounded-full bg-background/90 px-3 py-0.5 text-caption text-muted-foreground shadow-floating">
               {t(($) => $.message_list.loading_older)}
             </span>
           </div>
