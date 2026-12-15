@@ -102,7 +102,7 @@ func OverrideKey(workflowScope, status string) string { return workflowScope + "
 // that workflow's step wins, then one for the status in every workflow, then
 // the primary agent.
 func (c RoutingAgentConfig) AgentFor(workflowScope, status string) string {
-	if c.AgentID == "" {
+	if c.AgentID == "" || !c.statusRoutes(status) {
 		return ""
 	}
 	if workflowScope != "" {
@@ -113,10 +113,18 @@ func (c RoutingAgentConfig) AgentFor(workflowScope, status string) string {
 	if override, ok := c.Overrides[status]; ok {
 		return override
 	}
-	if slices.Contains(c.Statuses, status) {
-		return c.AgentID
+	return c.AgentID
+}
+
+// statusRoutes reports whether status is a routing step: in Statuses, or in
+// DefaultRoutingStatuses when none is configured. An override of any other step
+// is ignored, here and in RouterAgentIDs (CHE-12670).
+func (c RoutingAgentConfig) statusRoutes(status string) bool {
+	statuses := c.Statuses
+	if len(statuses) == 0 {
+		statuses = DefaultRoutingStatuses
 	}
-	return ""
+	return slices.Contains(statuses, status)
 }
 
 // RouterAgentIDs lists the agents that are Routers in the workflow with this
@@ -154,11 +162,7 @@ func (c RoutingAgentConfig) overrideRoutes(key, scope string) bool {
 	} else if scope == "" || workflow != scope {
 		return false
 	}
-	statuses := c.Statuses
-	if len(statuses) == 0 {
-		statuses = DefaultRoutingStatuses
-	}
-	return slices.Contains(statuses, status)
+	return c.statusRoutes(status)
 }
 
 // RouterOverrideKey is the first override key (in key order) that makes the

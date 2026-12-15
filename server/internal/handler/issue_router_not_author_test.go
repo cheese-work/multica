@@ -227,3 +227,28 @@ func TestRouterNeverKeepsAuthorStep_RefusalNamesAgentAndSetting(t *testing.T) {
 		}
 	}
 }
+
+// CHE-12670: a stale override on an unused workflow, and one on a step that is
+// not a routing step, name the author of a chore. The author must not become a
+// Router, so todo -> in_progress assigns it.
+func TestRouterStaleOverrideOfAuthor_DoesNotRefuseChoreAuthorStep(t *testing.T) {
+	for name, key := range map[string]string{
+		"unused workflow, routing step": "bf3f7c66-956c-406b-9f21-9ffb64d61215:need_decision",
+		"unused workflow, other step":   "bf3f7c66-956c-406b-9f21-9ffb64d61215:in_review",
+		"bare non-routing step":         "in_review",
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newAuthorCase(t)
+			c.routeType(t, "chore", c.authorID)
+			c.setRouter(t, c.person)
+			dbfx.Exec(t, `UPDATE workspace SET settings = jsonb_set(settings, '{background_agents,routing,overrides}', jsonb_build_object($2::text, $3::text)) WHERE id = $1`, testWorkspaceID, key, c.authorID)
+			issueID := c.issueTitled(t, "chore(x): stale override")
+
+			updateIssueForTest(t, issueID, map[string]any{"status": "in_progress"}).Want(http.StatusOK)
+
+			if status, typ, id := issueStatusAndAssignee(t, issueID); status != "in_progress" || typ != "agent" || id != c.authorID {
+				t.Fatalf("issue = (%s, %s, %s), want in_progress assigned to the author %s", status, typ, id, c.authorID)
+			}
+		})
+	}
+}
