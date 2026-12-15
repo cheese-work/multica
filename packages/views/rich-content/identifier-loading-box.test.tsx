@@ -77,11 +77,11 @@ describe("RichContent bare-key loading box", () => {
 
   afterEach(() => queryClient.clear());
 
-  function renderKey() {
+  function renderKey(content = "see MUL-7 now") {
     return renderWithI18n(
       <QueryClientProvider client={queryClient}>
         <NavigationProvider value={navigation}>
-          <RichContent content="see MUL-7 now" phase="settled" />
+          <RichContent content={content} phase="settled" />
         </NavigationProvider>
       </QueryClientProvider>,
     );
@@ -122,6 +122,15 @@ describe("RichContent bare-key loading box", () => {
     expect(container.querySelector("a")).toBeNull();
   });
 
+  it("leaves other prefixes as plain text without requesting an issue", () => {
+    const text = "Use UTF-8 and ISO-8601";
+    const { container } = renderKey(text);
+
+    expect(container.textContent).toBe(text);
+    expect(api.getIssue).not.toHaveBeenCalled();
+    expect(container.querySelector("a, .issue-mention, [data-issue-chip-loading]")).toBeNull();
+  });
+
   it("keeps the loading and missing-title chips compact", async () => {
     const { container } = renderKey();
     await waitFor(() => expect(api.getIssue).toHaveBeenCalledTimes(1));
@@ -142,13 +151,7 @@ describe("RichContent bare-key loading box", () => {
   // jsdom has no layout: this checks the label's classes, not painted geometry.
   it("lets a long zero-padded alias shrink and truncate inside the capped box", async () => {
     const alias = `MUL-${"0".repeat(60)}7`;
-    const { container } = renderWithI18n(
-      <QueryClientProvider client={queryClient}>
-        <NavigationProvider value={navigation}>
-          <RichContent content={`see ${alias} now`} phase="settled" />
-        </NavigationProvider>
-      </QueryClientProvider>,
-    );
+    const { container } = renderKey(`see ${alias} now`);
     await waitFor(() => expect(api.getIssue).toHaveBeenCalledTimes(1));
 
     const label = container.querySelector("[data-issue-chip-loading] > span:last-child")!;
