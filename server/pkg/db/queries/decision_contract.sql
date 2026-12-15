@@ -33,18 +33,11 @@ WHERE authority = 'human' AND workspace_id = sqlc.arg('workspace_id') AND id = s
 RETURNING *;
 
 -- name: ListActiveDMFollowSessionsForIssue :many
--- Active native DMs of human_user_id that follow issue_id (unmuted dm_progress_follow)
--- or originated issue_id from a DM task, excluding exclude_session_id so the card's
--- own DM never receives a duplicate link banner.
+-- Active native DMs of human_user_id that originated issue_id from a DM task,
+-- excluding exclude_session_id so the card's own DM never receives a duplicate
+-- link banner. A DM that merely follows the issue gets no mirror of a card that
+-- lives in another session (CHE-12589).
 WITH RECURSIVE seed_sessions AS (
-    SELECT f.lineage_id AS session_id
-    FROM dm_progress_follow f
-    WHERE f.workspace_id = sqlc.arg('workspace_id')
-      AND f.issue_id = sqlc.arg('issue_id')
-      AND f.owner_user_id = sqlc.arg('human_user_id')
-      AND f.state = 'active'
-      AND f.muted_at IS NULL
-    UNION
     SELECT t.chat_session_id AS session_id
     FROM issue i
     JOIN agent_task_queue t ON t.id = i.origin_id
