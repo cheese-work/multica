@@ -782,8 +782,16 @@ export function ChatMessageList({
     // would be taken for the reader's. Re-measure the reading point right after it.
     const virtuosoScrollBy = scrollContainerEl.scrollBy;
     scrollContainerEl.scrollBy = function (this: Element, ...args: Parameters<typeof virtuosoScrollBy>) {
+      const before = scrollContainerEl.scrollTop;
       virtuosoScrollBy.apply(this, args);
+      const anchor = readingAnchor.current;
+      // The anchor is only the reader's position while no scroll is waiting to be
+      // recorded: input arrives before its scroll event, and an anchor captured on
+      // the input is still where the reader WAS. Hold only an anchor measured at
+      // this very offset, or the hold would pull the reader's own scroll back.
       if (
+        anchor &&
+        Math.abs(anchor.scrollTop - before) < 2 &&
         readerMoved.current &&
         !restoreTarget.current &&
         !isFollowingRef.current() &&
@@ -792,7 +800,7 @@ export function ChatMessageList({
       ) {
         holdAnchor();
         // Virtuoso's write and our correction are not the reader's scroll.
-        if (readingAnchor.current) readingAnchor.current.scrollTop = scrollContainerEl.scrollTop;
+        anchor.scrollTop = scrollContainerEl.scrollTop;
       }
     } as typeof virtuosoScrollBy;
     const mark = () => {

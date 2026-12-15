@@ -285,6 +285,23 @@ test("a list hidden and shown again keeps the reading point", async ({ page }) =
   expect(Math.abs(after - before)).toBeLessThanOrEqual(2);
 });
 
+// Wheel input reaches the list before its scroll event, and the anchor captured on that input is still
+// where the reader was. A Virtuoso `scrollBy` landing in between (rows mounting above measure as the
+// reader scrolls up) must not make the hold pull the reader's own scroll back (mobile Safari
+// DM -> issue -> Back drifted by hundreds of px).
+test("a Virtuoso scrollBy between the reader's input and its scroll event does not undo the scroll", async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const el = document.querySelector<HTMLElement>("[data-tab-scroll-root]")!;
+    const start = el.scrollTop;
+    el.dispatchEvent(new Event("wheel"));
+    el.scrollTop -= 300; // the reader's scroll; its scroll event is still queued
+    el.scrollBy({ top: -10, behavior: "auto" }); // Virtuoso compensating a row it just measured above
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return { moved: el.scrollTop - start };
+  });
+  expect(Math.abs(result.moved - -310)).toBeLessThanOrEqual(2);
+});
+
 // The loading slot is reserved while older messages exist, so the fetch toggling changes no height.
 const prependCase = (name: string, toTop: boolean) =>
   test(name, async ({ page }) => {
