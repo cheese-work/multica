@@ -3633,9 +3633,44 @@ WHERE id = (
           OR atq.created_at >= now() - make_interval(secs => (atq.context->>'claim_deadline_seconds')::double precision)
       )
       AND NOT (COALESCE(atq.context, '{}'::jsonb) ? 'provider_hold')
+      -- CHE-12093: while the workspace or a project WIP cap is in play, a run
+      -- of a todo issue is claimable only when (a) neither the workspace cap nor
+      -- its project cap is full and (b) no earlier held run of the workspace
+      -- would be admitted ahead of it (FIFO across runtimes). Urgent runs and
+      -- runs that unblock open work pass (the latter audited). Every other
+      -- entry path is untouched. Held runs in a full project never block others.
+      AND (NOT $4::boolean
+          OR atq.issue_id IS NULL
+          OR ($5::boolean AND atq.priority >= 4)
+          OR EXISTS (SELECT 1 FROM effective_issue_blocker ub
+              JOIN issue ui ON ui.id = ub.issue_id AND ui.workspace_id = ub.workspace_id
+              WHERE ub.blocker_issue_id = atq.issue_id
+                AND ui.status NOT IN ('done', 'cancelled')
+                AND NOT EXISTS (SELECT 1 FROM issue_status s
+                    WHERE s.workspace_id = ui.workspace_id AND s.key = ui.status
+                      AND s.category IN ('done', 'closed')))
+          OR NOT EXISTS (SELECT 1 FROM issue wti WHERE wti.id = atq.issue_id AND wti.status = 'todo')
+          OR (NOT $6::boolean
+              AND NOT EXISTS (SELECT 1 FROM issue pi
+                  WHERE pi.id = atq.issue_id
+                    AND pi.project_id = ANY($7::uuid[]))
+              AND NOT EXISTS (SELECT 1 FROM agent_task_queue h
+                  JOIN issue hi ON hi.id = h.issue_id
+                  WHERE h.id <> atq.id
+                    AND h.status = 'queued'
+                    AND h.context ? 'wip_hold'
+                    AND hi.workspace_id = $8
+                    AND hi.status = 'todo'
+                    -- a held run in a full project waits for its project, not us
+                    AND NOT COALESCE(hi.project_id = ANY($7::uuid[]), false)
+                    -- bounded wait: a hold older than the window no longer orders others
+                    AND (h.context->'wip_hold'->>'since')::timestamptz > now() - interval '30 minutes'
+                    AND (h.priority > atq.priority
+                         OR (h.priority = atq.priority
+                             AND (h.created_at, h.id) < (atq.created_at, atq.id))))))
       -- 0 for a normal claim; 4 (urgent) when the agent is at its cap and only
       -- the reserved urgent slot is left (CHE-5118).
-      AND atq.priority >= $4::int
+      AND atq.priority >= $9::int
       AND (atq.context->>'wakeup_id' IS NULL OR EXISTS (SELECT 1 FROM issue_wakeup w WHERE w.id=(atq.context->>'wakeup_id')::uuid AND w.disabled_at IS NULL AND w.revision=(atq.context->>'wakeup_revision')::bigint))
       -- Rule E (CHE-2819): share-lock the DM row without waiting. A compact
       -- holds it FOR NO KEY UPDATE, so a chat task of that DM is skipped for
@@ -3718,7 +3753,7 @@ WHERE id = (
       -- reserved_chat_slots: when the daemon's non-DM budget is spent it asks for
       -- DM tasks only: a chat task that is not a group channel conversation.
       -- A reserved slot never takes an issue task or a group channel task.
-      AND (NOT $5::boolean OR (
+      AND (NOT $10::boolean OR (
           atq.chat_session_id IS NOT NULL
           AND NOT EXISTS (
               SELECT 1 FROM channel_task_delivery ctd
@@ -3728,7 +3763,7 @@ WHERE id = (
       -- CHE-11904: when a lab is above its calibrated ceiling, protected classes
       -- (human chat/direct_human, RGS-1 agent_review, need_decision, urgent/incident)
       -- claim ahead of deferrable work.
-      AND (NOT $6::boolean OR (
+      AND (NOT $11::boolean OR (
           atq.chat_session_id IS NOT NULL
           OR lower(COALESCE(atq.originator_source, '')) = 'direct_human'
           OR COALESCE(atq.workflow_step, '') IN ('agent_review', 'need_decision')
@@ -3742,19 +3777,19 @@ WHERE id = (
       -- candidate. Bound priority and workflow step are aged with the same now()
       -- as the row's own so the bound row compares equal to itself.
       AND (
-          $7::int IS NULL
-          OR GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($8::double precision, 0))::int, 0), 3)) > GREATEST($7::int, LEAST($7::int + COALESCE(floor(extract(epoch FROM now() - $9::timestamptz) / NULLIF($8::double precision, 0))::int, 0), 3))
-          OR (GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($8::double precision, 0))::int, 0), 3)) = GREATEST($7::int, LEAST($7::int + COALESCE(floor(extract(epoch FROM now() - $9::timestamptz) / NULLIF($8::double precision, 0))::int, 0), 3)) AND (
-              LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($8::double precision, 0))::int, 0), 2) >
-              LEAST((CASE $10::text WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - $9::timestamptz) / NULLIF($8::double precision, 0))::int, 0), 2)
-              OR (LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($8::double precision, 0))::int, 0), 2) =
-                  LEAST((CASE $10::text WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - $9::timestamptz) / NULLIF($8::double precision, 0))::int, 0), 2)
-                  AND (atq.created_at < $9::timestamptz
-                       OR (atq.created_at = $9::timestamptz AND atq.id <= $11::uuid)))
+          $12::int IS NULL
+          OR GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($13::double precision, 0))::int, 0), 3)) > GREATEST($12::int, LEAST($12::int + COALESCE(floor(extract(epoch FROM now() - $14::timestamptz) / NULLIF($13::double precision, 0))::int, 0), 3))
+          OR (GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($13::double precision, 0))::int, 0), 3)) = GREATEST($12::int, LEAST($12::int + COALESCE(floor(extract(epoch FROM now() - $14::timestamptz) / NULLIF($13::double precision, 0))::int, 0), 3)) AND (
+              LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($13::double precision, 0))::int, 0), 2) >
+              LEAST((CASE $15::text WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - $14::timestamptz) / NULLIF($13::double precision, 0))::int, 0), 2)
+              OR (LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($13::double precision, 0))::int, 0), 2) =
+                  LEAST((CASE $15::text WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - $14::timestamptz) / NULLIF($13::double precision, 0))::int, 0), 2)
+                  AND (atq.created_at < $14::timestamptz
+                       OR (atq.created_at = $14::timestamptz AND atq.id <= $16::uuid)))
           ))
       )
-    ORDER BY GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($8::double precision, 0))::int, 0), 3)) DESC,
-        LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($8::double precision, 0))::int, 0), 2) DESC,
+    ORDER BY GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($13::double precision, 0))::int, 0), 3)) DESC,
+        LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF($13::double precision, 0))::int, 0), 2) DESC,
         atq.created_at ASC, atq.id ASC
     LIMIT 1
     FOR UPDATE SKIP LOCKED
@@ -3763,17 +3798,22 @@ RETURNING id, agent_id, issue_id, status, priority, dispatched_at, started_at, c
 `
 
 type ClaimAgentTaskParams struct {
-	PrepareLeaseSecs float64            `json:"prepare_lease_secs"`
-	AgentID          pgtype.UUID        `json:"agent_id"`
-	RuntimeID        pgtype.UUID        `json:"runtime_id"`
-	MinPriority      int32              `json:"min_priority"`
-	ChatOnly         bool               `json:"chat_only"`
-	ProtectedOnly    bool               `json:"protected_only"`
-	UptoPriority     pgtype.Int4        `json:"upto_priority"`
-	AgingStepSecs    float64            `json:"aging_step_secs"`
-	UptoCreatedAt    pgtype.Timestamptz `json:"upto_created_at"`
-	UptoWorkflowStep pgtype.Text        `json:"upto_workflow_step"`
-	UptoID           pgtype.UUID        `json:"upto_id"`
+	PrepareLeaseSecs     float64            `json:"prepare_lease_secs"`
+	AgentID              pgtype.UUID        `json:"agent_id"`
+	RuntimeID            pgtype.UUID        `json:"runtime_id"`
+	WipGated             bool               `json:"wip_gated"`
+	WipUrgentBypass      bool               `json:"wip_urgent_bypass"`
+	WipTodoBlocked       bool               `json:"wip_todo_blocked"`
+	WipBlockedProjectIds []pgtype.UUID      `json:"wip_blocked_project_ids"`
+	WipWorkspaceID       pgtype.UUID        `json:"wip_workspace_id"`
+	MinPriority          int32              `json:"min_priority"`
+	ChatOnly             bool               `json:"chat_only"`
+	ProtectedOnly        bool               `json:"protected_only"`
+	UptoPriority         pgtype.Int4        `json:"upto_priority"`
+	AgingStepSecs        float64            `json:"aging_step_secs"`
+	UptoCreatedAt        pgtype.Timestamptz `json:"upto_created_at"`
+	UptoWorkflowStep     pgtype.Text        `json:"upto_workflow_step"`
+	UptoID               pgtype.UUID        `json:"upto_id"`
 }
 
 // Claims the next queued task for an agent on one healthy runtime, enforcing
@@ -3797,6 +3837,11 @@ func (q *Queries) ClaimAgentTask(ctx context.Context, arg ClaimAgentTaskParams) 
 		arg.PrepareLeaseSecs,
 		arg.AgentID,
 		arg.RuntimeID,
+		arg.WipGated,
+		arg.WipUrgentBypass,
+		arg.WipTodoBlocked,
+		arg.WipBlockedProjectIds,
+		arg.WipWorkspaceID,
 		arg.MinPriority,
 		arg.ChatOnly,
 		arg.ProtectedOnly,
