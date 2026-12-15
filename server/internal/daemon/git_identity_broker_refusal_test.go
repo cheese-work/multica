@@ -41,6 +41,10 @@ func tokenCountingServer(t *testing.T, calls *atomic.Int32) *httptest.Server {
 			})
 			return
 		}
+		if strings.Contains(r.URL.Path, "/protected-path-policies/") {
+			_, _ = w.Write([]byte(`{"patterns":["AGENTS.md"]}`)) // a push needs a non-empty policy
+			return
+		}
 		if strings.HasSuffix(r.URL.Path, "/github/repo-token") {
 			calls.Add(1)
 		}
