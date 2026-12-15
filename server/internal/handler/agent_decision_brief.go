@@ -437,7 +437,8 @@ type agentDecisionJevMetrics struct {
 func (h *Handler) agentDecisionJevRecords(ctx context.Context, workspaceID pgtype.UUID, slug string, displayer *deciderDisplayer) ([]jevDecisionBriefRecord, error) {
 	rows, err := h.DB.Query(ctx, `SELECT a.id::text,r.id::text,r.issue_id::text,w.issue_prefix || '-' || i.number,
         coalesce(r.ask_json->'options'->(a.chosen_option_index)::int->>'label', a.content_snapshot),
-        a.jev_confidence,a.effective_at,a.disclaimed_at,a.disclaim_reason,a.issue_comment_id::text
+        a.jev_confidence,a.effective_at,a.disclaimed_at,a.disclaim_reason,a.issue_comment_id::text,
+        a.effective_at <= clock_timestamp()
         FROM decision_answer a
         JOIN decision_request r ON r.id=a.decision_request_id
         JOIN issue i ON i.id=r.issue_id AND i.workspace_id=r.workspace_id
@@ -455,10 +456,15 @@ func (h *Handler) agentDecisionJevRecords(ctx context.Context, workspaceID pgtyp
 		var effective time.Time
 		var disclaimed *time.Time
 		var reason, commentID *string
-		if err := rows.Scan(&rec.AnswerID, &rec.RequestID, &rec.IssueID, &rec.Identifier, &rec.Option, &rec.Confidence, &effective, &disclaimed, &reason, &commentID); err != nil {
+		var elapsed bool
+		if err := rows.Scan(&rec.AnswerID, &rec.RequestID, &rec.IssueID, &rec.Identifier, &rec.Option, &rec.Confidence, &effective, &disclaimed, &reason, &commentID, &elapsed); err != nil {
 			return nil, err
 		}
-		rec.State = decisionStateEffective
+		// Pending while the undo grace runs: the waiting issue is not woken before effective_at.
+		rec.State = decisionStatePending
+		if elapsed {
+			rec.State = decisionStateEffective
+		}
 		rec.Decider = agentDecisionDeciderJev
 		rec.EffectiveAt = effective.UTC().Format(time.RFC3339)
 		rec.ReviewTargetAt = effective.Add(agentDecisionReviewTarget).UTC().Format(time.RFC3339)

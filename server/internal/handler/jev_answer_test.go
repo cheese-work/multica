@@ -417,3 +417,53 @@ func TestJevAnswerContextSmoke(t *testing.T) {
 	_ = time.Second
 	_ = db.DecisionAnswer{}
 }
+
+func jevBriefState(t *testing.T, f jevCardFixture) (state string, found bool) {
+	t.Helper()
+	w := httptest.NewRecorder()
+	testHandler.GetAgentDecisionBrief(w, newRequest(http.MethodGet, "/api/agent-decisions/brief", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("brief status=%d: %s", w.Code, w.Body)
+	}
+	var brief struct {
+		JevDecisions []struct {
+			RequestID string `json:"request_id"`
+			State     string `json:"state"`
+		} `json:"jev_decisions"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &brief); err != nil {
+		t.Fatal(err)
+	}
+	for _, jd := range brief.JevDecisions {
+		if jd.RequestID == f.decisionID() {
+			return jd.State, true
+		}
+	}
+	return "", false
+}
+
+func TestJevBriefStateFollowsUndoGrace(t *testing.T) {
+	f := newJevCardFixture(t)
+	first := f.postJevAnswer(t, map[string]any{"option": "Option A", "confidence": 0.8}, nil)
+	if first.Code != http.StatusCreated {
+		t.Fatalf("jev answer status=%d: %s", first.Code, first.Body.String())
+	}
+
+	// Inside the undo grace: effective_at is in the future, so the brief reports pending.
+	dbfx.Exec(t, `UPDATE decision_answer SET effective_at = clock_timestamp() + interval '10 minutes' WHERE decision_request_id = $1`, f.decisionID())
+	if state, found := jevBriefState(t, f); !found || state != decisionStatePending {
+		t.Fatalf("during undo grace: found=%v state=%q, want %q", found, state, decisionStatePending)
+	}
+
+	// After the grace has elapsed the brief reports effective.
+	dbfx.Exec(t, `UPDATE decision_answer SET effective_at = clock_timestamp() - interval '1 minute' WHERE decision_request_id = $1`, f.decisionID())
+	if state, found := jevBriefState(t, f); !found || state != decisionStateEffective {
+		t.Fatalf("after undo grace: found=%v state=%q, want %q", found, state, decisionStateEffective)
+	}
+
+	// A disclaimed answer stays disclaimed even while effective_at is still in the future.
+	dbfx.Exec(t, `UPDATE decision_answer SET effective_at = clock_timestamp() + interval '10 minutes', disclaimed_at = clock_timestamp(), disclaim_reason = 'human' WHERE decision_request_id = $1`, f.decisionID())
+	if state, found := jevBriefState(t, f); !found || state != decisionStateDisclaimed {
+		t.Fatalf("disclaimed in grace: found=%v state=%q, want %q", found, state, decisionStateDisclaimed)
+	}
+}
