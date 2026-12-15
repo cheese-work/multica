@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"sort"
-	"strings"
 
 	"github.com/jackc/pgx/v5/pgtype"
 
@@ -44,18 +42,8 @@ func routerSource(cfg RoutingAgentConfig, scope string, agent pgtype.UUID) strin
 	if is(cfg.FallbackAgentID) {
 		return routerSourceFallback
 	}
-	keys := make([]string, 0, len(cfg.Overrides))
-	for key := range cfg.Overrides {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
-		if workflow, _, scoped := strings.Cut(key, ":"); scoped && (scope == "" || workflow != scope) {
-			continue
-		}
-		if is(cfg.Overrides[key]) {
-			return routerSourceOverride(key)
-		}
+	if key := cfg.RouterOverrideKey(scope, is); key != "" {
+		return routerSourceOverride(key)
 	}
 	return ""
 }
@@ -73,7 +61,9 @@ type routerHasNoAuthorError struct {
 
 func (e *routerHasNoAuthorError) Is(target error) bool { return target == errRouterHasNoAuthor }
 
-func (e *routerHasNoAuthorError) Error() string {
+// Reason says why no author resolved, without the outcome: a caller states its
+// own (a refused move keeps the status; a decision resume may land in blocked).
+func (e *routerHasNoAuthorError) Reason() string {
 	routed := "capability_routing names no author for this issue type"
 	if e.Author != "" {
 		routed = fmt.Sprintf("capability_routing names author %s", e.Author)
@@ -82,12 +72,18 @@ func (e *routerHasNoAuthorError) Error() string {
 	if typ == "" {
 		typ = "default"
 	}
-	return fmt.Sprintf("agent %s is the workspace Router through %s, so it cannot implement, and no other author resolved for this step (type %q: %s); the move is refused and the issue keeps its status. Change %s, or name another author in handoff_assignee",
+	return fmt.Sprintf("agent %s is the workspace Router through %s, so it cannot implement, and no other author resolved for this step (type %q: %s). Change %s, or name another author in handoff_assignee",
 		e.AgentID, e.Source, typ, routed, e.Source)
 }
 
+// Error is the reason plus the outcome of a refused move, which keeps the
+// issue where it was.
+func (e *routerHasNoAuthorError) Error() string {
+	return e.Reason() + "; the move is refused and the issue keeps its status"
+}
+
 // newRouterHasNoAuthorError names the Router agent and the setting behind it.
-func newRouterHasNoAuthorError(ctx context.Context, q *db.Queries, ws pgtype.UUID, scope, title string, agent pgtype.UUID) error {
+func newRouterHasNoAuthorError(ctx context.Context, q *db.Queries, ws pgtype.UUID, scope, title string, agent pgtype.UUID) *routerHasNoAuthorError {
 	e := &routerHasNoAuthorError{AgentID: util.UUIDToString(agent)}
 	if cfg, err := loadRoutingAgent(ctx, q, ws); err == nil {
 		e.Source = routerSource(cfg, scope, agent)

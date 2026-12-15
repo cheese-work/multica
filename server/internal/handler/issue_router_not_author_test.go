@@ -163,6 +163,11 @@ func TestRouterDecisionResume_RefusesVisiblyWithoutAuthor(t *testing.T) {
 	if n := dbfx.Count(t, `SELECT count(*) FROM comment WHERE issue_id = $1 AND type = 'system' AND content LIKE '%resume to%refused%'`, issueID); n != 1 {
 		t.Fatalf("refusal comments = %d, want 1", n)
 	}
+	// One outcome: the issue moved to blocked, so the comment must not also say
+	// it keeps its status (CHE-12670).
+	if n := dbfx.Count(t, `SELECT count(*) FROM comment WHERE issue_id = $1 AND type = 'system' AND content LIKE '%resume to%refused%' AND content LIKE '%moves to `+"`blocked`"+`%' AND content NOT LIKE '%keeps its status%' AND content NOT LIKE '%stays in%'`, issueID); n != 1 {
+		t.Fatalf("refusal comment must state only the move to blocked, matching comments = %d", n)
+	}
 }
 
 // CHE-12570: an override scoped to one workflow (<workflow_id>:<status>) makes

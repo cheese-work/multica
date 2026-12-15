@@ -57,6 +57,47 @@ func TestRouterSource_NamesTheSettingForTheScope(t *testing.T) {
 	}
 }
 
+// An override of a step that is not a routing step does not route, so its agent
+// is no Router: bare or scoped, on a live workflow or not (CHE-12670).
+func TestRouterSource_NonRoutingStepOverrideIsIgnored(t *testing.T) {
+	cfg := RoutingAgentConfig{AgentID: rsRouter, Statuses: []string{"todo"}, Overrides: map[string]string{
+		"in_review":             rsFallback,
+		rsLiveWF + ":in_review": rsOther,
+		rsLiveWF + ":todo":      rsEng,
+	}}
+	for _, agent := range []string{rsFallback, rsOther} {
+		if got := routerSource(cfg, rsLiveWF, rsID(t, agent)); got != "" {
+			t.Errorf("a non-routing override made %s a Router through %q", agent, got)
+		}
+	}
+	if got := routerSource(cfg, rsLiveWF, rsID(t, rsEng)); got != routerSourceOverride(rsLiveWF+":todo") {
+		t.Errorf("an override of a routing step still routes: got %q", got)
+	}
+	// With no Statuses configured the defaults apply.
+	def := RoutingAgentConfig{AgentID: rsRouter, Overrides: map[string]string{"in_review": rsFallback, "need_decision": rsEng}}
+	if got := routerSource(def, "", rsID(t, rsFallback)); got != "" {
+		t.Errorf("default statuses: in_review made %s a Router through %q", rsFallback, got)
+	}
+	if got := routerSource(def, "", rsID(t, rsEng)); got != routerSourceOverride("need_decision") {
+		t.Errorf("default statuses: need_decision must route, got %q", got)
+	}
+}
+
+func TestRouterAgentIDs_NonRoutingStepOverrideIsIgnored(t *testing.T) {
+	cfg := RoutingAgentConfig{AgentID: rsRouter, Statuses: []string{"todo"}, Overrides: map[string]string{
+		"in_review":             rsFallback,
+		rsLiveWF + ":in_review": rsOther,
+		"todo":                  rsEng,
+	}}
+	ids := routerAgentIDs(cfg, rsLiveWF)
+	if ids[rsID(t, rsFallback)] || ids[rsID(t, rsOther)] {
+		t.Errorf("a non-routing override made an agent a Router: %v", ids)
+	}
+	if !ids[rsID(t, rsEng)] {
+		t.Errorf("a routing-step override must still route: %v", ids)
+	}
+}
+
 func TestRouterHasNoAuthorError_NamesAgentAndSetting(t *testing.T) {
 	err := &routerHasNoAuthorError{AgentID: rsEng, Source: routerSourceOverride("wf:need_decision"), IssueType: "chore", Author: rsEng}
 	msg := err.Error()
@@ -70,6 +111,9 @@ func TestRouterHasNoAuthorError_NamesAgentAndSetting(t *testing.T) {
 	}
 	if !isRouterHasNoAuthor(err) {
 		t.Error("errors.Is must still match errRouterHasNoAuthor")
+	}
+	if !strings.Contains(err.Error(), "keeps its status") || strings.Contains(err.Reason(), "keeps its status") {
+		t.Errorf("Error states the outcome, Reason does not: %q / %q", err.Error(), err.Reason())
 	}
 	none := (&routerHasNoAuthorError{AgentID: rsEng, Source: routerSourcePrimary}).Error()
 	if !strings.Contains(none, "names no author") {

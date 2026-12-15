@@ -168,7 +168,7 @@ func unparkIssueAfterDecision(ctx context.Context, queries *db.Queries, issue db
 					}
 				}
 				scope := routerScope(ctx, queries, issue.WorkspaceID, issue.WorkflowID, issue.ProjectID)
-				content := "Decision answered, but the resume to `" + target + "` is refused: " + newRouterHasNoAuthorError(ctx, queries, issue.WorkspaceID, scope, issue.Title, issue.AssigneeID).Error() + ". "
+				content := "Decision answered, but the resume to `" + target + "` is refused: " + newRouterHasNoAuthorError(ctx, queries, issue.WorkspaceID, scope, issue.Title, issue.AssigneeID).Reason() + ". "
 				if landing != issue.Status {
 					content += "The issue moves to `" + landing + "` so it does not wait on a decision nobody can act on."
 				} else {
