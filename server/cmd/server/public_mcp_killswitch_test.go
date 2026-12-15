@@ -91,6 +91,9 @@ func TestMCPKillSwitchOnMountsSurface(t *testing.T) {
 	}
 	t.Setenv("MULTICA_MCP_ENABLED", "true")
 	t.Setenv("MULTICA_PUBLIC_URL", "https://api.example.test")
+	// /oauth/authorize 404s by design when the web app and API share an
+	// origin; give the web app its own origin so the redirect is mounted.
+	t.Setenv("MULTICA_APP_URL", "https://app.example.test")
 	router, _ := NewRouterWithOptions(testPool, realtime.NewHub(), events.New(), analytics.NoopClient{}, nil, RouterOptions{})
 	for _, rt := range mcpSurface {
 		req := httptest.NewRequest(rt.method, rt.path, strings.NewReader(`{}`))
@@ -98,6 +101,14 @@ func TestMCPKillSwitchOnMountsSurface(t *testing.T) {
 		router.ServeHTTP(rec, req)
 		if rec.Code == http.StatusNotFound || rec.Code == http.StatusMethodNotAllowed {
 			t.Errorf("%s %s with kill switch on = %d, want it mounted", rt.method, rt.path, rec.Code)
+		}
+		if rt.path == "/oauth/authorize" {
+			if rec.Code != http.StatusFound {
+				t.Errorf("GET /oauth/authorize = %d, want 302", rec.Code)
+			}
+			if loc := rec.Header().Get("Location"); !strings.HasPrefix(loc, "https://app.example.test/oauth/authorize") {
+				t.Errorf("GET /oauth/authorize Location = %q, want redirect to app origin", loc)
+			}
 		}
 	}
 }
