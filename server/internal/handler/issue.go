@@ -4902,6 +4902,9 @@ type CreateIssueRequest struct {
 type CreateIssueResponse struct {
 	IssueResponse
 	PRAutoCompleteDisabled bool `json:"pr_auto_complete_disabled"`
+	// Warnings names a state the create allowed but the caller should know,
+	// such as a todo issue in a paused project (CHE-12670).
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // UnmarshalJSON rejects duplicate object members before Go's ordinary map
@@ -5804,7 +5807,7 @@ func (h *Handler) CreateIssue(w http.ResponseWriter, r *http.Request) {
 	if req.PRAutoCompleteDisabled {
 		h.recordPRAutoCompleteActivity(r.Context(), issue, creatorType, actualCreatorID, true)
 	}
-	writeJSON(w, http.StatusCreated, CreateIssueResponse{IssueResponse: resp, PRAutoCompleteDisabled: req.PRAutoCompleteDisabled})
+	writeJSON(w, http.StatusCreated, CreateIssueResponse{IssueResponse: resp, PRAutoCompleteDisabled: req.PRAutoCompleteDisabled, Warnings: h.pausedProjectTodoWarning(r.Context(), issue)})
 }
 
 // UpdateIssueRequest leaves out blocked_by and remove_blocked_by: they are
@@ -7087,7 +7090,11 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	if statusRec != nil {
 		h.storeHandoffOperationResponse(r.Context(), statusRec.operation, resp)
 	}
-	writeJSON(w, http.StatusOK, resp)
+	out := IssueUpdateResponse{IssueResponse: resp}
+	if statusChanged || projectChanged {
+		out.Warnings = h.pausedProjectTodoWarning(r.Context(), issue)
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // validateAssigneePair verifies the (assignee_type, assignee_id) pair refers
