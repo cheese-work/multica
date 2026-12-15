@@ -291,3 +291,19 @@ func TestRouteStartAtOwnerCapIsRefused(t *testing.T) {
 		t.Fatalf("refused route changed the row: status %s stamped %v", status, stamped)
 	}
 }
+
+// CHE-12167 gap check: every started status is an entry when the issue was
+// unstarted, so an agent cannot bypass the cap by starting straight into review
+// or a blocked wait. The row stays unchanged.
+func TestAgentStartIntoAnyStartedStatusAtCapIsRefused(t *testing.T) {
+	for _, status := range []string{"in_review", "blocked"} {
+		t.Run(status, func(t *testing.T) {
+			f := newWIPStartFixture(t, 1)
+			fresh := f.todo(t, "fresh")
+			testutil.Call(t, testHandler.UpdateIssue, f.agentMove(fresh, map[string]any{"status": status})).Want(http.StatusConflict)
+			if got, stamped, _ := wipRow(t, fresh); got != "todo" || stamped {
+				t.Fatalf("refused start changed the row: status %s stamped %v", got, stamped)
+			}
+		})
+	}
+}

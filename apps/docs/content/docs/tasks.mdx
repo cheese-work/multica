@@ -221,6 +221,10 @@ All other failure reasons (auth, quota, configuration, model, and so on) never r
 
 Set `settings.wip_cap` on the workspace to limit how many issues each agent can have started at once: `{"limit": 3, "exclude_coordinators": true, "urgent_bypass": true}`. `limit` is the per-owner limit; 0 (the default) is off. An issue counts against its owner, the agent assigned when it entered a started status, until it is done, cancelled or back in an unstarted status; review, `blocked`, decision and handoff statuses keep the slot. Passive coordinators (an issue with an open sub-issue and no live run, while `exclude_coordinators` is on) and issues waiting on a human decision opened less than 72 hours ago do not count. At the limit, an agent that moves an unstarted issue into a started status gets `409 wip_full` and the issue does not change; members and system writes are never refused and are counted. A run of an unstarted issue is not claimed while its agent is at the limit; it stays queued with a `wip_hold` reason (`limit`, `in_flight`, `since`) and is released, highest priority then oldest first, when a slot frees. Runs on started issues (reviews, merges, decision answers, handoffs) are never held. An `urgent` issue (while `urgent_bypass` is on) and an issue that blocks one of the owner's started issues are admitted past the limit and recorded as `wip_cap_bypass`. The settings form and board indicators are not in this release.
 
+### Finish-first claim order
+
+Set `settings.finish_first` on the workspace to make runtimes finish started work before they start new work: `{"enabled": true, "cache_ttl_minutes": 55, "max_wait_minutes": 120}`. It is off by default. When on, a runtime claims in this order: urgent runs, human chat and runs that waited longer than `max_wait_minutes`; then warm continuations (the same agent finished a run with a session on that issue within `cache_ttl_minutes`, so a resume still hits the provider prompt cache); then runs of already started issues; then fresh work. Within a tier the usual priority, aging and FIFO order applies.
+
 ## Next steps
 
 - [Daemon and runtimes](/daemon-runtimes) — which computer a run executes on.
