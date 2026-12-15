@@ -20,7 +20,6 @@ Companion to [FORK-FEATURES.md](FORK-FEATURES.md) and [FORK-MAP.md](FORK-MAP.md)
 | 3 | Migrations | Upstream `814..819` renumbered to `99zzzz83..88` (past the fork's `99zzzz82`) in `server/cmd/migrate/renumber-map.json`; the three index migrations are registered in `concurrentIndexCleanups`. Fork `814..819` stay at their numbers. |
 | 4 | `HasPendingTaskForIssueAndAgent` (`#12644`) | Adopt upstream `HasUnstartedTaskForIssueAndAgent`; keep the fork `HasPendingTaskForIssueAndAgentAtStep` and related queries. |
 | 5 | `issue_snoozed` inbox type (MUL-11141) | Adopt; added to the fork inbox classification test as always-on. |
-| 6 | Landing changelog `0.15.1` wording (intentional fork-local divergence) | The upstream line naming `GPT-6.3 Astra` prices is reworded to `GPT-6.3` prices in `en`, `ja`, `ko`, `zh`: the identity-literals guard flags the model codename as a person name (baseline allows 0 in these files). Everything else is upstream text. |
 
 ## v0.14.3 -> v0.15.0 Overlap Dispositions (CHE-12509, 2026-12-12)
 
