@@ -909,6 +909,7 @@ type Daemon struct {
 	// would be cancelled by triggerRestart's root-ctx cancel.
 	claimMu        sync.Mutex
 	pauseClaims    bool          // when true, the batch poller skips claiming
+	quiesceOwns    bool          // pauseClaims was set by Quiesce, so only Resume may clear it
 	claimsInFlight int           // pollers that have decided to claim but haven't yet handed the task off to handleTask
 	claimSettledCh chan struct{} // closed under claimMu when claimsInFlight drops to 0
 
@@ -6506,6 +6507,9 @@ type QuiesceState struct {
 // in-flight claims or active task contexts.
 func (d *Daemon) Quiesce(ctx context.Context) (QuiesceState, error) {
 	d.claimMu.Lock()
+	if !d.pauseClaims {
+		d.quiesceOwns = true
+	}
 	d.pauseClaims = true
 	settledCh := d.claimSettledCh
 	if d.claimsInFlight == 0 {
@@ -6541,11 +6545,24 @@ func (d *Daemon) Quiesce(ctx context.Context) (QuiesceState, error) {
 
 // Resume clears the claim pause once any outstanding claim has settled and wakes
 // the poller to claim eligible work again.
+//
+// Resume only undoes a pause Quiesce itself set. A claim barrier held by an
+// update, or the permanent pause of a retired worker, belongs to someone else
+// and stays in force.
 func (d *Daemon) Resume(ctx context.Context) error {
 	for {
 		d.claimMu.Lock()
+		if d.controlRetired.Load() {
+			d.claimMu.Unlock()
+			return errors.New("resume: control is retired")
+		}
+		if !d.quiesceOwns {
+			d.claimMu.Unlock()
+			return errors.New("resume: claims are not paused by quiesce")
+		}
 		if d.claimsInFlight == 0 {
 			d.pauseClaims = false
+			d.quiesceOwns = false
 			d.claimMu.Unlock()
 			break
 		}
