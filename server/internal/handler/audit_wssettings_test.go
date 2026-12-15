@@ -102,46 +102,6 @@ func wssFailCreateAudit(slug string) func(t *testing.T) {
 func wssCases() []wssCase {
 	return []wssCase{
 		{
-			name: "protected-path-policy-set", kind: "workspace.protected_path_policy.update", targetType: "workspace", wantStatus: http.StatusOK,
-			setup: func(t *testing.T) wssRun {
-				name := "w" + dbfx.Issue(t, "wss policy")[:8]
-				dbfx.Cleanup(t, `DELETE FROM protected_path_policy WHERE workspace_id = $1 AND name = $2`, testWorkspaceID, name)
-				req := withURLParams(newRequest("PUT", "/api/workspaces/"+testWorkspaceID+"/protected-path-policies/"+name,
-					map[string]any{"patterns": []string{".github/**", "**/AGENTS.md"}}), "id", testWorkspaceID, "name", name)
-				return wssRun{
-					workspaceID: testWorkspaceID, targetID: testWorkspaceID,
-					call:    func() *httptest.ResponseRecorder { return wssRecord(testHandler.SetProtectedPathPolicy, req) },
-					applied: wssCount(t, `SELECT count(*) FROM protected_path_policy WHERE workspace_id = $1 AND name = $2`, testWorkspaceID, name),
-					check: func(t *testing.T, row auditRow) {
-						if row.After["name"] != name || row.After["patterns"] != ".github/**,**/AGENTS.md" {
-							t.Errorf("after = %v; want policy %s with its patterns", row.After, name)
-						}
-					},
-				}
-			},
-		},
-		{
-			name: "protected-path-policy-delete", kind: "workspace.protected_path_policy.delete", targetType: "workspace", wantStatus: http.StatusNoContent,
-			setup: func(t *testing.T) wssRun {
-				name := "d" + dbfx.Issue(t, "wss policy del")[:8]
-				dbfx.Cleanup(t, `DELETE FROM protected_path_policy WHERE workspace_id = $1 AND name = $2`, testWorkspaceID, name)
-				putPolicy(t, name, map[string]any{"patterns": []string{"keep/**"}}, nil).Want(http.StatusOK)
-				req := withURLParams(newRequest("DELETE", "/api/workspaces/"+testWorkspaceID+"/protected-path-policies/"+name, nil),
-					"id", testWorkspaceID, "name", name)
-				stillStored := wssCount(t, `SELECT count(*) FROM protected_path_policy WHERE workspace_id = $1 AND name = $2`, testWorkspaceID, name)
-				return wssRun{
-					workspaceID: testWorkspaceID, targetID: testWorkspaceID,
-					call:    func() *httptest.ResponseRecorder { return wssRecord(testHandler.DeleteProtectedPathPolicy, req) },
-					applied: func() bool { return !stillStored() },
-					check: func(t *testing.T, row auditRow) {
-						if row.Before["name"] != name || row.Before["patterns"] != "keep/**" {
-							t.Errorf("before = %v; want policy %s with its patterns", row.Before, name)
-						}
-					},
-				}
-			},
-		},
-		{
 			name: "share-link-revoke", kind: "share_link.revoke", targetType: "share_link", wantStatus: http.StatusNoContent,
 			setup: func(t *testing.T) wssRun {
 				clearShareLinksForTestWorkspace(t)

@@ -21,11 +21,12 @@ func init() {
 	}
 
 	for route, reason := range map[string]string{
-		"POST /api/workspaces/{id}/guard-policy/challenge": "issues a one-time passkey challenge and changes no workspace state; the signed policy change is audited as workspace.guard_policy.update",
-		"POST /api/workspaces/{id}/qoder/check":            "calls the Qoder API with a PAT to test it and stores nothing; the PAT is saved, and audited, by qoder.save",
-		"POST /api/workspaces/{id}/qoder/environments":     "lists Qoder environments with a PAT and stores nothing; the chosen environment is saved, and audited, by qoder.save",
-		"PUT /api/github/dispatch-halt":                    "records the halt and its actor in github_dispatch_halt_audit in the same transaction",
-		"POST /api/github/intake/revisions/{id}/approve":   "records the approver and snapshot hash in github_snapshot_approval in the same transaction",
+		"POST /api/workspaces/{id}/guard-policy/challenge":                   "issues a one-time passkey challenge and changes no workspace state; the signed policy change is audited as workspace.guard_policy.update",
+		"POST /api/workspaces/{id}/protected-path-policies/{name}/challenge": "issues a one-time passkey challenge for a proposed write and changes no policy; the signed write is audited as workspace.protected_path_policy.update or .delete",
+		"POST /api/workspaces/{id}/qoder/check":                              "calls the Qoder API with a PAT to test it and stores nothing; the PAT is saved, and audited, by qoder.save",
+		"POST /api/workspaces/{id}/qoder/environments":                       "lists Qoder environments with a PAT and stores nothing; the chosen environment is saved, and audited, by qoder.save",
+		"PUT /api/github/dispatch-halt":                                      "records the halt and its actor in github_dispatch_halt_audit in the same transaction",
+		"POST /api/github/intake/revisions/{id}/approve":                     "records the approver and snapshot hash in github_snapshot_approval in the same transaction",
 	} {
 		auditExemptRoutes[route] = reason
 		delete(auditPendingL5b, route)
