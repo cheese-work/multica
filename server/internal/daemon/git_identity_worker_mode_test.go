@@ -27,7 +27,7 @@ import (
 // Standalone: task routes ride HealthPort. Supervised worker: the supervisor
 // owns HealthPort and tasks reach the daemon on the generation-private task
 // listener. With a push broker configured, both modes stay broker-confined:
-// host identity, no credential helper, no raw token.
+// bot attribution, no credential helper or HTTPS push URL, no raw token.
 
 type daemonMode struct {
 	name   string
