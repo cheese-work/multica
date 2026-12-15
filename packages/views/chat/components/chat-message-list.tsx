@@ -194,6 +194,8 @@ const JUMP_AIM_MS = 1000;
 const RESTORE_SETTLE_MS = 1000;
 /** After touchend, iOS momentum keeps scrolling: no anchor writes for this long. */
 const TOUCH_COAST_MS = 300;
+/** A scroll this soon after wheel, key or touch input is the reader's; later ones are the list's own. */
+const READER_INPUT_MS = 400;
 /** Min gap between persisted scroll-anchor writes; the in-memory anchor stays per-frame (CHE-3234). */
 const ANCHOR_PERSIST_MS = 500;
 
@@ -739,17 +741,24 @@ export function ChatMessageList({
     if (Math.abs(delta) < 1) return;
     if (!correctionGuard.current!.allow(delta)) return captureAnchor();
     scroller.scrollTop += delta;
+    // Our own write is not a scroll the reader made: keep the anchor's reference in step.
+    anchor.scrollTop = scroller.scrollTop;
   }, [captureAnchor]);
   const rowHeights = useRef(new WeakMap<Element, number>());
   // A row resized in this frame whose observer has not been delivered yet. The scroll
   // event of a reader moving in that same frame arrives first: capturing now would
   // measure the anchor on the new layout and the growth would never be corrected.
+  const lastReaderInput = useRef(0);
   const hasPendingRowResize = useCallback(() => {
     const scroller = scrollRef.current;
-    if (!scroller) return false;
+    // Only a reader's own scroll is carried: a hidden list, or a scroll with no input
+    // behind it (restore, tab switch), is measured afresh.
+    if (!scroller || scroller.clientHeight === 0) return false;
+    if (Date.now() - lastReaderInput.current > READER_INPUT_MS) return false;
     for (const row of scroller.querySelectorAll("[data-message-id]")) {
       const known = rowHeights.current.get(row);
-      if (known !== undefined && Math.abs(known - row.getBoundingClientRect().height) >= 1) return true;
+      const height = row.getBoundingClientRect().height;
+      if (known !== undefined && known > 0 && height > 0 && Math.abs(known - height) >= 1) return true;
     }
     return false;
   }, []);
@@ -774,9 +783,20 @@ export function ChatMessageList({
     const virtuosoScrollBy = scrollContainerEl.scrollBy;
     scrollContainerEl.scrollBy = function (this: Element, ...args: Parameters<typeof virtuosoScrollBy>) {
       virtuosoScrollBy.apply(this, args);
-      if (readerMoved.current && !restoreTarget.current && !isFollowingRef.current()) holdAnchor();
+      if (
+        readerMoved.current &&
+        !restoreTarget.current &&
+        !isFollowingRef.current() &&
+        scrollContainerEl.clientHeight > 0 &&
+        Date.now() - lastReaderInput.current <= READER_INPUT_MS
+      ) {
+        holdAnchor();
+        // Virtuoso's write and our correction are not the reader's scroll.
+        if (readingAnchor.current) readingAnchor.current.scrollTop = scrollContainerEl.scrollTop;
+      }
     } as typeof virtuosoScrollBy;
     const mark = () => {
+      lastReaderInput.current = Date.now();
       readerMoved.current = true;
       restoreTarget.current = null;
       setRestoreSettled(true);

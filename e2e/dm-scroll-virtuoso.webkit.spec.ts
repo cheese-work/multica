@@ -264,6 +264,27 @@ const straddleCase = (name: string, shrinkText: boolean) =>
 straddleCase("holds the reading paragraph when a straddling row grows above it and its text shrinks", true);
 straddleCase("holds the reading paragraph when a straddling row only grows above it", false);
 
+// Leaving the DM and coming back (a kept-alive tab, DM -> issue -> Back) hides the list and shows it again:
+// its rows measure 0 and then their height, with no reader input behind the scroll events in between.
+test("a list hidden and shown again keeps the reading point", async ({ page }) => {
+  const before = await page.evaluate(() => {
+    const el = document.querySelector<HTMLElement>("[data-tab-scroll-root]")!;
+    el.dispatchEvent(new Event("wheel"));
+    el.scrollTop -= 40;
+    const top = el.getBoundingClientRect().top;
+    const row = [...el.querySelectorAll<HTMLElement>("[data-message-id]")].find((r) => r.getBoundingClientRect().bottom > top)!;
+    (window as unknown as { reading: HTMLElement }).reading = row;
+    return row.getBoundingClientRect().top;
+  });
+  await frames(page, 6);
+  await page.evaluate(() => (document.getElementById("root")!.style.display = "none"));
+  await frames(page, 6);
+  await page.evaluate(() => (document.getElementById("root")!.style.display = ""));
+  await frames(page, 20);
+  const after = await page.evaluate(() => (window as unknown as { reading: HTMLElement }).reading.getBoundingClientRect().top);
+  expect(Math.abs(after - before)).toBeLessThanOrEqual(2);
+});
+
 // The loading slot is reserved while older messages exist, so the fetch toggling changes no height.
 const prependCase = (name: string, toTop: boolean) =>
   test(name, async ({ page }) => {
