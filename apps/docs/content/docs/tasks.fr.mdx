@@ -215,6 +215,10 @@ Tous les autres motifs d'échec (authentification, quota, configuration, modèle
 
 `multica issue budget get` affiche aussi `run_guard_mode` et `stop_loss_mode` ; `off` signifie que la limite correspondante n’est pas appliquée. Lorsqu’une exécution dérivée ou un réveil démarre sur une tâche commencée après son échéance, Multica enregistre un signal de retard par tâche et par jour ICT et indique la tâche et son échéance dans le brief de décision. Un refus de cybersécurité du fournisseur présenté seul est enregistré comme échec, et non comme réponse terminée.
 
+## Plafond WIP de l'espace de travail
+
+Définissez `settings.wip_cap` sur l'espace de travail pour limiter le nombre de tickets qui occupent un créneau d'exécution : `{"limit": 8, "exclude_coordinators": true, "urgent_bypass": true}`. `limit` à 0 (par défaut) désactive le plafond. Une exécution d'un ticket `todo` n'est pas prise tant que le plafond est atteint ; elle reste en file avec une raison `wip_hold` (`limit`, `in_flight`, `since`). Quand un ticket quitte `in_progress`, les exécutions retenues sont libérées par priorité, puis de la plus ancienne à la plus récente. Les coordinateurs passifs (un ticket avec un sous-ticket ouvert et sans exécution active) ne comptent pas tant que `exclude_coordinators` est actif. Une exécution `urgent` passe outre le plafond tant que `urgent_bypass` est actif, et le contournement est consigné comme activité `wip_cap_bypass`. Les autres chemins d'entrée (`blocked`, `need_decision`, `agent_review`) ne sont pas encore plafonnés. Le formulaire de réglages et les indicateurs du tableau ne sont pas dans cette version. Un run d'un ticket `todo` qui bloque du travail ouvert est aussi admis au-delà du plafond, toujours, et enregistré en `wip_cap_bypass` avec la raison `unblocks_open_work`.
+
 ## Étapes suivantes
 
 - [Daemon et runtimes](/daemon-runtimes) — sur quel ordinateur une exécution s'effectue.
