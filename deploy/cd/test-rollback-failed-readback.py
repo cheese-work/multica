@@ -66,7 +66,7 @@ esac
         (self.bin / "docker").write_text(script)
         (self.bin / "docker").chmod(0o755)
 
-    def rollback(self, running=DEPLOYED, rollback_ok=True, refused=None, healthy_after=True, sha=DEPLOYED, label=None, tag="", **images):
+    def rollback(self, running=DEPLOYED, rollback_ok=True, refused=None, healthy_after=True, sha=DEPLOYED, label=None, tag="", stale=False, generation=None, **images):
         self.docker(label=running if label is None else label, tag=tag, **images)
         live = json.dumps({"application_sha": PREDECESSOR})
         # The full baseline needs running services: it fails until the rollback ran.
@@ -75,10 +75,11 @@ esac
                   f"echo '{live}' > \"$1\"\n")
         self.stub("cutover.sh",
                   f'echo "cutover $* url=$CUTOVER_DATABASE_URL router=$ROUTER_STATE_DIR token=$GHCR_PULL_TOKEN pins=$MULTICA_BACKEND_IMAGE|$MULTICA_WEB_IMAGE|$MULTICA_IMAGE_TAG" >> "{self.calls}"\n'
-                  + (f'echo "rollback refused: {refused}" >&2\nexit 3\n' if refused else "" if rollback_ok else "exit 1\n"))
+                  + (f'echo "rollback refused: {refused}" >&2\nexit 3\n' if refused else 'echo "stale observation owner; rollback is non-actionable"\n' if stale else "" if rollback_ok else "exit 1\n"))
         self.stub("ab-health-check.sh", f'echo "health $*" >> "{self.calls}"\n' + ("" if healthy_after else "exit 1\n"))
         env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}", "C00_COMPOSE_DIR": str(self.compose),
-               "C00_CUTOVER_STATE_DIR": str(self.cutover_state), "C00_ROUTER_STATE_DIR": "/router-state", "GHCR_PULL_TOKEN": "tok"}
+               "C00_CUTOVER_STATE_DIR": str(self.cutover_state), "C00_ROUTER_STATE_DIR": "/router-state", "GHCR_PULL_TOKEN": "tok",
+               "OBSERVATION_ID": "123-1", "DEPLOY_GENERATION": generation if generation is not None else f"123-1-{sha}"}
         return subprocess.run(["bash", "deploy/cd/rollback-failed-readback.sh", sha], cwd=self.dir, env=env, text=True, capture_output=True)
 
     def recorded(self):
@@ -93,6 +94,18 @@ esac
         self.assertIn("router=/router-state", text)
         self.assertIn("token=tok", text)
         self.assertIn("health", text)
+        self.assertIn(f"--generation 123-1-{DEPLOYED} --observation 123-1", text)
+
+    def test_stale_controller_owner_does_not_run_post_rollback_checks(self):
+        result = self.rollback(stale=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("stale observation owner", result.stdout)
+        self.assertNotIn("health", self.recorded())
+
+    def test_invalid_generation_fails_before_controller(self):
+        result = self.rollback(generation="123-1-" + "b" * 40)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("cutover", self.recorded())
 
     def test_does_not_roll_back_a_commit_that_is_no_longer_live(self):
         # A newer deploy landed meanwhile: its colour is not ours to retire.

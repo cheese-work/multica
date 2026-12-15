@@ -102,6 +102,66 @@ async function withLock(dir, waitMs, fn) {
   }
 }
 
+// Keep the controller lock while checking ownership and switching the journal.
+// flock operates on the inherited open file description; closing our fd in the
+// finally block releases it. Owned timer ticks take the same lock first.
+async function withDeployLock(stateDir, fn) {
+  const fd = fs.openSync(path.join(stateDir, "deploy.lock"), "a", 0o600);
+  try {
+    const result = spawnSync("flock", ["-x", "-w", "600", "3"], {
+      stdio: ["ignore", "ignore", "pipe", fd],
+    });
+    if (result.status !== 0) throw new Error(`cannot acquire deploy lock: ${result.stderr || result.error || result.status}`);
+    return await fn();
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function assertOwner(opts, colour, containers) {
+  const owner = /^[1-9][0-9]*-[1-9][0-9]*$/;
+  const cid = /^[0-9a-f]{64}$/;
+  const image = /^sha256:[0-9a-f]{64}$/;
+  const ref = /^[^\s@]+@sha256:[0-9a-f]{64}$/;
+  const matches = (pattern, value) => typeof value === "string" && pattern.test(value);
+  if (!matches(owner, opts.id) || !matches(SHA_RE, opts.sha) || opts.generation !== `${opts.id}-${opts.sha}`) {
+    throw new Error("invalid observation generation");
+  }
+  const state = readJson(path.join(opts["cutover-state-dir"], "cutover-state.json"));
+  const valid = state && ["blue", "green"].includes(state.active_colour) &&
+    state.router_generation_colour === state.active_colour && matches(SHA_RE, state.source_sha) &&
+    matches(owner, state.observation_owner) && state.generation === `${state.observation_owner}-${state.source_sha}` &&
+    matches(cid, state.container_tuple?.backend) && matches(cid, state.container_tuple?.frontend) &&
+    matches(image, state.image_id_tuple?.backend) && matches(image, state.image_id_tuple?.web) &&
+    matches(ref, state.image_tuple?.backend) && matches(ref, state.image_tuple?.web) &&
+    typeof state.migration_ledger_version === "string" && state.migration_ledger_version.length > 0 &&
+    typeof state.minimum_rollback_version === "string" && state.minimum_rollback_version.length > 0;
+  if (!valid) throw new Error("missing or malformed committed authority");
+  if (state.generation !== opts.generation || state.observation_owner !== opts.id) {
+    throw new StaleDeployError("observation owner was superseded");
+  }
+  const expected = [state.container_tuple.backend, state.container_tuple.frontend].sort();
+  if (colour !== undefined && (state.active_colour !== colour || expected.join() !== containers.join())) {
+    throw new Error("committed observation identity changed");
+  }
+}
+
+// Check the committed owner under the same lock as the controller.  This is
+// admission only; a current result is not proof of health or live identity.
+async function checkOwner(opts) {
+  need(opts, "id", "sha", "generation", "cutover-state-dir");
+  return withDeployLock(opts["cutover-state-dir"], () => {
+    try {
+      assertOwner(opts);
+      console.log("current");
+    } catch (error) {
+      if (!(error instanceof StaleDeployError)) throw error;
+      console.log("stale");
+    }
+    return 0;
+  });
+}
+
 function readJson(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
 }
@@ -164,10 +224,11 @@ function stateOf(od) {
 
 // One sample for the slot that `at` falls in. Returns the row, or null when
 // there is nothing to do (journal closed, slot already sampled, window over).
-function sampleOnce(od, source, forcedSlot) {
-  const meta = readJson(path.join(od, "meta.json"));
+function sampleOnce(od, source, forcedSlot, initialMeta) {
+  const meta = initialMeta ?? readJson(path.join(od, "meta.json"));
   if (stateOf(od) !== "open") return null;
   const start = now();
+  if (initialMeta) meta.t0 = start;
   const slot = forcedSlot ?? Math.floor((start - meta.t0) / meta.interval);
   const last = meta.window / meta.interval;
   if (start < meta.t0 && forcedSlot === undefined) return null;
@@ -179,18 +240,24 @@ function sampleOnce(od, source, forcedSlot) {
   if (readSamples(journal).some((row) => row.slot === slot)) return null;
 
   const base = { slot, scheduled: meta.t0 + slot * meta.interval, start, source, invocation: source === "timer" ? process.env.INVOCATION_ID : undefined };
+  // For a new arm, T0 is the actual start of this sample. Persist its metadata
+  // before the row; an interruption between the writes leaves missing proof.
+  const record = (row) => {
+    if (initialMeta) writeFileAtomic(path.join(od, "meta.json"), `${JSON.stringify(meta)}\n`);
+    appendDurable(journal, `${JSON.stringify(row)}\n`);
+  };
   const colour = activeColour(meta.cutover_state_dir);
   const containers = colour === meta.colour ? containersOf(meta.compose_dir, meta.colour) : [];
   let row;
   if (colour !== meta.colour && colour !== "") {
     row = { ...base, kind: "identity", colour, containers: [], end: now() };
-    appendDurable(journal, `${JSON.stringify(row)}\n`);
+    record(row);
     setState(od, "replaced");
     return row;
   }
   if (containers.length === meta.containers.length && containers.join() !== meta.containers.join()) {
     row = { ...base, kind: "identity", colour: meta.colour, containers, end: now() };
-    appendDurable(journal, `${JSON.stringify(row)}\n`);
+    record(row);
     setState(od, "replaced");
     return row;
   }
@@ -200,7 +267,7 @@ function sampleOnce(od, source, forcedSlot) {
     const health = runHealth(od, meta);
     row = { ...base, kind: "sample", ...health, colour: meta.colour, containers, end: now() };
   }
-  appendDurable(journal, `${JSON.stringify(row)}\n`);
+  record(row);
   if (slot === last) setState(od, "complete");
   return row;
 }
@@ -212,7 +279,27 @@ async function tick(opts) {
   const od = path.join(opts.dir, fs.readFileSync(activeFile, "utf8").trim());
   if (!fs.existsSync(path.join(od, "meta.json"))) return 0;
   const source = opts.source === "timer" && process.env.INVOCATION_ID ? "timer" : "manual";
-  await withLock(opts.dir, 1_000, () => sampleOnce(od, source));
+  const initial = readJson(path.join(od, "meta.json"));
+  if (!initial.generation) {
+    // Old journals are left on the legacy path until the workflow is wired
+    // to supply committed ownership. They cannot prove an owned retry.
+    await withLock(opts.dir, 1_000, () => sampleOnce(od, source));
+    return 0;
+  }
+  await withDeployLock(initial.cutover_state_dir, () => withLock(opts.dir, 1_000, () => {
+    if (fs.readFileSync(activeFile, "utf8").trim() !== initial.id) return null;
+    const meta = readJson(path.join(od, "meta.json"));
+    if (meta.id !== initial.id || meta.generation !== initial.generation ||
+        meta.cutover_state_dir !== initial.cutover_state_dir) throw new Error("observation metadata changed while waiting for deploy lock");
+    try {
+      assertOwner({ id: meta.id, sha: meta.sha, generation: meta.generation,
+        "cutover-state-dir": meta.cutover_state_dir }, meta.colour, meta.containers);
+    } catch (error) {
+      if (error instanceof StaleDeployError) return null;
+      throw error;
+    }
+    return sampleOnce(od, source);
+  }));
   return 0;
 }
 
@@ -237,58 +324,107 @@ async function arm(opts) {
   const verifySeconds = Number(opts["verify-seconds"] ?? 0);
 
   const od = path.join(opts.dir, opts.id);
-  if (fs.existsSync(od)) throw new Error(`observation ${opts.id} already exists`);
-  const colour = activeColour(opts["cutover-state-dir"]);
-  if (!colour) throw new Error("no active colour in cutover-state.json");
-  const containers = containersOf(opts["compose-dir"], colour);
-  if (containers.length !== 2) throw new Error(`expected 2 backend/frontend containers for ${colour}, found ${containers.length}`);
+  const first = await withDeployLock(opts["cutover-state-dir"], async () => {
+    const colour = activeColour(opts["cutover-state-dir"]);
+    if (!colour) throw new Error("no active colour in cutover-state.json");
+    const containers = containersOf(opts["compose-dir"], colour);
+    if (containers.length !== 2) throw new Error(`expected 2 backend/frontend containers for ${colour}, found ${containers.length}`);
+    if (opts.generation) assertOwner(opts, colour, containers);
+    fs.mkdirSync(opts.dir, { recursive: true });
+    return await withLock(opts.dir, 30_000, async () => {
+      assertStillLive(opts);
+      const activeFile = path.join(opts.dir, "active");
+      if (fs.existsSync(od)) {
+        // A retry is a continuation of the original window, never a new arm.
+        // Do not alter any file unless every persisted input still matches.
+        const meta = readJson(path.join(od, "meta.json"));
+        const active = fs.readFileSync(activeFile, "utf8").trim();
+        const same = !!opts.generation && meta.generation === opts.generation && active === opts.id &&
+          readJson(path.join(od, "state.json")).state === "open" &&
+          meta.id === opts.id && meta.sha === opts.sha && Number.isSafeInteger(meta.t0) &&
+          meta.window === window && meta.interval === interval && meta.colour === colour &&
+          Array.isArray(meta.containers) && meta.containers.join() === containers.join() &&
+          meta.compose_dir === path.resolve(opts["compose-dir"]) &&
+          meta.cutover_state_dir === path.resolve(opts["cutover-state-dir"]) &&
+          meta.router_state_dir === path.resolve(opts["router-state-dir"]);
+        if (!same) throw new Error(`observation ${opts.id} conflicts with its existing journal`);
+        const rows = readSamples(path.join(od, "samples.jsonl"));
+        if (!rows.length || rows[0].slot !== 0 || rows[0].source !== "arm") {
+          throw new Error(`observation ${opts.id} has no original first sample`);
+        }
+        if (rows[0].start < meta.t0 || rows[0].start >= meta.t0 + meta.interval) {
+          throw new Error("first sample is outside its scheduled slot");
+        }
+        return { row: rows[0], t0: meta.t0, retry: true };
+      }
+      fs.mkdirSync(path.join(opts.dir, "bin"), { recursive: true });
+      fs.mkdirSync(od);
+      fs.copyFileSync(opts["health-script"], path.join(od, "ab-health-check.sh"));
+      fs.copyFileSync(fileURLToPath(import.meta.url), path.join(opts.dir, "bin/health-window.mjs.new"));
+      fs.renameSync(path.join(opts.dir, "bin/health-window.mjs.new"), path.join(opts.dir, "bin/health-window.mjs"));
+      const meta = {
+        id: opts.id, sha: opts.sha, generation: opts.generation, window, interval, colour, containers,
+        compose_dir: path.resolve(opts["compose-dir"]),
+        cutover_state_dir: path.resolve(opts["cutover-state-dir"]),
+        router_state_dir: path.resolve(opts["router-state-dir"]),
+      };
+      writeFileAtomic(path.join(od, "samples.jsonl"), "");
+      setState(od, "open");
 
-  fs.mkdirSync(opts.dir, { recursive: true });
-  const first = await withLock(opts.dir, 30_000, async () => {
-    assertStillLive(opts);
-    // T0 starts here, not before the lock wait and the live-commit read: those can take longer
-    // than one interval, which would put slot 0 outside its schedule.
-    const t0 = now();
-    const meta = {
-      id: opts.id, sha: opts.sha, t0, window, interval, colour, containers,
-      compose_dir: path.resolve(opts["compose-dir"]),
-      cutover_state_dir: path.resolve(opts["cutover-state-dir"]),
-      router_state_dir: path.resolve(opts["router-state-dir"]),
-    };
-    fs.mkdirSync(path.join(opts.dir, "bin"), { recursive: true });
-    fs.mkdirSync(od);
-    fs.copyFileSync(opts["health-script"], path.join(od, "ab-health-check.sh"));
-    fs.copyFileSync(fileURLToPath(import.meta.url), path.join(opts.dir, "bin/health-window.mjs.new"));
-    fs.renameSync(path.join(opts.dir, "bin/health-window.mjs.new"), path.join(opts.dir, "bin/health-window.mjs"));
-    writeFileAtomic(path.join(od, "meta.json"), `${JSON.stringify(meta)}\n`);
-    writeFileAtomic(path.join(od, "samples.jsonl"), "");
-    setState(od, "open");
-
-    const activeFile = path.join(opts.dir, "active");
-    if (fs.existsSync(activeFile)) {
-      const previous = path.join(opts.dir, fs.readFileSync(activeFile, "utf8").trim());
-      if (fs.existsSync(path.join(previous, "meta.json")) && stateOf(previous) === "open") setState(previous, "superseded");
-    }
-    writeFileAtomic(activeFile, `${opts.id}\n`);
-    if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `observation=${opts.id}\nt0=${t0}\n`);
-    return sampleOnce(od, "arm", 0);
+      if (fs.existsSync(activeFile)) {
+        const previous = path.join(opts.dir, fs.readFileSync(activeFile, "utf8").trim());
+        if (fs.existsSync(path.join(previous, "meta.json")) && stateOf(previous) === "open") setState(previous, "superseded");
+      }
+      writeFileAtomic(activeFile, `${opts.id}\n`);
+      const row = sampleOnce(od, "arm", 0, meta);
+      if (!row) throw new Error("could not take the first sample");
+      if (!row.ok) throw new Error(`first sample is unhealthy: ${row.detail}`);
+      if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `observation=${opts.id}\nt0=${meta.t0}\n`);
+      return { row, t0: meta.t0, retry: false };
+    });
   });
-  if (!first) throw new Error("could not take the first sample");
-  if (!first.ok) throw new Error(`first sample is unhealthy: ${first.detail}`);
+  if (!first?.row) throw new Error("could not take the first sample");
+  if (!first.row.ok) throw new Error(`first sample is unhealthy: ${first.row.detail}`);
 
   const deadline = Date.now() + verifySeconds * 1000;
   for (;;) {
     const rows = readSamples(path.join(od, "samples.jsonl"));
     const failed = rows.find((row) => row.kind !== "sample" || row.ok === false);
     if (failed) throw new Error(`observation sample failed: ${failed.detail || failed.kind}`);
-    if (rows.some((row) => row.source === "timer" && row.invocation)) return 0;
+    if (rows.some((row) => row.source === "timer" && row.invocation)) {
+      if (opts.generation) {
+        const verified = await withDeployLock(opts["cutover-state-dir"], () => withLock(opts.dir, 30_000, () => {
+          const meta = readJson(path.join(od, "meta.json"));
+          if (fs.readFileSync(path.join(opts.dir, "active"), "utf8").trim() !== opts.id ||
+              meta.id !== opts.id || meta.generation !== opts.generation || meta.t0 !== first.t0 ||
+              readJson(path.join(od, "state.json")).state !== "open") {
+            throw new Error("observation changed before readback completed");
+          }
+          assertOwner(opts, meta.colour, meta.containers);
+          if (containersOf(opts["compose-dir"], meta.colour).join() !== meta.containers.join()) {
+            throw new Error("observation containers changed before readback completed");
+          }
+          const finalRows = readSamples(path.join(od, "samples.jsonl"));
+          if (finalRows.some((row) => row.kind !== "sample" || row.ok !== true) ||
+              !finalRows.some((row) => row.source === "timer" && row.invocation)) {
+            throw new Error("observation lost its healthy timer proof");
+          }
+          if (first.retry && process.env.GITHUB_OUTPUT) {
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `observation=${opts.id}\nt0=${first.t0}\n`);
+          }
+          return true;
+        }));
+        if (!verified) throw new Error("could not verify observation under journal lock");
+      }
+      return 0;
+    }
     if (Date.now() >= deadline) break;
     await sleep(500);
   }
   throw new Error(`no sample from the native timer (multica-health-observer.timer) within ${verifySeconds}s: it is not installed or not running`);
 }
 
-function verify(opts) {
+function verify(opts, quiet = false) {
   need(opts, "dir", "id", "sha");
   const od = path.join(opts.dir, opts.id);
   const problems = [];
@@ -321,10 +457,10 @@ function verify(opts) {
     if (found.length > 1) problems.push(`slot ${slot}: ${found.length} samples`);
     const row = found[0];
     const scheduled = meta.t0 + slot * meta.interval;
-    if (row.scheduled !== scheduled || row.start < scheduled || row.start >= scheduled + meta.interval) {
+    if (row.scheduled !== scheduled || !Number.isSafeInteger(row.start) || row.start < scheduled || row.start >= scheduled + meta.interval) {
       problems.push(`slot ${slot}: sample is not in its scheduled slot`);
     }
-    const native = row.source === "timer" && row.invocation;
+    const native = row.source === "timer" && typeof row.invocation === "string" && row.invocation.length > 0;
     if (!native && !(slot === 0 && row.source === "arm")) {
       problems.push(`slot ${slot}: sample source is ${row.source}, not the native timer`);
     }
@@ -334,8 +470,54 @@ function verify(opts) {
   if (problems.length > 0) {
     throw new Error(`${problems.length} problem(s) in journal ${opts.id}:\n${problems.slice(0, 8).join("\n")}`);
   }
-  console.log(`==> health journal ok: ${rows.filter((r) => r.kind === "sample").length} samples, slots 0..${through} (${meta.interval}s) healthy for ${opts.id}`);
+  if (!quiet) console.log(`==> health journal ok: ${rows.filter((r) => r.kind === "sample").length} samples, slots 0..${through} (${meta.interval}s) healthy for ${opts.id}`);
   return 0;
+}
+
+// Final proof is evaluated under the controller lock and then the journal
+// lock, the same order as arm/tick. A SHA match alone never establishes it.
+async function verifyOwned(opts) {
+  need(opts, "dir", "id", "sha", "generation", "cutover-state-dir", "compose-dir", "t0", "manifest");
+  if (!/^[0-9]+$/.test(opts.t0)) throw new UsageError("--t0 must be whole seconds");
+  return withDeployLock(opts["cutover-state-dir"], async () => {
+    try {
+      assertOwner(opts);
+    } catch (error) {
+      if (!(error instanceof StaleDeployError)) throw error;
+      console.log("superseded");
+      return 0;
+    }
+    const result = await withLock(opts.dir, 30_000, () => {
+      const state = readJson(path.join(opts["cutover-state-dir"], "cutover-state.json"));
+      const od = path.join(opts.dir, opts.id);
+      const meta = readJson(path.join(od, "meta.json"));
+      const active = fs.readFileSync(path.join(opts.dir, "active"), "utf8").trim();
+      if (active !== opts.id || meta.generation !== opts.generation || meta.t0 !== Number(opts.t0) ||
+          meta.window !== 900 || meta.interval !== 10 || meta.cutover_state_dir !== path.resolve(opts["cutover-state-dir"]) ||
+          meta.compose_dir !== path.resolve(opts["compose-dir"])) throw new Error("journal does not bind the requested full window and owner");
+      const containers = containersOf(opts["compose-dir"], state.active_colour);
+      if (containers.length !== 2 || !Array.isArray(meta.containers) ||
+          containers.join() !== meta.containers.join() || meta.colour !== state.active_colour) {
+        throw new Error("journal or live container identities changed");
+      }
+      assertOwner(opts, state.active_colour, containers);
+      const manifest = readJson(opts.manifest);
+      for (const [service, imageKey] of [["backend", "backend"], ["frontend", "web"]]) {
+        const cid = state.container_tuple[service];
+        const inspection = spawnSync("docker", ["inspect", "--format", "{{.Id}} {{.Image}}", cid],
+          { encoding: "utf8", timeout: 30_000 });
+        if (inspection.status !== 0 || inspection.stdout.trim() !== `${cid} ${state.image_id_tuple[imageKey]}` ||
+            manifest.image_digests?.[imageKey] !== state.image_tuple[imageKey].split("@")[1]) {
+          throw new Error(`committed ${service} container or admitted image changed`);
+        }
+      }
+      verify(opts, true);
+      return true;
+    });
+    if (!result) throw new Error("could not lock the observation journal for confirmation");
+    console.log("confirmed");
+    return 0;
+  });
 }
 
 async function main() {
@@ -345,6 +527,8 @@ async function main() {
     if (command === "arm") return await arm(opts);
     if (command === "tick") return await tick(opts);
     if (command === "verify") return verify(opts);
+    if (command === "check-owner") return await checkOwner(opts);
+    if (command === "verify-owned") return await verifyOwned(opts);
     throw new UsageError(`usage: health-window.mjs arm|tick|verify ...`);
   } catch (error) {
     console.error(`::error title=Multica health journal::${error.message}`);

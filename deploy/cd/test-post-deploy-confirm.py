@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DEPLOYED, NEWER = "deployed", "newer"
 DIGEST = "sha256:" + "1" * 64
 T0 = "1700000000"
-OBS = "run-7-1"
+OBS = "123-1"
 
 
 def event(action, service="backend-blue"):
@@ -47,8 +47,10 @@ class ConfirmTests(unittest.TestCase):
     def journal(self, ok=True, reason="journal is not ok"):
         """Stand-in for `health-window.mjs verify`; test-health-window.py owns what it accepts."""
         self.stub("deploy/cd/health-window.mjs",
-                  f'import fs from "node:fs";\nfs.writeFileSync("{self.dir}/verify-args", process.argv.slice(2).join(" "));\n'
-                  + ('' if ok else f'console.error("::error::{reason}");\nprocess.exit(1);\n'))
+                  f'import fs from "node:fs";\n'
+                  f'if (process.argv[2] === "check-owner") {{ console.log("current"); process.exit(0); }}\n'
+                  f'fs.writeFileSync("{self.dir}/verify-args", process.argv.slice(2).join(" "));\n'
+                  + ('console.log("confirmed");\n' if ok else f'console.error("::error::health journal: {reason}");\nprocess.exit(1);\n'))
 
     def confirm(self, events=(), running=DEPLOYED, digest=DIGEST, restarts=0, baseline=0, healthy=True, t0=T0,
                 journal_ok=True, journal_reason="journal is not ok", obs=OBS):
@@ -66,7 +68,8 @@ class ConfirmTests(unittest.TestCase):
                   f'  *) exit 64 ;;\nesac\n')
         env = {**os.environ, "PATH": f"{self.dir}/bin:{os.environ['PATH']}", "C00_CUTOVER_STATE_DIR": str(self.dir / "state"),
                "C00_ROUTER_STATE_DIR": "/r",
-               "C00_STATE_DIR": "/state"}
+               "C00_STATE_DIR": "/state", "C00_COMPOSE_DIR": str(self.dir),
+               "DEPLOY_GENERATION": OBS + "-" + self.commits[DEPLOYED]}
         args = ["bash", "deploy/cd/post-deploy-confirm.sh", "check", self.commits[DEPLOYED], t0, str(baseline), obs, "manifest.json"]
         return subprocess.run(args, cwd=self.dir, env=env, text=True, capture_output=True)
 
@@ -104,10 +107,10 @@ class ConfirmTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("digest", result.stderr)
 
-    def test_a_descendant_deploy_passes_even_with_old_colour_events(self):
+    def test_a_descendant_does_not_replace_owner_proof(self):
         result = self.confirm(running=NEWER, events=[event("die"), event("health_status: unhealthy")])
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("descendant", result.stdout)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not", result.stderr)
 
     def test_a_failing_route_health_check_at_confirmation_fails_even_with_a_quiet_event_log(self):
         result = self.confirm(events=[event("start")], healthy=False)
@@ -124,7 +127,8 @@ class ConfirmTests(unittest.TestCase):
         result = self.confirm()
         self.assertEqual(result.returncode, 0, result.stderr)
         args = (self.dir / "verify-args").read_text()
-        self.assertEqual(args, f"verify --dir /state/health-observer --id {OBS} --sha {self.commits[DEPLOYED]}")
+        self.assertIn(f"verify-owned --dir /state/health-observer --id {OBS} --sha {self.commits[DEPLOYED]}", args)
+        self.assertIn(f"--generation {OBS}-{self.commits[DEPLOYED]}", args)
 
     def test_a_journal_that_does_not_verify_fails_even_with_a_healthy_route_and_quiet_events(self):
         # Closes the passive-log gap: a recovered no-traffic outage or a /health 500 leaves
@@ -139,9 +143,9 @@ class ConfirmTests(unittest.TestCase):
         self.assertFalse((self.dir / "docker-logs-args").exists())
 
     def test_a_descendant_deploy_does_not_verify_the_older_journal(self):
-        # The newer deploy has its own journal and confirm; the older window never rolls it back.
+        # A descendant alone does not prove that a newer owner committed.
         result = self.confirm(running=NEWER, journal_ok=False)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.dir / "verify-args").exists())
 
     def test_the_observation_id_is_required_and_checked(self):

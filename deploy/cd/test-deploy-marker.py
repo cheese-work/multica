@@ -19,13 +19,17 @@ Covers:
   wire arm/restore/suspend/lift.
 """
 import importlib.util
+import fcntl
 import json
 import os
 from pathlib import Path
 import re
+import select
 import stat
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 
 import yaml
@@ -99,6 +103,369 @@ class DeployMarkerTests(unittest.TestCase):
         return path
 
     # -- grammar and atomic file store ----------------------------------------
+    def test_restore_and_recovery_serialize_in_both_orders(self):
+        # Each worker loads the real helper in its own interpreter. The first
+        # pauses inside the transaction, immediately before the real writer.
+        worker = '''
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("marker", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+original = m._write_marker
+def paused(*args):
+    print("inside", flush=True)
+    if sys.stdin.readline().strip() != "continue":
+        raise RuntimeError("missing release")
+    return original(*args)
+if sys.argv[2] == "pause":
+    m._write_marker = paused
+print("attempt", flush=True)
+if sys.argv[3] == "direct":
+    try:
+        m.write_marker(m.marker_path(dict(os.environ)), os.environ["MARKER_EXPECT"], os.environ["NEXT_MARKER"])
+    except m.MarkerError as exc:
+        print(str(exc), file=sys.stderr)
+        sys.exit(1)
+    sys.exit(0)
+sys.exit(m.main(sys.argv[3:], dict(os.environ)))
+'''
+        old = f"armed:{'a' * 32}:101:{SHA1}"
+        for scenario in ("restore-first", "recovery-first", "direct-after-recovery", "suspend-after-recovery"):
+            with self.subTest(scenario=scenario):
+                self.seed(old)
+                common = {**os.environ, "C00_MARKER_FILE": str(self.marker_path),
+                          "RUN_ID": "102", "SHA": SHA2,
+                          "EVENT_NAME": "workflow_dispatch"}
+                restore_env = {**common, "MARKER_EXPECT": old,
+                               "GITHUB_OUTPUT": str(self.dir / "restore-output")}
+                recovery_env = {**common, "GITHUB_OUTPUT": str(self.dir / "recovery-output")}
+                for name in ("restore-output", "recovery-output"):
+                    (self.dir / name).write_text("")
+                restore = (["restore", "--if-matches"], restore_env)
+                recovery = (["predeploy"], recovery_env)
+                direct_env = {**restore_env, "NEXT_MARKER": f"clear:{'c' * 32}:restore"}
+                direct = (["direct"], direct_env)
+                suspend = (["suspend", "--reason", "confirm_failed", "--if-matches"], restore_env)
+                first, second = {
+                    "restore-first": (restore, recovery),
+                    "recovery-first": (recovery, restore),
+                    "direct-after-recovery": (recovery, direct),
+                    "suspend-after-recovery": (recovery, suspend),
+                }[scenario]
+                def start(which, mode):
+                    args, env = which
+                    return subprocess.Popen(["python3", "-u", "-c", worker, str(SCRIPT), mode, *args],
+                                            env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                            stderr=subprocess.PIPE, bufsize=0)
+                def read_line(proc):
+                    deadline = time.monotonic() + 10
+                    line = bytearray()
+                    while not line.endswith(b"\n"):
+                        ready, _, _ = select.select([proc.stdout], [], [], max(0, deadline - time.monotonic()))
+                        if not ready:
+                            self.fail("worker did not reach its barrier")
+                        byte = os.read(proc.stdout.fileno(), 1)
+                        if not byte:
+                            self.fail("worker exited before its barrier")
+                        line.extend(byte)
+                    return line.decode().strip()
+                a = start(first, "pause")
+                b = None
+                try:
+                    self.assertEqual(read_line(a), "attempt")
+                    self.assertEqual(read_line(a), "inside")
+                    b = start(second, "normal")
+                    self.assertEqual(read_line(b), "attempt")
+                    self.assertEqual(select.select([b.stdout], [], [], 0.2)[0], [])
+                    a.stdin.write(b"continue\n")
+                    a.stdin.flush()
+                    aout, aerr = a.communicate(timeout=10)
+                    bout, berr = b.communicate(timeout=10)
+                    self.assertEqual(a.returncode, 0, aout + aerr)
+                    self.assertEqual(b.returncode, 1 if scenario == "direct-after-recovery" else 0, bout + berr)
+                    marker = self.read_disk()
+                    if scenario == "restore-first":
+                        self.assertTrue(marker.startswith("armed:"), marker)
+                        self.assertIn("restored=true", (self.dir / "restore-output").read_text())
+                    else:
+                        self.assertTrue(marker.startswith("suspended:"), marker)
+                        self.assertTrue(marker.endswith(":recovery"), marker)
+                        if scenario == "recovery-first":
+                            self.assertIn("restored=false", (self.dir / "restore-output").read_text())
+                        elif scenario == "direct-after-recovery":
+                            self.assertIn(b"nothing was written", berr)
+                        self.assertIn(marker, (self.dir / "recovery-output").read_text())
+                finally:
+                    for proc in (a, b):
+                        if proc is not None and proc.poll() is None:
+                            proc.kill()
+                            proc.communicate(timeout=10)
+
+    def test_cli_restore_waits_for_stable_marker_lock(self):
+        old = f"armed:{'a' * 32}:101:{SHA1}"
+        newer = f"suspended:{'b' * 32}:102:{SHA2}:recovery"
+        self.seed(old)
+        lock_path = Path(str(self.marker_path) + ".lock")
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        env = {**os.environ, "C00_MARKER_FILE": str(self.marker_path),
+               "MARKER_EXPECT": old, "GITHUB_OUTPUT": str(self.output)}
+        proc = subprocess.Popen(["python3", str(SCRIPT), "restore", "--if-matches"],
+                                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                proc.wait(timeout=1)
+            self.seed(newer)
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        stdout, stderr = proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, 0, stdout + stderr)
+        self.assertEqual(self.read_disk(), newer)
+        self.assertIn("restored=false", self.output.read_text())
+
+    def test_process_death_releases_marker_transaction(self):
+        old = f"armed:{'a' * 32}:101:{SHA1}"
+        self.seed(old)
+        worker = '''
+import importlib.util, pathlib, sys
+spec = importlib.util.spec_from_file_location("marker", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+with m.marker_transaction(pathlib.Path(sys.argv[2])):
+    print("locked", flush=True)
+    sys.stdin.read()
+'''
+        proc = subprocess.Popen(["python3", "-u", "-c", worker, str(SCRIPT), str(self.marker_path)],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            self.assertTrue(select.select([proc.stdout], [], [], 10)[0], "worker did not acquire lock")
+            self.assertEqual(proc.stdout.readline().strip(), b"locked")
+            proc.kill()
+            proc.communicate(timeout=10)
+            code, outputs, text = self.run_cli("restore", "--if-matches", env_overrides={"MARKER_EXPECT": old})
+            self.assertEqual(code, 0, text)
+            self.assertEqual(outputs["restored"], "true")
+            self.assertTrue(self.read_disk().startswith("clear:"))
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate(timeout=10)
+
+    def test_lock_inode_and_mode_survive_marker_replacements(self):
+        self.seed(f"clear:{'a' * 32}:restore")
+        code, outputs, text = self.run_cli("predeploy", env_overrides={"EVENT_NAME": "schedule"})
+        self.assertEqual(code, 0, text)
+        lock_path = Path(str(self.marker_path) + ".lock")
+        first = lock_path.stat()
+        self.assertEqual(stat.S_IMODE(first.st_mode), 0o600)
+        code, _, text = self.run_cli("restore", "--if-matches", env_overrides={
+            "MARKER_EXPECT": outputs["marker"]})
+        self.assertEqual(code, 0, text)
+        second = lock_path.stat()
+        self.assertEqual((first.st_dev, first.st_ino), (second.st_dev, second.st_ino))
+        self.assertEqual(stat.S_IMODE(second.st_mode), 0o600)
+
+    def test_direct_writer_is_reentrant_and_checks_expected_value(self):
+        module = load_module()
+        old = f"armed:{'a' * 32}:101:{SHA1}"
+        new = f"clear:{'b' * 32}:restore"
+        self.seed(old)
+        with module.marker_transaction(self.marker_path):
+            self.assertEqual(module.write_marker(self.marker_path, old, new), new)
+        with self.assertRaises(module.MarkerError):
+            module.write_marker(self.marker_path, old, new)
+        self.assertEqual(self.read_disk(), new)
+        final = f"suspended:{'c' * 32}:102:{SHA2}:recovery"
+        self.assertEqual(module.write_marker(self.marker_path, new, final), final)
+
+    def test_other_thread_cannot_reuse_held_transaction(self):
+        module = load_module()
+        old = f"armed:{'a' * 32}:101:{SHA1}"
+        new = f"clear:{'b' * 32}:restore"
+        self.seed(old)
+        attempted, finished = threading.Event(), threading.Event()
+        errors = []
+        def writer():
+            attempted.set()
+            try:
+                module.write_marker(self.marker_path, old, new)
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                finished.set()
+        with module.marker_transaction(self.marker_path):
+            thread = threading.Thread(target=writer)
+            thread.start()
+            self.assertTrue(attempted.wait(10))
+            self.assertFalse(finished.wait(0.2))
+            self.assertEqual(self.read_disk(), old)
+        thread.join(10)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(self.read_disk(), new)
+
+    def test_forked_child_cannot_reuse_parent_transaction(self):
+        module = load_module()
+        old = f"armed:{'a' * 32}:101:{SHA1}"
+        new = f"clear:{'b' * 32}:restore"
+        self.seed(old)
+        read_fd, write_fd = os.pipe()
+        pid = None
+        try:
+            with module.marker_transaction(self.marker_path):
+                pid = os.fork()
+                if pid == 0:
+                    try:
+                        os.close(read_fd)
+                        os.write(write_fd, b"attempt\n")
+                        module.write_marker(self.marker_path, old, new)
+                        os.write(write_fd, b"done\n")
+                        os._exit(0)
+                    except BaseException:
+                        os._exit(1)
+                os.close(write_fd)
+                write_fd = None
+                self.assertTrue(select.select([read_fd], [], [], 10)[0])
+                self.assertEqual(os.read(read_fd, 8), b"attempt\n")
+                self.assertEqual(select.select([read_fd], [], [], 0.2)[0], [])
+                self.assertEqual(self.read_disk(), old)
+            self.assertTrue(select.select([read_fd], [], [], 10)[0])
+            self.assertEqual(os.read(read_fd, 5), b"done\n")
+            _, status = os.waitpid(pid, 0)
+            pid = None
+            self.assertEqual(os.waitstatus_to_exitcode(status), 0)
+            self.assertEqual(self.read_disk(), new)
+        finally:
+            os.close(read_fd)
+            if write_fd is not None:
+                os.close(write_fd)
+            if pid is not None:
+                os.kill(pid, 9)
+                os.waitpid(pid, 0)
+
+    def test_unavailable_lock_fails_closed_without_outputs_or_marker_change(self):
+        old = f"armed:{'a' * 32}:101:{SHA1}"
+        self.seed(old)
+        Path(str(self.marker_path) + ".lock").mkdir()
+        code, outputs, text = self.run_cli("restore", "--if-matches", env_overrides={"MARKER_EXPECT": old})
+        self.assertNotEqual(code, 0, text)
+        self.assertIn("marker lock", text)
+        self.assertEqual(outputs, {})
+        self.assertEqual(self.read_disk(), old)
+
+    def test_all_callable_and_cli_entrypoints_wait_for_the_same_lock(self):
+        old = f"armed:{'a' * 32}:101:{SHA1}"
+        self.seed(old)
+        # Invalid inputs make every command refuse after acquiring the lock.
+        # A pipe establishes that the independent process has started before
+        # checking exclusion; no command may mutate the isolated marker.
+        worker = '''
+import fcntl, importlib.util, os, runpy, sys
+script, mode, command = sys.argv[1:]
+real_flock = fcntl.flock
+def announced_flock(fd, operation):
+    print("attempt", flush=True)
+    return real_flock(fd, operation)
+fcntl.flock = announced_flock
+if mode == "cli":
+    sys.argv = [script, command]
+    runpy.run_path(script, run_name="__main__")
+    sys.exit(0)
+spec = importlib.util.spec_from_file_location("marker", script)
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+try:
+    fn = getattr(m, "cmd_" + command)
+    result = fn(dict(os.environ)) if command == "predeploy" else fn([], dict(os.environ))
+    sys.exit(result)
+except (m.MarkerError, m.Refusal):
+    sys.exit(1)
+'''
+        lock_path = Path(str(self.marker_path) + ".lock")
+        for mode in ("callable", "cli"):
+            for command in ("predeploy", "restore", "suspend", "lift"):
+                with self.subTest(mode=mode, command=command):
+                    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+                    env = {**os.environ, "C00_MARKER_FILE": str(self.marker_path),
+                           "RUN_ID": "invalid", "SHA": SHA1, "MARKER_EXPECT": "invalid",
+                           "GITHUB_OUTPUT": str(self.output)}
+                    self.output.write_text("")
+                    proc = subprocess.Popen(["python3", "-u", "-c", worker, str(SCRIPT), mode, command],
+                                            cwd=self.dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    try:
+                        self.assertTrue(select.select([proc.stdout], [], [], 10)[0])
+                        self.assertEqual(proc.stdout.readline().strip(), b"attempt")
+                        with self.assertRaises(subprocess.TimeoutExpired):
+                            proc.wait(timeout=0.3)
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                        stdout, stderr = proc.communicate(timeout=10)
+                        self.assertNotEqual(proc.returncode, 0, stdout + stderr)
+                        self.assertEqual(self.read_disk(), old)
+                        self.assertEqual(self.output.read_text(), "")
+                    finally:
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                        os.close(fd)
+                        if proc.poll() is None:
+                            proc.kill()
+                            proc.communicate(timeout=10)
+
+    def test_exception_releases_transaction_for_another_process(self):
+        module = load_module()
+        old = f"armed:{'a' * 32}:101:{SHA1}"
+        self.seed(old)
+        with self.assertRaisesRegex(RuntimeError, "injected"):
+            with module.marker_transaction(self.marker_path):
+                raise RuntimeError("injected")
+        code, output, text = self.run_cli("restore", "--if-matches", env_overrides={"MARKER_EXPECT": old})
+        self.assertEqual(code, 0, text)
+        self.assertEqual(output["restored"], "true")
+        self.assertRegex(self.read_disk(), r"^clear:[0-9a-f]{32}:restore$")
+
+    def test_baseline_skip_workflow_restores_only_its_own_armed_token(self):
+        workflow = yaml.safe_load(WORKFLOW.read_text())
+        steps = workflow["jobs"]["deploy"]["steps"]
+        restore = next(step for step in steps if step.get("name") == "Restore C00 deploy marker on baseline skip")
+        self.assertEqual(restore["env"]["MARKER_EXPECT"], "${{ steps.marker.outputs.marker }}")
+        self.assertEqual(restore["run"], "python3 .cd-control/deploy/cd/deploy-marker.py restore --if-matches")
+        expression = restore["if"].replace("success()", "True").replace("&&", " and ")
+        expression = expression.replace("steps.deploy.outputs.decision", "decision")
+        expression = expression.replace("steps.marker.outputs.marker", "token")
+        expression = expression.replace("startsWith(", "starts_with(")
+        (self.dir / ".cd-control").symlink_to(ROOT, target_is_directory=True)
+        for case in ("own", "foreign", "suspended", "denied"):
+            with self.subTest(case=case):
+                if case == "denied":
+                    self.seed(f"suspended:{'a' * 32}:100:{SHA1}:recovery")
+                else:
+                    self.seed(f"clear:{'a' * 32}:restore")
+                code, marker_outputs, text = self.run_cli("predeploy", env_overrides={"EVENT_NAME": "schedule"})
+                self.assertEqual(code, 0, text)
+                token = marker_outputs["marker"]
+                if case == "foreign":
+                    self.seed(f"armed:{'b' * 32}:102:{SHA2}")
+                elif case == "suspended":
+                    self.seed(f"suspended:{'c' * 32}:102:{SHA2}:recovery")
+                before = self.read_disk()
+                condition = eval(expression, {"__builtins__": {}}, {
+                    "decision": "skip", "token": token,
+                    "starts_with": lambda value, prefix: value.startswith(prefix),
+                })
+                self.assertEqual(condition, case != "denied")
+                if condition:
+                    env = {**os.environ, "C00_STATE_DIR": str(self.state_dir),
+                           "MARKER_EXPECT": token, "GITHUB_OUTPUT": str(self.output)}
+                    self.output.write_text("")
+                    result = subprocess.run(["/bin/bash", "-c", restore["run"]], cwd=self.dir,
+                                            env=env, text=True, capture_output=True, timeout=10)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn("restored=" + ("true" if case == "own" else "false"), self.output.read_text())
+                if case == "own":
+                    self.assertRegex(self.read_disk(), r"^clear:[0-9a-f]{32}:restore$")
+                else:
+                    self.assertEqual(self.read_disk(), before)
+
     def test_kind_of_matches_exact_shapes_only(self):
         m = load_module()
         nonce = "f" * 32

@@ -3,9 +3,12 @@
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import yaml
 
@@ -160,6 +163,52 @@ class DeployApprovalTests(unittest.TestCase):
         self.assertNotIn("continue-on-error", text)
         self.assertEqual(confirm["steps"][0]["uses"].split("@")[0], "actions/checkout")
         self.assertEqual(confirm["steps"][0]["with"]["ref"], "${{ github.sha }}")
+
+    def test_confirmation_outputs_fail_closed_before_consumers(self):
+        confirm = self.jobs["readback-confirm"]
+        self.assertEqual(confirm["outputs"], {
+            "confirmed": "${{ steps.confirm.outputs.confirmed }}",
+            "superseded": "${{ steps.confirm.outputs.superseded }}",
+        })
+        validator = next(step for step in confirm["steps"] if step.get("name") == "Validate confirmation outputs")
+        self.assertEqual(validator["env"], {"CONFIRMED": "${{ steps.confirm.outputs.confirmed }}",
+                                             "SUPERSEDED": "${{ steps.confirm.outputs.superseded }}"})
+        for confirmed, superseded, accepted in [
+            ("true", "false", True), ("false", "true", True),
+            ("", "", False), ("true", "true", False), ("false", "false", False),
+            ("TRUE", "false", False), ("true", "", False),
+        ]:
+            with self.subTest(confirmed=confirmed, superseded=superseded):
+                result = subprocess.run(["bash", "-c", validator["run"]],
+                                        env={**os.environ, "CONFIRMED": confirmed, "SUPERSEDED": superseded},
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, accepted, result.stdout + result.stderr)
+
+    def test_confirmation_consumers_require_explicit_proof(self):
+        confirm = self.jobs["readback-confirm"]
+        self.assertTrue(any(step.get("id") == "confirm" for step in confirm["steps"]))
+        restore = next(step for step in confirm["steps"] if step.get("name") == "Restore C00 deploy marker after confirmed window")
+        self.assertEqual(restore["env"]["MARKER_EXPECT"], "${{ needs.deploy.outputs.marker }}")
+        self.assertIn("deploy-marker.py restore --if-matches", restore["run"])
+
+        def evaluate(expression, values):
+            expression = re.sub(r"(?:needs|steps)\.[A-Za-z0-9_.-]+",
+                                lambda match: repr(values.get(match.group(), "")), expression)
+            expression = expression.replace("always()", "True").replace("success()", "True")
+            expression = expression.replace("&&", " and ").replace("||", " or ")
+            return bool(eval(expression, {"__builtins__": {}, "startsWith": str.startswith}, {}))
+
+        receipt = self.jobs["release-receipt"]["if"]
+        values = {"needs.deploy.result": "success", "needs.deploy.outputs.decision": "deploy",
+                  "needs.readback.result": "success", "needs.readback-confirm.result": "success",
+                  "needs.deploy.outputs.receipt_old": "old", "needs.deploy.outputs.receipt_digest": "digest",
+                  "needs.deploy.outputs.marker": "armed:token"}
+        for confirmed in ("true", "false", ""):
+            with self.subTest(confirmed=confirmed):
+                values["steps.confirm.outputs.confirmed"] = confirmed
+                values["needs.readback-confirm.outputs.confirmed"] = confirmed
+                self.assertEqual(evaluate(restore["if"], values), confirmed == "true")
+                self.assertEqual(evaluate(receipt, values), confirmed == "true")
 
     def test_failed_readback_or_confirm_rolls_back_under_the_c00_lock(self):
         rollback = self.jobs["rollback"]
@@ -527,6 +576,9 @@ else:
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.directory = Path(self.temp.name)
+        self.system_git = shutil.which("git", path=os.defpath)
+        if not self.system_git:
+            self.fail("system Git is required for the local ancestry fixture")
         self.repository = self.directory / "repository"
         self.repository.mkdir()
         self.git("init", "-q")
@@ -539,6 +591,7 @@ else:
             (self.repository / name).symlink_to(ROOT / name)
         self.bin = self.directory / "bin"
         self.bin.mkdir()
+        (self.bin / "git").symlink_to(self.system_git)
         for command in ["bash"]:
             executable = self.bin / command
             executable.write_text(self.STUB)
@@ -553,7 +606,7 @@ else:
         self.workflow = yaml.safe_load((ROOT / ".github/workflows/cd-deploy.yml").read_text())
 
     def git(self, *arguments):
-        return subprocess.check_output(["git", *arguments], cwd=self.repository, text=True)
+        return subprocess.check_output([self.system_git, *arguments], cwd=self.repository, text=True)
 
     def tuple_for(self, commit):
         snapshot = json.loads((ROOT / "deploy/cd/fixtures/c00-tuple-2026-09-12T235517Z.json").read_text())
@@ -616,6 +669,21 @@ else:
     def test_candidate_older_than_running_commit_is_skipped_without_transfer(self):
         baseline, older, newer = self.commits
         outcome, result = self.run_deploy(older, self.tuple_for(baseline), self.tuple_for(newer), older)
+        self.assertEqual(outcome, "skipped", result.stderr)
+        self.assertEqual(self.log.read_text(), "")
+
+    def test_ancestry_fixture_does_not_require_git_wrapper_credentials(self):
+        # A PATH wrapper may refuse local Git when this fixture replaces HOME.
+        # The real ancestry check must still run against this disposable repo.
+        wrapper = self.directory / "wrapper"
+        wrapper.mkdir()
+        git = wrapper / "git"
+        git.write_text('#!/bin/sh\nexit 1\n')
+        git.chmod(0o755)
+        _, candidate, newer = self.commits
+        with patch.dict(os.environ, {"PATH": str(wrapper) + os.pathsep + os.environ["PATH"]}):
+            outcome, result = self.run_deploy(candidate, self.tuple_for(self.commits[0]),
+                                              self.tuple_for(newer), candidate)
         self.assertEqual(outcome, "skipped", result.stderr)
         self.assertEqual(self.log.read_text(), "")
 
