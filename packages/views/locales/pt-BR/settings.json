@@ -3201,7 +3201,11 @@
       "exception_paths_label": "Caminhos desta exceção",
       "exception_revoke": "Revogar",
       "exception_revoke_label": "Revogar a exceção para {{branch}} em {{sha}}",
-      "exception_revoke_error": "Não foi possível revogar a exceção."
+      "exception_revoke_error": "Não foi possível revogar a exceção.",
+      "edit": "Editar",
+      "edit_pattern": "Editar {{pattern}}",
+      "edit_label": "Editar o padrão {{pattern}}",
+      "edit_save": "Salvar"
     }
   },
   "ci_watch": {

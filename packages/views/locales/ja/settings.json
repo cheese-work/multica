@@ -3174,7 +3174,11 @@
       "exception_paths_label": "この例外のパス",
       "exception_revoke": "取り消す",
       "exception_revoke_label": "{{branch}} の {{sha}} に対する例外を取り消す",
-      "exception_revoke_error": "例外を取り消せませんでした。"
+      "exception_revoke_error": "例外を取り消せませんでした。",
+      "edit": "編集",
+      "edit_pattern": "{{pattern}} を編集",
+      "edit_label": "パターン {{pattern}} を編集",
+      "edit_save": "保存"
     }
   },
   "ci_watch": {

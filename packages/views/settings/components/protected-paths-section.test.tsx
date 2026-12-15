@@ -1,5 +1,5 @@
-import { beforeEach, expect, it, vi } from "vitest";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { api } from "@multica/core/api";
 import { useProtectedPathDraftStore } from "@multica/core/settings/draft-stores";
@@ -194,4 +194,68 @@ it("makes no exception request for a plain member", () => {
   role = "member";
   mount();
   expect(listEx).not.toHaveBeenCalled();
+});
+
+it("edits one pattern in place and saves all patterns in one write", async () => {
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: "Edit a/**" }));
+  const box = screen.getByLabelText("Edit pattern a/**");
+  fireEvent.change(box, { target: { value: " c/** " } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+  expect(put).toHaveBeenCalledWith("ws", "default", ["c/**", "b/**"]);
+});
+
+it("refuses an edit to an invalid or duplicate pattern before any request", async () => {
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: "Edit a/**" }));
+  const box = screen.getByLabelText("Edit pattern a/**");
+  fireEvent.change(box, { target: { value: "../x" } });
+  expect(screen.getByRole("alert").textContent).toMatch(/relative path/);
+  expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.change(box, { target: { value: "b/**" } });
+  expect(screen.getByRole("alert").textContent).toMatch(/already in the policy/);
+  expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(put).not.toHaveBeenCalled();
+});
+
+it("cannot save an unchanged pattern, and Cancel leaves the policy alone", async () => {
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: "Edit a/**" }));
+  expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByLabelText("Edit pattern a/**")).toBeNull();
+  expect(put).not.toHaveBeenCalled();
+});
+
+it("keeps the edit open and reports the error when the save is refused", async () => {
+  put.mockRejectedValue(new Error("forbidden"));
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: "Edit a/**" }));
+  fireEvent.change(screen.getByLabelText("Edit pattern a/**"), { target: { value: "c/**" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(toastError).toHaveBeenCalledWith("forbidden"));
+  expect(screen.getByLabelText("Edit pattern a/**")).toBeTruthy();
+});
+
+describe("expiry while the panel stays open", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("drops a row when its expires_at passes, and keeps the later one", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.setSystemTime(new Date("2026-12-15T10:00:00Z"));
+    listEx.mockResolvedValue([
+      exception({ id: "soon", branch: "agent/soon", expires_at: "2026-12-15T10:05:00Z" }),
+      exception({ id: "later", branch: "agent/later", expires_at: "2026-12-15T11:00:00Z" }),
+    ]);
+    mount();
+    await vi.waitFor(() => expect(screen.getByRole("list", { name: "One-time exceptions" })).toBeTruthy());
+    expect(screen.getByRole("list", { name: "One-time exceptions" }).textContent).toContain("agent/soon");
+    await act(async () => { await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 100); });
+    const rows = screen.getByRole("list", { name: "One-time exceptions" }).textContent;
+    expect(rows).not.toContain("agent/soon");
+    expect(rows).toContain("agent/later");
+    await act(async () => { await vi.advanceTimersByTimeAsync(55 * 60 * 1000); });
+    expect(screen.getByText("No active one-time exceptions.")).toBeTruthy();
+  });
 });

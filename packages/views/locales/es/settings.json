@@ -3317,7 +3317,11 @@
       "exception_paths_label": "Rutas de esta excepción",
       "exception_revoke": "Revocar",
       "exception_revoke_label": "Revocar la excepción para {{branch}} en {{sha}}",
-      "exception_revoke_error": "No se pudo revocar la excepción."
+      "exception_revoke_error": "No se pudo revocar la excepción.",
+      "edit": "Editar",
+      "edit_pattern": "Editar {{pattern}}",
+      "edit_label": "Editar el patrón {{pattern}}",
+      "edit_save": "Guardar"
     }
   }
 }

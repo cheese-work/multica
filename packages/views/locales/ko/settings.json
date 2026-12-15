@@ -3174,7 +3174,11 @@
       "exception_paths_label": "이 예외의 경로",
       "exception_revoke": "취소",
       "exception_revoke_label": "{{branch}}의 {{sha}}에 대한 예외 취소",
-      "exception_revoke_error": "예외를 취소하지 못했습니다."
+      "exception_revoke_error": "예외를 취소하지 못했습니다.",
+      "edit": "편집",
+      "edit_pattern": "{{pattern}} 편집",
+      "edit_label": "패턴 {{pattern}} 편집",
+      "edit_save": "저장"
     }
   },
   "ci_watch": {

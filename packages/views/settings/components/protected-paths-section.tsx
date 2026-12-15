@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { usePersistedDraft } from "@multica/core/drafts";
@@ -73,6 +73,7 @@ function PolicyCard({ wsId, policy }: { wsId: string; policy: ProtectedPathPolic
   const reset = useResetProtectedPathPolicy(wsId);
   const [draft, patchDraft, clearDraft] = usePersistedDraft(useProtectedPathDraftStore, `${wsId}:${policy.name}`, EMPTY_DRAFT);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [editing, setEditing] = useState<{ from: string; value: string } | null>(null);
   const pattern = draft.pattern ?? "";
   const trimmed = pattern.trim();
   const busy = set.isPending || reset.isPending;
@@ -83,6 +84,13 @@ function PolicyCard({ wsId, policy }: { wsId: string; policy: ProtectedPathPolic
     : policy.patterns.length >= MAX_PATTERNS ? t(($) => $.guard.protected_paths.limit_reached, { max: MAX_PATTERNS })
     : null;
   const fail = (e: unknown) => toast.error(e instanceof Error ? e.message : t(($) => $.guard.protected_paths.save_error));
+
+  const editValue = editing?.value.trim() ?? "";
+  const editError = !editing || editValue === "" || editValue === editing.from ? null
+    : !validPattern(editValue) ? t(($) => $.guard.protected_paths.invalid)
+    : policy.patterns.includes(editValue) ? t(($) => $.guard.protected_paths.duplicate)
+    : null;
+  const canSaveEdit = !!editing && editValue !== "" && editValue !== editing.from && !editError;
 
   const save = (patterns: string[], after?: () => void) =>
     set.mutate({ name: policy.name, patterns }, { onSuccess: after, onError: fail });
@@ -99,21 +107,63 @@ function PolicyCard({ wsId, policy }: { wsId: string; policy: ProtectedPathPolic
         )}
       </div>
       <ul aria-label={t(($) => $.guard.protected_paths.patterns_label, { name: policy.name })} className="space-y-1">
-        {policy.patterns.map((p) => (
+        {policy.patterns.map((p) => editing?.from === p ? (
+          <li key={p} className="space-y-1">
+            <form
+              className="flex flex-wrap items-start gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!canSaveEdit) return;
+                save(policy.patterns.map((x) => (x === p ? editValue : x)), () => setEditing(null));
+              }}
+            >
+              <div className="min-w-0 flex-1 space-y-1">
+                <Input
+                  autoFocus
+                  value={editing.value}
+                  onChange={(e) => setEditing({ from: p, value: e.target.value })}
+                  aria-label={t(($) => $.guard.protected_paths.edit_label, { pattern: p })}
+                  aria-invalid={editError ? true : undefined}
+                  disabled={busy}
+                />
+                {editError && <p role="alert" className="text-caption text-destructive">{editError}</p>}
+              </div>
+              <Button type="submit" size="sm" className="min-h-11 md:min-h-0" disabled={busy || !canSaveEdit}>
+                {t(($) => $.guard.protected_paths.edit_save)}
+              </Button>
+              <Button type="button" size="sm" variant="outline" className="min-h-11 md:min-h-0" disabled={busy} onClick={() => setEditing(null)}>
+                {t(($) => $.guard.protected_paths.reset_cancel)}
+              </Button>
+            </form>
+          </li>
+        ) : (
           <li key={p} className="flex items-center justify-between gap-2">
             <code className="min-w-0 break-all font-mono text-caption">{p}</code>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              className="min-h-11 md:min-h-0"
-              disabled={busy || policy.patterns.length <= 1}
-              title={policy.patterns.length <= 1 ? t(($) => $.guard.protected_paths.last_pattern) : undefined}
-              aria-label={t(($) => $.guard.protected_paths.remove_pattern, { pattern: p })}
-              onClick={() => save(policy.patterns.filter((x) => x !== p))}
-            >
-              {t(($) => $.guard.protected_paths.remove)}
-            </Button>
+            <span className="flex shrink-0 items-center gap-1">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="min-h-11 md:min-h-0"
+                disabled={busy}
+                aria-label={t(($) => $.guard.protected_paths.edit_pattern, { pattern: p })}
+                onClick={() => setEditing({ from: p, value: p })}
+              >
+                {t(($) => $.guard.protected_paths.edit)}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="min-h-11 md:min-h-0"
+                disabled={busy || policy.patterns.length <= 1}
+                title={policy.patterns.length <= 1 ? t(($) => $.guard.protected_paths.last_pattern) : undefined}
+                aria-label={t(($) => $.guard.protected_paths.remove_pattern, { pattern: p })}
+                onClick={() => save(policy.patterns.filter((x) => x !== p))}
+              >
+                {t(($) => $.guard.protected_paths.remove)}
+              </Button>
+            </span>
           </li>
         ))}
       </ul>
@@ -174,7 +224,8 @@ function PolicyCard({ wsId, policy }: { wsId: string; policy: ProtectedPathPolic
 function ExceptionsPanel({ wsId }: { wsId: string }) {
   const { t } = useT("settings");
   const { data, isError, refetch } = useQuery(protectedPathExceptionsOptions(wsId));
-  const active = data?.filter((x) => x.active);
+  const now = useNow(data?.map((x) => x.expires_at) ?? []);
+  const active = data?.filter((x) => x.active && !(Date.parse(x.expires_at) <= now));
   return (
     <div className="space-y-2" aria-labelledby="protected-paths-exceptions-heading" role="group">
       <div className="space-y-1">
@@ -240,4 +291,22 @@ function ExceptionRow({ wsId, exception }: { wsId: string; exception: ProtectedP
       {exception.reason && <p className="text-caption text-muted-foreground">{exception.reason}</p>}
     </li>
   );
+}
+
+const MAX_TIMER_MS = 2_147_483_647;
+
+/** The current time, re-read when the next listed expiry passes, so an exception that lapses leaves the open panel. */
+function useNow(expiries: string[]): number {
+  const [now, setNow] = useState(() => Date.now());
+  const [tick, setTick] = useState(0);
+  const key = expiries.join("|");
+  useEffect(() => {
+    const t0 = Date.now();
+    setNow(t0);
+    const next = key.split("|").map((x) => Date.parse(x)).filter((ms) => Number.isFinite(ms) && ms > t0);
+    if (next.length === 0) return;
+    const timer = setTimeout(() => setTick((n) => n + 1), Math.min(Math.min(...next) - t0 + 50, MAX_TIMER_MS));
+    return () => clearTimeout(timer);
+  }, [key, tick]);
+  return now;
 }

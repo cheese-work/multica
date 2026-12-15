@@ -3174,7 +3174,11 @@
       "exception_paths_label": "此例外的路徑",
       "exception_revoke": "撤銷",
       "exception_revoke_label": "撤銷 {{branch}} 上 {{sha}} 的例外",
-      "exception_revoke_error": "無法撤銷例外。"
+      "exception_revoke_error": "無法撤銷例外。",
+      "edit": "編輯",
+      "edit_pattern": "編輯 {{pattern}}",
+      "edit_label": "編輯模式 {{pattern}}",
+      "edit_save": "儲存"
     }
   },
   "ci_watch": {

@@ -3201,7 +3201,11 @@
       "exception_paths_label": "Paths of this exception",
       "exception_revoke": "Revoke",
       "exception_revoke_label": "Revoke the exception for {{branch}} at {{sha}}",
-      "exception_revoke_error": "Could not revoke the exception."
+      "exception_revoke_error": "Could not revoke the exception.",
+      "edit": "Edit",
+      "edit_pattern": "Edit {{pattern}}",
+      "edit_label": "Edit pattern {{pattern}}",
+      "edit_save": "Save"
     }
   },
   "ci_watch": {

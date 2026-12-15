@@ -3371,7 +3371,11 @@
       "exception_paths_label": "Пути этого исключения",
       "exception_revoke": "Отозвать",
       "exception_revoke_label": "Отозвать исключение для {{branch}} на {{sha}}",
-      "exception_revoke_error": "Не удалось отозвать исключение."
+      "exception_revoke_error": "Не удалось отозвать исключение.",
+      "edit": "Изменить",
+      "edit_pattern": "Изменить {{pattern}}",
+      "edit_label": "Изменить шаблон {{pattern}}",
+      "edit_save": "Сохранить"
     }
   }
 }

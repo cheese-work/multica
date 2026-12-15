@@ -3201,7 +3201,11 @@
       "exception_paths_label": "Chemins de cette exception",
       "exception_revoke": "Révoquer",
       "exception_revoke_label": "Révoquer l'exception pour {{branch}} à {{sha}}",
-      "exception_revoke_error": "Impossible de révoquer l'exception."
+      "exception_revoke_error": "Impossible de révoquer l'exception.",
+      "edit": "Modifier",
+      "edit_pattern": "Modifier {{pattern}}",
+      "edit_label": "Modifier le motif {{pattern}}",
+      "edit_save": "Enregistrer"
     }
   },
   "ci_watch": {
