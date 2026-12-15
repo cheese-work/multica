@@ -216,6 +216,10 @@ func parseWIPOwnerFilter(w http.ResponseWriter, r *http.Request) (pgtype.UUID, b
 	return parseUUIDOrBadRequest(w, raw, "wip_owner")
 }
 
+// wipResumeBeforeWrite runs between the parked check and the status write. Tests
+// use it to land a competing move in that window.
+var wipResumeBeforeWrite = func() {}
+
 // ResumeWIPParkedIssue restarts an issue the stale-WIP sweep parked. A restart
 // is a new start, so it goes through UpdateIssue: the cap gate, the stamp, the
 // workflow guards and the run all behave as for any other start, and an agent
@@ -245,11 +249,14 @@ func (h *Handler) ResumeWIPParkedIssue(w http.ResponseWriter, r *http.Request) {
 	if mark.From != "" && issuestatus.Category(r.Context(), h.Queries, issue.WorkspaceID, mark.From) == issuestatus.CategoryStarted {
 		target = mark.From
 	}
-	body, err := json.Marshal(map[string]any{"status": target})
+	// expected_revision pins the write to the issue this handler read: a move
+	// that lands between the parked check and the write wins and answers 409.
+	body, err := json.Marshal(map[string]any{"status": target, "expected_revision": issue.Revision})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to encode resume")
 		return
 	}
+	wipResumeBeforeWrite()
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	r.ContentLength = int64(len(body))
 	// The update answers into a buffer so the response can carry the issue's new
@@ -290,7 +297,6 @@ func (c *capturedResponse) Write(b []byte) (int, error) { return c.body.Write(b)
 const (
 	wipCapMaxLimit       = 50
 	wipCapMaxWaitMinutes = 99999
-	wipDecayMaxHours     = 24 * 30
 	wipDecayMaxStatuses  = 32
 )
 
@@ -305,6 +311,21 @@ func decodeWIPPatch(raw json.RawMessage, shape error) (map[string]any, error) {
 		return nil, shape
 	}
 	return patch, nil
+}
+
+// canonicalWIPPatch rewrites a validated patch through the decoder so a number
+// written `3.0` is stored `3`: the readers of these keys decode integers, and
+// service.WIPCapFromSettings treats an unreadable limit as off.
+func canonicalWIPPatch(raw json.RawMessage) json.RawMessage {
+	var patch map[string]any
+	if json.Unmarshal(raw, &patch) != nil {
+		return raw
+	}
+	out, err := json.Marshal(patch)
+	if err != nil {
+		return raw
+	}
+	return out
 }
 
 func wipWholeNumber(v any, lo, hi float64) bool {

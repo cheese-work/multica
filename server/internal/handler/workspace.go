@@ -921,14 +921,14 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		params.WipCap = req.WIPCap
+		params.WipCap = canonicalWIPPatch(req.WIPCap)
 	}
 	if req.WIPDecay != nil {
 		if err := validateWIPDecayPatch(req.WIPDecay); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		params.WipDecay = req.WIPDecay
+		params.WipDecay = canonicalWIPPatch(req.WIPDecay)
 	}
 	if req.StepWatchdog != nil {
 		// The route admits admins; this switch is the owner's.

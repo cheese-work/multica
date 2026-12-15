@@ -444,6 +444,8 @@ export interface IssueTableFilters {
   project_statuses?: ProjectStatus[];
   /** Workflow ids matched against an issue's own override (`workflow_id`). */
   workflow_ids?: string[];
+  /** Agent id: only the issues holding one of this owner's WIP slots. */
+  wip_owner?: string;
   label_ids?: string[];
   /** How the requesting user relates to the issue, OR within the list:
    *  assigned to me, created by me, assigned to an agent I own. */

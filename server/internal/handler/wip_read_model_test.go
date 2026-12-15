@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/testutil"
 )
 
@@ -532,5 +533,146 @@ func TestWorkspaceWIPCapPatchRefusesMachineCredentials(t *testing.T) {
 		if rec.Code != http.StatusForbidden {
 			t.Errorf("%s by a machine credential: status %d, want 403 (%s)", field, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func tableRows(t *testing.T, filters map[string]any) map[string]wipIssueView {
+	t.Helper()
+	req := newRequest(http.MethodPost, "/api/issues/table/rows", map[string]any{
+		"query": map[string]any{
+			"scope":   map[string]any{"kind": "workspace"},
+			"filters": filters,
+			"sort":    map[string]any{"field": "position", "direction": "asc"},
+		},
+		"group": map[string]any{"kind": "none"},
+		"page":  map[string]any{"limit": 100},
+	})
+	var resp struct {
+		Total int64 `json:"total"`
+		Rows  []struct {
+			Issue wipIssueView `json:"issue"`
+		} `json:"rows"`
+	}
+	testutil.Call(t, testHandler.ListIssueTableRows, req).Want(http.StatusOK).JSON(&resp)
+	byID := make(map[string]wipIssueView, len(resp.Rows))
+	for _, row := range resp.Rows {
+		if row.Issue.WIP == nil {
+			t.Fatalf("table row %s carries no wip object", row.Issue.ID)
+		}
+		byID[row.Issue.ID] = row.Issue
+	}
+	return byID
+}
+
+func TestTableRowsCarryWIPAndFilterByOwner(t *testing.T) {
+	f := newWIPStartFixture(t, 5)
+	held := f.todo(t, "held")
+	holdRun(t, f, held)
+	parked := f.todo(t, "parked", testutil.Cols{"status": "backlog"})
+	parkActivity(t, parked, f.agentID, "in_progress", time.Now().Add(-time.Hour))
+	other := dbfx.Agent(t, "wip-table-other-"+strconv.FormatInt(time.Now().UnixNano(), 36), dbfx.Runtime(t, "wip-table-rt-"+strconv.FormatInt(time.Now().UnixNano(), 36), testutil.Cols{"visibility": "public"}))
+	theirs := dbfx.Issue(t, "theirs", testutil.Cols{"status": "in_progress", "assignee_type": "agent", "assignee_id": other})
+
+	all := tableRows(t, map[string]any{})
+	if all[f.busy].WIP.StartedAt == nil || all[held].WIP.Hold == nil || all[parked].WIP.Parked == nil {
+		t.Fatalf("table rows lack the stamp, hold or parked mark: %+v %+v %+v", all[f.busy].WIP, all[held].WIP, all[parked].WIP)
+	}
+	owned := tableRows(t, map[string]any{"wip_owner": f.agentID})
+	if len(owned) != 1 || owned[f.busy].ID == "" {
+		t.Fatalf("wip_owner rows = %d, want only the owner's started issue", len(owned))
+	}
+	if _, ok := owned[theirs]; ok {
+		t.Fatal("another owner's issue is in the filtered rows")
+	}
+	req := newRequest(http.MethodPost, "/api/issues/table/rows", map[string]any{
+		"query": map[string]any{"scope": map[string]any{"kind": "workspace"}, "filters": map[string]any{"wip_owner": "nope"}, "sort": map[string]any{"field": "position", "direction": "asc"}},
+		"group": map[string]any{"kind": "none"}, "page": map[string]any{"limit": 10},
+	})
+	testutil.Call(t, testHandler.ListIssueTableRows, req).Want(http.StatusBadRequest)
+}
+
+// A person moves the issue between the parked check and the write: the move
+// wins, the resume answers 409 and writes nothing.
+func TestResumeLosesToAConcurrentMove(t *testing.T) {
+	f := newWIPStartFixture(t, 5)
+	parked := f.todo(t, "parked", testutil.Cols{"status": "backlog"})
+	parkActivity(t, parked, f.agentID, "in_progress", time.Now().Add(-time.Hour))
+	wipResumeBeforeWrite = func() {
+		req := withURLParam(newRequest(http.MethodPut, "/api/issues/"+parked, map[string]any{"status": "todo"}), "id", parked)
+		testutil.Call(t, testHandler.UpdateIssue, req).Want(http.StatusOK)
+	}
+	t.Cleanup(func() { wipResumeBeforeWrite = func() {} })
+
+	testutil.Call(t, testHandler.ResumeWIPParkedIssue, resumeRequest(parked)).Want(http.StatusConflict)
+	if status, stamped, _ := wipRow(t, parked); status != "todo" || stamped {
+		t.Fatalf("the concurrent move was overwritten: status %s stamped %v", status, stamped)
+	}
+}
+
+// 3.0 is a whole number to the validator but not to the readers: stored raw, a
+// limit of 3.0 reads as off. The patch stores the canonical form.
+func TestWorkspaceWIPCapPatchCanonicalizesIntegers(t *testing.T) {
+	ctx := context.Background()
+	workspace, err := testHandler.Queries.GetWorkspace(ctx, parseUUID(testWorkspaceID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		dbfx.Exec(t, `UPDATE workspace SET settings = $1 WHERE id = $2`, workspace.Settings, testWorkspaceID)
+	})
+	body := map[string]any{
+		"wip_cap":   json.RawMessage(`{"limit":3.0,"max_wait_minutes":90.0,"finish_first":true}`),
+		"wip_decay": json.RawMessage(`{"in_progress_hours":24.0,"mode":"act"}`),
+	}
+	request := withURLParam(newRequest(http.MethodPatch, "/api/workspaces/"+testWorkspaceID, body), "id", testWorkspaceID)
+	testutil.Call(t, testHandler.UpdateWorkspace, request).Want(http.StatusOK)
+
+	stored, err := testHandler.Queries.GetWorkspace(ctx, parseUUID(testWorkspaceID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := service.WIPCapFromSettings(stored.Settings); got.Limit != 3 {
+		t.Fatalf("effective limit = %d, want 3 (settings %s)", got.Limit, stored.Settings)
+	}
+	var minutesReadable bool
+	dbfx.QueryRow(t, `SELECT settings -> 'wip_cap' ->> 'max_wait_minutes' ~ '^[0-9]{1,5}$' FROM workspace WHERE id = $1`, testWorkspaceID).Scan(&minutesReadable)
+	if !minutesReadable {
+		t.Fatalf("max_wait_minutes is not stored as an integer: %s", stored.Settings)
+	}
+	if got := wipDecaySettingsFrom(stored.Settings); got.Mode != "act" || got.ShortHours != 24 {
+		t.Fatalf("effective decay = %+v", got)
+	}
+}
+
+// The parked mark as the sweep of CHE-12944 writes it, not a hand-made row:
+// stale started issue -> SweepWIPDecay -> issue read -> resume.
+func TestParkedBySweepIsReadAndResumed(t *testing.T) {
+	fixture := newDecayFixture(t, "in_progress", 25)
+	fixture.sweep(t)
+	if got := fixture.status(t); got != "backlog" {
+		t.Fatalf("the sweep left the issue in %s", got)
+	}
+	got := getWIPIssue(t, fixture.issue)
+	if got.WIP.StartedAt != nil || got.WIP.Parked == nil {
+		t.Fatalf("after the sweep: wip = %+v, want unstamped and parked", got.WIP)
+	}
+	p := got.WIP.Parked
+	if p.From != "in_progress" || p.OwnerID != fixture.agent || p.TTLHours != 24 || p.IdleSince == "" || p.ActivityID == "" {
+		t.Fatalf("parked mark = %+v", p)
+	}
+	for _, row := range []wipIssueView{listWIPIssues(t, "status=backlog&limit=100")[fixture.issue], tableRows(t, map[string]any{})[fixture.issue]} {
+		if row.WIP.Parked == nil {
+			t.Fatal("a list rendering lacks the parked mark of a swept issue")
+		}
+	}
+	var resumed wipIssueView
+	testutil.Call(t, testHandler.ResumeWIPParkedIssue, resumeRequest(fixture.issue)).Want(http.StatusOK).JSON(&resumed)
+	if resumed.Status != "in_progress" || resumed.WIP == nil || resumed.WIP.StartedAt == nil || resumed.WIP.Parked != nil {
+		t.Fatalf("resumed = %+v wip %+v", resumed, resumed.WIP)
+	}
+	// The next sweep finds it fresh: the resume is a new start with a new clock.
+	fixture.sweep(t)
+	if got := fixture.status(t); got != "in_progress" {
+		t.Fatalf("a resumed issue was parked again at once: %s", got)
 	}
 }
