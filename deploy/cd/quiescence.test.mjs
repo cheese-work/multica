@@ -223,3 +223,104 @@ test("every contention denial keeps the deferred_contention decision", () => {
   assert.equal(admitted.admit, true);
   assert.equal(admitted.decision, "preflight_admitted");
 });
+
+// CHE-13038: PostgreSQL's own autovacuum workers cannot be drained with the
+// application colour. A routine worker (and its ShareUpdateExclusiveLock) must
+// not deny the final gate; a wraparound worker must deny both gates; a client
+// backend can never borrow the exemption by name.
+const AV_ANALYZE_QUERY = "autovacuum: ANALYZE public.github_pull_request_check_run";
+const avWorker = (pid, overrides = {}) => activity(pid, {
+  backendType: "autovacuum worker", usename: "", applicationName: "", state: "active",
+  backendXmin: "270888078", query: AV_ANALYZE_QUERY, ...overrides,
+});
+const avLock = (pid) => ({ pid, datname: "multica", mode: "ShareUpdateExclusiveLock", detail: "relation:16543:true" });
+const avState = (rows, locks = []) => ({
+  ok: true, observedAtMs: NOW, observationEndMs: NOW, activity: rows, locks, prepared: [], createIndex: [],
+});
+
+test("CHE-13038 the final gate admits a routine autovacuum ANALYZE with its ShareUpdateExclusiveLock", () => {
+  const r = evaluateFinalGate(avState([avWorker("1514164")], [avLock("1514164")]));
+  assert.equal(r.admit, true);
+  assert.equal(r.decision, "final_gate_admitted");
+});
+
+test("CHE-13038 the final gate admits a routine autovacuum VACUUM", () => {
+  const r = evaluateFinalGate(avState([avWorker("7", { query: "autovacuum: VACUUM public.issues" })], [avLock("7")]));
+  assert.equal(r.admit, true);
+});
+
+test("CHE-13038 the final gate still denies a wraparound autovacuum", () => {
+  const r = evaluateFinalGate(avState(
+    [avWorker("7", { query: "autovacuum: VACUUM public.issues (to prevent wraparound)" })], [avLock("7")],
+  ));
+  assert.equal(r.admit, false);
+  assert.equal(r.decision, "final_gate_denied");
+});
+
+test("CHE-13038 a wraparound autovacuum with no xact, xmin or lock still denies as an unfenced session", () => {
+  const r = evaluateFinalGate(avState([avWorker("7", {
+    xactStart: null, backendXmin: null, query: "autovacuum: VACUUM public.issues (to prevent wraparound)",
+  })]));
+  assert.equal(r.admit, false);
+  assert.match(r.reason, /unfenced foreign session/);
+});
+
+test("CHE-13038 a client backend never borrows the autovacuum exemption by name or query", () => {
+  for (const overrides of [
+    { applicationName: "autovacuum" },
+    { query: AV_ANALYZE_QUERY },
+    { applicationName: "autovacuum worker", query: AV_ANALYZE_QUERY, usename: "" },
+  ]) {
+    const r = evaluateFinalGate(avState([activity("9", { backendXmin: "1", ...overrides })], [avLock("9")]));
+    assert.equal(r.admit, false, JSON.stringify(overrides));
+    assert.equal(r.decision, "final_gate_denied");
+  }
+});
+
+test("CHE-13038 a lock held by a pid that is not a routine autovacuum worker still denies", () => {
+  const r = evaluateFinalGate(avState([avWorker("1514164")], [avLock("1514164"), avLock("4242")]));
+  assert.equal(r.admit, false);
+  assert.equal(r.reason, "unaccounted conflicting session-level lock present");
+  assert.deepEqual(r.evidence.unaccountedLocks.map((l) => l.pid), ["4242"]);
+});
+
+test("CHE-13038 a routine autovacuum does not hide a foreign client transaction", () => {
+  const r = evaluateFinalGate(avState([avWorker("1514164"), activity("9")], [avLock("1514164")]));
+  assert.equal(r.admit, false);
+  assert.deepEqual(r.evidence.openTransactionsOrSnapshots.map((row) => row.pid), ["9"]);
+});
+
+test("CHE-13038 an autovacuum worker still holding an advisory lock denies the final gate", () => {
+  const r = evaluateFinalGate(avState([avWorker("7")], [lock("7")]));
+  assert.equal(r.admit, false);
+  assert.equal(r.reason, "a foreign advisory-lock holder is present");
+});
+
+test("CHE-13038 preflight admits a routine autovacuum worker", () => {
+  const r = evaluatePassivePreflight(avState([avWorker("1514164")], [avLock("1514164")]));
+  assert.equal(r.admit, true);
+  assert.equal(r.decision, "preflight_admitted");
+});
+
+test("CHE-13038 preflight denies a wraparound autovacuum as deferred_contention, even after the re-sample window", () => {
+  const wrap = (t) => ({
+    ...avState([avWorker("7", { xactStart: null, query: "autovacuum: VACUUM public.issues (to prevent wraparound)" })]), observedAtMs: t,
+  });
+  const direct = evaluatePassivePreflight(wrap(NOW));
+  assert.equal(direct.admit, false);
+  assert.equal(direct.decision, "deferred_contention");
+  assert.match(direct.reason, /wraparound autovacuum/);
+
+  let t = NOW;
+  const r = runPassivePreflight({ observe: () => wrap(t), now: () => t, sleep: (ms) => { t += ms; } });
+  assert.equal(r.admit, false);
+  assert.equal(r.decision, "deferred_contention");
+});
+
+test("CHE-13038 captured CD run 49476174567 state: preflight admits and final gate now admits", () => {
+  const s = avState([avWorker("1514164", {
+    backendStart: "2026-12-15 06:07:39.357103+00", xactStart: "2026-12-15 06:07:41.28988+00",
+  })], [avLock("1514164")]);
+  assert.equal(evaluatePassivePreflight(s).admit, true);
+  assert.equal(evaluateFinalGate(s).admit, true);
+});
