@@ -126,6 +126,17 @@ func (b *Broker) check(pin Pin, req PRRequest) (int, error) {
 	return bad("unknown op %q: only create, edit, ready, draft, comment and close exist", req.Op)
 }
 
+// PRPermissions returns the GitHub installation token permissions the broker
+// requests for a PR operation. Exported so server token-scope tests verify
+// every broker-requested permission set against the handler's allowlist.
+func PRPermissions(op string) map[string]string {
+	perms := map[string]string{"contents": "write", "pull_requests": "write"}
+	if op == "ready" {
+		perms["checks"] = "read" // the ready gate reads the PR's check results
+	}
+	return perms
+}
+
 func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRResult, status int, err error) {
 	if status, err = b.check(pin, req); err != nil {
 		return res, status, err
@@ -139,11 +150,7 @@ func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRRes
 		return res, status, err
 	}
 	defer func() { b.finish(op, err) }()
-	perms := map[string]string{"contents": "write", "pull_requests": "write"}
-	if req.Op == "ready" {
-		perms["checks"] = "read" // the ready gate reads the PR's check results
-	}
-	g, status, err := b.mintWith(parent, perms)
+	g, status, err := b.mintWith(parent, PRPermissions(req.Op))
 	if err != nil {
 		return res, status, err
 	}

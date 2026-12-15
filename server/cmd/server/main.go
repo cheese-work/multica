@@ -284,6 +284,12 @@ func holdBeforeShutdown(sig os.Signal, signals <-chan os.Signal, duration time.D
 	}
 }
 
+// mcpPublicEnabled reports whether the public MCP gateway and its OAuth 2.1
+// authorization server are mounted. Default off (CHE-12511).
+func mcpPublicEnabled() bool {
+	return envBool("MULTICA_MCP_ENABLED", false)
+}
+
 func envBool(name string, def bool) bool {
 	raw := os.Getenv(name)
 	if raw == "" {
@@ -872,6 +878,7 @@ func main() {
 	}
 	go h.RunHandoffIntentSweeper(sweepCtx)
 	go h.RunGitHubRateResumeSweeper(sweepCtx)
+	go h.RunLivenessReconciler(sweepCtx)
 	go heartbeatScheduler.Run(sweepCtx)
 	go runAutopilotFailureMonitor(autopilotCtx, queries, bus, envFailureMonitorConfig())
 	if autopilotSvc.QuotaEnabled() {

@@ -786,6 +786,7 @@
       "voice_input": "Saisie vocale",
       "multica_mcp": "Multica MCP",
       "provider_breakers": "Disjoncteurs des fournisseurs",
+      "recovery_claims": "Réclamations de reprise",
       "guard": "Guard",
       "background_agents": "Agents d'arrière-plan",
       "wakeups": "Réveils",
@@ -1377,6 +1378,14 @@
     "idle_guard_action_label": "Quand inactive",
     "idle_guard_action_move": "Déplacer la tâche",
     "idle_guard_action_redispatch": "Relancer une fois",
+    "liveness_label": "Réconciliateur de vivacité",
+    "liveness_hint": "Toutes les 5 minutes, relance les tickets d'agent sans exécution, réveil ni décision en attente. Shadow journalise seulement.",
+    "liveness_off": "Désactivé",
+    "liveness_shadow": "Shadow",
+    "liveness_active": "Actif",
+    "liveness_minutes_label": "Orphelin après (minutes)",
+    "liveness_minutes_invalid": "Saisissez un nombre entier de 1 à 1440.",
+    "liveness_readonly": "{{mode}}, après {{minutes}} min",
     "slug_hint": "Utilisé dans toutes les URL de l'espace de travail. Il ne peut pas être modifié.",
     "copy_slug": "Copier le slug",
     "copy_failed": "Impossible de copier",
@@ -2963,6 +2972,49 @@
     "resetting": "Réinitialisation…",
     "reset_success": "Disjoncteur réinitialisé.",
     "reset_error": "Impossible de réinitialiser le disjoncteur."
+  },
+  "recovery_claims": {
+    "description": "Les nouvelles tentatives automatiques attendent tant que des réclamations ouvertes occupent les créneaux régulés. La réconciliation libère les réclamations périmées sans tâche active.",
+    "empty": "Aucune réclamation de reprise ouverte.",
+    "load_error": "Impossible de charger les réclamations de reprise.",
+    "retry": "Réessayer",
+    "load_more": "Charger plus",
+    "columns": {
+      "state": "État",
+      "issue": "Ticket",
+      "failed_task": "Tâche en échec",
+      "successor_task": "Tâche suivante",
+      "age": "Ancienneté",
+      "slot": "Créneau",
+      "status": "Statut",
+      "actions": "Actions"
+    },
+    "states": {
+      "claimed": "Réclamée",
+      "submitted": "Soumise",
+      "ambiguous": "Ambiguë"
+    },
+    "status": {
+      "live": "Active",
+      "stale": "Périmée",
+      "fresh": "Récente"
+    },
+    "none": "—",
+    "reconcile_all": "Réconcilier les réclamations périmées",
+    "reconcile": "Réconcilier",
+    "reconcile_label": "Réconcilier la réclamation {{id}}",
+    "confirm_title": "Réconcilier les réclamations de reprise périmées ?",
+    "confirm_description": "Les réclamations périmées sans tâche active sont marquées comme réconciliées et libèrent leur créneau. Une réclamation dont la tâche est en file, distribuée ou en cours n'est jamais modifiée. L'action est consignée dans le journal d'audit.",
+    "cancel": "Annuler",
+    "confirm": "Réconcilier",
+    "working": "Réconciliation...",
+    "success": "Réclamations réconciliées : {{count}}.",
+    "error": "Impossible de réconcilier les réclamations de reprise.",
+    "slot": {
+      "paced": "Compte dans la limite",
+      "exempt": "Exempté (reprise native)"
+    },
+    "more_remaining": "Premier lot réconcilié. Il peut rester des réclamations périmées ; réconciliez à nouveau."
   },
   "process_routing": {
     "title": "Routage des demandes de processus",

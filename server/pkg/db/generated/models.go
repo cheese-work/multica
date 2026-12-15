@@ -1149,6 +1149,23 @@ type CiFlakeIncrement struct {
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 }
 
+type CiRerunReceipt struct {
+	ID          pgtype.UUID        `json:"id"`
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	IssueID     pgtype.UUID        `json:"issue_id"`
+	TaskID      pgtype.UUID        `json:"task_id"`
+	Repo        string             `json:"repo"`
+	Pr          int32              `json:"pr"`
+	HeadSha     string             `json:"head_sha"`
+	RunID       int64              `json:"run_id"`
+	Attempt     int32              `json:"attempt"`
+	State       string             `json:"state"`
+	Outcome     string             `json:"outcome"`
+	Reason      string             `json:"reason"`
+	StartedAt   pgtype.Timestamptz `json:"started_at"`
+	ClosedAt    pgtype.Timestamptz `json:"closed_at"`
+}
+
 type CiSignatureOwner struct {
 	ID            pgtype.UUID        `json:"id"`
 	WorkspaceID   pgtype.UUID        `json:"workspace_id"`
@@ -2807,6 +2824,8 @@ type Issue struct {
 	CreatedVia              pgtype.Text        `json:"created_via"`
 	RequesterUserID         pgtype.UUID        `json:"requester_user_id"`
 	DescriptionRevision     int64              `json:"description_revision"`
+	WipOwnerID              pgtype.UUID        `json:"wip_owner_id"`
+	WipStartedAt            pgtype.Timestamptz `json:"wip_started_at"`
 }
 
 type IssueBlocker struct {
@@ -3493,6 +3512,17 @@ type LarkUserBinding struct {
 	LarkOpenID     string             `json:"lark_open_id"`
 	UnionID        pgtype.Text        `json:"union_id"`
 	BoundAt        pgtype.Timestamptz `json:"bound_at"`
+}
+
+type LivenessReconcile struct {
+	IssueID          pgtype.UUID        `json:"issue_id"`
+	WorkspaceID      pgtype.UUID        `json:"workspace_id"`
+	Status           string             `json:"status"`
+	Attempts         int32              `json:"attempts"`
+	LastReconciledAt pgtype.Timestamptz `json:"last_reconciled_at"`
+	Refusals         int32              `json:"refusals"`
+	LastRefusal      pgtype.Text        `json:"last_refusal"`
+	TaskID           pgtype.UUID        `json:"task_id"`
 }
 
 type LoadSmoothingHourlyRollup struct {

@@ -683,6 +683,10 @@ type DaemonHeartbeatRequestPayload struct {
 	// not per runtime), repeated on every runtime heartbeat until the next
 	// sample. Nil from a daemon that does not sample (older, macOS, Windows).
 	HostSample *DaemonHostSample `json:"host_sample,omitempty"`
+	// DiskPressure is true while the daemon's disk-pressure breaker holds new
+	// issue claims because a watched filesystem is critically low on space or
+	// inodes. Chat claims, heartbeats and GC continue. Absent when healthy.
+	DiskPressure bool `json:"disk_pressure,omitempty"`
 	// SupportsQueuedUpdate: the daemon can hold a deferrable update while
 	// busy and install it once idle (see DaemonHeartbeatPendingUpdate).
 	SupportsQueuedUpdate bool `json:"supports_queued_update,omitempty"`

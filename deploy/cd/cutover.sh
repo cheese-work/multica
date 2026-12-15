@@ -398,6 +398,62 @@ stop_confirmed() {
   fi
 }
 
+# start_slot_containers COLOUR: resume the one stopped backend and the one
+# stopped frontend container of a colour by container ID (`docker start <id>
+# <id>`), never by service name. `compose start` follows depends_on and has no
+# --no-deps, so a dependency edge to a base service would revive a dormant
+# pre-A/B container (the cause of the base-service preflight abort); starting
+# the IDs cannot start anything else. Then it proves the base `backend` and
+# `frontend` services are not running. It fails, and says why, when:
+#   - the containers cannot be listed, or a service has not exactly one;
+#   - the start fails (partway, one container may already be up);
+#   - the base services' state cannot be read, or one is running.
+# After any failure past the listing it stops the colour's containers again,
+# and the base services if they are up, and confirms both. On return 1 it sets:
+#   start_slot_error  what went wrong
+#   start_slot_note   what state both colours are in, for the outage alert
+start_slot_error=""
+start_slot_note=""
+start_slot_containers() {
+  local colour=$1 service cids count base_running cleanup_ok=1
+  local -a ids=()
+  start_slot_error=""
+  start_slot_note=""
+  for service in backend frontend; do
+    if ! cids="$(compose ps --all -q "${service}-${colour}" 2>/dev/null)"; then
+      start_slot_error="cannot list the ${service}-${colour} containers"
+      start_slot_note="nothing was started; both colours are stopped"
+      return 1
+    fi
+    count="$(printf '%s' "$cids" | grep -c . || true)"
+    if [ "$count" -ne 1 ]; then
+      start_slot_error="${service}-${colour} has $count containers (want exactly one)"
+      start_slot_note="nothing was started; both colours are stopped"
+      return 1
+    fi
+    ids+=("$cids")
+  done
+
+  if ! docker start "${ids[@]}" >/dev/null 2>&1; then
+    start_slot_error="docker start of the ${colour} containers failed"
+  elif ! base_running="$(compose ps --status running --format '{{.Service}}' backend frontend 2>/dev/null)"; then
+    start_slot_error="cannot read whether the base (pre-A/B) services are running"
+  elif [ -n "$base_running" ]; then
+    start_slot_error="base (pre-A/B) service(s) running after the ${colour} start: ${base_running//$'\n'/ }"
+    stop_confirmed backend frontend || cleanup_ok=0
+  else
+    return 0
+  fi
+  echo "!! $start_slot_error" >&2
+  stop_confirmed "backend-${colour}" "frontend-${colour}" || cleanup_ok=0
+  if [ "$cleanup_ok" -eq 1 ]; then
+    start_slot_note="the ${colour} containers were stopped again; both colours are stopped"
+  else
+    start_slot_note="stopping the ${colour} containers or the base services again was NOT confirmed; they may still be running"
+  fi
+  return 1
+}
+
 # container_image_id: the image ID the service's RUNNING container was
 # created from — not what its tag points at now, which a stale container
 # would not reflect.
@@ -489,8 +545,8 @@ recover_incumbent() {
       exit 1
       ;;
   esac
-  if ! compose start "backend-${from_colour}" "frontend-${from_colour}" >/dev/null 2>&1; then
-    alert_outage "$reason; restarting $from_colour failed; both colours are stopped"
+  if ! start_slot_containers "$from_colour" >/dev/null; then
+    alert_outage "$reason; restarting $from_colour failed ($start_slot_error); $start_slot_note"
     exit 1
   fi
   if [ "$(container_image_id "backend-${from_colour}" || true)" != "$incumbent_backend_image_id" ] ||
@@ -1020,6 +1076,18 @@ case "$command" in
 
     contract_snapshot_gate
 
+    # CHE-13038: immediately before the migrator launches, re-check with the
+    # autovacuum exemption OFF. The gate above admits a routine autovacuum
+    # worker (it cannot be drained), but that worker's snapshot and
+    # ShareUpdateExclusiveLock can stall a CREATE INDEX CONCURRENTLY. The
+    # launch gate waits for it for at most 4000ms and denies after that; the
+    # denial recovers the incumbent with no migration run. Rollback keeps the
+    # exemption (it launches no migrator).
+    echo "==> quiescence final-gate (pre-migrator launch, bounded autovacuum wait)"
+    if ! node "$script_dir/quiescence.mjs" final-gate --database-url "$database_url" --psql-via-docker-exec "$postgres_container" --launch-wait-ms 4000; then
+      recover_incumbent "quiescence launch gate denied cutover after draining $from_colour (no migration ran)"
+    fi
+
     # Run the standalone migrator exactly once, from the candidate image,
     # against the inactive colour's (stopped) service identity — never the
     # currently-serving colour's, so the one-shot container's --no-deps
@@ -1208,8 +1276,8 @@ case "$command" in
     if [ "$rollback_bound" -eq 1 ]; then
       # A contract is applied: start the proven stopped containers themselves.
       # `compose up` could recreate them from a re-pointed tag.
-      if ! compose start "backend-${to_colour}" "frontend-${to_colour}"; then
-        echo "!! failed to start retained predecessor colour=$to_colour — MANUAL INTERVENTION REQUIRED" >&2
+      if ! start_slot_containers "$to_colour"; then
+        alert_outage "rollback failed to start retained predecessor colour=$to_colour ($start_slot_error); $start_slot_note"
         exit 1
       fi
       started_backend_id="$(container_image_id "backend-${to_colour}" || true)"

@@ -28,21 +28,28 @@ FROM issue wi
 WHERE wi.workspace_id = $1
   AND ($2::uuid IS NULL OR wi.project_id = $2::uuid)
   AND (
-      wi.status = 'in_progress'
-      OR (wi.status = 'todo' AND EXISTS (
-          SELECT 1 FROM agent_task_queue r
-          WHERE r.issue_id = wi.id
-            AND r.status IN ('dispatched', 'running', 'waiting_local_directory')))
+      (wi.wip_started_at IS NOT NULL
+          AND ($3::uuid IS NULL OR wi.wip_owner_id = $3::uuid))
+      OR ($4::boolean
+          AND wi.wip_started_at IS NULL
+          AND issue_wip_category(wi.workspace_id, wi.status) = 'unstarted'
+          AND EXISTS (
+              SELECT 1 FROM agent_task_queue r
+              WHERE r.issue_id = wi.id
+                AND r.status IN ('dispatched', 'running', 'waiting_local_directory')
+                AND ($3::uuid IS NULL OR r.agent_id = $3::uuid)))
   )
-  AND (NOT $3::boolean OR NOT (
+  AND NOT EXISTS (
+      SELECT 1 FROM decision_request d
+      WHERE d.issue_id = wi.id
+        AND d.status = 'open'
+        AND d.human_user_id IS NOT NULL
+        AND d.created_at > now() - interval '72 hours')
+  AND (NOT $5::boolean OR NOT (
       EXISTS (
           SELECT 1 FROM issue c
           WHERE c.parent_issue_id = wi.id
-            AND c.status NOT IN ('done', 'cancelled')
-            AND NOT EXISTS (
-                SELECT 1 FROM issue_status s
-                WHERE s.workspace_id = c.workspace_id AND s.key = c.status
-                  AND s.category IN ('done', 'closed')))
+            AND issue_wip_category(c.workspace_id, c.status) IN ('unstarted', 'started'))
       AND NOT EXISTS (
           SELECT 1 FROM agent_task_queue r
           WHERE r.issue_id = wi.id
@@ -53,53 +60,87 @@ WHERE wi.workspace_id = $1
 type CountWIPInFlightParams struct {
 	WorkspaceID         pgtype.UUID `json:"workspace_id"`
 	ProjectID           pgtype.UUID `json:"project_id"`
+	OwnerID             pgtype.UUID `json:"owner_id"`
+	IncludeReserved     bool        `json:"include_reserved"`
 	ExcludeCoordinators bool        `json:"exclude_coordinators"`
 }
 
-// Issues holding a slot: in_progress, or todo with a run already dispatched
-// (admitted, not yet moved to in_progress). With exclude_coordinators, a
-// passive coordinator does not count: it has an open child and no live run.
-// project_id (optional) narrows the count to one project's cap.
+// Issues holding a slot: started issues stamped with the owner (owner_id) or,
+// without owner_id, any owner. With include_reserved, an unstarted issue whose
+// run is already dispatched also counts (admitted, not yet started). A passive
+// coordinator (open child, no live run; exclude_coordinators) and an issue
+// waiting on an open human decision younger than 72 h do not count; blocked
+// issues do. project_id (optional) narrows the count to one project's cap.
 func (q *Queries) CountWIPInFlight(ctx context.Context, arg CountWIPInFlightParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countWIPInFlight, arg.WorkspaceID, arg.ProjectID, arg.ExcludeCoordinators)
+	row := q.db.QueryRow(ctx, countWIPInFlight,
+		arg.WorkspaceID,
+		arg.ProjectID,
+		arg.OwnerID,
+		arg.IncludeReserved,
+		arg.ExcludeCoordinators,
+	)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
 }
 
-const issueUnblocksOpenWork = `-- name: IssueUnblocksOpenWork :one
+const issueUnblocksOwnerWIP = `-- name: IssueUnblocksOwnerWIP :one
 SELECT EXISTS (SELECT 1 FROM effective_issue_blocker ub
     JOIN issue ui ON ui.id = ub.issue_id AND ui.workspace_id = ub.workspace_id
     WHERE ub.blocker_issue_id = $1
-      AND ui.status NOT IN ('done', 'cancelled')
-      AND NOT EXISTS (SELECT 1 FROM issue_status s
-          WHERE s.workspace_id = ui.workspace_id AND s.key = ui.status
-            AND s.category IN ('done', 'closed')))::boolean
+      AND ui.wip_owner_id = $2
+      AND ui.wip_started_at IS NOT NULL)::boolean
 `
 
-// True when the issue is a blocker of at least one open issue. Such a todo run
-// is admitted at the WIP cap and audited (CHE-12093 review).
-func (q *Queries) IssueUnblocksOpenWork(ctx context.Context, issueID pgtype.UUID) (bool, error) {
-	row := q.db.QueryRow(ctx, issueUnblocksOpenWork, issueID)
+type IssueUnblocksOwnerWIPParams struct {
+	IssueID pgtype.UUID `json:"issue_id"`
+	OwnerID pgtype.UUID `json:"owner_id"`
+}
+
+// True when the issue is a blocker of at least one issue the owner has started.
+// Such a start is admitted at the WIP cap and audited.
+func (q *Queries) IssueUnblocksOwnerWIP(ctx context.Context, arg IssueUnblocksOwnerWIPParams) (bool, error) {
+	row := q.db.QueryRow(ctx, issueUnblocksOwnerWIP, arg.IssueID, arg.OwnerID)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
 }
 
 const listWIPCappedProjects = `-- name: ListWIPCappedProjects :many
-SELECT id, wip_limit FROM project
-WHERE workspace_id = $1
-  AND wip_limit > 0
-  AND archived_at IS NULL
+SELECT p.id, p.wip_limit,
+       EXISTS (
+           SELECT 1 FROM agent_task_queue atq
+           JOIN issue i ON i.id = atq.issue_id
+           WHERE i.project_id = p.id
+             AND atq.agent_id = $1
+             AND atq.runtime_id = $2
+             AND atq.status = 'queued'
+             AND issue_wip_category(i.workspace_id, i.status) = 'unstarted'
+       )::boolean AS has_queued_start
+FROM project p
+WHERE p.workspace_id = $3
+  AND p.wip_limit > 0
+  AND p.archived_at IS NULL
+ORDER BY p.id
 `
 
-type ListWIPCappedProjectsRow struct {
-	ID       pgtype.UUID `json:"id"`
-	WipLimit int32       `json:"wip_limit"`
+type ListWIPCappedProjectsParams struct {
+	AgentID     pgtype.UUID `json:"agent_id"`
+	RuntimeID   pgtype.UUID `json:"runtime_id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
 }
 
-func (q *Queries) ListWIPCappedProjects(ctx context.Context, workspaceID pgtype.UUID) ([]ListWIPCappedProjectsRow, error) {
-	rows, err := q.db.Query(ctx, listWIPCappedProjects, workspaceID)
+type ListWIPCappedProjectsRow struct {
+	ID             pgtype.UUID `json:"id"`
+	WipLimit       int32       `json:"wip_limit"`
+	HasQueuedStart bool        `json:"has_queued_start"`
+}
+
+// The workspace's capped projects in id order. has_queued_start is true when the claiming agent has a queued run
+// of an unstarted issue of the project on this runtime: only then does the claim
+// lock and count the project.
+func (q *Queries) ListWIPCappedProjects(ctx context.Context, arg ListWIPCappedProjectsParams) ([]ListWIPCappedProjectsRow, error) {
+	rows, err := q.db.Query(ctx, listWIPCappedProjects, arg.AgentID, arg.RuntimeID, arg.WorkspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +148,7 @@ func (q *Queries) ListWIPCappedProjects(ctx context.Context, workspaceID pgtype.
 	items := []ListWIPCappedProjectsRow{}
 	for rows.Next() {
 		var i ListWIPCappedProjectsRow
-		if err := rows.Scan(&i.ID, &i.WipLimit); err != nil {
+		if err := rows.Scan(&i.ID, &i.WipLimit, &i.HasQueuedStart); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -123,16 +164,16 @@ SELECT atq.id, atq.agent_id, atq.issue_id, atq.status, atq.priority, atq.dispatc
 FROM agent_task_queue atq
 JOIN issue i ON i.id = atq.issue_id
 WHERE i.workspace_id = $1
-  AND i.status = 'todo'
+  AND issue_wip_category(i.workspace_id, i.status) = 'unstarted'
   AND atq.status = 'queued'
   AND atq.context ? 'wip_hold'
 ORDER BY atq.priority DESC, atq.created_at ASC, atq.id ASC
 `
 
-// Queued todo-path runs of the workspace that a cap is holding, in admission
-// order. Holds are not cleared here: the claim clears the hold of the run it
-// admits (ClearWIPHold), so an earlier held run keeps its place until it is
-// claimed.
+// Queued runs of unstarted issues of the workspace that a cap is holding, in
+// admission order. Holds are not cleared here: the claim clears the hold of the
+// run it admits (ClearWIPHold), so an earlier held run keeps its place until it
+// is claimed.
 func (q *Queries) ListWIPHeldTasks(ctx context.Context, workspaceID pgtype.UUID) ([]AgentTaskQueue, error) {
 	rows, err := q.db.Query(ctx, listWIPHeldTasks, workspaceID)
 	if err != nil {
@@ -252,18 +293,22 @@ func (q *Queries) ListWIPHeldTasks(ctx context.Context, workspaceID pgtype.UUID)
 	return items, nil
 }
 
-const lockWorkspaceWIPCap = `-- name: LockWorkspaceWIPCap :exec
+const lockWIPOwnerAdmission = `-- name: LockWIPOwnerAdmission :exec
 
-SELECT pg_advisory_xact_lock(hashtextextended('wip-cap:' || $1::uuid::text, 0))
+SELECT pg_advisory_xact_lock(hashtextextended('wip-owner:' || $1::uuid::text, 0))
 `
 
-// WIP cap (CHE-12093): workspace.settings.wip_cap bounds the issues that hold
-// an execution slot, and project.wip_limit bounds one project's. A todo run is
-// held when either cap is full. Claim-time admission and marking share these
-// counts; the claim SQL (ClaimAgentTask) is the only admission point.
-// Serializes admission for one workspace. Held to commit.
-func (q *Queries) LockWorkspaceWIPCap(ctx context.Context, workspaceID pgtype.UUID) error {
-	_, err := q.db.Exec(ctx, lockWorkspaceWIPCap, workspaceID)
+// WIP cap (CHE-12093, per-owner since CHE-12943): the issues an owner has
+// started (issue.wip_started_at, stamped by the issue_wip_stamp trigger) bound
+// how much new work the owner is admitted. Claim-time admission, the held-run
+// marks and the agent start gate share these counts.
+// Serializes agent starts of one owner: two agents starting the owner's issues
+// at once cannot both take the last slot. Held to commit. It is an advisory
+// lock, not the agent row lock, because a status write already holds the issue
+// row and the agent row lock is taken before issue rows everywhere else
+// (MUL-9501); the claim path serializes on the agent row it already holds.
+func (q *Queries) LockWIPOwnerAdmission(ctx context.Context, ownerID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, lockWIPOwnerAdmission, ownerID)
 	return err
 }
 
@@ -272,7 +317,7 @@ UPDATE agent_task_queue atq
 SET context = COALESCE(atq.context, '{}'::jsonb) || jsonb_build_object(
     'wip_hold', jsonb_build_object(
         'reason', 'wip_cap',
-        'scope', CASE WHEN $1::boolean THEN 'workspace' ELSE 'project' END,
+        'scope', CASE WHEN $1::boolean THEN 'owner' ELSE 'project' END,
         'since', now())
     || CASE WHEN $1::boolean THEN jsonb_build_object(
         'limit', $2::int,
@@ -290,15 +335,14 @@ WHERE atq.agent_id = $4
   AND NOT EXISTS (SELECT 1 FROM effective_issue_blocker ub
       JOIN issue ui ON ui.id = ub.issue_id AND ui.workspace_id = ub.workspace_id
       WHERE ub.blocker_issue_id = atq.issue_id
-        AND ui.status NOT IN ('done', 'cancelled')
-        AND NOT EXISTS (SELECT 1 FROM issue_status s
-            WHERE s.workspace_id = ui.workspace_id AND s.key = ui.status
-              AND s.category IN ('done', 'closed')))
-  AND EXISTS (SELECT 1 FROM issue ti WHERE ti.id = atq.issue_id AND ti.status = 'todo')
+        AND ui.wip_owner_id = atq.agent_id
+        AND ui.wip_started_at IS NOT NULL)
+  AND EXISTS (SELECT 1 FROM issue ti WHERE ti.id = atq.issue_id
+      AND issue_wip_category(ti.workspace_id, ti.status) = 'unstarted')
 `
 
 type MarkWIPHeldTasksParams struct {
-	WorkspaceBlocked  bool          `json:"workspace_blocked"`
+	OwnerBlocked      bool          `json:"owner_blocked"`
 	WipLimit          int32         `json:"wip_limit"`
 	InFlight          int64         `json:"in_flight"`
 	AgentID           pgtype.UUID   `json:"agent_id"`
@@ -307,13 +351,13 @@ type MarkWIPHeldTasksParams struct {
 	BlockedProjectIds []pgtype.UUID `json:"blocked_project_ids"`
 }
 
-// Stamps the hold on an agent's queued todo-path runs that a full cap is
-// holding: the workspace cap (workspace_blocked) or a project cap (the run's
+// Stamps the hold on an agent's queued runs of unstarted issues that a full cap
+// is holding: the owner's cap (owner_blocked) or a project cap (the run's
 // project is in blocked_project_ids). A run already stamped keeps its original
-// `since`. The limit and in_flight fields describe the workspace cap only.
+// `since`. The limit and in_flight fields describe the owner cap only.
 func (q *Queries) MarkWIPHeldTasks(ctx context.Context, arg MarkWIPHeldTasksParams) error {
 	_, err := q.db.Exec(ctx, markWIPHeldTasks,
-		arg.WorkspaceBlocked,
+		arg.OwnerBlocked,
 		arg.WipLimit,
 		arg.InFlight,
 		arg.AgentID,
@@ -322,4 +366,21 @@ func (q *Queries) MarkWIPHeldTasks(ctx context.Context, arg MarkWIPHeldTasksPara
 		arg.BlockedProjectIds,
 	)
 	return err
+}
+
+const tryLockWIPProject = `-- name: TryLockWIPProject :one
+SELECT pg_try_advisory_xact_lock(hashtextextended('wip-project:' || $1::uuid::text, 0))::boolean
+`
+
+// Serializes the admission of runs into one capped project across owners: two
+// owners on different runtimes cannot both count a free slot. A claim tries the
+// lock only for a capped project it has a queued start in, and never waits for
+// it: when another claim holds it, this claim leaves that project's runs queued
+// for the next poll and goes on with everything else, so no claim waits on a
+// lock and no two claims can deadlock on locks. Held to commit.
+func (q *Queries) TryLockWIPProject(ctx context.Context, projectID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, tryLockWIPProject, projectID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }

@@ -455,6 +455,9 @@ func updateIssueStoppingWakeups(ctx context.Context, q *db.Queries, params db.Up
 	if err := guardAgentIssueStatus(ctx, q, params); err != nil {
 		return db.Issue{}, nil, err
 	}
+	if err := guardAgentWIPStart(ctx, q, params); err != nil {
+		return db.Issue{}, nil, err
+	}
 	if err := guardIssueProjectRebinding(ctx, q, params); err != nil {
 		return db.Issue{}, nil, err
 	}
@@ -4899,6 +4902,9 @@ type CreateIssueRequest struct {
 type CreateIssueResponse struct {
 	IssueResponse
 	PRAutoCompleteDisabled bool `json:"pr_auto_complete_disabled"`
+	// Warnings names a state the create allowed but the caller should know,
+	// such as a todo issue in a paused project (CHE-12670).
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // UnmarshalJSON rejects duplicate object members before Go's ordinary map
@@ -5801,7 +5807,7 @@ func (h *Handler) CreateIssue(w http.ResponseWriter, r *http.Request) {
 	if req.PRAutoCompleteDisabled {
 		h.recordPRAutoCompleteActivity(r.Context(), issue, creatorType, actualCreatorID, true)
 	}
-	writeJSON(w, http.StatusCreated, CreateIssueResponse{IssueResponse: resp, PRAutoCompleteDisabled: req.PRAutoCompleteDisabled})
+	writeJSON(w, http.StatusCreated, CreateIssueResponse{IssueResponse: resp, PRAutoCompleteDisabled: req.PRAutoCompleteDisabled, Warnings: h.pausedProjectTodoWarning(r.Context(), issue)})
 }
 
 // UpdateIssueRequest leaves out blocked_by and remove_blocked_by: they are
@@ -6806,7 +6812,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 			writeErrorCode(w, http.StatusConflict, "handoff_comment_unsupported_move", "handoff_comment cannot ride a duplicate-mark move")
 			return
 		}
-		if writeIssueBlockerError(w, err) || writeAgentIssueStatusError(w, err) || writeIssueStatusRaceError(w, err) || writeHandoffCommentError(w, err) || h.writeHandoffOperationError(r.Context(), w, err) || writeIssueWorkflowError(r.Context(), w, err) || writeBudgetRebindingError(w, err) {
+		if writeIssueBlockerError(w, err) || writeAgentIssueStatusError(w, err) || writeWIPFullError(w, err) || writeIssueStatusRaceError(w, err) || writeHandoffCommentError(w, err) || h.writeHandoffOperationError(r.Context(), w, err) || writeIssueWorkflowError(r.Context(), w, err) || writeBudgetRebindingError(w, err) {
 			return
 		}
 		var approval quickMoveApproval
@@ -7084,7 +7090,11 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	if statusRec != nil {
 		h.storeHandoffOperationResponse(r.Context(), statusRec.operation, resp)
 	}
-	writeJSON(w, http.StatusOK, resp)
+	out := IssueUpdateResponse{IssueResponse: resp}
+	if statusChanged || projectChanged {
+		out.Warnings = h.pausedProjectTodoWarning(r.Context(), issue)
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // validateAssigneePair verifies the (assignee_type, assignee_id) pair refers
@@ -8116,6 +8126,11 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 			var skipErr *batchSkipError
 			if errors.As(err, &skipErr) {
 				skip(issueID, identifier, skipErr.code, skipErr.message)
+				continue
+			}
+			var wipFull *service.ErrWIPFull
+			if errors.As(err, &wipFull) {
+				skip(issueID, identifier, wipFullCode, wipFull.Error())
 				continue
 			}
 			h.flushRefusedIntakeCall(r.Context(), workflowWrite)

@@ -125,6 +125,15 @@ func batchDeleteTemplateFixture() string {
 	return string(raw)
 }
 
+func batchWriteTemplateFixture() string {
+	item := decisionaction.ConfigBatchWriteItem{Type: "agent.instructions.set", Params: json.RawMessage(textSetFixture("agent_id", "instructions"))}
+	raw, _ := json.Marshal(decisionaction.ConfigBatchWriteParams{
+		WorkspaceID: fixtureID, Items: []decisionaction.ConfigBatchWriteItem{item},
+		BaseSHA256: decisionaction.BatchWriteDigest(fixtureID, []decisionaction.BatchWriteDigestEntry{{Type: item.Type, TargetID: fixtureID, SHA256: decisionaction.TextDigest("")}}),
+	})
+	return string(raw)
+}
+
 func skillTrimBatchTemplateFixture() string {
 	targets := []decisionaction.AgentSkillsTrimBatchTarget{{
 		AgentID:     fixtureID,
@@ -159,6 +168,7 @@ var actionFixtures = map[string]string{
 	"squad.instructions.set":         textSetFixture("squad_id", "instructions"),
 	"workspace.context.set":          textSetFixture("workspace_id", "context"),
 	"config.batch.delete":            batchDeleteTemplateFixture(),
+	"config.batch_write":             batchWriteTemplateFixture(),
 	"agent.skills.set":               `{"agent_id":"` + fixtureID + `","skill_ids":[],"base_sha256":"` + decisionaction.TextDigest("") + `","after_sha256":"` + decisionaction.TextDigest("") + `"}`,
 	"agent.skills.trim_batch":        skillTrimBatchTemplateFixture(),
 	"workflow.budget.set":            `{"workflow_id":"` + fixtureID + `","base_sha256":"` + decisionaction.TextDigest("") + `","max_runs_per_issue":5}`,
