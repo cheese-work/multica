@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/multica-ai/multica/server/internal/testutil"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 // ensureParkCatalog lists need_decision and a Readiness property with a
@@ -429,12 +431,28 @@ func TestDecisionAnswerLeavesNeedDecisionWithoutAParkRow(test *testing.T) {
 	fixture := newCardFixture(test)
 	dbfx.Exec(test, `DELETE FROM issue_decision_park WHERE issue_id = $1`, fixture.issueID)
 	dbfx.Exec(test, `UPDATE issue SET status = 'need_decision' WHERE id = $1`, fixture.issueID)
-	if _, err := fixture.answerOnCard(decisionCardAnswerInput{Option: "Option A"}); err != nil {
+	result, err := fixture.answerOnCard(decisionCardAnswerInput{Option: "Option A"})
+	if err != nil {
 		test.Fatal(err)
 	}
 	dbfx.Exec(test, `UPDATE agent_task_queue SET status = 'completed' WHERE id IN ($1, $2)`, fixture.taskID, fixture.chatTaskID)
 	_, runner := newDecisionRunnerFixture(test)
 	decisionPass(test, runner)
+	// The handler wakes with the recorded answer: a delivered answer, and a
+	// queued run triggered by the comment that quotes the chosen option.
+	stored, err := testHandler.Queries.GetDecisionAnswer(context.Background(), db.GetDecisionAnswerParams{WorkspaceID: fixture.issue.WorkspaceID, ID: result.Answer.ID})
+	if err != nil {
+		test.Fatal(err)
+	}
+	if !stored.WokenAt.Valid || stored.WakeOutcome.String != "run_enqueued" {
+		test.Fatalf("answer wake=%v outcome=%q, want a delivered run", stored.WokenAt.Valid, stored.WakeOutcome.String)
+	}
+	if !strings.Contains(result.Comment.Content, "Option A") {
+		test.Fatalf("wake comment %q lacks the recorded answer", result.Comment.Content)
+	}
+	if count := dbfx.Count(test, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 AND status = 'queued' AND (trigger_comment_id = $3 OR $3 = ANY(coalesced_comment_ids))`, fixture.issueID, fixture.agentID, result.Comment.ID); count != 1 {
+		test.Fatalf("handler wake runs = %d, want 1", count)
+	}
 	var status string
 	dbfx.QueryRow(test, `SELECT status FROM issue WHERE id = $1`, fixture.issueID).Scan(&status)
 	if status != "in_progress" {

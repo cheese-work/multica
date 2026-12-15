@@ -167,18 +167,21 @@ func surfaceActiveDMDecisionLinks(ctx context.Context, queries *db.Queries, issu
 		content = fmt.Sprintf("Decision needed on %s (%s).\n[Open decision card](%s)", identifier, created.EscalationClass, cardLink)
 	}
 	notices := make([]db.ChatMessage, 0, len(sessions))
-	bannerPrefix := "Decision needed on " + identifier + " ("
 	for _, dm := range sessions {
-		// One banner line per issue per DM while its cards are open: a second
-		// card on the same issue adds no further line (CHE-12589).
-		banned, err := queries.HasDMDecisionBannerForOpenCard(ctx, db.HasDMDecisionBannerForOpenCardParams{
-			ChatSessionID: dm.ID, BannerPrefix: bannerPrefix, WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, ExcludeRequestID: created.ID,
-		})
-		if err != nil {
-			return nil, err
-		}
-		if banned {
-			continue
+		// A card in the same room as an open sibling is already reachable from
+		// the sibling's banner (the link opens the room), so a DM gets one line
+		// per room, not one per card. Comment-thread cards link per comment, so
+		// each keeps its own line (CHE-12589).
+		if !backingLane {
+			covered, err := queries.HasDMDecisionBannerForOpenCardRoom(ctx, db.HasDMDecisionBannerForOpenCardRoomParams{
+				ChatSessionID: dm.ID, WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, ExcludeRequestID: created.ID, CardSessionID: cardSession.ID,
+			})
+			if err != nil {
+				return nil, err
+			}
+			if covered {
+				continue
+			}
 		}
 		msg, err := queries.CreateChatMessage(ctx, db.CreateChatMessageParams{
 			ID:            dbid.NewV7(),

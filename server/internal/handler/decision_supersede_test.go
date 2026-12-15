@@ -511,15 +511,62 @@ func TestRequestDecisionSurfacesCardLinkInActiveDM(t *testing.T) {
 		first := f.body()
 		first["escalation_class"] = "product_direction"
 		first["scope_key"] = "first-scope"
-		testutil.Call(t, testHandler.RequestDecision, f.call(first)).Want(http.StatusCreated)
+		var firstCard map[string]any
+		testutil.Call(t, testHandler.RequestDecision, f.call(first)).Want(http.StatusCreated).JSON(&firstCard)
 		second := f.body()
 		second["escalation_class"] = "product_direction"
 		second["scope_key"] = "second-scope"
 		second["ask"] = structuredDecisionAsk(f.issueID, f.sourceID, "A different question?")
-		testutil.Call(t, testHandler.RequestDecision, f.call(second)).Want(http.StatusCreated)
+		var secondCard map[string]any
+		testutil.Call(t, testHandler.RequestDecision, f.call(second)).Want(http.StatusCreated).JSON(&secondCard)
 
+		// Both cards live in one room, so the first banner already opens the room
+		// that holds the second card: no second line, and the second card stays
+		// reachable after the first is answered.
+		if firstCard["chat_session_id"] != secondCard["chat_session_id"] {
+			t.Fatalf("cards sit in rooms %v and %v, want one shared room", firstCard["chat_session_id"], secondCard["chat_session_id"])
+		}
 		if n := dbfx.Count(t, `SELECT count(*) FROM chat_message WHERE chat_session_id = $1 AND message_kind = 'decision_reference'`, activeDM); n != 1 {
 			t.Fatalf("DM banners after two open cards = %d, want 1", n)
+		}
+		dbfx.Exec(t, `UPDATE decision_request SET status = 'answered' WHERE id = $1`, firstCard["id"].(string))
+		var banner string
+		if err := testPool.QueryRow(context.Background(), `SELECT content FROM chat_message WHERE chat_session_id = $1 AND message_kind = 'decision_reference'`, activeDM).Scan(&banner); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(banner, "session="+secondCard["chat_session_id"].(string)) {
+			t.Fatalf("banner %q does not open the room of the still-open second card", banner)
+		}
+	})
+
+	t.Run("card_in_another_room_gets_its_own_banner", func(t *testing.T) {
+		f := newSingleCallFixture(t)
+		dbfx.Exec(t, `UPDATE member SET role = 'owner' WHERE workspace_id = $1 AND user_id = $2`, testWorkspaceID, f.humanID)
+		activeDM := dbfx.ChatSession(t, f.agentID, testutil.Cols{"creator_id": f.humanID, "title": "Active working DM"})
+		dbfx.InsertNoID(t, "dm_progress_lane", testutil.Cols{"lineage_id": activeDM, "workspace_id": testWorkspaceID, "owner_user_id": f.humanID}, "lineage_id = $1", activeDM)
+		dbfx.Insert(t, "dm_progress_follow", testutil.Cols{
+			"workspace_id": testWorkspaceID, "issue_id": f.issueID, "lineage_id": activeDM,
+			"owner_user_id": f.humanID, "reasons": "{manual}", "state": "active",
+			"last_rendered_status": "todo", "reporting_root_id": f.issueID,
+		})
+		t.Cleanup(func() {
+			dbfx.Exec(t, `DELETE FROM dm_progress_follow WHERE issue_id = $1`, f.issueID)
+			dbfx.Exec(t, `DELETE FROM dm_progress_lane WHERE lineage_id = $1`, activeDM)
+		})
+		first := f.body()
+		first["escalation_class"] = "product_direction"
+		var firstCard map[string]any
+		testutil.Call(t, testHandler.RequestDecision, f.call(first)).Want(http.StatusCreated).JSON(&firstCard)
+		// Move the first card to its own room: the next card then lands elsewhere.
+		otherRoom := dbfx.ChatSession(t, f.agentID, testutil.Cols{"creator_id": f.humanID, "title": "Other room"})
+		dbfx.Exec(t, `UPDATE decision_request SET chat_session_id = $2 WHERE id = $1`, firstCard["id"].(string), otherRoom)
+		second := f.body()
+		second["escalation_class"] = "product_direction"
+		second["scope_key"] = "other-room-scope"
+		second["ask"] = structuredDecisionAsk(f.issueID, f.sourceID, "Another question?")
+		testutil.Call(t, testHandler.RequestDecision, f.call(second)).Want(http.StatusCreated)
+		if n := dbfx.Count(t, `SELECT count(*) FROM chat_message WHERE chat_session_id = $1 AND message_kind = 'decision_reference'`, activeDM); n != 2 {
+			t.Fatalf("DM banners for cards in two rooms = %d, want 2", n)
 		}
 	})
 
