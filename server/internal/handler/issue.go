@@ -6413,6 +6413,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reasonNote := ""
+	reenterStep := false
 	if reasonCode != "" {
 		plan, err := h.planBlockedReason(r.Context(), prevIssue, reasonCode, blockedOn)
 		if err != nil {
@@ -6438,6 +6439,12 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		}
 		if plan.route.PickReviewer && plan.reviewer.Valid {
 			req.HandoffAssignee = &HandoffAssigneeRequest{Type: "agent", ID: uuidToString(plan.reviewer)}
+			// A reviewer already on agent_review asks for a new one: enter the
+			// step again through the guarded handoff instead of a same-status move.
+			reenterStep = prevIssue.Status == statusAgentReview
+		}
+		if plan.route.KeepOwner {
+			req.HandoffAssignee = &HandoffAssigneeRequest{Type: "agent", ID: uuidToString(plan.owner)}
 		}
 	}
 	if req.Priority != nil {
@@ -6621,7 +6628,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	handoff, workflowWrite, err := h.decideIssueWorkflow(r.Context(), prevIssue, &params, req.Status != nil, touchedType || touchedID, req.EnterWorkflowStep, workflowCaller{run: callerRun, agent: actorType == "agent", actorType: actorType, actorID: actorID, originator: h.invokeOriginatorFromRequest(r, actorType, actorID), findings: req.ReviewFindings, handoffAssignee: handoffAssignee, keepForStep: req.KeepForStep, decisionRequestID: decisionRequestID})
+	handoff, workflowWrite, err := h.decideIssueWorkflow(r.Context(), prevIssue, &params, req.Status != nil, touchedType || touchedID, req.EnterWorkflowStep, workflowCaller{run: callerRun, agent: actorType == "agent", actorType: actorType, actorID: actorID, originator: h.invokeOriginatorFromRequest(r, actorType, actorID), findings: req.ReviewFindings, handoffAssignee: handoffAssignee, keepForStep: req.KeepForStep, enterCurrent: reenterStep, decisionRequestID: decisionRequestID})
 	// A write that does not touch status, assignment, or workflow entry has no
 	// workflow decision to revalidate. In particular, a concurrent project move
 	// must not reject an unrelated field update after it has waited on the row.

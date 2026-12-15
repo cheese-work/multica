@@ -13,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/issuestatus"
+	"github.com/multica-ai/multica/server/internal/issueworkflow"
+	"github.com/multica-ai/multica/server/internal/service"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/dbid"
 )
@@ -22,8 +24,9 @@ import (
 // the server routes the move without a Leader run where the code allows it:
 //
 //	human, access -> need_decision, no run
-//	dependency    -> stays blocked; needs a blocked_on ref; the owner's live
-//	                 wakeup on that ref links the entry and no run starts
+//	dependency    -> stays blocked with the owner; needs a blocked_on ref and
+//	                 the owner's live wakeup on it, which links the entry so no
+//	                 run starts; refused otherwise
 //	review_gate   -> agent_review with a reviewer of a lab absent from every
 //	                 author of the issue, else need_decision
 //	obsolete      -> cancelled
@@ -42,6 +45,10 @@ const (
 	blockedReasonRunWindow = 24 * time.Hour
 
 	blockedReasonDependencyRefusal = "reason_code dependency requires blocked_on: name what the issue waits for (" + blockedOnForms + ")"
+	// blockedReasonUnboundRefusal refuses a dependency whose owner has no
+	// wakeup on the ref: nothing would wake the issue when the ref holds, so the
+	// move would only start a recovery run.
+	blockedReasonUnboundRefusal = "reason_code dependency requires a live condition wakeup of the issue's agent owner on the blocked_on ref (an enabled wakeup that runs on timeout and ends within 7 days); create it first with the matching multica issue wakeup create flag, then repeat the move"
 )
 
 // blockedReasonCodes is the validated enum, in the order the CLI lists it.
@@ -49,7 +56,13 @@ var blockedReasonCodes = []string{"human", "dependency", "host", "access", "revi
 
 // blockedReasonFacts is what the router reads about the issue and its workflow.
 type blockedReasonFacts struct {
-	HasBlockedOn          bool
+	HasBlockedOn bool
+	// DependencyBound is whether the issue's agent owner has a live wakeup on
+	// the blocked_on ref.
+	DependencyBound bool
+	// BlockedHandsOff is whether the workflow's blocked step hands the issue to
+	// a handler, which a dependency move must not let take it from the owner.
+	BlockedHandsOff       bool
 	NeedDecisionAvailable bool
 	CancelledAvailable    bool
 	AgentReviewAvailable  bool
@@ -63,8 +76,10 @@ type blockedReasonRoute struct {
 	Status       string
 	SuppressRun  bool
 	PickReviewer bool
-	Note         string
-	Refusal      string
+	// KeepOwner keeps the current assignee through the blocked handoff.
+	KeepOwner bool
+	Note      string
+	Refusal   string
 }
 
 // routeBlockedReason is the deterministic router: no model, no I/O.
@@ -78,6 +93,10 @@ func routeBlockedReason(code string, f blockedReasonFacts) blockedReasonRoute {
 		if !f.HasBlockedOn {
 			return blockedReasonRoute{Refusal: blockedReasonDependencyRefusal}
 		}
+		if !f.DependencyBound {
+			return blockedReasonRoute{Refusal: blockedReasonUnboundRefusal}
+		}
+		return blockedReasonRoute{KeepOwner: f.BlockedHandsOff}
 	case "review_gate":
 		if f.AgentReviewAvailable && f.ReviewerFound {
 			return blockedReasonRoute{Status: statusAgentReview, PickReviewer: true}
@@ -116,6 +135,8 @@ type blockedReasonPlan struct {
 	code     string
 	route    blockedReasonRoute
 	reviewer pgtype.UUID
+	// owner is the issue's agent assignee, kept through a dependency move.
+	owner pgtype.UUID
 }
 
 // planBlockedReason reads the facts and routes. It is read-only, so a refusal
@@ -133,6 +154,22 @@ func (h *Handler) planBlockedReason(ctx context.Context, prev db.Issue, code, bl
 		if err := available(idleGuardNeedDecision, &facts.NeedDecisionAvailable); err != nil {
 			return plan, err
 		}
+	case "dependency":
+		if blockedOn != "" && prev.AssigneeType.String == "agent" && prev.AssigneeID.Valid {
+			bound, err := h.dependencyBound(ctx, prev, blockedOn)
+			if err != nil {
+				return plan, err
+			}
+			facts.DependencyBound, plan.owner = bound, prev.AssigneeID
+		}
+		def, _, err := issueworkflow.ForIssue(ctx, h.Queries, prev.WorkspaceID, prev.WorkflowID, prev.ProjectID)
+		if err != nil {
+			return plan, err
+		}
+		if def != nil {
+			step, ok := def.Step(issuestatus.Blocked)
+			facts.BlockedHandsOff = ok && step.HandsOff()
+		}
 	case "obsolete":
 		if err := available(issuestatus.Cancelled, &facts.CancelledAvailable); err != nil {
 			return plan, err
@@ -149,6 +186,11 @@ func (h *Handler) planBlockedReason(ctx context.Context, prev db.Issue, code, bl
 			if err != nil {
 				return plan, err
 			}
+			if prev.Status == statusAgentReview && prev.AssigneeType.String == "agent" {
+				// The reviewer asking for a re-pick is not handed the review again.
+				current := prev.AssigneeID
+				guard.admit = func(_ context.Context, agent db.Agent) bool { return agent.ID != current }
+			}
 			picked, found, refusal := h.pickReviewer(ctx, h.Queries, prev.WorkspaceID, prev.Title, prev.ParentIssueID, guard)
 			var notIndependent *ReviewIndependenceError
 			if refusal != nil && !errors.As(refusal, &notIndependent) {
@@ -162,6 +204,21 @@ func (h *Handler) planBlockedReason(ctx context.Context, prev db.Issue, code, bl
 		plan.route.Note = reviewGateDiversityNotSatisfiable
 	}
 	return plan, nil
+}
+
+// dependencyBound reports whether the issue's agent owner has a live wakeup on
+// ref that the blocked entry can link to: the wakeup the dispatch hook links.
+func (h *Handler) dependencyBound(ctx context.Context, issue db.Issue, ref string) (bool, error) {
+	candidates, err := h.Queries.ListBlockedEntryLinkCandidates(ctx, db.ListBlockedEntryLinkCandidatesParams{IssueID: issue.ID, AgentID: issue.AssigneeID})
+	if err != nil {
+		return false, err
+	}
+	for _, w := range candidates {
+		if blockedOnMatches(ref, w) {
+			return service.WakeupRunAdmitted(ctx, h.Queries, issue.ID, issue.AssigneeID), nil
+		}
+	}
+	return false, nil
 }
 
 // recordBlockedReason runs in the status write's transaction. It stores the

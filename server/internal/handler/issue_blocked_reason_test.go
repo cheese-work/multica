@@ -1,10 +1,13 @@
 package handler
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/multica-ai/multica/server/internal/reviewindependence"
 	"github.com/multica-ai/multica/server/internal/testutil"
 )
 
@@ -24,7 +27,9 @@ func TestBlockedReasonRoute_Table(t *testing.T) {
 		{"access goes to need_decision without a run", "access", all, blockedReasonRoute{Status: "need_decision", SuppressRun: true}},
 		{"human stays blocked when the workflow has no need_decision", "human", blockedReasonFacts{}, blockedReasonRoute{}},
 		{"access stays blocked when the workflow has no need_decision", "access", blockedReasonFacts{}, blockedReasonRoute{}},
-		{"dependency with a ref stays blocked", "dependency", all, blockedReasonRoute{}},
+		{"dependency bound to the owner keeps the owner through a handoff", "dependency", blockedReasonFacts{HasBlockedOn: true, DependencyBound: true, BlockedHandsOff: true}, blockedReasonRoute{KeepOwner: true}},
+		{"dependency bound with no blocked handoff just stays blocked", "dependency", blockedReasonFacts{HasBlockedOn: true, DependencyBound: true}, blockedReasonRoute{}},
+		{"dependency with an unbound ref is refused", "dependency", all, blockedReasonRoute{Refusal: blockedReasonUnboundRefusal}},
 		{"dependency without a ref is refused", "dependency", blockedReasonFacts{}, blockedReasonRoute{Refusal: blockedReasonDependencyRefusal}},
 		{"review_gate with a reviewer goes to agent_review", "review_gate", all, blockedReasonRoute{Status: "agent_review", PickReviewer: true}},
 		{"review_gate without a reviewer opens need_decision", "review_gate", blockedReasonFacts{NeedDecisionAvailable: true, AgentReviewAvailable: true}, blockedReasonRoute{Status: "need_decision", SuppressRun: true, Note: reviewGateDiversityNotSatisfiable}},
@@ -92,7 +97,6 @@ func TestBlockedReasonCode_TableThroughUpdateIssue(t *testing.T) {
 	}{
 		{"human", "", "need_decision", false, false},
 		{"access", "", "need_decision", false, false},
-		{"dependency", "pr:merged", "blocked", true, false},
 		{"host", "", "blocked", true, false},
 		{"obsolete", "", "cancelled", false, false},
 		{"other", "", "blocked", true, false},
@@ -306,5 +310,154 @@ func TestBlockedReasonDependency_WithoutAWakeupRunsOnceAndSaysSo(t *testing.T) {
 	}
 	if got := b.acts(t, "blocked_reason_dependency_unbound"); got != 1 {
 		t.Fatalf("blocked_reason_dependency_unbound rows = %d, want 1", got)
+	}
+}
+
+// ownerRun starts a running task of agent on the issue at the given workflow
+// step, so a request can come from that agent's run.
+func ownerRun(t *testing.T, issueID, agentID, step string) string {
+	t.Helper()
+	var runtimeID, model string
+	dbfx.QueryRow(t, `SELECT runtime_id::text, COALESCE(model, '') FROM agent WHERE id = $1`, agentID).Scan(&runtimeID, &model)
+	return dbfx.Task(t, agentID, testutil.Cols{
+		"issue_id": issueID, "runtime_id": runtimeID, "status": "running", "workflow_step": step, "applied_model": model,
+		"originator_user_id": testUserID, "accountable_user_id": testUserID, "originator_source": "trigger_owner",
+	})
+}
+
+func reasonQueuedRuns(t *testing.T, issueID string) int {
+	t.Helper()
+	return dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND status IN ('queued','dispatched')`, issueID)
+}
+
+// dependencyCase is a project whose blocked step hands to a different agent
+// (the Leader the reason code must not wake) and an issue its owner works on.
+type dependencyCase struct {
+	issue, owner, leader, other, task string
+}
+
+func newDependencyCase(t *testing.T) dependencyCase {
+	t.Helper()
+	seedTestCatalog(t)
+	owner := reviewerAgent(t, "codex", "gpt-5.5")
+	leader := reviewerAgent(t, "claude", "claude-sonnet-5-5")
+	projectID := createWorkflowTestProject(t, "Dependency project "+workflowTestSuffix())
+	setColumnHandoff(t, projectID, "blocked", handToAgent(leader, "Resolve the blocker.")).Want(http.StatusOK)
+	other := dbfx.Issue(t, "dependency-target", testutil.Cols{"status": "in_progress"})
+	issue := dbfx.Issue(t, "dependency-owner "+workflowTestSuffix(), testutil.Cols{
+		"project_id": projectID, "status": "in_progress", "assignee_type": "agent", "assignee_id": owner,
+	})
+	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE issue_id=$1`, issue) })
+	return dependencyCase{issue: issue, owner: owner, leader: leader, other: other, task: ownerRun(t, issue, owner, "in_progress")}
+}
+
+func (c dependencyCase) wakeup(t *testing.T, agent string) {
+	t.Helper()
+	cond, _ := json.Marshal(map[string]any{"type": "other_issue", "issue_id": c.other, "state": "done"})
+	dbfx.Exec(t, `INSERT INTO issue_wakeup (id, workspace_id, issue_id, agent_id, created_by, instruction, kind, mode, condition, expires_at, on_timeout)
+		VALUES (gen_random_uuid(), $1, $2, $3, $3, 'continue', 'event', 'once', $4::jsonb, now() + interval '2 days', 'wake')`,
+		testWorkspaceID, c.issue, agent, string(cond))
+}
+
+func (c dependencyCase) move(t *testing.T) *testutil.Response {
+	t.Helper()
+	return agentUpdateIssue(t, c.issue, c.owner, c.task, map[string]any{
+		"status": "blocked", "reason_code": "dependency", "blocked_on": "issue:" + c.other + "@done",
+	})
+}
+
+// A dependency with a valid ref but no wakeup of the owner would wake the
+// Leader for nothing: the move is refused and the issue stays where it was.
+func TestBlockedReasonDependency_UnboundMoveIsRefused(t *testing.T) {
+	c := newDependencyCase(t)
+	c.move(t).Want(http.StatusBadRequest)
+	if status, _, id := issueStatusAndAssignee(t, c.issue); status != "in_progress" || id != c.owner {
+		t.Fatalf("issue = (%s, %s), want it unchanged at in_progress with %s", status, id, c.owner)
+	}
+	if n := reasonQueuedRuns(t, c.issue); n != 0 {
+		t.Fatalf("runs = %d, want 0", n)
+	}
+	// A wakeup of another agent does not bind the owner's move either.
+	c.wakeup(t, c.leader)
+	c.move(t).Want(http.StatusBadRequest)
+}
+
+// Bound: the owner keeps the issue, the entry links to its wakeup, and no run
+// (Leader or owner) starts.
+func TestBlockedReasonDependency_BoundMoveStartsNoRun(t *testing.T) {
+	c := newDependencyCase(t)
+	c.wakeup(t, c.owner)
+	c.move(t).Want(http.StatusOK)
+	if status, typ, id := issueStatusAndAssignee(t, c.issue); status != "blocked" || typ != "agent" || id != c.owner {
+		t.Fatalf("issue = (%s, %s, %s), want blocked kept by the owner %s", status, typ, id, c.owner)
+	}
+	if n := reasonQueuedRuns(t, c.issue); n != 0 {
+		t.Fatalf("runs = %d, want 0", n)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'blocked_entry_linked'`, c.issue); n != 1 {
+		t.Fatalf("blocked_entry_linked rows = %d, want 1", n)
+	}
+}
+
+// review_gate from a reviewer who already sits on agent_review re-enters that
+// step through the guarded path and hands the issue to a reviewer of a lab
+// that no head-commit author belongs to.
+func TestBlockedReasonCode_ReviewGateReentersAgentReviewWithMixedLabHead(t *testing.T) {
+	c := newThirdLabCase(t, true, false, nil)
+	createTestCustomStatus(t, "need_decision", "started")
+	setColumnHandoff(t, c.projectID, statusAgentReview, map[string]any{
+		"handler": map[string]any{"type": "reviewer"}, "instructions": "Review the PR.",
+	}).Want(http.StatusOK)
+	issueID := c.issue(t, "fix(router): mixed-lab head")
+	linkCommitPR(t, issueID, 113181, []reviewindependence.PRCommit{anthropicCommit, openaiCommit}, nil)
+	// The current reviewer cannot review and asks for a re-pick.
+	dbfx.Exec(t, `UPDATE issue SET status = 'agent_review', assignee_type = 'agent', assignee_id = $2 WHERE id = $1`, issueID, c.openaiRev)
+	task := ownerRun(t, issueID, c.openaiRev, statusAgentReview)
+
+	agentUpdateIssue(t, issueID, c.openaiRev, task, map[string]any{"status": "blocked", "reason_code": "review_gate"}).Want(http.StatusOK)
+
+	if status, typ, id := issueStatusAndAssignee(t, issueID); status != statusAgentReview || typ != "agent" || id != c.googleRev {
+		t.Fatalf("issue = (%s, %s, %s), want agent_review assigned to the third-lab reviewer %s", status, typ, id, c.googleRev)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 AND status IN ('queued','dispatched')`, issueID, c.googleRev); n != 1 {
+		t.Fatalf("runs for the new reviewer = %d, want 1", n)
+	}
+}
+
+// human and access: the owner's run asks for a person. The same author holds
+// need_decision, an open decision keeps the step quiet, and no recovery run
+// starts. No request here sets suppress_run.
+func TestBlockedReasonCode_HumanAndAccessStayWithTheAuthorWithoutARun(t *testing.T) {
+	for _, code := range []string{"human", "access"} {
+		for _, openDecision := range []bool{true, false} {
+			name := code + "/open_decision=" + map[bool]string{true: "yes", false: "no"}[openDecision]
+			t.Run(name, func(t *testing.T) {
+				seedTestCatalog(t)
+				createTestCustomStatus(t, "need_decision", "started")
+				author := reviewerAgent(t, "codex", "gpt-5.5")
+				projectID := createWorkflowTestProject(t, "Decision project "+workflowTestSuffix())
+				step := handToAgent(author, "Wait for the decision.")
+				step["waits_on_open_decision"] = true
+				setColumnHandoff(t, projectID, "need_decision", step).Want(http.StatusOK)
+				issue := dbfx.Issue(t, "reason-"+code+" "+workflowTestSuffix(), testutil.Cols{
+					"project_id": projectID, "status": "in_progress", "assignee_type": "agent", "assignee_id": author,
+				})
+				t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE issue_id=$1`, issue) })
+				task := ownerRun(t, issue, author, "in_progress")
+				if openDecision {
+					dbfx.Exec(t, `INSERT INTO decision_request (workspace_id, issue_id, asking_agent_id, human_user_id, chat_session_id, ask, escalation_class, origin)
+						VALUES ($1, $2, $3, $4, gen_random_uuid(), 'Pick', 'reversible', 'asked')`, testWorkspaceID, issue, author, testUserID)
+				}
+
+				agentUpdateIssue(t, issue, author, task, map[string]any{"status": "blocked", "reason_code": code}).Want(http.StatusOK)
+
+				if status, typ, id := issueStatusAndAssignee(t, issue); status != "need_decision" || typ != "agent" || id != author {
+					t.Fatalf("issue = (%s, %s, %s), want need_decision kept by the author %s", status, typ, id, author)
+				}
+				if n := reasonQueuedRuns(t, issue); n != 0 {
+					t.Fatalf("runs = %d, want 0", n)
+				}
+			})
+		}
 	}
 }
