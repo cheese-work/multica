@@ -531,6 +531,7 @@ func TestEveryAgentConfigurationRouteRefusesMachineCredentials(t *testing.T) {
 		"GET /api/workspaces/{id}/runtime-profiles":             "profiles members pick for their own agents",
 		"GET /api/workspaces/{id}/runtime-profiles/{profileId}": "profiles members pick for their own agents",
 		"GET /api/workspaces/{id}/github/installations":         "connection state shown to every member",
+		"GET /api/workspaces/{id}/github/repo-bindings":         "repository ID binding state shown to every member and to `repo list`",
 		"GET /api/workspaces/{id}/vcs/connections":              "connection state shown to every member",
 		"GET /api/workspaces/{id}/qoder":                        "connection state shown to every member",
 		"GET /api/workspaces/{id}/qoder/agents":                 "agents members pick through the saved connection",

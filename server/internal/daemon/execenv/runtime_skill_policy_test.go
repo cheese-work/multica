@@ -15,7 +15,7 @@ func TestPrepareClaudeSkillSettings(t *testing.T) {
 	path, err := prepareClaudeSkillSettings(root, []RuntimeSkillRefForEnv{
 		{Root: "provider", Key: "review-dir", Name: "review"},
 		{Root: "plugin", Key: "paper:design-to-code", Plugin: "paper@market"},
-	}, nil)
+	}, nil, false)
 	if err != nil {
 		t.Fatalf("prepareClaudeSkillSettings: %v", err)
 	}
@@ -56,7 +56,7 @@ func TestPrepareClaudeSkillSettings(t *testing.T) {
 		}
 	}
 
-	cleared, err := prepareClaudeSkillSettings(root, nil, nil)
+	cleared, err := prepareClaudeSkillSettings(root, nil, nil, false)
 	if err != nil {
 		t.Fatalf("clear settings: %v", err)
 	}
@@ -107,7 +107,7 @@ func TestRuntimeSkillPoliciesYieldToWorkspaceSkills(t *testing.T) {
 	workspaceSkills := []SkillContextForEnv{{Name: "Review"}}
 	settingsPath, err := prepareClaudeSkillSettings(root, []RuntimeSkillRefForEnv{
 		{Root: "provider", Key: "review-dir", Name: "review"},
-	}, workspaceSkills)
+	}, workspaceSkills, false)
 	if err != nil {
 		t.Fatalf("prepareClaudeSkillSettings: %v", err)
 	}
@@ -126,4 +126,107 @@ func TestRuntimeSkillPoliciesYieldToWorkspaceSkills(t *testing.T) {
 	} else if err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
+}
+
+func TestPrepareClaudeSkillSettingsStripAttribution(t *testing.T) {
+	t.Parallel()
+
+	type attribution struct {
+		Commit *string `json:"commit"`
+		PR     *string `json:"pr"`
+	}
+	type settings struct {
+		Attribution         *attribution      `json:"attribution"`
+		IncludeCoAuthoredBy *bool             `json:"includeCoAuthoredBy"`
+		SkillOverrides      map[string]string `json:"skillOverrides"`
+	}
+	read := func(t *testing.T, path string) settings {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read settings: %v", err)
+		}
+		if strings.Contains(string(data), "Co-Authored-By") {
+			t.Fatalf("settings carry attribution text:\n%s", data)
+		}
+		var got settings
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatalf("decode settings: %v", err)
+		}
+		return got
+	}
+	requireStripped := func(t *testing.T, got settings) {
+		t.Helper()
+		if got.Attribution == nil || got.Attribution.Commit == nil || got.Attribution.PR == nil ||
+			*got.Attribution.Commit != "" || *got.Attribution.PR != "" {
+			t.Fatalf("attribution = %+v, want commit and pr present and empty", got.Attribution)
+		}
+		if got.IncludeCoAuthoredBy == nil || *got.IncludeCoAuthoredBy {
+			t.Fatalf("includeCoAuthoredBy = %v, want false", got.IncludeCoAuthoredBy)
+		}
+	}
+
+	t.Run("without disabled skills the setting alone writes the file", func(t *testing.T) {
+		t.Parallel()
+		path, err := prepareClaudeSkillSettings(t.TempDir(), nil, nil, true)
+		if err != nil {
+			t.Fatalf("prepareClaudeSkillSettings: %v", err)
+		}
+		if path == "" {
+			t.Fatal("expected a settings path when attribution is stripped")
+		}
+		got := read(t, path)
+		requireStripped(t, got)
+		if len(got.SkillOverrides) != 0 {
+			t.Fatalf("skillOverrides = %v, want none", got.SkillOverrides)
+		}
+	})
+
+	t.Run("combines with the skill policy", func(t *testing.T) {
+		t.Parallel()
+		path, err := prepareClaudeSkillSettings(t.TempDir(), []RuntimeSkillRefForEnv{
+			{Root: "provider", Key: "review-dir", Name: "review"},
+		}, nil, true)
+		if err != nil {
+			t.Fatalf("prepareClaudeSkillSettings: %v", err)
+		}
+		got := read(t, path)
+		requireStripped(t, got)
+		if got.SkillOverrides["review"] != "off" {
+			t.Fatalf("skill override lost: %v", got.SkillOverrides)
+		}
+	})
+
+	t.Run("setting off leaves no file and removes a stale one", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		path, err := prepareClaudeSkillSettings(root, nil, nil, true)
+		if err != nil || path == "" {
+			t.Fatalf("setup: path=%q err=%v", path, err)
+		}
+		cleared, err := prepareClaudeSkillSettings(root, nil, nil, false)
+		if err != nil {
+			t.Fatalf("clear: %v", err)
+		}
+		if cleared != "" {
+			t.Fatalf("path = %q, want empty", cleared)
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("stale settings file still exists: %v", err)
+		}
+	})
+
+	t.Run("skill policy alone keeps Claude's attribution default", func(t *testing.T) {
+		t.Parallel()
+		path, err := prepareClaudeSkillSettings(t.TempDir(), []RuntimeSkillRefForEnv{
+			{Root: "provider", Key: "review-dir", Name: "review"},
+		}, nil, false)
+		if err != nil {
+			t.Fatalf("prepareClaudeSkillSettings: %v", err)
+		}
+		got := read(t, path)
+		if got.Attribution != nil || got.IncludeCoAuthoredBy != nil {
+			t.Fatalf("attribution keys written without the setting: %+v", got)
+		}
+	})
 }

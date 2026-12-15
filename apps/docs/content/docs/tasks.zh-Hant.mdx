@@ -195,6 +195,10 @@ Trae CLI 確認發生 `llm response empty stream` 斷流時，只有 daemon 能�
 
 `multica issue budget get` 也會顯示 `run_guard_mode` 和 `stop_loss_mode`；`off` 表示對應限制不會強制執行。已開始的議題逾期後，如果衍生執行或喚醒獲准執行，Multica 會按議題和 ICT 日期每天記錄一筆逾期訊號，並在代理決策簡報中顯示議題和截止日期。僅包含供應商網路安全拒絕的輸出會記錄為執行失敗，而非已完成的回覆。
 
+## 工作區 WIP 上限
+
+在工作區的 `settings.wip_cap` 中限制佔用執行名額的 Issue 數量:`{"limit": 8, "exclude_coordinators": true, "urgent_bypass": true}`。`limit` 為 0(預設)表示關閉。達到上限時,`todo` Issue 的執行不會被領取,而是帶著 `wip_hold` 原因(`limit`、`in_flight`、`since`)留在佇列中。當某個 Issue 離開 `in_progress` 時,被擱置的執行依優先順序、再依先後順序釋放。開啟 `exclude_coordinators` 時,被動的協調者(有未完成子 Issue 且沒有進行中執行的 Issue)不計入。開啟 `urgent_bypass` 時,`urgent` 執行可超出上限被接納,並記錄為 `wip_cap_bypass` 活動。其他入口(`blocked`、`need_decision`、`agent_review`)尚未限制。設定表單與看板指示器不在此次發佈中。 阻塞未完成工作的 Issue 之 `todo` 執行也會始終越過上限被允許，並以原因 `unblocks_open_work` 記錄為 `wip_cap_bypass`。
+
 ## 接下來
 
 - [守護程序與執行時](/daemon-runtimes) — 瞭解執行在哪臺電腦上執行。

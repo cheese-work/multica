@@ -34,7 +34,6 @@ vi.mock("@multica/core/api", () => ({
 vi.mock("@multica/core/paths", () => ({
   useWorkspacePaths: () => ({ issueDetail: (id: string) => `/acme/issues/${id}` }),
   useWorkspaceSlug: () => "acme",
-  useCurrentWorkspace: () => ({ id: "ws-1", issue_prefix: "MUL" }),
 }));
 
 vi.mock("../editor/link-hover-card", () => ({

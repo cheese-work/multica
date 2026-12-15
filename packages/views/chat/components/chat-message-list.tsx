@@ -86,6 +86,7 @@ import {
   splitTimeline,
 } from "../lib/copy-text";
 import { stripChatQuickActionsProtocol } from "../lib/quick-actions";
+import { interimSeqsBefore } from "../lib/interim-messages";
 import { dayKey, formatDayLabel, formatMessageDateTime, formatMessageTime, formatTimeWithZone } from "./message-time";
 import { useT } from "../../i18n";
 import { AnnotatableAnswer } from "./annotatable-answer";
@@ -248,8 +249,10 @@ type ChatRenderItem =
       carriedReply: boolean;
       /** compaction_summary only: the open asks of the last assistant message before it (CHE-4438). */
       openAsks?: OpenAsk[];
+      /** Seqs of the persisted interim rows right above this turn's reply (see interim-messages.ts). */
+      interimSeqs?: ReadonlySet<number>;
     }
-  | { key: string; kind: "live"; taskId: string };
+  | { key: string; kind: "live"; taskId: string; interimSeqs?: ReadonlySet<number> };
 
 /**
  * Row key for a persisted message. The assistant reply carrying a task_id keys
@@ -933,12 +936,20 @@ export function ChatMessageList({
         taskId: message.task_id ?? null,
         dayStart: i === 0 || dayKey(message.created_at) !== dayKey(visible[i - 1]!.created_at),
         carriedReply: !!message.carried_from_session_id,
+        ...(message.role === "assistant" && message.task_id
+          ? { interimSeqs: interimSeqsBefore(messages, messages.indexOf(message)) }
+          : {}),
         ...(message.message_kind === "compaction_summary"
           ? { openAsks: openAsksBefore(messages, messages.indexOf(message)) }
           : {}),
       }));
     if (hasLive && pendingTaskId) {
-      items.push({ key: `task:${pendingTaskId}`, kind: "live", taskId: pendingTaskId });
+      items.push({
+        key: `task:${pendingTaskId}`,
+        kind: "live",
+        taskId: pendingTaskId,
+        interimSeqs: interimSeqsBefore(messages, messages.length),
+      });
     }
     return items;
   }, [messages, hasLive, pendingTaskId, continuationSummary]);
@@ -1565,6 +1576,7 @@ const MessageBubble = memo(function MessageBubble({
         <WithWakeupRail agentId={wakeupAgentId}>
           <AssistantMessage
             taskId={item.taskId}
+            interimSeqs={item.interimSeqs}
             isPending={isPending}
             transformContent={transformContent}
             onQuickAction={onQuickAction}
@@ -1671,6 +1683,7 @@ const MessageBubble = memo(function MessageBubble({
         <AssistantMessage
           taskId={message.task_id ?? null}
           hideSteps={item.carriedReply}
+          interimSeqs={item.interimSeqs}
           message={message}
           isPending={isPending}
           transformContent={transformContent}
@@ -1797,6 +1810,7 @@ function ContinuationSummary({ message }: { message: ChatMessage }) {
 function AssistantMessage({
   taskId,
   hideSteps = false,
+  interimSeqs,
   message,
   isPending,
   transformContent,
@@ -1811,6 +1825,8 @@ function AssistantMessage({
   taskId: string | null;
   /** Show only the reply text: the run's steps live in another DM. */
   hideSteps?: boolean;
+  /** Text blocks already shown as their own persisted rows above this turn. */
+  interimSeqs?: ReadonlySet<number>;
   message?: ChatMessage;
   isPending: boolean;
   transformContent?: (content: string) => string;
@@ -1837,8 +1853,14 @@ function AssistantMessage({
   // array reference when a duplicate event arrives, so this recomputes only
   // when a genuinely new message lands.
   const timeline: ChatTimelineItem[] = useMemo(
-    () => transformTimeline(buildTimeline(hideSteps ? [] : taskMessages ?? []), transformContent),
-    [taskMessages, transformContent, hideSteps],
+    () =>
+      transformTimeline(
+        buildTimeline(hideSteps ? [] : taskMessages ?? []).filter(
+          (item) => !(item.type === "text" && interimSeqs?.has(item.seq)),
+        ),
+        transformContent,
+      ),
+    [taskMessages, transformContent, hideSteps, interimSeqs],
   );
 
   // Content is settled once the persisted message exists; until then text is

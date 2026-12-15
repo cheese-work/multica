@@ -10,6 +10,20 @@ export interface WorkspaceRepo {
   sparse_paths?: string[];
 }
 
+/**
+ * What the server enforces after every precedence rule (CHE-12636), so a
+ * reader never infers it from `settings`. Absent on an older server.
+ */
+export interface EffectiveRunGuards {
+  runaway_mode: string;
+  run_budget_mode: string;
+  weekly_run_guard_mode: string;
+  weekly_max_runs: number;
+  stop_loss_mode: string;
+  stop_loss_runs: number;
+  stop_loss_tokens: number;
+}
+
 export interface Workspace {
   id: string;
   name: string;
@@ -26,6 +40,7 @@ export interface Workspace {
   created_at: string;
   updated_at: string;
   pinned_at?: string | null;
+  effective_run_guards?: EffectiveRunGuards;
 }
 
 /**

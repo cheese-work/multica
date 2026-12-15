@@ -171,10 +171,11 @@ func (q *Queries) CancelUnstartedIssueWakeupTasks(ctx context.Context, issueID p
 
 const cancelUnstartedReassignedTasks = `-- name: CancelUnstartedReassignedTasks :many
 UPDATE agent_task_queue SET status='cancelled',completed_at=now(),prepare_lease_expires_at=NULL,
-  cancelled_by_type='system',cancelled_by_id=NULL,cancelled_by_name=NULL,error='Issue reassigned'
+  cancelled_by_type='system',cancelled_by_id=NULL,cancelled_by_name=NULL,error='Issue reassigned',
+  failure_reason='superseded_by_reassignment'
 WHERE issue_id= $1 AND agent_id= $2
   AND status IN ('queued','deferred') AND started_at IS NULL
-  AND (trigger_evidence_kind='issue_assignment' OR context->>'wakeup_id'=ANY($3::text[]))
+  AND ((trigger_evidence_kind='issue_assignment' AND COALESCE(cardinality(coalesced_comment_ids),0)=0) OR context->>'wakeup_id'=ANY($3::text[]))
 RETURNING id, agent_id, issue_id, status, priority, dispatched_at, started_at, completed_at, result, error, created_at, context, runtime_id, session_id, work_dir, trigger_comment_id, chat_session_id, autopilot_run_id, attempt, max_attempts, parent_task_id, failure_reason, trigger_summary, force_fresh_session, is_leader_task, wait_reason, initiator_user_id, handoff_note, prepare_lease_expires_at, squad_id, runtime_mcp_overlay, escalation_for_task_id, fire_at, originator_user_id, runtime_connected_apps, coalesced_comment_ids, delivered_comment_ids, chat_input_task_id, chat_finalize_deferred_at, originator_source, delegated_from_task_id, retry_of_task_id, rerun_of_task_id, rule_version_id, trigger_evidence_kind, trigger_evidence_ref_id, accountable_user_id, session_rollout_missing, retired_session_id, quick_actions_disabled, regenerate_quick_actions_for, branch_name, durable_work_dir, channel_context_revision, comment_thread_id, cancelled_by_type, cancelled_by_id, cancelled_by_name, issue_snapshot, context_tokens, context_window, task_kind, compact_reason, compact_trigger_tokens, workflow_step, claimed_model, chat_compaction_epoch, preset_name, preset_source, preset_skips, claimed_thinking_level, claimed_service_tier, claimed_context_args, cancel_acked_at, stop_unconfirmed_at, pull_request_id, replacement_released_at, stop_hold_issue_wide, taint_ids, applied_model, applied_thinking_level, applied_service_tier, applied_context_args, applied_reported_at, external_read, purpose, cancel_ack_reason, source_chat_session_id, trigger_kind, handoff_dispatch_id, first_dispatched_at, usage_squad_id, doc_id, doc_thread_id, doc_comment_id, transcript_purged_at, transcript_purged_by, eligible_at
 `
 
@@ -186,7 +187,10 @@ type CancelUnstartedReassignedTasksParams struct {
 
 // CHE-12142: the previous assignee's not-yet-started assignment runs and runs
 // of the wakeups that moved to the new assignee. Running work, comment and
-// mention runs are not touched.
+// mention runs are not touched, nor is an assignment run that absorbed a
+// mention (CHE-12369: its coalesced_comment_ids are the only copy).
+// CHE-12527: failure_reason names the cause, so a run withdrawn this way
+// reads as superseded, not as an unexplained cancel.
 func (q *Queries) CancelUnstartedReassignedTasks(ctx context.Context, arg CancelUnstartedReassignedTasksParams) ([]AgentTaskQueue, error) {
 	rows, err := q.db.Query(ctx, cancelUnstartedReassignedTasks, arg.IssueID, arg.OldAgentID, arg.WakeupIds)
 	if err != nil {

@@ -130,6 +130,20 @@ FROM agent_task_queue t
 CROSS JOIN round_boundary rb
 LEFT JOIN agent_runtime r ON r.id = t.runtime_id
 WHERE t.issue_id = @issue_id
+  -- CHE-12738: a run that failed or was cancelled before the agent process
+  -- launched (started_at IS NULL) ran no model turn and set no applied_model.
+  -- It is no author-lab evidence: its empty model would read as lab "unknown"
+  -- and refuse every cross-lab reviewer. A started run, or a run a linked PR
+  -- matches by task key or branch, still counts (fail closed).
+  AND NOT (
+    t.status IN ('failed', 'cancelled') AND t.started_at IS NULL
+    AND NOT EXISTS (
+      SELECT 1 FROM issue_pull_request l JOIN github_pull_request p ON p.id = l.pull_request_id
+      WHERE l.issue_id = t.issue_id AND p.branch IS NOT NULL AND p.branch <> ''
+        AND (right(p.branch, 12) = right(replace(t.id::text, '-', ''), 12)
+             OR (t.branch_name = p.branch AND t.created_at <= p.pr_created_at))
+    )
+  )
   -- Older wakeup runs may have acquired a misleading workflow_role only
   -- after a handoff. Classify them by the step at enqueue time instead.
   AND NOT (

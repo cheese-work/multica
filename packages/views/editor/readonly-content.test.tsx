@@ -38,7 +38,6 @@ vi.mock("@multica/core/paths", () => ({
     issueDetail: (id: string) => `/test/issues/${id}`,
   }),
   useWorkspaceSlug: () => "test",
-  useCurrentWorkspace: () => ({ id: "ws-1", issue_prefix: "MUL" }),
 }));
 
 vi.mock("../navigation", () => ({
