@@ -1,12 +1,19 @@
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { LAST_SLOT_INDEX, LOW_SLOT_THRESHOLD, prefixProblem, slotIndex, slotName } from "./migration-slots.mjs";
 
-const MIGRATION = /^server\/migrations\/(\d+)_(.+)\.(up|down)\.sql$/;
+// The prefix is everything before the first `_`: digits, then lowercase letters and digits (`99zzzz82`).
+// The old pattern read digits only, so no 99zzzz slot file was ever seen (CHE-12621).
+const MIGRATION = /^server\/migrations\/([0-9][^_/]*)_(.+)\.(up|down)\.sql$/;
 
 function migrations(files) {
   return files.flatMap((path) => {
     const match = path.match(MIGRATION);
-    return match ? [{ path, prefix: match[1], number: Number(match[1]), stem: `${match[1]}_${match[2]}` }] : [];
+    if (!match) return [];
+    const prefix = match[1];
+    // All-digit prefixes compare as numbers (`0691` is `691`); a letter prefix compares as written.
+    const key = /^\d+$/.test(prefix) ? String(Number(prefix)) : prefix;
+    return [{ path, prefix, key, number: Number(prefix), slot: slotIndex(prefix), stem: `${prefix}_${match[2]}` }];
   });
 }
 
@@ -18,27 +25,51 @@ export function checkMigrationPrefixes({ files, main, pulls }) {
   ];
   const collisions = [];
   const commands = [];
-  let nextFree = Math.max(0, ...candidate.map((file) => file.number), ...reservations.map((file) => file.number)) + 1;
-  const firstFree = nextFree;
+  const errors = [];
+  const warnings = [];
+  for (const prefix of new Set(candidate.map((file) => file.prefix))) {
+    const problem = prefixProblem(prefix);
+    if (problem) errors.push(`${candidate.find((file) => file.prefix === prefix).stem}: ${problem}`);
+  }
+  // Once a 99zzzz slot exists, a numeric max + 1 sorts before it and is never a valid suggestion: hand out slots.
+  const taken = [...candidate, ...reservations].map((file) => file.slot).filter((slot) => slot !== null);
+  const slotMode = taken.length > 0;
+  let nextFree = slotMode
+    ? Math.max(...taken) + 1
+    : Math.max(0, ...candidate.map((file) => file.number), ...reservations.map((file) => file.number)) + 1;
+  const free = (value) => (slotMode ? slotName(value) : value);
+  const firstFree = free(nextFree);
+  if (slotMode) {
+    const left = LAST_SLOT_INDEX - Math.max(...taken);
+    if (left <= LOW_SLOT_THRESHOLD) {
+      warnings.push(left === 0
+        ? `no free 99zzzz slot is left after ${slotName(LAST_SLOT_INDEX)}; the next migration needs a new prefix scheme`
+        : `only ${left} free 99zzzz slots are left, the last is ${slotName(LAST_SLOT_INDEX)}; plan the next prefix scheme`);
+    }
+  }
   const quote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
   for (const stem of new Set(candidate.map((file) => file.stem))) {
     const group = candidate.filter((file) => file.stem === stem);
     const conflicts = [
-      ...reservations.filter((file) => file.number === group[0].number && file.stem !== stem),
-      ...candidate.filter((file) => file.number === group[0].number && file.stem !== stem)
+      ...reservations.filter((file) => file.key === group[0].key && file.stem !== stem),
+      ...candidate.filter((file) => file.key === group[0].key && file.stem !== stem)
         .map((file) => ({ ...file, owner: "this PR" })),
     ];
     if (conflicts.length === 0) continue;
     for (const conflict of new Set(conflicts.map((file) => `${file.owner} (${file.stem})`))) {
       collisions.push(`${stem} collides with ${conflict}`);
     }
-    const replacement = String(nextFree++).padStart(group[0].prefix.length, "0");
+    const replacement = free(nextFree++);
+    if (replacement === null) {
+      errors.push(`${stem}: the 99zzzz slots are exhausted (${slotName(LAST_SLOT_INDEX)} is the last); no free slot to move to, so a new prefix scheme is needed`);
+      continue;
+    }
     for (const file of group) {
-      const destination = file.path.replace(/\/\d+_/, `/${replacement}_`);
+      const destination = file.path.replace(/\/[^_/]+_/, `/${String(replacement).padStart(slotMode ? 0 : group[0].prefix.length, "0")}_`);
       commands.push(`git mv -- ${quote(file.path)} ${quote(destination)}`);
     }
   }
-  return { collisions, commands, nextFree: firstFree };
+  return { collisions, commands, errors, warnings, nextFree: firstFree };
 }
 
 export function addedMigrations(files) {
@@ -119,8 +150,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       token: process.env.GH_TOKEN,
     });
     const result = checkMigrationPrefixes(input);
-    if (result.collisions.length) {
-      console.error(`Migration prefix check failed:\n${result.collisions.join("\n")}\nNext free number: ${result.nextFree}\nRun:\n${result.commands.join("\n")}`);
+    for (const warning of result.warnings) console.warn(`::warning::${warning}`);
+    if (result.collisions.length || result.errors.length) {
+      const free = result.nextFree === null ? "none left" : result.nextFree;
+      console.error(`Migration prefix check failed:\n${[...result.errors, ...result.collisions].join("\n")}\nNext free number: ${free}${result.commands.length ? `\nRun:\n${result.commands.join("\n")}` : ""}`);
       process.exitCode = 1;
     } else {
       console.log(`Migration prefixes are free (${input.files.length} new files checked).`);
