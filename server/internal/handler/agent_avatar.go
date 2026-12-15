@@ -50,7 +50,7 @@ func ServeRobotAvatar(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-	w.Write(entry.png)
+	_, _ = w.Write(entry.png)
 }
 
 // A preview is a suggestion, not a reservation. Prefer distinct silhouettes

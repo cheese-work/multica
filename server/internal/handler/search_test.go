@@ -472,7 +472,7 @@ func TestBuildSearchQuery_CancelledDemotedAheadOfRelevance(t *testing.T) {
 	}
 
 	orderBy := orderByClause(t, query)
-	if !strings.HasPrefix(orderBy, "pc.cancelled_rank, pc.direct_rank, pc.search_score DESC") {
+	if !strings.HasPrefix(orderBy, "pc.cancelled_rank, pc.direct_rank, pc.diacritic_rank, pc.search_score DESC") {
 		t.Errorf("cancelled demotion / direct hit / blended score order mismatch:\n%s", orderBy)
 	}
 

@@ -67,7 +67,9 @@ RETURNING *;
 -- stands when it starts. A workflow handoff also stamps its issue revision,
 -- which marks the write as covered if it is replayed. Nothing moves unless the
 -- issue still sits at that step with this agent: a write that a newer one
--- overtook must not pull the runs back to the step the issue left.
+-- overtook must not pull the runs back to the step the issue left. A run
+-- deferred behind channel media is left on its step: it holds the pending slot,
+-- so CancelStaleStepRuns replaces it with a run for the new step.
 UPDATE agent_task_queue
 SET workflow_step = @workflow_step,
     context = CASE
@@ -84,6 +86,7 @@ WHERE issue_id = @issue_id
   AND cardinality(coalesced_comment_ids) = 0
   AND context->>'wakeup_id' IS NULL
   AND squad_id IS NULL
+  AND COALESCE(context->>'channel_issue_media_pending', '') <> 'true'
   AND EXISTS (
       SELECT 1 FROM issue
       WHERE issue.id = @issue_id

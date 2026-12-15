@@ -588,7 +588,10 @@ func (c *Cache) SyncContext(ctx context.Context, workspaceID string, repos []Rep
 			// Keep each workspace's origin and objects separate while giving
 			// one initial clone at a time the bandwidth to finish.
 			value, _ := c.cloneLocks.LoadOrStore(bareDirName(repo.URL), newRepoLock())
-			cloneLock := value.(*repoLock)
+			cloneLock, ok := value.(*repoLock)
+			if !ok {
+				cloneLock = newRepoLock()
+			}
 			if err := cloneLock.LockContext(ctx); err != nil {
 				unlock()
 				return err

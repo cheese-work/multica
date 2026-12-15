@@ -630,6 +630,9 @@ func TestWorkflowWritesKeepRoutingAnOlderClientOmits(t *testing.T) {
 		steps = append(steps, map[string]any{"status_key": s.StatusKey, "handler": s.Handler, "instructions": s.Instructions})
 	}
 	update := func(body map[string]any) *testutil.Response {
+		// The fork lints a whole-workflow write; this fixture has handlerless
+		// steps on purpose, so the write carries an override.
+		body["lint_override"] = "routing compat fixture: steps without handlers"
 		return testutil.Call(t, testHandler.UpdateIssueWorkflow, withURLParam(workflowRequest("PUT", "/api/issue-workflows/"+wf.ID, body), "id", wf.ID))
 	}
 	update(map[string]any{"name": "Routing compat renamed " + workflowTestSuffix(), "steps": steps}).Want(http.StatusOK).JSON(fresh(&saved))

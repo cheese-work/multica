@@ -45,8 +45,8 @@ const (
 )
 
 var allowedLarkSidecarHosts = map[string]bool{
-	"open.feishu.cn":    true,
-	"mcp.feishu.cn":     true,
+	"open.feishu.cn":     true,
+	"mcp.feishu.cn":      true,
 	"open.larksuite.com": true,
 	"mcp.larksuite.com":  true,
 }

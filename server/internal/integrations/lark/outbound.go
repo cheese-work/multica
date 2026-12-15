@@ -605,7 +605,9 @@ func (p *Patcher) sendChatReply(ctx context.Context, creds InstallationCredentia
 		p.cfg.Logger.Warn("lark: markdown card refused; resending the reply as plain text",
 			"chat_session_id", uuidString(binding.ChatSessionID), "error", err)
 		if textErr := deliver(t); textErr != nil {
-			return fmt.Errorf("plain-text resend after refused card (%v): %w", err, textErr)
+			// The card error is text only: a second wrapped APIError would shadow the
+			// text error that errors.As callers classify.
+			return fmt.Errorf("plain-text resend after refused card (%v): %w", err, textErr) //nolint:errorlint // see above
 		}
 		return nil
 	}

@@ -353,7 +353,8 @@ test.describe("as a guest", () => {
     // Chromium includes the paragraph break when triple-clicking the last line.
     await paragraph.click({ clickCount: 3 });
     await page.getByRole("button", { name: "Add to reply" }).click();
-    await expect(page.locator("[data-reply-annotation-overlay] [contenteditable=true]")).toBeVisible();
+    // A reply's note is a plain textarea in the fork; a description's is an editor.
+    await expect(page.locator("[data-reply-annotation-overlay]").getByRole("textbox", { name: "Comment" })).toBeVisible();
     await expectClean(seen);
   });
 

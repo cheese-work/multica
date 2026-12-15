@@ -44,7 +44,7 @@ export const MAP_PATH = "design/ui-map.yml";
 const CHECK_PATH = "scripts/design/check-ui-map.mjs";
 export const ROUTES_PATH = "apps/desktop/src/renderer/src/routes.tsx";
 // The only files and routes an `upstream` entry may own (CHE-9575 v0.10.0 allowlist: 55 files and 1 route;
-// extended in CHE-11436 for v0.14.1: +8 files, and CHE-11951 for v0.14.2/v0.14.3: +6 files, 69 files and 1 route total). Exact paths only: no glob, no directory.
+// extended in CHE-11436 for v0.14.1: +8 files, and CHE-11951 for v0.14.2/v0.14.3: +6 files, and CHE-12848 for the multica-ai/multica sync: +6 files, 78 files and 1 route total). Exact paths only: no glob, no directory.
 // A new upstream file or route needs its own design lock entry, or a new decision that edits this list.
 export const UPSTREAM_ALLOWLIST = {
   paths: [
@@ -62,6 +62,7 @@ export const UPSTREAM_ALLOWLIST = {
     "apps/web/app/(landing)/terms/page.tsx",
     "apps/web/app/[workspaceSlug]/(dashboard)/issues/[id]/deliverables/[name]/page.tsx",
     "apps/web/app/apps/return/page.tsx",
+    "apps/web/app/cli/authorize/page.tsx",
     "apps/web/components/i18n/bundles/en.tsx",
     "apps/web/components/i18n/bundles/es.tsx",
     "apps/web/components/i18n/bundles/fr.tsx",
@@ -98,6 +99,11 @@ export const UPSTREAM_ALLOWLIST = {
     "apps/web/features/landing/site/site-header.tsx",
     "apps/web/features/landing/site/site-page.tsx",
     "apps/web/features/landing/site/surface-kit.tsx",
+    "packages/views/apps/components/account-row.tsx",
+    "packages/views/apps/components/app-accounts-card.tsx",
+    "packages/views/apps/components/app-agents-card.tsx",
+    "packages/views/apps/components/app-capabilities-card.tsx",
+    "packages/views/apps/components/app-detail-page.tsx",
     "packages/views/apps/components/directory-card.tsx",
     "packages/views/apps/components/disconnect-account-dialog.tsx",
     "packages/views/dev-toolbar/actions-panel.tsx",

@@ -20,6 +20,11 @@ Companion to [FORK-FEATURES.md](FORK-FEATURES.md) and [FORK-MAP.md](FORK-MAP.md)
 | 3 | Migrations | Upstream `814..819` renumbered to `99zzzz83..88` (past the fork's `99zzzz82`) in `server/cmd/migrate/renumber-map.json`; the three index migrations are registered in `concurrentIndexCleanups`. Fork `814..819` stay at their numbers. |
 | 4 | `HasPendingTaskForIssueAndAgent` (`#12644`) | Adopt upstream `HasUnstartedTaskForIssueAndAgent`; keep the fork `HasPendingTaskForIssueAndAgentAtStep` and related queries. |
 | 5 | `issue_snoozed` inbox type (MUL-11141) | Adopt; added to the fork inbox classification test as always-on. |
+| 6 | Unclaimed-run handling (`#12688`, `#12707`, MUL-10519, MUL-10597) | Adopt `reconcileUnclaimedRuns`, `followHandoffStep` and `createDirectWorkflowHandoffTask`. The fork's handoff intents settle through `EnqueueWorkflowHandoffRunInTx` (same admission in the intent's transaction); a run parked behind channel media is replaced, not moved. The fork stop-previous-assignee default (CHE-12534) and the CHE-11873 supersede-on-complete rule win: the owner's own run does not rebind its queued duplicates. The edge and route in-transaction moves keep `CancelStaleStepRunsInTx` for agent steps. |
+| 7 | Cron DST (`wallClockSchedule`) | Adopt upstream cron(8) behavior; a fixed-time rule fires once in a repeated hour and at the jump for a skipped time. The fork wakeup DST test is updated to match. |
+| 8 | Comment routing | Keep the fork `invalid_agent_mentions` refusal and the strict agent-comment wake policy; two upstream outcome tests are adapted (422 for a missing agent, policy off for the implicit squad-leader route). |
+| 9 | Search ordering (`activity_at`) | Adopt upstream recency blend; `searchIssueSource` projects `last_activity_at`. |
+| 10 | Test guards | `UPSTREAM_ALLOWLIST` gains 6 UI files (`apps/web/app/cli/authorize`, five `packages/views/apps/components`); `route_write_scope_audit_test.go` audits the new `cli-login`, `cli-login-code`, Lark app, inbox snooze and daemon `gc-check` routes; the upstream `ExecDDL` guard lists the 61 fork test files that still send schema changes directly (convert and delist as follow-up). |
 
 ## v0.14.3 -> v0.15.0 Overlap Dispositions (CHE-12509, 2026-12-12)
 

@@ -369,6 +369,14 @@ func TestCreateComment_AgentHandoffRoute(t *testing.T) {
 			case "blocked":
 				content += " " + agentMention("Missing", "00000000-0000-4000-8000-000000000001")
 			}
+			if tc.next == "blocked" {
+				// The fork refuses a mention of an agent that does not exist
+				// (invalid_agent_mentions) instead of saving the comment and
+				// reporting a blocked outcome.
+				req := agentRequest(http.MethodPost, "/api/issues/"+issue+"/comments", map[string]any{"content": content, "parent_id": parent}, worker, task)
+				testutil.Call(t, testHandler.CreateComment, withURLParam(req, "id", issue)).Want(http.StatusUnprocessableEntity)
+				return
+			}
 			got := postAgentComment(t, issue, worker, task, map[string]any{"content": content, "parent_id": parent})
 			if got.NoAgentRoute != tc.noRoute {
 				t.Fatalf("no_agent_route = %v, want %v, outcomes = %+v", got.NoAgentRoute, tc.noRoute, got.TriggerOutcomes)
@@ -395,6 +403,10 @@ func TestCreateComment_NoAgentRouteSkipsSquadAndHumanHandoffs(t *testing.T) {
 		{"waiting for a person", handoffMention("member", "Owner", testUserID) + " please approve", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// The strict agent-comment wake policy suppresses an implicit route to
+			// the leader and reports it as a blocked outcome; this case is the
+			// direct-handoff routing the policy leaves off.
+			setAgentCommentWakePolicyForTest(t, false)
 			f := newSquadHandoffFixture(t, service.SquadHandoffModeDirect)
 			leaderTask := dbfx.Task(t, f.leaderID, testutil.Cols{
 				"runtime_id": f.leaderRuntime, "issue_id": f.issueID, "status": "completed",

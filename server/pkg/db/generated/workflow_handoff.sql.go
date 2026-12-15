@@ -320,6 +320,7 @@ WHERE issue_id = $3
   AND cardinality(coalesced_comment_ids) = 0
   AND context->>'wakeup_id' IS NULL
   AND squad_id IS NULL
+  AND COALESCE(context->>'channel_issue_media_pending', '') <> 'true'
   AND EXISTS (
       SELECT 1 FROM issue
       WHERE issue.id = $3

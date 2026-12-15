@@ -1313,7 +1313,7 @@ func searchIssueSource(wsParam string, likeParams []string, hasDriving bool, num
 		}
 	}
 	return fmt.Sprintf(`(
-		SELECT i.id, i.workspace_id, i.status, i.updated_at, i.number, i.project_id,
+		SELECT i.id, i.workspace_id, i.status, i.updated_at, i.last_activity_at, i.number, i.project_id,
 			ist.title_folded AS title, ist.description_folded AS description,
 			ist.title_accents, ist.description_accents
 		FROM (

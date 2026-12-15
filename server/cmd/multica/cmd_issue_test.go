@@ -2642,7 +2642,7 @@ func TestResolveIssuePathRef(t *testing.T) {
 
 	for input, want := range map[string]string{
 		"MUL-1852":                             "MUL-1852",
-		" mul-0042 ":                           "MUL-42",
+		" mul-0042 ":                           "MUL-42", //nolint:gocritic // the padded key is the input under test
 		"1881A167-4BB6-4602-944B-F40CE4192FE6": "1881a167-4bb6-4602-944b-f40ce4192fe6",
 	} {
 		got, err := resolveIssuePathRef(context.Background(), client, input)

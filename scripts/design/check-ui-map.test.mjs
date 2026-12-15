@@ -366,6 +366,7 @@ const REPORTED_FILES = [
   "apps/web/app/(landing)/terms/page.tsx",
   "apps/web/app/[workspaceSlug]/(dashboard)/issues/[id]/deliverables/[name]/page.tsx",
   "apps/web/app/apps/return/page.tsx",
+  "apps/web/app/cli/authorize/page.tsx",
   "apps/web/components/i18n/bundles/en.tsx",
   "apps/web/components/i18n/bundles/es.tsx",
   "apps/web/components/i18n/bundles/fr.tsx",
@@ -403,6 +404,11 @@ const REPORTED_FILES = [
   "apps/web/features/landing/site/site-page.tsx",
   "apps/web/features/landing/site/surface-kit.tsx",
   "apps/web/app/oauth/authorize/page.tsx",
+  "packages/views/apps/components/account-row.tsx",
+  "packages/views/apps/components/app-accounts-card.tsx",
+  "packages/views/apps/components/app-agents-card.tsx",
+  "packages/views/apps/components/app-capabilities-card.tsx",
+  "packages/views/apps/components/app-detail-page.tsx",
   "packages/views/apps/components/directory-card.tsx",
   "packages/views/apps/components/disconnect-account-dialog.tsx",
   "packages/views/dev-toolbar/actions-panel.tsx",
@@ -428,10 +434,10 @@ const REPORTED_FILES = [
 ];
 const REPORTED_ROUTES = ["issues/:id/deliverables/:name"];
 
-test("the upstream allowlist is exactly the files and routes reported by CHE-9575, CHE-11436, CHE-11951, and CHE-12509", () => {
+test("the upstream allowlist is exactly the files and routes reported by CHE-9575, CHE-11436, CHE-11951, CHE-12509, and CHE-12848", () => {
   assert.deepEqual([...UPSTREAM_ALLOWLIST.paths].sort(), [...REPORTED_FILES].sort());
   assert.deepEqual([...UPSTREAM_ALLOWLIST.routes].sort(), [...REPORTED_ROUTES].sort());
-  assert.equal(UPSTREAM_ALLOWLIST.paths.length + UPSTREAM_ALLOWLIST.routes.length, 73);
+  assert.equal(UPSTREAM_ALLOWLIST.paths.length + UPSTREAM_ALLOWLIST.routes.length, 79);
 });
 
 test("the committed map has no glob in an upstream entry and owns each allowlisted file exactly", () => {

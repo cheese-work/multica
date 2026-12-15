@@ -28,6 +28,8 @@ import (
 //     once the write's run is decided. Moving them here, before that
 //     transaction, would let a daemon claim one already bound to the entered
 //     step, and the handoff would queue a second run for the same step.
+//   - The owner's own run made the write: its queued duplicates stay where
+//     they are, and completing the run supersedes them (CHE-11873).
 //   - Otherwise the owner keeps the work, and its runs move to the step the
 //     issue is on now, so a run started later can act on it instead of being
 //     refused as working a step the issue left (MUL-10597).
@@ -50,6 +52,10 @@ func (h *Handler) reconcileUnclaimedRuns(ctx context.Context, prev, issue db.Iss
 	case prev.Status == issue.Status, handoff:
 	case leftInReview(ctx, h.Queries, prev, issue):
 		h.cancelUnclaimedRuns(ctx, issue, prevAgent, actorType, actorID, "left_in_review")
+	case actorType == "agent" && actorID == uuidToString(prevAgent):
+		// The owner's own run moved the issue on. Its queued duplicates stay on
+		// the step they were queued for, where completing the run supersedes
+		// them (CHE-11873), instead of moving to run the next step twice.
 	default:
 		h.rebindUnclaimedRuns(ctx, prev, issue)
 	}

@@ -120,9 +120,9 @@ func TestDecodeConfigFields_TagNames(t *testing.T) {
 		Untagged   string
 		OmitOnly   string `json:",omitempty"`
 		Ignored    string `json:"-"`
-		DashKey    string `json:"-,"`
+		DashKey    string `json:"-,"` //nolint:staticcheck // SA5008: the "-" key is the case under test
 		Explicit   string `json:"explicit,omitempty"`
-		unexported string
+		unexported string //nolint:unused // encoding/json skips it; the case under test
 	}
 	var target tagged
 	unknown, err := decodeConfigFields([]byte(`{

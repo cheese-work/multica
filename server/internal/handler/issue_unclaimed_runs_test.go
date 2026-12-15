@@ -92,7 +92,9 @@ func TestUnclaimedRunsOfThePreviousOwnerAreCancelledOnReassign(t *testing.T) {
 	comment := f.commentRun(t, holder, "in_progress")
 	otherQueued := f.task(t, other, nil)
 
-	updateIssueForTest(t, f.issueID, map[string]any{"assignee_type": "agent", "assignee_id": next}).Want(http.StatusOK)
+	// The fork stops the previous assignee's runs, claimed ones too, by default
+	// (CHE-12534); opting out leaves reconcileUnclaimedRuns alone to decide.
+	updateIssueForTest(t, f.issueID, map[string]any{"assignee_type": "agent", "assignee_id": next, "stop_previous_assignee_runs": false}).Want(http.StatusOK)
 
 	wantRunStatus(t, "previous owner's queued run", queued, "cancelled")
 	wantRunStatus(t, "previous owner's running run", running, "running")

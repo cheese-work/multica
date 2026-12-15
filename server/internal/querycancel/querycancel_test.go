@@ -55,10 +55,8 @@ func TestRecordIgnoresCallsNotCanceledByRequest(t *testing.T) {
 		name     string
 		queryCtx func(request context.Context) context.Context
 	}{
-		{"detached from request", func(request context.Context) context.Context {
-			// Like inboxread's guard: WithoutCancel keeps the marker value.
-			return context.WithoutCancel(request)
-		}},
+		// Like inboxread's guard: WithoutCancel keeps the marker value.
+		{"detached from request", context.WithoutCancel},
 		{"child timeout expired first", func(request context.Context) context.Context {
 			ctx, cancel := context.WithTimeout(request, time.Nanosecond)
 			t.Cleanup(cancel)

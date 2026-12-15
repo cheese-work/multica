@@ -76,7 +76,9 @@ func TestRoutingWriteRefusesFixedRoutesAndKeepsStoredGates(t *testing.T) {
 		}
 	}
 
-	// Routing on with the fixed routes cleared explicitly is accepted.
+	// Routing on with the fixed routes cleared explicitly is accepted. A reused
+	// response would keep the old routes the new one omits.
+	saved = IssueWorkflowResponse{}
 	setWorkflowHandoff(t, wf.ID, "in_review", map[string]any{
 		"handler": map[string]any{"type": "agent", "id": agentID}, "route_by_instructions": true,
 	}).Want(http.StatusOK).JSON(&saved)
