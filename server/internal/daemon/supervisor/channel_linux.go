@@ -45,6 +45,13 @@ func NewSocketPair() (parentConn *os.File, childFD *os.File, err error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("create supervisor socketpair: %w", err)
 	}
+	// Only the supervisor's end is non-blocking: that makes it pollable, so read
+	// deadlines and ctx aborts work. The worker's end stays blocking.
+	if err := unix.SetNonblock(fds[0], true); err != nil {
+		_ = unix.Close(fds[0])
+		_ = unix.Close(fds[1])
+		return nil, nil, fmt.Errorf("make supervisor socket pollable: %w", err)
+	}
 	return os.NewFile(uintptr(fds[0]), "supervisor-parent"),
 		os.NewFile(uintptr(fds[1]), "supervisor-child"),
 		nil

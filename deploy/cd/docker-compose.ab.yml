@@ -56,6 +56,12 @@ services:
     extends:
       file: docker-compose.selfhost.yml
       service: frontend
+    # !override, same reason as `ports`: the base `frontend` declares
+    # `depends_on: [backend]` and `extends` would carry it over, so
+    # `compose start frontend-blue` would also start the dormant pre-A/B base
+    # `backend`. Depend only on this slot's own backend.
+    depends_on: !override
+      - backend-blue
     ports: !override
       - "127.0.0.1:${FRONTEND_BLUE_PORT:-13001}:3000"
     environment:
@@ -72,6 +78,12 @@ services:
     extends:
       file: docker-compose.selfhost.yml
       service: frontend
+    # !override, same reason as `ports`: the base `frontend` declares
+    # `depends_on: [backend]` and `extends` would carry it over, so
+    # `compose start frontend-green` would also start the dormant pre-A/B base
+    # `backend`. Depend only on this slot's own backend.
+    depends_on: !override
+      - backend-green
     ports: !override
       - "127.0.0.1:${FRONTEND_GREEN_PORT:-13002}:3000"
     environment:

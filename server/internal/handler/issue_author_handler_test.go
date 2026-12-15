@@ -39,18 +39,24 @@ func newAuthorCase(t *testing.T) authorCase {
 }
 
 // route stores capability_routing for the test workspace and removes it after.
-func (c authorCase) route(t *testing.T, author string) {
+func (c authorCase) route(t *testing.T, author string) { c.routeType(t, "feat", author) }
+
+// routeType is route for another issue type.
+func (c authorCase) routeType(t *testing.T, typ, author string) {
 	t.Helper()
-	table, _ := json.Marshal(map[string]any{"feat": map[string]any{"author": author, "reviewers": []string{c.reviewer}}})
+	table, _ := json.Marshal(map[string]any{typ: map[string]any{"author": author, "reviewers": []string{c.reviewer}}})
 	dbfx.Exec(t, `UPDATE workspace SET settings = settings || jsonb_build_object('capability_routing', $2::jsonb) WHERE id = $1`, testWorkspaceID, string(table))
 	t.Cleanup(func() {
 		dbfx.Exec(t, `UPDATE workspace SET settings = settings - 'capability_routing' WHERE id = $1`, testWorkspaceID)
 	})
 }
 
-func (c authorCase) issue(t *testing.T) string {
+func (c authorCase) issue(t *testing.T) string { return c.issueTitled(t, "feat(x): author handler") }
+
+// issueTitled is issue with another title, so another issue type.
+func (c authorCase) issueTitled(t *testing.T, title string) string {
 	t.Helper()
-	return dbfx.Issue(t, "feat(x): author handler", testutil.Cols{"project_id": c.projectID, "status": "todo"})
+	return dbfx.Issue(t, title, testutil.Cols{"project_id": c.projectID, "status": "todo"})
 }
 
 func authorOf(t *testing.T, issueID string) (typ, id string, found bool) {

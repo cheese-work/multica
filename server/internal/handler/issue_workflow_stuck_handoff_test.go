@@ -124,6 +124,9 @@ func TestAuthorHandler_RunCompletionScopesTheRouterExclusion(t *testing.T) {
 			c := newAuthorCase(t)
 			c.route(t, c.authorID)
 			c.setRouter(t, c.otherAuthor)
+			// need_decision is a routing step here: an override of a step that is
+			// not one routes nothing (CHE-12670).
+			dbfx.Exec(t, `UPDATE workspace SET settings = jsonb_set(settings, '{background_agents,routing,statuses}', '["todo","need_decision"]'::jsonb) WHERE id = $1`, testWorkspaceID)
 			issueID := c.issue(t)
 			updateIssueForTest(t, issueID, map[string]any{"status": "in_progress"}).Want(http.StatusOK)
 			dbfx.Exec(t, `UPDATE workspace SET settings = jsonb_set(settings, '{background_agents,routing,overrides}', jsonb_build_object($2::text, $3::text)) WHERE id = $1`,
