@@ -234,6 +234,7 @@ SELECT id, agent_id, status, started_at, created_at
 FROM agent_task_queue
 WHERE issue_id = $1
   AND status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred')
+  AND NOT (status = 'queued' AND COALESCE(cardinality(coalesced_comment_ids), 0) > 0)
   AND (
     ($2::text = 'agent' AND agent_id = $3)
     OR ($2::text = 'squad' AND squad_id = $3)
@@ -255,8 +256,11 @@ type ListAssigneeRunsForHandoffRow struct {
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
 
-// Preview and explicit stop must cover every unfinished run of the previous
-// assignee, including stage handoffs still waiting for a pending queue slot.
+// Preview and stop cover every unfinished run of the previous assignee,
+// including stage handoffs still waiting for a pending queue slot. The one
+// exception is a queued run that absorbed a person's comment or mention
+// (coalesced_comment_ids): it holds the only copy of that ask, so it stays
+// (CHE-12369, CHE-12534). A started run is in flight and always stops.
 func (q *Queries) ListAssigneeRunsForHandoff(ctx context.Context, arg ListAssigneeRunsForHandoffParams) ([]ListAssigneeRunsForHandoffRow, error) {
 	rows, err := q.db.Query(ctx, listAssigneeRunsForHandoff, arg.IssueID, arg.AssigneeType, arg.AssigneeID)
 	if err != nil {

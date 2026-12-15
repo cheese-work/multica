@@ -154,6 +154,7 @@ describe("TokensTab inline creation & convergence flow", () => {
     expect(isMcpOnlyToken({ scopes: ["full"] })).toBe(false);
     expect(isMcpOnlyToken({ scopes: undefined })).toBe(false);
     expect(isMcpOnlyToken({ scopes: [] })).toBe(false);
+    expect(isMcpOnlyToken({ scopes: ["issues:read"] })).toBe(false);
 
     apiMock.listPersonalAccessTokens.mockResolvedValueOnce([
       EXISTING_TOKEN,
@@ -172,5 +173,43 @@ describe("TokensTab inline creation & convergence flow", () => {
     renderWithI18n(<TokensTab />);
     expect(await screen.findByText("Existing CLI")).toBeInTheDocument();
     expect(screen.queryByText("Claude Code · Acme")).not.toBeInTheDocument();
+  });
+
+  it("lists an issues:read token in Tokens so it can be revoked, apart from MCP tokens", async () => {
+    const user = userEvent.setup();
+    const issuesRead = {
+      id: "tok-issues",
+      name: "Read-only reader",
+      token_prefix: "mul_iss1",
+      scopes: ["issues:read" as const],
+      expires_at: null,
+      last_used_at: null,
+      created_at: "2026-10-03T00:00:00Z",
+    };
+    const mcp = {
+      id: "tok-mcp",
+      name: "Claude Code · Acme",
+      token_prefix: "mul_mcp1",
+      scopes: ["mcp:read" as const],
+      workspace_id: "ws-1",
+      expires_at: null,
+      last_used_at: null,
+      created_at: "2026-10-02T00:00:00Z",
+    };
+    expect(isMcpOnlyToken(issuesRead)).toBe(false);
+    expect(isMcpOnlyToken(mcp)).toBe(true);
+    apiMock.listPersonalAccessTokens
+      .mockResolvedValueOnce([issuesRead, mcp])
+      .mockResolvedValueOnce([mcp]);
+
+    renderWithI18n(<TokensTab />);
+    expect(await screen.findByText("Read-only reader")).toBeInTheDocument();
+    expect(screen.queryByText("Claude Code · Acme")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Revoke Read-only reader" }));
+    await user.click(await screen.findByRole("button", { name: "Revoke" }));
+    await waitFor(() => {
+      expect(apiMock.revokePersonalAccessToken).toHaveBeenCalledWith("tok-issues");
+    });
   });
 });

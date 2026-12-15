@@ -23,6 +23,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/daemon/broker"
 	"github.com/multica-ai/multica/server/internal/daemon/repocache"
 	"github.com/multica-ai/multica/server/internal/daemon/sandbox"
+	"github.com/multica-ai/multica/server/internal/guard"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 	"github.com/multica-ai/multica/server/pkg/redact"
 )
@@ -211,6 +212,12 @@ func (d *Daemon) launchRunBroker(ctx context.Context, policy resolvedRunSandboxP
 	rb, err := applyRunBroker(policy.Mode, policy.Isolated, d.resolveBrokerConfig(ctx, task.WorkspaceID), d.brokerTokenSourceForPolicy(task, policy), task, workDir, agentEnv, log)
 	if err != nil {
 		return nil, nil, fmt.Errorf("prepare run broker: %w", err)
+	}
+	if rb != nil && rb.b != nil {
+		rb.b.SetMergeGuards(broker.MergeGuards{
+			Authors:     d.client.BrokerPRAuthors(task.ID),
+			RepoAllowed: d.client.BrokerRepoAllowed(task.WorkspaceID),
+		})
 	}
 	proxy, err := startRunReadProxy(d.client, task, rb, agentEnv, restricted, log)
 	if err != nil {
@@ -434,12 +441,20 @@ type runBroker struct {
 
 	mu     sync.Mutex
 	b      *broker.Broker
-	pinned bool
+	pinned map[string]bool // lower-case owner/repo of each owned checkout the broker holds a pin for
 	closed bool
 	fenced bool
 }
 
 func launchAuthorityForTask(task Task, cfg *BrokerConfig) broker.LaunchAuthority {
+	la := launchAuthorityForTaskRepos(task, cfg)
+	if task.Agent != nil && strings.TrimSpace(task.Agent.Name) != "" {
+		la.AgentSegment = repocache.AgentBranchSegment(task.Agent.Name)
+	}
+	return la
+}
+
+func launchAuthorityForTaskRepos(task Task, cfg *BrokerConfig) broker.LaunchAuthority {
 	if task.EffectiveProfile() == "elevated" {
 		return broker.LaunchAuthority{
 			TaskID:   task.ID,
@@ -575,24 +590,33 @@ type brokerCheckout struct {
 	Elevation *broker.Elevation
 }
 
-func (rb *runBroker) isPinned() bool {
+// isPinned reports whether the broker already holds a pin for the repository
+// repoURL names. A run that works in several repositories pins each one at its
+// own first owned checkout.
+func (rb *runBroker) isPinned(repoURL string) bool {
 	if rb == nil {
 		return false
 	}
+	slug, _ := strings.CutPrefix(repocache.RepoIdentity(repoURL), "github.com/")
 	rb.mu.Lock()
 	defer rb.mu.Unlock()
-	return rb.pinned
+	return rb.pinned[slug]
 }
 
-// start atomically pins the broker to the run's first owned checkout; later
-// calls change nothing.
+// start atomically pins the broker to the first owned checkout of the
+// repository c names: the run's first checkout becomes the broker's default
+// pin, and a checkout of another repository the launch authority allows adds
+// its own pin. A repeat for a pinned repository changes nothing.
 func (rb *runBroker) start(c brokerCheckout) error {
 	rb.mu.Lock()
 	defer rb.mu.Unlock()
-	if rb.closed || rb.pinned || rb.b == nil {
+	if rb.closed || rb.b == nil {
 		return nil
 	}
 	slug, ok := strings.CutPrefix(repocache.RepoIdentity(c.RepoURL), "github.com/")
+	if rb.pinned[slug] {
+		return nil
+	}
 	id, known := rb.cfg.RepoIDs[slug]
 	if !ok || !known {
 		return fmt.Errorf("broker: no GitHub repository ID configured for %s", c.RepoURL)
@@ -607,7 +631,10 @@ func (rb *runBroker) start(c brokerCheckout) error {
 	if source, ok := rb.tokens.Source.(*serverTokenSource); ok && c.LaunchPath != "" {
 		source.setLaunchPathForRepo(id, c.LaunchPath)
 	}
-	rb.pinned = true
+	if rb.pinned == nil {
+		rb.pinned = map[string]bool{}
+	}
+	rb.pinned[slug] = true
 	return nil
 }
 
@@ -695,7 +722,7 @@ func (d *Daemon) startRunBroker(ctx context.Context, t activeRepoCheckoutTask, r
 		t.Broker.Close()
 		return err
 	}
-	if t.Broker.isPinned() {
+	if t.Broker.isPinned(req.URL) {
 		return nil
 	}
 	bare := d.repoCache.BarePath(req.WorkspaceID, req.URL)
@@ -821,4 +848,56 @@ func upstreamFromTokenRefusal(body string) *broker.UpstreamError {
 		up.Message = "reason: " + reason
 	}
 	return up
+}
+
+// BrokerRepoAllowed returns the check a merge makes against the workspace guard
+// policy's repository_allowlist. It reads the workspace settings from the
+// server on every call, so a policy edit applies at once and a cached copy is
+// never trusted. A failed read, or an answer with no settings at all, refuses:
+// only settings that arrive and name no policy confirm that none exists.
+func (c *Client) BrokerRepoAllowed(workspaceID string) func(ctx context.Context, repo string) error {
+	return func(ctx context.Context, repo string) error {
+		resp, err := c.GetWorkspaceRepos(ctx, workspaceID)
+		if err != nil {
+			return fmt.Errorf("repository allowlist: workspace settings unavailable: %w", err)
+		}
+		return repoAllowedBySettings(resp.Settings, repo)
+	}
+}
+
+func repoAllowedBySettings(settings []byte, repo string) error {
+	if len(settings) == 0 {
+		return errors.New("repository allowlist: the server sent no workspace settings")
+	}
+	var stored struct {
+		GuardPolicy json.RawMessage `json:"guard_policy"`
+	}
+	if err := json.Unmarshal(settings, &stored); err != nil {
+		return errors.New("repository allowlist: unreadable workspace settings")
+	}
+	if len(stored.GuardPolicy) == 0 || string(stored.GuardPolicy) == "null" {
+		return nil
+	}
+	policy, err := guard.ParsePolicy(stored.GuardPolicy)
+	if err != nil {
+		return errors.New("repository allowlist: invalid workspace policy")
+	}
+	return policy.CheckRepository(repo)
+}
+
+// BrokerPRAuthors returns the broker's merge guard that reads who wrote a PR's
+// head, from the server, for taskID. The server answers only for a PR linked to
+// the task's own issue.
+func (c *Client) BrokerPRAuthors(taskID string) func(ctx context.Context, repo string, number int, head string) (broker.PRAuthors, error) {
+	return func(ctx context.Context, repo string, number int, head string) (broker.PRAuthors, error) {
+		q := url.Values{"repo": {repo}, "pr": {strconv.Itoa(number)}, "head": {head}}
+		var resp struct {
+			MergerAgentID  string   `json:"merger_agent_id"`
+			AuthorAgentIDs []string `json:"author_agent_ids"`
+		}
+		if err := c.getJSON(ctx, fmt.Sprintf("/api/daemon/tasks/%s/pr-authors?%s", url.PathEscape(taskID), q.Encode()), &resp); err != nil {
+			return broker.PRAuthors{}, err
+		}
+		return broker.PRAuthors{MergerAgentID: resp.MergerAgentID, AuthorAgentIDs: resp.AuthorAgentIDs}, nil
+	}
 }

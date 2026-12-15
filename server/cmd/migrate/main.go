@@ -194,6 +194,9 @@ var concurrentIndexCleanups = map[string]string{
 	"99zzzz40_inbox_item_active_unread_idx":                     "idx_inbox_item_active_unread",
 	"99zzzz41_inbox_item_active_snoozed_idx":                    "idx_inbox_item_active_snoozed",
 	"99zzzz42_inbox_item_active_list_idx":                       "idx_inbox_item_active_list",
+	"99zzzz86_recovery_claim_open_idx":                          "recovery_claim_open_idx",
+	"99zzzz87_agent_task_queue_retry_of_idx":                    "idx_agent_task_queue_retry_of",
+	"99zzzz88_agent_task_queue_rerun_of_idx":                    "idx_agent_task_queue_rerun_of",
 	"99zzzz24_issue_step_watchdog_action_recovery_monitor_idx":  "issue_step_watchdog_action_recovery_monitor_idx",
 	"975_chat_session_chain_root_idx":                           "idx_chat_session_chain_root",
 	"999z_decision_backing_lane_uidx":                           "decision_backing_lane_member_topic_uidx",
@@ -217,6 +220,7 @@ var concurrentIndexCleanups = map[string]string{
 	"9999976_plugin_guard_metadata_key_declared_index":     "idx_plugin_guard_metadata_key_declared",
 	"9999978_issue_wakeup_receipt_started_legacy_pr_idx":   "idx_issue_wakeup_receipt_started_legacy_pr",
 	"9999981_workflow_gate_evaluation_workflow_index":      "idx_workflow_gate_evaluation_workflow_created",
+	"9999983_workflow_dispatch_decision_workspace_index":   "idx_workflow_dispatch_decision_workspace_observed",
 	"99zzzz27_decision_request_live_intent_idx":            "idx_decision_request_live_intent",
 	"99zzzz28_issue_wakeup_receipt_dirty_mergeability_idx": "idx_issue_wakeup_receipt_started_dirty_mergeability",
 	"910_ask_guard_event_intent_target_index":              "idx_ask_guard_event_intent_target",
@@ -410,6 +414,8 @@ var concurrentIndexCleanups = map[string]string{
 	"99zzzz53_issue_notify_cursor_workspace_idx": "idx_issue_notify_cursor_workspace_id",
 	// v0.15.0 upstream sync (CHE-12509): upstream 789-813 renumbered to
 	// 99zzzz58-99zzzz82 (same suffixes).
+	// CHE-12943: per-owner WIP start stamp.
+	"99zzzz85_issue_wip_owner_idx":                              "idx_issue_wip_owner",
 	"99zzzz82_mcp_call_log_user_idx":                            "idx_mcp_call_log_user",
 	"99zzzz81_mcp_oauth_grant_user_id_idx":                      "idx_mcp_oauth_grant_user_id",
 	"99zzzz80_mcp_oauth_token_user_idx":                         "idx_mcp_oauth_token_user",

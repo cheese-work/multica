@@ -714,6 +714,7 @@
       "passkeys": "Passkeys",
       "export_privacy": "Export Privacy",
       "provider_breakers": "Provider breakers",
+      "recovery_claims": "Reclamaciones de recuperación",
       "background_agents": "Background agents",
       "personal_background_agents": "Background agents",
       "guard": "Guardia"
@@ -1255,6 +1256,9 @@
     "auto_compact_readonly_on": "On, at {{threshold}}%",
     "auto_compact_readonly_on_tokens": "On, at {{small}} / {{large}} tokens",
     "auto_compact_readonly_off": "Off",
+    "run_guards_effective_label": "Run guards in force",
+    "run_guards_effective_hint": "What the server enforces, after every precedence rule. A guard set to off stays off when the runaway guard is on.",
+    "run_guards_effective_value": "Runaway {{runaway}} · run budget {{runBudget}} · weekly {{weekly}} (max {{weeklyMax}} runs) · stop-loss {{stopLoss}} ({{stopLossRuns}} runs, {{stopLossTokens}} tokens)",
     "agent_decisions_label": "Agent decisions",
     "agent_decisions_hint": "Agents may decide allowlisted gates for you. Each decision shows in the daily brief with a 24 h veto.",
     "agent_decisions_stopped_title": "Decisions were stopped automatically",
@@ -1273,6 +1277,20 @@
     "idle_guard_hours_label": "After (hours)",
     "idle_guard_hours_invalid": "Enter a whole number from 1 to 72.",
     "idle_guard_readonly": "{{mode}}, after {{hours}} h",
+    "idle_guard_minutes_label": "After (minutes, optional)",
+    "idle_guard_minutes_invalid": "Enter a whole number from 30 to 4320, or leave empty to use hours.",
+    "idle_guard_readonly_minutes": "{{mode}}, after {{minutes}} min",
+    "idle_guard_action_label": "When idle",
+    "idle_guard_action_move": "Move the issue",
+    "idle_guard_action_redispatch": "Redispatch once",
+    "liveness_label": "Liveness reconciler",
+    "liveness_hint": "Every 5 minutes, re-runs agent-owned issues that have no run, wakeup or decision wait. Shadow only logs.",
+    "liveness_off": "Off",
+    "liveness_shadow": "Shadow",
+    "liveness_active": "Active",
+    "liveness_minutes_label": "Orphaned after (minutes)",
+    "liveness_minutes_invalid": "Enter a whole number from 1 to 1440.",
+    "liveness_readonly": "{{mode}}, after {{minutes}} min",
     "scheduling_label": "Scheduling",
     "scheduling_hint": "Pausing stops every agent from claiming new runs. Running tasks finish; queued work waits.",
     "scheduling_pause_action": "Pause workspace",
@@ -3003,6 +3021,49 @@
     "resetting": "Resetting…",
     "reset_success": "Breaker reset.",
     "reset_error": "Could not reset the breaker."
+  },
+  "recovery_claims": {
+    "description": "Los reintentos automáticos esperan mientras las reclamaciones abiertas ocupan los espacios regulados. Conciliar libera las reclamaciones obsoletas sin tarea activa.",
+    "empty": "No hay reclamaciones de recuperación abiertas.",
+    "load_error": "No se pudieron cargar las reclamaciones de recuperación.",
+    "retry": "Reintentar",
+    "load_more": "Cargar más",
+    "columns": {
+      "state": "Estado",
+      "issue": "Incidencia",
+      "failed_task": "Tarea fallida",
+      "successor_task": "Tarea sucesora",
+      "age": "Antigüedad",
+      "slot": "Ranura",
+      "status": "Situación",
+      "actions": "Acciones"
+    },
+    "states": {
+      "claimed": "Reclamada",
+      "submitted": "Enviada",
+      "ambiguous": "Ambigua"
+    },
+    "status": {
+      "live": "Activa",
+      "stale": "Obsoleta",
+      "fresh": "Reciente"
+    },
+    "none": "—",
+    "reconcile_all": "Conciliar reclamaciones obsoletas",
+    "reconcile": "Conciliar",
+    "reconcile_label": "Conciliar la reclamación {{id}}",
+    "confirm_title": "¿Conciliar las reclamaciones de recuperación obsoletas?",
+    "confirm_description": "Las reclamaciones obsoletas sin tarea activa se marcan como conciliadas y dejan de ocupar un espacio. Una reclamación cuya tarea está en cola, enviada o en ejecución nunca se modifica. La acción queda en el registro de auditoría.",
+    "cancel": "Cancelar",
+    "confirm": "Conciliar",
+    "working": "Conciliando...",
+    "success": "Reclamaciones conciliadas: {{count}}.",
+    "error": "No se pudieron conciliar las reclamaciones de recuperación.",
+    "slot": {
+      "paced": "Cuenta para el límite",
+      "exempt": "Exenta (reanudación nativa)"
+    },
+    "more_remaining": "Se conciliaron las primeras. Pueden quedar más reclamos obsoletos; concilia de nuevo."
   },
   "process_routing": {
     "title": "Enrutamiento de solicitudes de proceso",

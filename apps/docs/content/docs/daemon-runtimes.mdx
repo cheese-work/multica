@@ -108,7 +108,7 @@ Each machine can hold one update schedule: a five-field cron, a time zone (defau
 
 When a newer release is available for a standalone CLI daemon, runtime owners and workspace admins can click **Update** on the **Runtimes** page. If the machine is running tasks and the daemon supports queued updates, the update is held without interrupting active work, and the **Runtimes** page shows **Updates when idle** with the running task count and a **Cancel** button across every runtime on that machine.
 
-Installation starts automatically once the last running task finishes. Only one unfinished update is allowed per machine; a queued update expires after 24 hours if the machine never becomes idle, and can be cancelled until installation begins. Daemons on older CLI versions without queue support refuse remote updates while busy; retry once the machine is idle. Daemons launched by Multica Desktop are managed by Desktop and upgraded with the Desktop app instead.
+Installation starts automatically once the last running task finishes. While an update is queued, the daemon stops claiming new tasks so running work can drain. If tasks are still running after one hour, it resumes claiming and keeps the update queued; set `MULTICA_DAEMON_UPDATE_DRAIN_TIMEOUT` to change that limit (a negative value disables the pause). Only one unfinished update is allowed per machine; a queued update expires after 24 hours if the machine never becomes idle, and can be cancelled until installation begins. Daemons on older CLI versions without queue support refuse remote updates while busy; retry once the machine is idle. Daemons launched by Multica Desktop are managed by Desktop and upgraded with the Desktop app instead.
 
 ## Dispatch and online status
 
@@ -434,6 +434,47 @@ multica runtime breaker reset <provider>
 `list` shows the state (`closed`, `open`, `half_open`, `draining`), failure count, opened time, next probe time, last probe time and mode (`probe` or `canary`) of each provider. `reset` force-closes the breaker and is limited to workspace owners and admins. The same data is available over the API: `GET /api/workspaces/{id}/provider-breakers` lists breakers and `POST /api/workspaces/{id}/provider-breakers/{provider}/reset` resets one.
 
 In the web app, **Settings → Provider breakers** shows the same state for every provider. Owners and admins see a **Reset** button behind a confirm dialog; other members see the state read-only.
+
+## Workflow failover [#workflow-failover]
+
+While a provider's circuit breaker holds its runs, a workflow can still assign work to an agent on that provider, and the work waits for the breaker. Workflow failover is an opt-in workspace setting, `workflow_failover`, that hands automatic workflow assignments to a configured healthy agent instead. It is off by default. With the setting missing, disabled, malformed or without a route for the agent, assignment is unchanged.
+
+It applies only when a workflow assigns an agent automatically (an author step including a sticky author, a routing agent, a static agent handler, and `agent_review`), and only while the original agent's provider breaker is held. It never reroutes an explicit assignment, a person, a squad, a step bound to the agent that signed a PASS, or a run that already started. It makes no provider call and no model decides; it is a database check when the workflow assigns. The claim-time breaker gate still applies to every run.
+
+```json
+{
+  "enabled": true,
+  "routes": {
+    "<original-agent-id>": [
+      { "agent_id": "<alternate-agent-id>", "runtime_id": "<alternate-runtime-id>" }
+    ]
+  }
+}
+```
+
+- A route is an ordered list for one original agent: the first eligible alternate wins, so list your preferred provider first. A healthy original agent keeps its work. A route holds at most 16 alternates, the setting at most 128 routes, and an alternate's own route is never followed.
+- Each alternate pins the runtime it must run on and must still be bound to it. Use separate routes for different host classes.
+- An alternate must be in the workspace, not archived or paused, on an online runtime, free of provider holds, role-scoped and access-permitted for the work, and on a provider whose breaker admits runs.
+- The provider is the model's origin, not the runtime that carries it: a Claude model on any runtime is Anthropic. A model with an unknown identity is never treated as healthy or independent.
+- For `agent_review`, an alternate must also be in a configured reviewer list, and the usual independence rules still exclude the author and the author's lab. If every independent reviewer is held, the issue moves to `blocked` with the reason `review-gate: provider diversity not satisfiable: reviewer pool exhausted by breaker` and no reviewer run starts. The workflow needs a `blocked` step. Closing the breaker does not resume it: move the issue to `agent_review` again after the breaker is closed.
+- Held non-review work with no eligible alternate stays with its agent and waits, as before.
+
+`workflow_failover` changes only through a `workspace.settings.patch` decision that a person approves. Preview it with `multica config propose workspace.settings --set 'workflow_failover:=<json>' --dry-run`. The approval is compare-and-swap, so it is refused if the stored value changed since the proposal. A generic settings save keeps the stored value.
+
+Each outcome is recorded: a `workflow_failover` activity on the issue (read it with `multica issue timeline <issue> --action workflow_failover --output json`) and a durable decision row, and a run created from the decision carries the same decision ID in its context. An assignment made without starting a run records the decision and creates no run.
+
+## Recovery claims [#recovery-claims]
+
+Automatic retries of failed runs wait while open recovery claims fill the workspace's paced slots. A claim normally settles when its retry task ends, and a background reaper settles claims whose writer stopped midway. If a claim stays open with nothing running behind it, it keeps holding a slot and blocks new retries.
+
+```bash
+multica recovery-claim list [--limit N] [--cursor <token> | --all]
+multica recovery-claim reconcile [--claim-id <id>]
+```
+
+`list` shows each open claim with its state, issue, failed and successor task, age, whether it counts toward the paced cap (`paced`) or is exempt (a `native_resume` claim: reconciling it frees no slot), and whether it is `live`, `stale`, or `fresh`. It returns one page of claims, oldest first; when more follow, it prints a `--cursor` token to continue from, and `--all` walks every page. The API returns a `next_cursor` (null on the last page) and takes it back as `?cursor=`, and **Settings → Recovery claims** has a **Load more** button. `reconcile` runs the reaper, then marks every stale claim with no live task as reconciled, which frees its slot. A claim whose task is queued, dispatched, or running, or whose autopilot run has not finished, is never changed. Both commands are limited to workspace owners and admins using their own login; run-scoped agent tokens are refused. The API is `GET /api/workspaces/{id}/recovery-claims` and `POST /api/workspaces/{id}/recovery-claims/reconcile`, and each reconcile is written to the audit log.
+
+In the web app, **Settings → Recovery claims** shows the same list. Owners and admins see a **Reconcile** button per stale claim and one for all of them, each behind a confirm dialog. Reconcile settles at most 200 claims per run; when more may remain, the CLI prints a note and Settings shows a notice, and you run it again.
 
 ## Troubleshooting an offline runtime
 

@@ -25,7 +25,7 @@ var epochIdent = []string{
 // bundle, which lists it as a prerequisite, unbundles. The root is deterministic
 // from the real parent's tree; a different result means the pin is wrong.
 func (b *Broker) seedRoot(ctx context.Context, work string) (int, error) {
-	s := b.pin.Synthetic
+	s := b.active.Synthetic
 	tree, err := b.git(ctx, work, nil, "rev-parse", "--verify", s.Parent+"^{tree}")
 	if err != nil {
 		return http.StatusInternalServerError, fmt.Errorf("synthetic base: parent tree: %s", firstLine(tree))
@@ -45,8 +45,8 @@ func (b *Broker) seedRoot(ctx context.Context, work string) (int, error) {
 // the pushed set, refuses the push, so no run commit reaches the real history
 // by any other path.
 func (b *Broker) translate(ctx context.Context, work, sha, msgFile string) (string, map[string]string, int, error) {
-	s := b.pin.Synthetic
-	limit := b.pin.MaxCommits
+	s := b.active.Synthetic
+	limit := b.active.MaxCommits
 	if limit <= 0 {
 		limit = defaultMaxCommits
 	}

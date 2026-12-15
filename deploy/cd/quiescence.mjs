@@ -300,6 +300,22 @@ function holderKey(pid, activityRows) {
 // parallel worker included, until it outlives the re-sample window).
 const KNOWN_BACKEND_TYPES = new Set(["client backend", "background worker", "walsender", "autovacuum worker"]);
 
+// CHE-13038: PostgreSQL's own autovacuum workers are postmaster-spawned and
+// cannot be stopped by draining the application colour. backend_type is
+// assigned by the postmaster (B_AUTOVAC_WORKER) and no client session, GUC or
+// connection string can set it, so it is the only attribute trusted here
+// (never application_name or the query text of a "client backend").
+//
+// A worker is "routine" unless its query carries the wraparound marker.
+// Postgres cancels routine workers when DDL asks for a conflicting lock, but a
+// wraparound worker never yields, so it stays a blocker in both gates.
+const AUTOVACUUM_BACKEND_TYPE = "autovacuum worker";
+const AUTOVACUUM_WRAPAROUND_MARKER = "(to prevent wraparound)";
+
+const isAutovacuumWorker = (row) => row.backendType === AUTOVACUUM_BACKEND_TYPE;
+const isWraparoundAutovacuum = (row) => isAutovacuumWorker(row) && String(row.query ?? "").includes(AUTOVACUUM_WRAPAROUND_MARKER);
+const isRoutineAutovacuum = (row) => isAutovacuumWorker(row) && !isWraparoundAutovacuum(row);
+
 function unknownBackendRows(state) {
   return state.activity.filter((row) => !KNOWN_BACKEND_TYPES.has(row.backendType));
 }
@@ -420,6 +436,14 @@ export function evaluatePassivePreflight(state, opts = {}) {
     return { admit: false, decision: "deferred_contention", reason: "a foreign advisory-lock holder is present", evidence: { advisoryLockHolders } };
   }
 
+  // CHE-13038: a wraparound autovacuum does not yield to DDL and outlives any
+  // re-sample window, so refuse before the caller drains anything. Routine
+  // autovacuum workers are tolerated here and again in the final gate.
+  const wraparoundAutovacuum = foreignActivity.filter(isWraparoundAutovacuum).map((row) => ({ ...row, ...holderEvidence(row) }));
+  if (wraparoundAutovacuum.length > 0) {
+    return { admit: false, decision: "deferred_contention", reason: "a wraparound autovacuum worker is present", evidence: { wraparoundAutovacuum } };
+  }
+
   // Same transient-holder rule: a parallel worker of a live query goes away.
   const unknownBackendTypes = describeUnknownBackends(state, opts.persistentHolderKeys);
   if (unknownBackendTypes.length > 0) {
@@ -467,13 +491,31 @@ export function evaluateFinalGate(state, opts = {}) {
   // foreign client holding that role's credentials from every check below.
   const fencedPids = new Set((opts.fencedPids ?? []).map(String));
 
+  // CHE-13038: routine autovacuum workers (see isRoutineAutovacuum) are
+  // exempt from the three per-session checks below — open transaction or
+  // snapshot, locks held by that pid, and the unfenced-session rule. A
+  // wraparound worker is never exempt. The exemption is by pid taken from
+  // this same observation's activity rows, so a lock whose pid has no
+  // routine-autovacuum activity row still denies.
+  //
+  // opts.strictAutovacuum turns the exemption off. migrate-supervised.sh
+  // uses it immediately before the migrator launches: a routine worker's
+  // snapshot (backend_xmin) and ShareUpdateExclusiveLock can make a
+  // CREATE INDEX CONCURRENTLY wait past the supervisor's 1s statement and
+  // lock limits, so launch waits (bounded) for the worker to finish. Fencing
+  // and rollback gates keep the exemption.
+  const autovacuumPids = opts.strictAutovacuum
+    ? new Set()
+    : new Set(foreignActivity.filter(isRoutineAutovacuum).map((row) => String(row.pid)));
+  const isExempt = (pid) => fencedPids.has(String(pid)) || autovacuumPids.has(String(pid));
+
   // Zero non-operation transactions/retained snapshots: any foreign
   // session with an open xact_start, OR any foreign session holding a
   // backend_xmin/backend_xid (a retained snapshot even without an open
   // xact_start, e.g. a REPEATABLE READ/SERIALIZABLE read-only
   // transaction or a long-running cursor), denies.
   const openTransactionsOrSnapshots = foreignActivity.filter((row) =>
-    !fencedPids.has(String(row.pid)) &&
+    !isExempt(row.pid) &&
     (row.xactStart !== null || row.backendXid !== null || row.backendXmin !== null),
   );
   if (openTransactionsOrSnapshots.length > 0) {
@@ -497,7 +539,7 @@ export function evaluateFinalGate(state, opts = {}) {
   // No unaccounted conflicting session-level locks/index ops. Idle
   // sessions with no open transaction/snapshot are OK only if fenced.
   // Any lock held by a pid not in that allowlist denies.
-  const unaccountedLocks = state.locks.filter((l) => !fencedPids.has(String(l.pid)));
+  const unaccountedLocks = state.locks.filter((l) => !isExempt(l.pid));
   if (unaccountedLocks.length > 0) {
     return {
       admit: false, decision: "final_gate_denied",
@@ -515,7 +557,7 @@ export function evaluateFinalGate(state, opts = {}) {
   // transaction/snapshot/lock — must be in the fenced allowlist. This is
   // the "idle sessions OK only if fenced" rule; an unfenced idle session
   // is an unknown/unaccounted consumer and denies.
-  const unfencedIdle = foreignActivity.filter((row) => !fencedPids.has(String(row.pid)));
+  const unfencedIdle = foreignActivity.filter((row) => !isExempt(row.pid));
   if (unfencedIdle.length > 0) {
     return {
       admit: false, decision: "final_gate_denied",
@@ -525,6 +567,56 @@ export function evaluateFinalGate(state, opts = {}) {
   }
 
   return { admit: true, decision: "final_gate_admitted", reason: "zero non-operation transactions, snapshots, prepared xacts, foreign locks, or unfenced sessions", evidence: {} };
+}
+
+const LAUNCH_RECHECK_INTERVAL_MS = 250;
+
+// runLaunchGate is the final gate for the instant before a migrator starts
+// (CHE-13038). It admits only a STRICT sample (no autovacuum exemption): a
+// routine worker's snapshot and ShareUpdateExclusiveLock can stall a
+// CREATE INDEX CONCURRENTLY past the migrator's 1s statement and lock limits.
+//
+// It retries only when the normal (exempting) gate would admit, i.e. the one
+// remaining blocker is a routine autovacuum worker. Any other denial, and any
+// failed observation, denies at once and is never retried into an admission.
+// The wait ends at one absolute deadline (start + waitMs): each probe is
+// bounded by what remains of it, and a clean retry sample that finished after
+// the deadline is not accepted.
+//
+// observe(remainingMs) must return a state bounded by remainingMs.
+export function runLaunchGate({ observe, now = () => Date.now(), sleep, waitMs, opts = {} }) {
+  const deadlineMs = now() + Math.max(0, waitMs);
+  let lastDenial = null;
+  let retries = 0;
+  for (;;) {
+    const remainingMs = deadlineMs - now();
+    if (lastDenial && remainingMs <= 0) return lastDenial;
+    const state = observe(Math.max(1, remainingMs));
+    const endMs = now();
+
+    const exempting = evaluateFinalGate(state, opts);
+    if (!exempting.admit) return exempting;
+
+    // The first sample is an ordinary final-gate sample. Only a RETRY must
+    // land inside the wait: a clean sample that arrives after it is late.
+    if (retries > 0 && endMs > deadlineMs) {
+      return {
+        admit: false, decision: "final_gate_denied",
+        reason: `launch gate sample finished after its ${waitMs}ms wait deadline; not accepted`, evidence: {},
+      };
+    }
+    const strict = evaluateFinalGate(state, { ...opts, strictAutovacuum: true });
+    if (strict.admit) return strict;
+
+    lastDenial = {
+      ...strict,
+      reason: `${strict.reason} (routine autovacuum worker still present within the ${waitMs}ms launch wait)`,
+    };
+    const sleepMs = Math.min(LAUNCH_RECHECK_INTERVAL_MS, deadlineMs - endMs);
+    if (sleepMs <= 0) return lastDenial;
+    sleep(sleepMs);
+    retries += 1;
+  }
 }
 
 // SampleTracker enforces the sampling/coverage rule during quiesce/migration:
@@ -1052,8 +1144,27 @@ function cliFinalGate(args) {
     }
   }
 
-  const state = observeQuiescenceState({ connInfo, queryTimeoutMs });
-  const result = evaluateFinalGate(state, { fencedPids });
+  // --launch-wait-ms N: the pre-migrator-launch gate (see runLaunchGate).
+  // It is strict about autovacuum and waits at most N ms for a routine
+  // worker to finish. Without it, a final-gate exempts routine autovacuum.
+  const launchWaitRaw = option("--launch-wait-ms", args, { required: false, fallback: undefined });
+  let result;
+  if (launchWaitRaw !== undefined) {
+    if (!/^\d+$/.test(launchWaitRaw)) {
+      process.stdout.write(`${JSON.stringify({ admit: false, decision: "final_gate_denied", reason: "--launch-wait-ms must be a non-negative integer (unknown state fails closed)", evidence: {} })}\n`);
+      process.exitCode = 1;
+      return;
+    }
+    result = runLaunchGate({
+      observe: (remainingMs) => observeQuiescenceState({ connInfo, queryTimeoutMs: Math.max(100, Math.min(queryTimeoutMs, remainingMs)) }),
+      sleep: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
+      waitMs: Number(launchWaitRaw),
+      opts: { fencedPids },
+    });
+  } else {
+    const state = observeQuiescenceState({ connInfo, queryTimeoutMs });
+    result = evaluateFinalGate(state, { fencedPids, strictAutovacuum: args.includes("--strict-autovacuum") });
+  }
   if (droppedSessions.length > 0) {
     result.evidence = { ...result.evidence, droppedFencedSessions: droppedSessions };
   }

@@ -616,6 +616,10 @@ deleted_github_rate_limit_resumes AS (
 deleted_workspace_github_repos AS (
     DELETE FROM workspace_github_repo WHERE workspace_id = $1
 ),
+-- CHE-12196 liveness reconcile counters: workspace-owned leaf, no FK.
+deleted_liveness_reconciles AS (
+    DELETE FROM liveness_reconcile WHERE workspace_id = $1
+),
 deleted_issue_checkpoints AS (
     DELETE FROM issue_checkpoint WHERE workspace_id = $1
 ),
@@ -809,6 +813,10 @@ deleted_workflow_webhook_endpoints AS (
 -- CHE-10255 gate evaluation evidence: workspace-owned, no FK.
 deleted_workflow_gate_evaluations AS (
     DELETE FROM workflow_gate_evaluation WHERE workspace_id = $1
+),
+-- CHE-11539 workflow failover decisions: workspace-owned, no FK.
+deleted_workflow_dispatch_decisions AS (
+    DELETE FROM workflow_dispatch_decision WHERE workspace_id = $1
 ),
 deleted_github_check_runs AS (
     DELETE FROM github_pull_request_check_run

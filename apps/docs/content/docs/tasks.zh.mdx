@@ -217,6 +217,10 @@ Antigravity 返回 `NOT_FOUND (code 404)` 时，只有本轮已经有工具调�
 
 `multica issue budget get` 也会显示 `run_guard_mode` 和 `stop_loss_mode`；`off` 表示对应限制不会强制执行。已开始的议题过期后，如果派生运行或唤醒获准运行，Multica 会按议题和 ICT 日期每天记录一条逾期信号，并在代理决策简报中显示议题和截止日期。仅包含提供商网络安全拒绝的输出会记录为运行失败，而不是已完成的回复。
 
+## 按负责人的 WIP 上限
+
+在工作区的 `settings.wip_cap` 中限制每个代理同时已开始的 Issue 数量:`{"limit": 3, "exclude_coordinators": true, "urgent_bypass": true}`。`limit` 是每位负责人的上限;0(默认)表示关闭。Issue 进入已开始状态时被分配的代理为其负责人,Issue 在完成、取消或回到未开始状态之前一直占用名额;评审、`blocked`、决策和交接状态仍占用名额。被动协调者(开启 `exclude_coordinators` 时,有未完成子 Issue 且没有活动运行的 Issue)以及等待不足 72 小时的人工决策的 Issue 不计入。达到上限时,代理把未开始的 Issue 移入已开始状态会收到 `409 wip_full`,Issue 不会改变;成员和系统写入从不被拒绝,并会被计数。未开始 Issue 的运行在其代理达到上限时不会被领取,而是带着 `wip_hold` 原因(`limit`、`in_flight`、`since`)留在队列中,名额释放时按优先级、再按先后顺序释放。已开始 Issue 上的运行(评审、合并、决策答复、交接)从不被挂起。`urgent` Issue(开启 `urgent_bypass` 时)以及阻塞负责人某个已开始 Issue 的 Issue 可超出上限被接纳,并记录为 `wip_cap_bypass`。设置表单和看板指示器不在本次发布中。
+
 ## 接下来
 
 - [守护进程与运行时](/daemon-runtimes) — 了解运行在哪台电脑上执行。

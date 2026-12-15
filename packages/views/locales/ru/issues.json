@@ -1479,7 +1479,8 @@
       "recent_group": "Недавние",
       "members_group": "Участники",
       "agents_group": "Агенты",
-      "squads_group": "Команды"
+      "squads_group": "Команды",
+      "stop_runs_label": "Остановить активные запуски текущего исполнителя"
     },
     "start_date": {
       "trigger_label": "Дата начала",

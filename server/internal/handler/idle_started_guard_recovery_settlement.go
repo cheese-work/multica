@@ -40,6 +40,10 @@ type recoveryHoldRequest struct {
 	TaskCompletedAt        time.Time
 	RequireIdleThreshold   bool
 	AllowOffMode           bool
+	// ProofBound makes the hold valid only while the PR facts still match
+	// ProofFingerprint, compared under the workflow locks (CHE-11669).
+	ProofBound       bool
+	ProofFingerprint string
 }
 
 type errRecoverySettlementShortCircuit struct {

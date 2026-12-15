@@ -496,6 +496,24 @@ describe("ApiClient pull-request response schema", () => {
     });
   });
 
+  it("keeps the blocked reason of an all_merged decision", async () => {
+    stubPullRequests({
+      pull_requests: [validPR],
+      auto_complete: {
+        state: "all_merged",
+        pull_request_ids: ["pr-1"],
+        issue_disabled: false,
+        workspace_enabled: true,
+        target_status: "merged",
+        blocked_reason: "no_edge_to_target",
+        blocked_message: "no edge into merged",
+      },
+    });
+    const result = await new ApiClient("https://api.example.test").listIssuePullRequests("issue-1");
+    expect(result.auto_complete?.blocked_reason).toBe("no_edge_to_target");
+    expect(result.auto_complete?.blocked_message).toBe("no edge into merged");
+  });
+
   it("treats a missing auto-complete block (older backend) as null", async () => {
     stubPullRequests({ pull_requests: [validPR] });
     const result = await new ApiClient("https://api.example.test").listIssuePullRequests("issue-1");

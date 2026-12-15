@@ -728,6 +728,7 @@
       "passkeys": "Passkeys",
       "export_privacy": "Export Privacy",
       "provider_breakers": "Provider breakers",
+      "recovery_claims": "Заявки на восстановление",
       "background_agents": "Background agents",
       "personal_background_agents": "Background agents",
       "guard": "Защита"
@@ -1277,6 +1278,9 @@
     "auto_compact_readonly_on": "On, at {{threshold}}%",
     "auto_compact_readonly_on_tokens": "On, at {{small}} / {{large}} tokens",
     "auto_compact_readonly_off": "Off",
+    "run_guards_effective_label": "Run guards in force",
+    "run_guards_effective_hint": "What the server enforces, after every precedence rule. A guard set to off stays off when the runaway guard is on.",
+    "run_guards_effective_value": "Runaway {{runaway}} · run budget {{runBudget}} · weekly {{weekly}} (max {{weeklyMax}} runs) · stop-loss {{stopLoss}} ({{stopLossRuns}} runs, {{stopLossTokens}} tokens)",
     "agent_decisions_label": "Agent decisions",
     "agent_decisions_hint": "Agents may decide allowlisted gates for you. Each decision shows in the daily brief with a 24 h veto.",
     "agent_decisions_stopped_title": "Decisions were stopped automatically",
@@ -1295,6 +1299,20 @@
     "idle_guard_hours_label": "After (hours)",
     "idle_guard_hours_invalid": "Enter a whole number from 1 to 72.",
     "idle_guard_readonly": "{{mode}}, after {{hours}} h",
+    "idle_guard_minutes_label": "After (minutes, optional)",
+    "idle_guard_minutes_invalid": "Enter a whole number from 30 to 4320, or leave empty to use hours.",
+    "idle_guard_readonly_minutes": "{{mode}}, after {{minutes}} min",
+    "idle_guard_action_label": "When idle",
+    "idle_guard_action_move": "Move the issue",
+    "idle_guard_action_redispatch": "Redispatch once",
+    "liveness_label": "Liveness reconciler",
+    "liveness_hint": "Every 5 minutes, re-runs agent-owned issues that have no run, wakeup or decision wait. Shadow only logs.",
+    "liveness_off": "Off",
+    "liveness_shadow": "Shadow",
+    "liveness_active": "Active",
+    "liveness_minutes_label": "Orphaned after (minutes)",
+    "liveness_minutes_invalid": "Enter a whole number from 1 to 1440.",
+    "liveness_readonly": "{{mode}}, after {{minutes}} min",
     "scheduling_label": "Scheduling",
     "scheduling_hint": "Pausing stops every agent from claiming new runs. Running tasks finish; queued work waits.",
     "scheduling_pause_action": "Pause workspace",
@@ -3053,6 +3071,49 @@
     "resetting": "Resetting…",
     "reset_success": "Breaker reset.",
     "reset_error": "Could not reset the breaker."
+  },
+  "recovery_claims": {
+    "description": "Автоматические повторы ждут, пока открытые заявки занимают регулируемые слоты. Сверка освобождает устаревшие заявки без активной задачи.",
+    "empty": "Открытых заявок на восстановление нет.",
+    "load_error": "Не удалось загрузить заявки на восстановление.",
+    "retry": "Повторить",
+    "load_more": "Загрузить ещё",
+    "columns": {
+      "state": "Состояние",
+      "issue": "Задача-тикет",
+      "failed_task": "Упавшая задача",
+      "successor_task": "Следующая задача",
+      "age": "Возраст",
+      "slot": "Слот",
+      "status": "Статус",
+      "actions": "Действия"
+    },
+    "states": {
+      "claimed": "Заявлена",
+      "submitted": "Отправлена",
+      "ambiguous": "Неоднозначна"
+    },
+    "status": {
+      "live": "Активна",
+      "stale": "Устарела",
+      "fresh": "Свежая"
+    },
+    "none": "—",
+    "reconcile_all": "Сверить устаревшие заявки",
+    "reconcile": "Сверить",
+    "reconcile_label": "Сверить заявку {{id}}",
+    "confirm_title": "Сверить устаревшие заявки на восстановление?",
+    "confirm_description": "Устаревшие заявки без активной задачи помечаются сверенными и перестают занимать слот. Заявка, задача которой в очереди, передана или выполняется, не изменяется. Действие записывается в журнал аудита.",
+    "cancel": "Отмена",
+    "confirm": "Сверить",
+    "working": "Сверка...",
+    "success": "Сверено заявок: {{count}}.",
+    "error": "Не удалось сверить заявки на восстановление.",
+    "slot": {
+      "paced": "Учитывается в лимите",
+      "exempt": "Не учитывается (нативное возобновление)"
+    },
+    "more_remaining": "Первая партия сверена. Могли остаться устаревшие заявки; запустите сверку ещё раз."
   },
   "process_routing": {
     "title": "Маршрутизация процессных запросов",
