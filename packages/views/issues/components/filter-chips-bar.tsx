@@ -735,6 +735,8 @@ export function useFilterChips(
     if (baseline) {
       // Back to exactly the view's own conditions, its date included.
       store.getState().resetFiltersTo(baseline.raw);
+      // A saved view never pins a WIP owner, so clearing returns it to none.
+      store.getState().setWipOwnerFilter(null);
       return;
     }
     store.getState().clearFilters();

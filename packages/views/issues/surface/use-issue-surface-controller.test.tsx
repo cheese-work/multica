@@ -1794,6 +1794,23 @@ describe("useIssueSurfaceController", () => {
     await waitFor(() => expect(result.current.tableQuerySpec.filters.wip_owner).toBeUndefined());
   });
 
+  // An owner with no started issues matches nothing; the empty state must offer
+  // the way out, so the owner alone counts as an active filter.
+  it("counts the WIP owner as an active filter by itself", async () => {
+    mockListByStatus({ todo: [makeIssue({ id: "todo-1", status: "todo" })] });
+    const store = getIssueSurfaceViewStore("project:p1");
+    const { result } = renderHook(
+      () => useIssueSurfaceController({ scope: { type: "project", projectId: "p1" }, modes: ["list"] }),
+      { wrapper: makeWrapper(qc) },
+    );
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.hasActiveFilters).toBe(false);
+    act(() => store.getState().setWipOwnerFilter("agent-1"));
+    await waitFor(() => expect(result.current.hasActiveFilters).toBe(true));
+    act(() => store.getState().clearFilters());
+    await waitFor(() => expect(result.current.hasActiveFilters).toBe(false));
+  });
+
   it("retries a failed Idle snapshot instead of claiming everything is idle", async () => {
     mockListByStatus({ todo: [makeIssue({ id: "todo-1", status: "todo" })] });
     getIssueSurfaceViewStore("project:p1").getState().toggleAgentIdleFilter();

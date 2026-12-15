@@ -11,6 +11,7 @@ import {
   viewStoreSlice,
 } from "@multica/core/issues/stores/view-store";
 import { ViewStoreProvider } from "@multica/core/issues/stores/view-store-context";
+import { baselineFromQuery } from "@multica/core/issue-views/baseline";
 import { renderWithI18n } from "../../test/i18n";
 import { IssueFilterMenu } from "./issues-header";
 import { FilterChipsBar } from "./filter-chips-bar";
@@ -85,5 +86,35 @@ describe("WIP owner filter (CHE-12945)", () => {
     expect(store.getState().wipOwnerFilter).toBe("agent-1");
     store.getState().clearFilters();
     expect(store.getState().wipOwnerFilter).toBeNull();
+  });
+
+  // The owner is the only filter on: the menu must still offer a Reset, and
+  // Reset must drop it, in a saved view too (a view never pins an owner).
+  it("counts as an active filter on its own and Reset clears it", async () => {
+    const store = render(() => <IssueFilterMenu trigger={<button type="button">Filter</button>} />, { wipOwnerFilter: "agent-1" });
+    fireEvent.click(screen.getByRole("button", { name: "Filter" }));
+    await screen.findByText("Active");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Reset all filters" }));
+    await waitFor(() => expect(store.getState().wipOwnerFilter).toBeNull());
+  });
+
+  it("is dropped by Reset inside a saved view while the view's own filters stay", async () => {
+    const baseline = baselineFromQuery({ agentIdleFilter: true });
+    const store = render(
+      () => <IssueFilterMenu trigger={<button type="button">Filter</button>} viewBaseline={baseline} />,
+      { wipOwnerFilter: "agent-1", agentIdleFilter: true },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Filter" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Reset all filters" }));
+    await waitFor(() => expect(store.getState().wipOwnerFilter).toBeNull());
+    expect(store.getState().agentIdleFilter).toBe(true);
+  });
+
+  it("clears every chip, the owner included, from the chip bar inside a saved view", async () => {
+    const baseline = baselineFromQuery({});
+    const store = render(() => <FilterChipsBar viewBaseline={baseline} />, { wipOwnerFilter: "agent-1" });
+    expect(await screen.findByText("Alpha Agent")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Clear/ }));
+    await waitFor(() => expect(store.getState().wipOwnerFilter).toBeNull());
   });
 });

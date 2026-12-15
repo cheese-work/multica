@@ -558,6 +558,7 @@ export function useIssueSurfaceController({
     dateFilter != null ||
     agentRunningFilter === true ||
     agentIdleFilter === true ||
+    wipOwnerFilter !== null ||
     unreadFilter === true;
 
   const workingAgentMineRelation =

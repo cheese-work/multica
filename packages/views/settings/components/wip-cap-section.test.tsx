@@ -5,6 +5,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { api } from "@multica/core/api";
 import type { Workspace } from "@multica/core/types";
 import { renderWithI18n } from "../../test/i18n";
+import { workspaceKeys } from "@multica/core/workspace/queries";
+import { useQuery } from "@tanstack/react-query";
 import { WipCapSection } from "./wip-cap-section";
 
 vi.mock("@multica/core/api", () => ({ api: { updateWorkspace: vi.fn() } }));
@@ -140,5 +142,73 @@ describe("WipCapSection", () => {
     await waitFor(() => expect(input).not.toBeDisabled());
     // The cached workspace prop still says 0; the draft was cleared because it was the one submitted.
     expect(input).toHaveValue(0);
+  });
+
+  it("keeps an unsent or invalid edit when another field saves", async () => {
+    const user = userEvent.setup();
+    mount({});
+    await typeInto(user, LIMIT, "3");
+    // 0 hours is invalid, so it is never sent and its message must stay.
+    await typeInto(user, BLOCKED_HOURS, "0");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(api.updateWorkspace).toHaveBeenCalledWith("ws", { wip_cap: { limit: 3 } }));
+    expect(screen.getByRole("spinbutton", { name: BLOCKED_HOURS })).toHaveValue(0);
+    expect(screen.getByText("Enter hours above 0 and at most 720.")).toBeInTheDocument();
+  });
+});
+
+// The save answer lands in the workspace query and the form reads it back.
+describe("WipCapSection save round trip", () => {
+  // Plays the server: the patch merges named keys into what is stored.
+  const stored: Record<string, unknown> = {};
+  function Harness() {
+    const { data } = useQuery({
+      queryKey: workspaceKeys.list(),
+      queryFn: async () => [{ id: "ws", settings: structuredClone(stored) } as unknown as Workspace],
+      staleTime: Infinity,
+    });
+    const workspace = data?.[0];
+    return workspace ? <WipCapSection workspace={workspace} canEdit /> : null;
+  }
+
+  beforeEach(() => {
+    for (const key of Object.keys(stored)) delete stored[key];
+    Object.assign(stored, { other_key: { keep: true }, wip_cap: { limit: 0, urgent_bypass: false } });
+    vi.mocked(api.updateWorkspace).mockReset().mockImplementation((async (_id: string, body: Record<string, Record<string, unknown>>) => {
+      if (body.wip_cap) stored.wip_cap = { ...(stored.wip_cap as object), ...body.wip_cap };
+      if (body.wip_decay) stored.wip_decay = { ...(stored.wip_decay as object), ...body.wip_decay };
+      return { id: "ws", settings: structuredClone(stored) };
+    }) as never);
+  });
+
+  it("shows the saved cap and decay values and keeps unrelated settings", async () => {
+    const user = userEvent.setup();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    renderWithI18n(
+      <QueryClientProvider client={client}>
+        <Harness />
+      </QueryClientProvider>,
+    );
+    await user.click(await screen.findByRole("combobox", { name: MODE }));
+    await user.click(await screen.findByRole("option", { name: "Act (park)" }));
+    await waitFor(() => expect(screen.getByRole("combobox", { name: MODE })).toHaveTextContent("Act (park)"));
+    await typeInto(user, LIMIT, "3");
+    await typeInto(user, BLOCKED_HOURS, "48");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Save" })).toBeNull());
+    expect(screen.getByRole("spinbutton", { name: LIMIT })).toHaveValue(3);
+    expect(screen.getByRole("spinbutton", { name: BLOCKED_HOURS })).toHaveValue(48);
+    // The rollout list now marks the last step, and the warning is gone.
+    expect(screen.getByRole("list").querySelector('[aria-current="step"]')).toHaveTextContent("4. Set the owner limit to 3");
+    expect(screen.queryByRole("status")).toBeNull();
+    // What the server holds: the named keys changed, everything else is as it was.
+    expect(stored).toEqual({
+      other_key: { keep: true },
+      wip_cap: { limit: 3, urgent_bypass: false },
+      wip_decay: { mode: "act", blocked_hours: 48 },
+    });
+    // A reload reads the same values from the query.
+    expect(client.getQueryData<Workspace[]>(workspaceKeys.list())?.[0]?.settings).toEqual(stored);
   });
 });

@@ -1277,6 +1277,7 @@ export function IssueFilterMenu({
         dateFilter: showDateFilter ? dateFilter : null,
         agentRunningFilter,
         agentIdleFilter,
+        wipOwnerFilter,
         unreadFilter,
       },
       viewBaseline,
@@ -1960,6 +1961,8 @@ export function IssueFilterMenu({
               // Inside a saved view, reset returns to the view's own
               // conditions, never to nothing.
               act.resetFiltersTo(viewBaseline.raw);
+              // A saved view never pins a WIP owner, so reset drops it too.
+              act.setWipOwnerFilter(null);
             } else {
               act.clearFilters();
             }

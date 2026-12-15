@@ -115,16 +115,18 @@ export function WipCapSection({ workspace, canEdit }: { workspace: Workspace; ca
     if (changed("maxWait")) wip_cap.max_wait_minutes = Number(submitted.maxWait);
     if (changed("inProgressHours")) wip_decay.in_progress_hours = Number(submitted.inProgressHours);
     if (changed("blockedHours")) wip_decay.blocked_hours = Number(submitted.blockedHours);
+    // Only the fields in the patch were saved. An unsent or invalid draft stays
+    // as typed, and so does an edit made while the save was in flight.
+    const sent = keys.filter(changed);
     patch(
       {
         ...(Object.keys(wip_cap).length > 0 ? { wip_cap } : {}),
         ...(Object.keys(wip_decay).length > 0 ? { wip_decay } : {}),
       },
-      // Keep an edit typed while the save was in flight.
       () =>
         setDrafts((latest) => {
           const next = { ...latest };
-          for (const key of keys) if (next[key] === submitted[key]) delete next[key];
+          for (const key of sent) if (next[key] === submitted[key]) delete next[key];
           return next;
         }),
     );
