@@ -414,59 +414,80 @@ func TestRestrictedHomeRefusesSymlinkedCodexHomeRoot(t *testing.T) {
 func TestApplyRestrictedHomeOnPurgesDisposableCachesAtRunEnd(t *testing.T) {
 	skipIfRoot(t)
 	l := runLayout(t)
-	agentEnv := map[string]string{}
-	done, err := applyRestrictedHome(sandbox.ModeOn, l, agentEnv, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	done, err := applyRestrictedHome(sandbox.ModeOn, l, map[string]string{}, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	home := filepath.Join(l.RootDir, "home")
 
-	for _, rel := range execenv.SandboxHomeDisposableSubpaths() {
-		rel = strings.TrimPrefix(rel, "home"+string(filepath.Separator))
-		putFile(t, filepath.Join(home, rel, "payload", "blob"), strings.Repeat("x", 2048), 0o444)
+	subpaths := execenv.SandboxHomeDisposableSubpaths()
+	if len(subpaths) != 7 {
+		t.Fatalf("expected the seven approved disposable subpaths, got %v", subpaths)
 	}
-	// Real-shaped read-only module cache.
+	for _, rel := range subpaths {
+		if rel == filepath.Join("home", "go") {
+			continue // built below as a real read-only module cache
+		}
+		putFile(t, filepath.Join(l.RootDir, rel, "payload", "blob"), strings.Repeat("x", 2048), 0o444)
+	}
 	makeReadOnlyModcacheTree(t, filepath.Join(home, "go"))
 
-	// Things that must survive.
+	// Things that must survive, including a session file.
 	putFile(t, filepath.Join(home, ".claude", "settings.json"), "{}", 0o600)
+	putFile(t, filepath.Join(home, ".claude", "projects", "p", "session.jsonl"), "{}", 0o600)
 	putFile(t, filepath.Join(home, ".bashrc"), "export A=1", 0o644)
 	putFile(t, filepath.Join(home, ".npm", "_logs", "keep.log"), "log", 0o644)
 	putFile(t, filepath.Join(l.RootDir, "workdir", "repo", "go", "main.go"), "package main", 0o644)
 	putFile(t, filepath.Join(l.RootDir, "workdir", "repo", ".cache", "user-owned"), "mine", 0o644)
 	putFile(t, filepath.Join(l.RootDir, ".gc_meta.json"), "{}", 0o644)
-	outside := t.TempDir()
-	putFile(t, filepath.Join(outside, "precious"), "keep", 0o644)
-	if err := os.RemoveAll(filepath.Join(home, ".m2", "repository")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(outside, filepath.Join(home, ".m2", "repository")); err != nil {
-		t.Fatal(err)
-	}
 
 	done()
 
-	for _, rel := range execenv.SandboxHomeDisposableSubpaths() {
-		if rel == filepath.Join("home", ".m2", "repository") {
-			continue // symlink fixture, asserted below
-		}
+	for _, rel := range subpaths {
 		if _, err := os.Lstat(filepath.Join(l.RootDir, rel)); !os.IsNotExist(err) {
 			t.Errorf("%s not purged: %v", rel, err)
 		}
 	}
 	for _, keep := range []string{
-		"home/.claude/settings.json", "home/.claude/.credentials.json", "home/.bashrc",
-		"home/.npm/_logs/keep.log", "workdir/repo/go/main.go", "workdir/repo/.cache/user-owned", ".gc_meta.json",
+		"home/.claude/settings.json", "home/.claude/.credentials.json", "home/.claude/projects/p/session.jsonl",
+		"home/.bashrc", "home/.npm/_logs/keep.log", "workdir/repo/go/main.go", "workdir/repo/.cache/user-owned", ".gc_meta.json",
 	} {
 		if _, err := os.Lstat(filepath.Join(l.RootDir, filepath.FromSlash(keep))); err != nil {
 			t.Errorf("%s must survive: %v", keep, err)
 		}
 	}
+}
+
+// A run that swapped a cache path for a symlink must not steer the purge: the
+// link stays and its target is untouched.
+func TestPurgeSandboxHomeCachesSkipsSymlinkedPath(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	putFile(t, filepath.Join(outside, "precious"), "keep", 0o644)
+	if err := os.MkdirAll(filepath.Join(root, "home", ".m2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "home", ".m2", "repository")); err != nil {
+		t.Fatal(err)
+	}
+	// A symlinked parent component too.
+	if err := os.Symlink(outside, filepath.Join(root, "home", ".cargo")); err != nil {
+		t.Fatal(err)
+	}
+	putFile(t, filepath.Join(outside, "registry", "blob"), "x", 0o644)
+
+	purged, _ := purgeSandboxHomeCaches(root, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	if purged != 0 {
+		t.Errorf("purged=%d, want 0 for linked paths", purged)
+	}
 	if b, err := os.ReadFile(filepath.Join(outside, "precious")); err != nil || string(b) != "keep" {
 		t.Errorf("symlink target damaged: %q %v", b, err)
 	}
-	if _, err := os.Lstat(filepath.Join(home, ".m2", "repository")); err != nil {
-		t.Errorf("a symlinked cache path must be left alone, not followed or removed: %v", err)
+	if _, err := os.Stat(filepath.Join(outside, "registry", "blob")); err != nil {
+		t.Errorf("target behind a linked parent was removed: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "home", ".m2", "repository")); err != nil {
+		t.Errorf("symlinked cache path must be left alone: %v", err)
 	}
 }
 

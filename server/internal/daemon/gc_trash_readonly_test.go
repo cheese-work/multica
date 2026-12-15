@@ -6,6 +6,7 @@ import (
 	"context"
 	"io/fs"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,7 +16,10 @@ import (
 // makeReadOnlyModcacheTree builds a tree shaped like a Go module cache
 // (`go mod download` without -modcacherw): every directory 0555, every file
 // 0444. A plain os.RemoveAll fails on it with EACCES.
-func makeReadOnlyModcacheTree(t *testing.T, root string) {
+//
+// beforeLock runs after the tree is built and before it is made read-only, for
+// fixtures (such as a symlink) that cannot be created inside a locked directory.
+func makeReadOnlyModcacheTree(t *testing.T, root string, beforeLock ...func()) {
 	t.Helper()
 	dirs := []string{
 		filepath.Join(root, "pkg", "mod", "example.com", "dep@v1.0.0", "sub"),
@@ -34,6 +38,9 @@ func makeReadOnlyModcacheTree(t *testing.T, root string) {
 		if err := os.WriteFile(f, []byte("package x\n"), 0o444); err != nil {
 			t.Fatal(err)
 		}
+	}
+	for _, f := range beforeLock {
+		f()
 	}
 	lockTree(t, root, 0o555)
 	t.Cleanup(func() { unlockTree(root) })
@@ -108,12 +115,17 @@ func TestRemoveTreeLinkSafe_ChmodRetryDoesNotFollowSymlinks(t *testing.T) {
 	t.Cleanup(func() { unlockTree(outside) })
 
 	victim := filepath.Join(base, "victim")
-	makeReadOnlyModcacheTree(t, victim)
-	if err := os.Symlink(outside, filepath.Join(victim, "pkg", "mod", "link-out")); err != nil {
-		t.Skipf("symlink not supported: %v", err)
+	// The link sits in a directory the daemon must chmod: removal has to unlink
+	// it, never chmod or descend through it. It is created before the tree is
+	// locked, because a 0555 directory refuses new entries.
+	makeReadOnlyModcacheTree(t, victim, func() {
+		if err := os.Symlink(outside, filepath.Join(victim, "pkg", "mod", "link-out")); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+	})
+	if fi, err := os.Stat(filepath.Join(victim, "pkg", "mod")); err != nil || fi.Mode().Perm() != 0o555 {
+		t.Fatalf("fixture directory not locked: %v %v", fi, err)
 	}
-	// A symlink in a directory the daemon must chmod: removal has to unlink it,
-	// never chmod or descend through it.
 	if err := removeTreeLinkSafe(victim); err != nil {
 		t.Fatalf("removeTreeLinkSafe: %v", err)
 	}
@@ -243,7 +255,7 @@ func TestTrashManagerDrainOnce_RealGoModDownloadTree(t *testing.T) {
 		"GOFLAGS=-mod=mod", "GOPROXY=file://"+proxy, "GOSUMDB=off", "GONOSUMDB=*", "GOTOOLCHAIN=local", "GOWORK=off",
 	)
 	if b, err := cmd.CombinedOutput(); err != nil {
-		t.Skipf("offline go mod download unavailable: %v\n%s", err, b)
+		t.Fatalf("offline go mod download failed: %v\n%s", err, b)
 	}
 	t.Cleanup(func() { unlockTree(task) })
 
@@ -255,7 +267,7 @@ func TestTrashManagerDrainOnce_RealGoModDownloadTree(t *testing.T) {
 		t.Fatalf("fixture not read-only (mode %v): not the real failure shape", fi.Mode().Perm())
 	}
 	if err := os.Symlink(outside, filepath.Join(home, "go", "link-out")); err != nil {
-		t.Skipf("symlink not supported: %v", err)
+		t.Fatalf("symlink: %v", err)
 	}
 
 	if _, err := tm.Enqueue(task); err != nil {
@@ -268,4 +280,31 @@ func TestTrashManagerDrainOnce_RealGoModDownloadTree(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(outside, "precious")); err != nil || string(b) != "keep" {
 		t.Fatalf("outside target damaged: %q %v", b, err)
 	}
+}
+
+// cleanManagedTaskArtifacts is the GC path for completed and idle tasks. It
+// must delete a read-only sandbox module cache and account for its bytes; a
+// bare os.RemoveAll fails here with EACCES and the cache stays for good.
+func TestCleanManagedTaskArtifacts_ReadOnlyHomeGoCache(t *testing.T) {
+	skipIfRoot(t)
+	d := newGCTestDaemon(t, http.NewServeMux())
+	taskDir := t.TempDir()
+	goDir := filepath.Join(taskDir, "home", "go")
+	makeReadOnlyModcacheTree(t, goDir)
+	writeFile(t, filepath.Join(taskDir, "home", ".claude", "settings.json"), 16)
+	writeFile(t, filepath.Join(taskDir, "workdir", "repo", "main.go"), 16)
+	want := dirSize(goDir)
+	if want == 0 {
+		t.Fatal("fixture has no bytes")
+	}
+
+	removed, bytes, perPattern := d.cleanManagedTaskArtifacts(taskDir)
+	if removed != 1 || bytes != want {
+		t.Fatalf("removed=%d bytes=%d, want 1/%d (perPattern=%v)", removed, bytes, want, perPattern)
+	}
+	if perPattern[managedArtifactPatternPrefix+"home/go"] != 1 {
+		t.Fatalf("perPattern=%v, want home/go counted once", perPattern)
+	}
+	assertGone(t, taskDir, "home/go")
+	assertKept(t, taskDir, "home/.claude/settings.json", "workdir/repo/main.go")
 }
