@@ -61,6 +61,10 @@ func (b *Broker) refreshBase(ctx context.Context, w http.ResponseWriter) (root s
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.pinMu.RLock()
+	pin = b.pin // a synthetic base belongs to the first pin; read it fresh under b.mu
+	b.pinMu.RUnlock()
+	b.activate(pin)
 	if pin.Synthetic == nil {
 		return "", http.StatusBadRequest, errors.New("this run has no synthetic base to refresh")
 	}
@@ -109,7 +113,7 @@ func (b *Broker) refreshBase(ctx context.Context, w http.ResponseWriter) (root s
 		return "", status, err
 	}
 	const def = "refs/multica/default"
-	if out, err := b.git(ctx, work, auth, "-c", "transfer.fsckObjects=true", "fetch", "--no-tags", "--quiet", b.pin.RemoteURL, "+"+defRef+":"+def); err != nil {
+	if out, err := b.git(ctx, work, auth, "-c", "transfer.fsckObjects=true", "fetch", "--no-tags", "--quiet", b.active.RemoteURL, "+"+defRef+":"+def); err != nil {
 		return "", http.StatusServiceUnavailable, fmt.Errorf("default branch fetch: %s", b.scrub(firstLine(out)))
 	}
 	tip, err := b.git(ctx, work, nil, "rev-parse", "--verify", def+"^{commit}")
@@ -118,8 +122,8 @@ func (b *Broker) refreshBase(ctx context.Context, w http.ResponseWriter) (root s
 	}
 	// A refresh only moves forward: a default branch that no longer holds the
 	// current base was rewritten, and the run's commits have no safe new home.
-	if tip != b.pin.Synthetic.Parent {
-		if _, err := b.git(ctx, work, nil, "merge-base", "--is-ancestor", b.pin.Synthetic.Parent, tip); err != nil {
+	if tip != b.active.Synthetic.Parent {
+		if _, err := b.git(ctx, work, nil, "merge-base", "--is-ancestor", b.active.Synthetic.Parent, tip); err != nil {
 			return "", http.StatusConflict, errors.New("the current base is not an ancestor of the default branch tip; refresh refused")
 		}
 	}
@@ -222,7 +226,7 @@ func (b *Broker) baseRepoDir(ctx context.Context) (string, int, error) {
 		_ = os.RemoveAll(dir)
 		return "", http.StatusInternalServerError, err
 	}
-	if err := os.WriteFile(filepath.Join(info, "alternates"), []byte(b.pin.Objects+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(info, "alternates"), []byte(b.active.Objects+"\n"), 0o644); err != nil {
 		_ = os.RemoveAll(dir)
 		return "", http.StatusInternalServerError, err
 	}
@@ -234,7 +238,7 @@ func (b *Broker) baseRepoDir(ctx context.Context) (string, int, error) {
 func (b *Broker) alternates() []byte {
 	b.pinMu.RLock()
 	defer b.pinMu.RUnlock()
-	out := b.pin.Objects + "\n"
+	out := b.active.Objects + "\n"
 	if b.baseRepo != "" {
 		out += filepath.Join(b.baseRepo, "objects") + "\n"
 	}

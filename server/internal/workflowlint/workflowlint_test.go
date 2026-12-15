@@ -288,3 +288,21 @@ func TestWF015AuthorStepWithoutRouting(t *testing.T) {
 		t.Fatalf("no env: the rule is off, got %v", rules(fs))
 	}
 }
+
+// CHE-12800: the workspace PR merge setting enters its target step without an
+// edge (the save contract refuses a pr.merged edge there), so WF008 must not
+// report that step, and no waiver is needed.
+func TestWF008SkipsPRMergeTarget(t *testing.T) {
+	def := with(step{StatusKey: "merged", Handler: agent, Edges: []edge{{To: "done", Guard: "agent_done"}}})
+	if fs := Lint(def); !has(fs, "WF008", "merged") {
+		t.Fatalf("no workspace setting: want WF008@merged, got %v", rules(fs))
+	}
+	for _, status := range []string{"", "none", "done"} {
+		if fs := LintWith(def, Env{PRMergeStatus: status}); !has(fs, "WF008", "merged") {
+			t.Fatalf("pr_merge_status %q is not merged: want WF008@merged, got %v", status, rules(fs))
+		}
+	}
+	if fs := LintWith(def, Env{PRMergeStatus: "merged"}); has(fs, "WF008", "merged") {
+		t.Fatalf("merged is the PR merge target: want no WF008, got %v", rules(fs))
+	}
+}

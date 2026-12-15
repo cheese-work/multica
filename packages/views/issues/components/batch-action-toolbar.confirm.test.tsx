@@ -90,6 +90,12 @@ vi.mock("./pickers", () => ({
         onClick={() => onUpdate({ assignee_type: "agent", assignee_id: "agent-1" })}
       />
       <button
+        data-testid="assign-agent-keep-runs"
+        onClick={() =>
+          onUpdate({ assignee_type: "agent", assignee_id: "agent-1", stop_previous_assignee_runs: false })
+        }
+      />
+      <button
         data-testid="assign-member"
         onClick={() => onUpdate({ assignee_type: "member", assignee_id: "user-1" })}
       />
@@ -191,6 +197,22 @@ describe("BatchActionToolbar status routing (MUL-4155)", () => {
       expect.objectContaining({ issueIds: ["a"], mode: "assign", assigneeType: "agent", assigneeId: "agent-1" }),
     );
     expect(batchUpdate).not.toHaveBeenCalled();
+  });
+
+  it("hands the picker's cleared stop box to the run-confirm modal", () => {
+    render(<BatchActionToolbar issues={[makeIssue({ status: "todo" })]} />);
+    fireEvent.click(screen.getByTestId("assign-agent-keep-runs"));
+    expect(openModal).toHaveBeenCalledWith(
+      "issue-run-confirm",
+      expect.objectContaining({ mode: "assign", assigneeId: "agent-1", stopPreviousAssigneeRuns: false }),
+    );
+  });
+
+  it("leaves the stop choice out of the modal data when the picker did not clear it", () => {
+    render(<BatchActionToolbar issues={[makeIssue({ status: "todo" })]} />);
+    fireEvent.click(screen.getByTestId("assign-agent"));
+    const data = openModal.mock.calls[0]![1] as Record<string, unknown>;
+    expect("stopPreviousAssigneeRuns" in data).toBe(false);
   });
 
   it("applies member assignment directly (never starts a run)", () => {

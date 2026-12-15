@@ -83,7 +83,7 @@ func acquireFlockExecutionSlot(dir string, expectedUID int, maxCap int) (int, *o
 	if err != nil {
 		return -1, nil, err
 	}
-	defer unix.Close(coordFD)
+	defer closeFlockFD(coordFD)
 	if err := unix.Flock(coordFD, unix.LOCK_EX); err != nil {
 		return -1, nil, fmt.Errorf("%w: flock %s: %w", errExecSlotUnavailable, execSlotCoordLockName, err)
 	}
@@ -114,7 +114,7 @@ func acquireFlockExecutionSlot(dir string, expectedUID int, maxCap int) (int, *o
 			return -1, nil, ferr
 		}
 		flockErr := unix.Flock(fd, unix.LOCK_SH|unix.LOCK_NB)
-		_ = unix.Close(fd)
+		closeFlockFD(fd)
 		if flockErr == nil {
 			continue
 		}
@@ -129,7 +129,7 @@ func acquireFlockExecutionSlot(dir string, expectedUID int, maxCap int) (int, *o
 	chosenFD := -1
 	closeChosen := func() {
 		if chosenFD >= 0 {
-			_ = unix.Close(chosenFD)
+			closeFlockFD(chosenFD)
 			chosenFD = -1
 			chosenIdx = -1
 		}
@@ -148,7 +148,7 @@ func acquireFlockExecutionSlot(dir string, expectedUID int, maxCap int) (int, *o
 				chosenIdx = i
 				chosenFD = fd
 			} else {
-				_ = unix.Close(fd)
+				closeFlockFD(fd)
 			}
 			continue
 		}
@@ -167,4 +167,26 @@ func acquireFlockExecutionSlot(dir string, expectedUID int, maxCap int) (int, *o
 	}
 
 	return chosenIdx, os.NewFile(uintptr(chosenFD), filepath.Join(dir, fmt.Sprintf("slot-%d", chosenIdx))), nil
+}
+
+// closeFlockFile releases the flock held on f and closes it.
+//
+// Closing alone is not enough: a concurrently fork()ed child shares the open
+// file description until its execve() closes the O_CLOEXEC copy, and flock is
+// tied to the description, so the lock would survive Close() for that window
+// and a following non-blocking acquire could spuriously report "busy".
+// LOCK_UN drops the lock on the description immediately regardless of any
+// inherited copies.
+func closeFlockFile(f *os.File) {
+	if f == nil {
+		return
+	}
+	_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+	_ = f.Close()
+}
+
+// closeFlockFD is closeFlockFile for a raw descriptor.
+func closeFlockFD(fd int) {
+	_ = unix.Flock(fd, unix.LOCK_UN)
+	_ = unix.Close(fd)
 }

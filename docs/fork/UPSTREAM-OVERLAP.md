@@ -189,6 +189,7 @@ Approved dispositions (CHE-11951):
 | W37 | fork-only | - | no | high | `server/internal/intakehold` and `cmd_system1.go` absent from upstream/main. |
 | W38 | fork-only | - | no | high | `server/internal/capabilityrouting`, `server/internal/queueorder`, `server/internal/queuerank`, and `cmd_workspace_queue_order.go` absent from upstream/main. |
 | W39 | fork-only | - | no | high | `server/internal/workflowfailover` and `workspace_workflow_failover.go` absent from upstream/main. |
+| W40 | fork-only | - | no | high | `workflow_failover_selector.go`, `workflow_dispatch_decision.go`, `issue_workflow_failover_*.go` and migration `workflow_dispatch_decision` absent from upstream/main (`git ls-tree` and `git grep` at `origin/upstream-main` `73500c3594`: no path or text matching `failover` or `workflow_dispatch_decision`). |
 | G01 | fork-only | - | no | high | No governed_instruction_* handlers upstream. |
 | G02 | fork-only | - | no | high | No owner CAS digest columns/verbs upstream. |
 | G03 | fork-only | - | no | medium | Upstream cmd_squad.go has no byte-exact file/stdin resolveSquadInstructions. |
@@ -321,3 +322,18 @@ Approved dispositions (CHE-11951):
 | X14 | fork-only | - | no | high | Design/docs-only files (docs/designs); path absent on upstream/main. |
 | X15 | removed | - | no | none | `.plans/` was removed in public-fork cleanup (CHE-9778). |
 | X16 | fork-only | - | no | high | design/dm-attention/approved absent from upstream main |
+
+## `commit_author_app` to broker-routed bot mode (CHE-12618)
+
+`settings.commit_author_app` is retired in favor of upstream Managed Bot mode, routed through the push broker (CHE-12616). Until the legacy code is removed (CHE-12619) the daemon maps the flag at read time. No stored setting changes, so rollback is one setting flip.
+
+| Legacy state | Effective mode | Commit identity | Credentials |
+| --- | --- | --- | --- |
+| `commit_author_app` absent or `false` | unchanged (`agent_git_identity_mode`) | unchanged | unchanged |
+| `true`, daemon with server-minted tokens, GitHub enabled | `bot`, broker-routed (also when `agent_git_identity_mode` is `host`) | author `<agent> (Multica)`, committer `<app>[bot]`, triggerer `Co-authored-by` trailer, signing off. The bot name and email come from the task claim, which the server now fills for legacy workspaces | push broker only; no credential helper, `pushurl` or `GH_TOKEN` |
+| `true`, claim without a bot identity | checkout refused (500) | none | none (fails closed, as the legacy mint failure did) |
+| `true`, local token source or no broker | `host` | unchanged (legacy did nothing here) | unchanged |
+| `true`, `github_enabled=false` | `host`, legacy path | App identity minted by the legacy path, as before | unchanged |
+| `true` and `agent_git_identity_mode=bot` | `bot` | bot identity; the legacy path no longer overwrites it | push broker only |
+
+Behavior differences to expect: the author is now `<agent> (Multica)` instead of the App name, and a `Co-authored-by` trailer names the triggerer. Rollback: set `commit_author_app=false` (and `agent_git_identity_mode=host`).
