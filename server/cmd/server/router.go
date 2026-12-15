@@ -1907,6 +1907,8 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		// signed request so the daemon never holds the signing secret.
 		r.Post("/tasks/{id}/plugin-hooks", h.InvokeAgentPluginHook)
 		r.Post("/tasks/{id}/github/token", h.RequestDaemonGitHubToken)
+		// The broker stores the durable receipt of a CI rerun (CHE-12697).
+		r.Post("/tasks/{id}/ci-rerun-receipts", h.WriteCIRerunReceipt)
 		// An agent's task releases one of its Steel browser leases (CHE-4734).
 		r.Post("/tasks/{id}/browser-leases/{leaseId}/release", h.ReleaseBrowserLease)
 		// The broker asks for an mcp hook's credential at connection time, so
@@ -2796,6 +2798,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Post("/environments/{environmentId}/logs", h.ReadIssueEnvironmentLogs)
 					r.Get("/environment-commands/{commandId}", h.GetIssueEnvironmentCommand)
 					r.Get("/pull-requests", h.ListPullRequestsForIssue)
+					r.Get("/ci-rerun-receipts", h.ListCIRerunReceipts)
 					r.Post("/pull-requests", h.LinkIssuePullRequest)
 					r.Delete("/pull-requests/{prId}", h.UnlinkIssuePullRequest)
 					r.Put("/pr-auto-complete", h.SetIssuePRAutoComplete)
