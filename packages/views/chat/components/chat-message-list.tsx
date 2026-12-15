@@ -193,6 +193,8 @@ const JUMP_AIM_MS = 1000;
 const RESTORE_SETTLE_MS = 1000;
 /** After touchend, iOS momentum keeps scrolling: no anchor writes for this long. */
 const TOUCH_COAST_MS = 300;
+// A resize hold is re-applied for this long while the list's own scrolling settles.
+const SETTLE_MS = 150;
 /** Min gap between persisted scroll-anchor writes; the in-memory anchor stays per-frame (CHE-3234). */
 const ANCHOR_PERSIST_MS = 500;
 
@@ -703,6 +705,13 @@ export function ChatMessageList({
   const correctionGuard = useRef<CorrectionGuard | null>(null);
   correctionGuard.current ??= createCorrectionGuard();
   const touchingUntil = useRef(0);
+  // After a resize hold, Virtuoso compensates the same resize with its own `scrollBy`
+  // (a row above the viewport bottom that changed height while the reader scrolls up),
+  // on top of our write, and the resulting scroll event is not the reader. Until the
+  // reader's next input, such events inside this window must not re-capture the anchor
+  // (that would bake the double correction in) and the hold is re-applied once the
+  // other writer has settled.
+  const settle = useRef({ until: 0, startedAt: 0, lastInput: 0, frame: 0 });
   const holdAnchor = useCallback(() => {
     const scroller = scrollRef.current;
     const anchor = readingAnchor.current;
@@ -737,6 +746,7 @@ export function ChatMessageList({
   useEffect(() => {
     if (!scrollContainerEl) return;
     const mark = () => {
+      settle.current.lastInput = Date.now();
       readerMoved.current = true;
       restoreTarget.current = null;
       setRestoreSettled(true);
@@ -745,9 +755,15 @@ export function ChatMessageList({
     const onScroll = () => {
       landRestore();
       const restored = restoreUntil.current > 0;
-      if (readerMoved.current || (restored && Date.now() >= restoreUntil.current)) captureAnchor();
+      if (readerMoved.current || (restored && Date.now() >= restoreUntil.current)) {
+        const { until, startedAt, lastInput } = settle.current;
+        // A scroll right after a resize hold, with no reader input since, is the list's own.
+        if (Date.now() < until && lastInput < startedAt) return;
+        captureAnchor();
+      }
     };
     const onTouchStart = () => {
+      settle.current.lastInput = Date.now();
       touchingUntil.current = Infinity;
       mark();
     };
@@ -769,6 +785,23 @@ export function ChatMessageList({
       scrollContainerEl.removeEventListener("scroll", onScroll);
     };
   }, [scrollContainerEl, captureAnchor, landRestore]);
+  const settleHold = useCallback(() => {
+    const state = settle.current;
+    const now = Date.now();
+    state.startedAt = now;
+    state.until = now + SETTLE_MS;
+    if (typeof requestAnimationFrame === "undefined") return;
+    cancelAnimationFrame(state.frame);
+    // Two frames: the other writer runs after our observer, in this frame or the next.
+    state.frame = requestAnimationFrame(() => {
+      state.frame = requestAnimationFrame(() => {
+        state.frame = 0;
+        if (touchingUntil.current > Date.now() || state.lastInput >= state.startedAt) return;
+        holdAnchor();
+        captureAnchor();
+      });
+    });
+  }, [holdAnchor, captureAnchor]);
   const rowHeights = useRef(new WeakMap<Element, number>());
   const rowObserver = useRef<ResizeObserver | null>(null);
   const observeRow = useCallback(
@@ -785,14 +818,18 @@ export function ChatMessageList({
           if (prev !== undefined && prev !== height) resized = true;
         }
         landRestore();
-        if (resized && !isFollowingRef.current()) holdAnchor();
+        if (resized && !isFollowingRef.current()) {
+          holdAnchor();
+          settleHold();
+        }
       });
       rowObserver.current.observe(node);
     },
-    [holdAnchor, landRestore],
+    [holdAnchor, landRestore, settleHold],
   );
   useEffect(
     () => () => {
+      if (typeof cancelAnimationFrame !== "undefined") cancelAnimationFrame(settle.current.frame);
       rowObserver.current?.disconnect();
       rowObserver.current = null;
     },

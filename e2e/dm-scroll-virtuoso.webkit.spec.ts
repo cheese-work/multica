@@ -80,7 +80,8 @@ async function bundle(): Promise<string> {
 const LAYOUT_CSS = `
   .flex{display:flex}.flex-col{flex-direction:column}.flex-1{flex:1 1 0%}.min-h-0{min-height:0}
   .relative{position:relative}.h-5{height:1.25rem}.h-0{height:0}.shrink-0{flex-shrink:0}.items-center{align-items:center}.justify-center{justify-content:center}.overflow-hidden{overflow:hidden}.overflow-y-auto{overflow-y:auto}
-  [data-tab-scroll-root]{overflow-y:auto}`;
+  [data-tab-scroll-root]{overflow-y:auto}
+  *{overflow-anchor:none}`; // WebKit has no scroll anchoring; make Chromium match
 
 const frames = (page: Page, n: number) =>
   page.evaluate(
@@ -205,6 +206,66 @@ test("keeps the reading block in place when async hydration replaces its text", 
   const after = await page.evaluate(() => (window as unknown as W).anchorParagraph.getBoundingClientRect().top);
   expect(Math.abs(after - before)).toBeLessThanOrEqual(2);
 });
+
+// A row that straddles the viewport top hydrates a chip: the spacer above the reading paragraph grows
+// the row while the paragraph's own text shrinks (net row delta < 0). Virtuoso also compensates a row
+// above the viewport bottom that resizes while scrolling up (one `scrollBy` of the row's height change,
+// after the list's own hold), so the hold and Virtuoso write the same scroller. `virtuoso` below stands in
+// for that second writer so the order is the same in every engine.
+const straddleCase = (name: string, shrinkText: boolean) =>
+  test(name, async ({ page }) => {
+    // Virtuoso only compensates resizes while the reader scrolls up: arrive at the paragraph from below.
+    await page.evaluate(() => {
+      const el = document.querySelector<HTMLElement>("[data-tab-scroll-root]")!;
+      el.dispatchEvent(new Event("wheel"));
+      el.scrollTop += 300;
+    });
+    await frames(page, 8);
+    await page.evaluate(() => {
+      const el = document.querySelector<HTMLElement>("[data-tab-scroll-root]")!;
+      el.dispatchEvent(new Event("wheel"));
+      const top = el.getBoundingClientRect().top;
+      const p = [...el.querySelectorAll<HTMLElement>("[data-message-id] p")].find(
+        (candidate) => candidate.getBoundingClientRect().top < top - 8 && candidate.getBoundingClientRect().bottom > top + 80,
+      )!;
+      el.scrollTop += p.getBoundingClientRect().top - top + 8; // up: the paragraph straddles the viewport top by 8px
+    });
+    await frames(page, 8);
+    const before = await page.evaluate((shrink) => {
+      const w = window as unknown as W;
+      const el = document.querySelector<HTMLElement>("[data-tab-scroll-root]")!;
+      const top = el.getBoundingClientRect().top;
+      const row = [...el.querySelectorAll<HTMLElement>("[data-message-id]")].find((r) => r.getBoundingClientRect().bottom > top)!;
+      const paragraph = row.querySelector("p")!;
+      w.anchorParagraph = paragraph;
+      const before = paragraph.getBoundingClientRect().top;
+      // Virtuoso scrolling up: a row above the viewport bottom that resized is followed by one
+      // scrollBy of its height change, after the list's own hold ran (the WebKit sequence).
+      let last = row.getBoundingClientRect().height;
+      const virtuoso = new ResizeObserver(() => {
+        const height = row.getBoundingClientRect().height;
+        el.scrollBy({ top: height - last, behavior: "auto" });
+        last = height;
+      });
+      virtuoso.observe(row);
+      const spacer = document.createElement("div");
+      spacer.style.height = "60px";
+      paragraph.parentElement!.insertBefore(spacer, paragraph);
+      if (shrink) {
+        const text = [...paragraph.childNodes].find((n) => n.nodeType === Node.TEXT_NODE && !!n.textContent?.trim())!;
+        const chip = document.createElement("span");
+        chip.textContent = "hydrated issue chip";
+        text.replaceWith(chip);
+      }
+      return before;
+    }, shrinkText);
+    await frames(page, 10);
+    const after = await page.evaluate(() => (window as unknown as W).anchorParagraph.getBoundingClientRect().top);
+    expect(Math.abs(after - before)).toBeLessThanOrEqual(2);
+  });
+
+straddleCase("holds the reading paragraph when a straddling row grows above it and its text shrinks", true);
+straddleCase("holds the reading paragraph when a straddling row only grows above it", false);
 
 // The loading slot is reserved while older messages exist, so the fetch toggling changes no height.
 const prependCase = (name: string, toTop: boolean) =>
