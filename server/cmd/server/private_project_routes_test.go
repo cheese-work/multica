@@ -158,6 +158,10 @@ var routeParamsOutsideProjects = map[string]outsideProjectParam{
 	"browser-profiles/{profileId}":   {why: "a workspace browser profile"},
 	"repos/{repo}":                   {why: "a repository in the workspace CI watch configuration"},
 	"background-agents/{job}":        {why: "a background agent job owned by the caller's workspace"},
+
+	// CHE-13084: an exception grant of one issue.
+	"protected-path-grants/{grantId}": {why: "an exception grant of one issue; the issue is loaded, and its project checked, first", value: func(*privateRouteFixture) string { return "00000000-0000-4000-8000-000000000001" }},
+
 	"protected-path-policies/{name}": {why: "a workspace protected-path policy"},
 	"provider-breakers/{provider}":   {why: "a workspace provider-breaker setting"},
 	"w/{slug}":                       {why: "a workspace slug for the public MCP gateway"},
@@ -642,6 +646,8 @@ func TestEveryRouteByProjectObjectIDHidesPrivateProjects(t *testing.T) {
 	t.Setenv("LOCAL_UPLOAD_BASE_URL", "")
 	shared.uploadDir = t.TempDir()
 	t.Setenv("LOCAL_UPLOAD_DIR", shared.uploadDir)
+	// The MCP/OAuth surface is default-off; this audit must still see it.
+	t.Setenv("MULTICA_MCP_ENABLED", "true")
 	router, _ := NewRouterWithOptions(testPool, realtime.NewHub(), events.New(), analytics.NoopClient{}, nil, RouterOptions{})
 	call := func(token, method, path, body string) routeAnswer {
 		var req *http.Request

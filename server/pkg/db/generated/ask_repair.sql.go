@@ -85,26 +85,29 @@ func (q *Queries) FailAskRepairRoot(ctx context.Context, arg FailAskRepairRootPa
 	return i, err
 }
 
-const getAnsweredAskCardSince = `-- name: GetAnsweredAskCardSince :one
+const getAnsweredRecoveryCardSince = `-- name: GetAnsweredRecoveryCardSince :one
 SELECT request.id FROM decision_request request
 WHERE request.workspace_id = $1 AND request.issue_id = $2 AND request.human_user_id = $3
   AND request.authority = 'human' AND request.status = 'answered' AND request.created_at > $4
+  AND EXISTS (SELECT 1 FROM ask_guard_event cleared WHERE cleared.cleared_by_request_id = request.id AND cleared.workspace_id = request.workspace_id)
 ORDER BY request.created_at, request.id
 LIMIT 1
 `
 
-type GetAnsweredAskCardSinceParams struct {
+type GetAnsweredRecoveryCardSinceParams struct {
 	WorkspaceID pgtype.UUID        `json:"workspace_id"`
 	IssueID     pgtype.UUID        `json:"issue_id"`
 	HumanUserID pgtype.UUID        `json:"human_user_id"`
 	AskedAt     pgtype.Timestamptz `json:"asked_at"`
 }
 
-// CHE-11131: a card to the person on the issue, opened after the ask and
-// answered. The person has seen and answered the issue since the ask, so the
-// ask is superseded and needs no repair run.
-func (q *Queries) GetAnsweredAskCardSince(ctx context.Context, arg GetAnsweredAskCardSinceParams) (pgtype.UUID, error) {
-	row := q.db.QueryRow(ctx, getAnsweredAskCardSince,
+// CHE-11131: a card a repair run opened to recover an ask (an ask guard event
+// names it as the request that cleared it), for the person on the issue,
+// opened after this ask and answered. Repair runs merge the stale asks of one
+// person into one card, so that answer serves the later asks too. A plain
+// answered card for another question never matches (CHE-12522).
+func (q *Queries) GetAnsweredRecoveryCardSince(ctx context.Context, arg GetAnsweredRecoveryCardSinceParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, getAnsweredRecoveryCardSince,
 		arg.WorkspaceID,
 		arg.IssueID,
 		arg.HumanUserID,
@@ -149,6 +152,47 @@ func (q *Queries) GetAskGuardEventInWorkspace(ctx context.Context, arg GetAskGua
 		&i.CommentID,
 	)
 	return i, err
+}
+
+const getRelatedAskCard = `-- name: GetRelatedAskCard :one
+SELECT request.id FROM decision_request request
+JOIN decision_intent intent ON intent.id = request.decision_intent_id AND intent.workspace_id = request.workspace_id
+WHERE request.workspace_id = $1 AND request.issue_id = $2 AND request.human_user_id = $3
+  AND request.authority = 'human' AND request.status = $4::text
+  AND (request.status = 'open' OR request.created_at > $5)
+  AND (intent.id = $6 OR intent.comment_id = $7)
+ORDER BY request.created_at, request.id
+LIMIT 1
+`
+
+type GetRelatedAskCardParams struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	IssueID     pgtype.UUID        `json:"issue_id"`
+	HumanUserID pgtype.UUID        `json:"human_user_id"`
+	Status      string             `json:"status"`
+	Since       pgtype.Timestamptz `json:"since"`
+	IntentID    pgtype.UUID        `json:"intent_id"`
+	CommentID   pgtype.UUID        `json:"comment_id"`
+}
+
+// CHE-12522: a card to the person on the issue that carries this very ask: it
+// came from the ask's own intent, or from the comment the ask was refused on.
+// A card on the same issue for another question, even from the same run, does
+// not match, so it never settles an ask it did not carry. The re-ask window
+// bounds only an answered card: an open card carries the ask however old it is.
+func (q *Queries) GetRelatedAskCard(ctx context.Context, arg GetRelatedAskCardParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, getRelatedAskCard,
+		arg.WorkspaceID,
+		arg.IssueID,
+		arg.HumanUserID,
+		arg.Status,
+		arg.Since,
+		arg.IntentID,
+		arg.CommentID,
+	)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const hasOpenAskCard = `-- name: HasOpenAskCard :one

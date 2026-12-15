@@ -1149,6 +1149,23 @@ type CiFlakeIncrement struct {
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 }
 
+type CiRerunReceipt struct {
+	ID          pgtype.UUID        `json:"id"`
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	IssueID     pgtype.UUID        `json:"issue_id"`
+	TaskID      pgtype.UUID        `json:"task_id"`
+	Repo        string             `json:"repo"`
+	Pr          int32              `json:"pr"`
+	HeadSha     string             `json:"head_sha"`
+	RunID       int64              `json:"run_id"`
+	Attempt     int32              `json:"attempt"`
+	State       string             `json:"state"`
+	Outcome     string             `json:"outcome"`
+	Reason      string             `json:"reason"`
+	StartedAt   pgtype.Timestamptz `json:"started_at"`
+	ClosedAt    pgtype.Timestamptz `json:"closed_at"`
+}
+
 type CiSignatureOwner struct {
 	ID            pgtype.UUID        `json:"id"`
 	WorkspaceID   pgtype.UUID        `json:"workspace_id"`
@@ -2807,6 +2824,8 @@ type Issue struct {
 	CreatedVia              pgtype.Text        `json:"created_via"`
 	RequesterUserID         pgtype.UUID        `json:"requester_user_id"`
 	DescriptionRevision     int64              `json:"description_revision"`
+	WipOwnerID              pgtype.UUID        `json:"wip_owner_id"`
+	WipStartedAt            pgtype.Timestamptz `json:"wip_started_at"`
 }
 
 type IssueBlocker struct {
@@ -4395,6 +4414,9 @@ type RunCapabilityGrant struct {
 	RevokedAt         pgtype.Timestamptz `json:"revoked_at"`
 	PinnedBaseSha     pgtype.Text        `json:"pinned_base_sha"`
 	PinnedHeadSha     pgtype.Text        `json:"pinned_head_sha"`
+	PinnedBranch      pgtype.Text        `json:"pinned_branch"`
+	PinnedPaths       []string           `json:"pinned_paths"`
+	PinnedRepoID      pgtype.Text        `json:"pinned_repo_id"`
 }
 
 type RunGateEvent struct {

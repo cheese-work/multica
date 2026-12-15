@@ -480,3 +480,24 @@ func (b *AdmissionBudget) taskOwners(taskID string) []string {
 	sort.Strings(owners)
 	return owners
 }
+
+// GenerationHolds reports how many tasks and unsettled claim reservations a
+// generation is charged for. A drainer may retire when both are zero.
+func (b *AdmissionBudget) GenerationHolds(genID string) (tasks, reservations int) {
+	if b == nil {
+		return 0, 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for key := range b.tasks {
+		if key.genID == genID {
+			tasks++
+		}
+	}
+	for _, r := range b.reservations {
+		if r.genID == genID {
+			reservations++
+		}
+	}
+	return tasks, reservations
+}

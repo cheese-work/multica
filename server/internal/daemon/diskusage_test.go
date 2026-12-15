@@ -16,7 +16,9 @@ import (
 	"github.com/multica-ai/multica/server/internal/daemon/execenv"
 )
 
-const managedCodexArtifactPaths = "codex-home/.sandbox-bin,codex-home/.tmp/marketplaces,codex-home/.tmp/plugins,codex-home/cache/remote_plugin_catalog"
+// managedCodexArtifactPaths is the sorted exact managed set: the Codex caches
+// plus the sandbox per-run HOME caches (CHE-12901 PR 1).
+const managedCodexArtifactPaths = "codex-home/.sandbox-bin,codex-home/.tmp/marketplaces,codex-home/.tmp/plugins,codex-home/cache/remote_plugin_catalog,home/.cache,home/.cargo/registry,home/.gradle/caches,home/.local/share/pnpm/store,home/.m2/repository,home/.npm/_cacache,home/go"
 
 func writeFile(t *testing.T, path string, size int) {
 	t.Helper()

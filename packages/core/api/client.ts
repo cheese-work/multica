@@ -123,6 +123,8 @@ import type {
   Reaction,
   IssueReaction,
   Workspace,
+  WorkspaceWipCapPatch,
+  WorkspaceWipDecayPatch,
   WorkspaceRepo,
   WorkspaceExportPrivacy,
   WorkspaceMcpServer,
@@ -390,6 +392,13 @@ import {
   type CIWatchConfig,
   type CIWatchEvent,
 } from "../ci-watch/schema";
+import {
+  EMPTY_RECOVERY_CLAIM_PAGE,
+  RecoveryClaimPageSchema,
+  RecoveryClaimReconcileSchema,
+  type RecoveryClaimPage,
+  type RecoveryClaimReconcileResult,
+} from "../recovery-claims/schema";
 import {
   DecisionActionViewSchema, PasskeyAnswerChallengeSchema, PasskeyChallengeSchema, PasskeyBatchOutcomeSchema, PasskeyDecisionOutcomeSchema, PasskeyEnrolledSchema, PasskeyEnrollStartSchema,
   GuardPolicyVersionSchema, PasskeyListSchema, PasskeyRevokeCodeStartSchema, PasskeyRevokedSchema, parsePasskeyResponse,
@@ -1863,6 +1872,7 @@ export class ApiClient {
     if (params?.creator_id) search.set("creator_id", params.creator_id);
     if (params?.created_by_user_id) search.set("created_by_user_id", params.created_by_user_id);
     if (params?.requested_by_id) search.set("requested_by_id", params.requested_by_id);
+    if (params?.wip_owner) search.set("wip_owner", params.wip_owner);
     if (params?.project_id) search.set("project_id", params.project_id);
     if (params?.assignee_filters?.length) {
       search.set("assignee_filters", params.assignee_filters.map((f) => `${f.type}:${f.id}`).join(","));
@@ -2144,6 +2154,26 @@ export class ApiClient {
     return parsed.breakers;
   }
 
+  /** One page of open claims, oldest first; `cursor` is the previous page's `next_cursor`. Owner/admin, human only. */
+  async listRecoveryClaims(workspaceId: string, cursor?: string | null): Promise<RecoveryClaimPage> {
+    const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+    const raw = await this.fetch<unknown>(`/api/workspaces/${encodeURIComponent(workspaceId)}/recovery-claims${query}`);
+    return parseWithFallback(raw, RecoveryClaimPageSchema, EMPTY_RECOVERY_CLAIM_PAGE, {
+      endpoint: "GET /api/workspaces/:id/recovery-claims",
+    });
+  }
+
+  /** Frees stale claims with no live task. `claimId` narrows it to one claim. */
+  async reconcileRecoveryClaims(workspaceId: string, claimId?: string): Promise<RecoveryClaimReconcileResult> {
+    const raw = await this.fetch<unknown>(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/recovery-claims/reconcile`,
+      { method: "POST", body: JSON.stringify(claimId ? { claim_id: claimId } : {}) },
+    );
+    return parseOrThrow<RecoveryClaimReconcileResult>(raw, RecoveryClaimReconcileSchema, {
+      endpoint: "POST /api/workspaces/:id/recovery-claims/reconcile",
+    });
+  }
+
   async getGuardStats(days: number): Promise<GuardStats> {
     const raw = await this.fetch<unknown>(`/api/guard/stats?days=${days}`);
     const parsed = parseWithFallback<GuardStats | null>(raw, GuardStatsSchema, null, { endpoint: "GET /api/guard/stats" });
@@ -2421,6 +2451,17 @@ export class ApiClient {
     await this.fetch<unknown>(`/api/issues/${id}/workflow`, {
       method: "PUT",
       body: JSON.stringify({ workflow_id: workflowId }),
+    });
+  }
+
+  /**
+   * Restarts an issue the stale-WIP sweep parked. A restart is a start: an agent
+   * at its cap gets 409 `wip_full`, an issue that is not parked gets 409 `not_parked`.
+   */
+  async resumeWipParkedIssue(id: string): Promise<Issue> {
+    return this.fetch(`/api/issues/${id}/wip/resume`, {
+      method: "POST",
+      body: JSON.stringify({}),
     });
   }
 
@@ -4426,7 +4467,7 @@ export class ApiClient {
     });
   }
 
-  async updateWorkspace(id: string, data: { name?: string; description?: string; context?: string; settings?: Record<string, unknown>; repos?: WorkspaceRepo[]; issue_prefix?: string; avatar_url?: string; compact_prompt?: string | null; wakeups_paused?: boolean; auto_compact?: { enabled?: boolean; threshold_pct?: number; threshold_tokens_200k?: number; threshold_tokens_1m?: number } | null; harness_profile?: "personal" | "managed" | null; idle_started_guard?: { mode?: "off" | "shadow" | "act"; after_hours?: number; after_minutes?: number | null; action?: "move" | "redispatch" }; step_watchdog?: { mode?: "off" | "shadow" | "on"; after_minutes?: number }; liveness_reconciler?: { mode?: "off" | "shadow" | "active"; orphan_minutes?: number }; github_review_members?: Record<string, string>; github_review_authors?: Record<string, string> }): Promise<Workspace> {
+  async updateWorkspace(id: string, data: { name?: string; description?: string; context?: string; settings?: Record<string, unknown>; repos?: WorkspaceRepo[]; issue_prefix?: string; avatar_url?: string; compact_prompt?: string | null; wakeups_paused?: boolean; auto_compact?: { enabled?: boolean; threshold_pct?: number; threshold_tokens_200k?: number; threshold_tokens_1m?: number } | null; harness_profile?: "personal" | "managed" | null; idle_started_guard?: { mode?: "off" | "shadow" | "act"; after_hours?: number; after_minutes?: number | null; action?: "move" | "redispatch" }; step_watchdog?: { mode?: "off" | "shadow" | "on"; after_minutes?: number }; liveness_reconciler?: { mode?: "off" | "shadow" | "active"; orphan_minutes?: number }; wip_cap?: WorkspaceWipCapPatch; wip_decay?: WorkspaceWipDecayPatch; github_review_members?: Record<string, string>; github_review_authors?: Record<string, string> }): Promise<Workspace> {
     return this.fetch(`/api/workspaces/${id}`, {
       method: "PATCH",
       body: JSON.stringify(data),

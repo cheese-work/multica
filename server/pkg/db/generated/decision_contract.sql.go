@@ -142,14 +142,6 @@ func (q *Queries) GetDecisionAnswerReference(ctx context.Context, arg GetDecisio
 
 const listActiveDMFollowSessionsForIssue = `-- name: ListActiveDMFollowSessionsForIssue :many
 WITH RECURSIVE seed_sessions AS (
-    SELECT f.lineage_id AS session_id
-    FROM dm_progress_follow f
-    WHERE f.workspace_id = $1
-      AND f.issue_id = $4
-      AND f.owner_user_id = $2
-      AND f.state = 'active'
-      AND f.muted_at IS NULL
-    UNION
     SELECT t.chat_session_id AS session_id
     FROM issue i
     JOIN agent_task_queue t ON t.id = i.origin_id
@@ -196,9 +188,10 @@ type ListActiveDMFollowSessionsForIssueRow struct {
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 }
 
-// Active native DMs of human_user_id that follow issue_id (unmuted dm_progress_follow)
-// or originated issue_id from a DM task, excluding exclude_session_id so the card's
-// own DM never receives a duplicate link banner.
+// Active native DMs of human_user_id that originated issue_id from a DM task,
+// excluding exclude_session_id so the card's own DM never receives a duplicate
+// link banner. A DM that merely follows the issue gets no mirror of a card that
+// lives in another session (CHE-12589).
 func (q *Queries) ListActiveDMFollowSessionsForIssue(ctx context.Context, arg ListActiveDMFollowSessionsForIssueParams) ([]ListActiveDMFollowSessionsForIssueRow, error) {
 	rows, err := q.db.Query(ctx, listActiveDMFollowSessionsForIssue,
 		arg.WorkspaceID,

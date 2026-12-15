@@ -84,7 +84,7 @@ describe("DashboardLayout member-only requests", () => {
   it("uses the dynamic viewport for the shell and its loading skeleton", () => {
     listMembers.mockResolvedValue([]);
     renderShell();
-    expect(document.querySelector("[data-app-shell]")).toHaveClass("h-dvh");
+    expect(document.querySelector("[data-app-shell]")).toHaveClass("h-dvh", "min-h-0", "overflow-hidden", "has-data-[keyboard-open]:pb-0");
     render(<AppShellSkeleton label="Loading workspace" />);
     expect(screen.getByRole("status", { name: "Loading workspace" })).toHaveClass("h-dvh");
   });

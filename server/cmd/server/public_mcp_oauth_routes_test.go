@@ -62,12 +62,14 @@ func TestPublicMCPOAuth21AndResourcesEndToEnd(t *testing.T) {
 
 	t.Setenv("MULTICA_PUBLIC_URL", "https://api.example.test")
 	t.Setenv("MULTICA_APP_URL", "https://app.example.test")
+	t.Setenv("MULTICA_MCP_ENABLED", "true")
 	router, _ := NewRouterWithOptions(testPool, realtime.NewHub(), events.New(), analytics.NoopClient{}, nil, RouterOptions{})
 
 	signTestJWT := func(uid, email string) string {
 		tok, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
 			"sub":   uid,
 			"email": email,
+			"amr":   "interactive",
 			"exp":   time.Now().Add(time.Hour).Unix(),
 		}).SignedString(auth.JWTSecret())
 		if err != nil {
@@ -438,6 +440,7 @@ func TestPublicMCPAuditLogsEndToEnd(t *testing.T) {
 
 	t.Setenv("MULTICA_PUBLIC_URL", "https://api.example.test")
 	t.Setenv("MULTICA_APP_URL", "https://app.example.test")
+	t.Setenv("MULTICA_MCP_ENABLED", "true")
 	router, _ := NewRouterWithOptions(testPool, realtime.NewHub(), events.New(), analytics.NoopClient{}, nil, RouterOptions{})
 
 	signJWT := func(uid, email string) string {
