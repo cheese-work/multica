@@ -9,6 +9,7 @@ import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import type { BrowserContext, Page } from "@playwright/test";
 import pg from "pg";
 import type { TestApiClient } from "./fixtures";
+import { fetchUpstream, ignoreClosedTarget } from "./route-fetch";
 
 export const API_BASE = process.env.NEXT_PUBLIC_API_URL || `http://localhost:${process.env.PORT || "8080"}`;
 const DATABASE_URL = process.env.DATABASE_URL ?? "";
@@ -114,7 +115,8 @@ export async function serveOverHttps(
   });
   // The API allows CORS only for the origins it was started with, not for the passkey origin. The
   // page's API calls go through here, and the answer is given the header the browser asks for.
-  await context.route(`${API_BASE}/**`, async (route) => {
+  // route.fetch is retried on a dropped socket and a request that outlives its page is dropped (CHE-12991).
+  await context.route(`${API_BASE}/**`, (route) => ignoreClosedTarget(async () => {
     if (await onApiRequest?.(route)) return;
     const request = route.request();
     const cors = {
@@ -125,21 +127,21 @@ export async function serveOverHttps(
       vary: "Origin",
     };
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
-    const response = await route.fetch();
+    const response = await fetchUpstream(route);
     const headers: Record<string, string> = { ...response.headers(), ...cors };
     delete headers["content-encoding"];
     delete headers["content-length"];
     await route.fulfill({ status: response.status(), headers, body: await response.body() });
-  });
-  await context.route(`${HTTPS_ORIGIN}/**`, async (route) => {
+  }));
+  await context.route(`${HTTPS_ORIGIN}/**`, (route) => ignoreClosedTarget(async () => {
     const url = route.request().url().replace(HTTPS_ORIGIN, WEB_ORIGIN);
-    const response = await route.fetch({ url });
+    const response = await fetchUpstream(route, { url });
     // fetch() already inflated the body; keeping content-encoding would make the browser inflate it again.
     const headers = { ...response.headers() };
     delete headers["content-encoding"];
     delete headers["content-length"];
     await route.fulfill({ status: response.status(), headers, body: await response.body() });
-  });
+  }));
 }
 
 /** GET as the signed-in E2E user. */
