@@ -771,6 +771,9 @@ func settingsProposal(ctx context.Context, client *cli.APIClient, patch map[stri
 		}
 		after[key] = settingAfter(key, value, stored[key])
 	}
+	for _, w := range runawayBlockWarnings(stored, after) {
+		fmt.Fprintln(os.Stderr, "warning: "+w)
+	}
 	p := &proposal{Type: "workspace.settings.patch"}
 	if p.BaseSHA256, err = decisionaction.SettingsDigest(client.WorkspaceID, before); err != nil {
 		return nil, err
@@ -780,6 +783,62 @@ func settingsProposal(ctx context.Context, client *cli.APIClient, patch map[stri
 	}
 	p.Params = map[string]any{"workspace_id": client.WorkspaceID, "settings": patch, "base_sha256": p.BaseSHA256, "after_sha256": p.AfterSHA256}
 	return p, nil
+}
+
+// runawayBlockWarnings (CHE-12636) names what `run_guards.runaway=block` will
+// not do, or will do by default, once the patch is applied. The umbrella only
+// lowers a sub-guard: an explicit off stays off, so the operator may expect a
+// protection that stays disabled; an unset sub-guard keeps its default (a
+// weekly run limit, a run budget) and starts to count once the settings change.
+// `after` holds the patched keys; every other key comes from `stored`.
+func runawayBlockWarnings(stored, after map[string]json.RawMessage) []string {
+	merged := make(map[string]json.RawMessage, len(stored)+len(after))
+	for k, v := range stored {
+		merged[k] = v
+	}
+	for k, v := range after {
+		if isJSONNull(v) {
+			delete(merged, k)
+			continue
+		}
+		merged[k] = v
+	}
+	var umbrella struct {
+		Runaway string `json:"runaway"`
+	}
+	if json.Unmarshal(merged["run_guards"], &umbrella) != nil || umbrella.Runaway != "block" {
+		return nil
+	}
+	modeOf := func(raw json.RawMessage, path ...string) string {
+		for _, key := range path {
+			var obj map[string]json.RawMessage
+			if json.Unmarshal(raw, &obj) != nil {
+				return ""
+			}
+			raw = obj[key]
+		}
+		var mode string
+		_ = json.Unmarshal(raw, &mode)
+		return mode
+	}
+	guards := []struct {
+		name string
+		mode string
+	}{
+		{"run_budget.mode", modeOf(merged["run_budget"], "mode")},
+		{"run_guard.mode (weekly run limit)", modeOf(merged["run_guard"], "mode")},
+		{"run_guard.stop_loss.mode", modeOf(merged["run_guard"], "stop_loss", "mode")},
+	}
+	var out []string
+	for _, g := range guards {
+		switch g.mode {
+		case "off":
+			out = append(out, fmt.Sprintf("run_guards.runaway=block does not enable %s: it is explicitly off and stays off.", g.name))
+		case "":
+			out = append(out, fmt.Sprintf("%s is unset: its default applies (see `multica workspace get` effective_run_guards for the limits). Set it explicitly if you want a different mode.", g.name))
+		}
+	}
+	return out
 }
 
 func isJSONNull(raw json.RawMessage) bool {

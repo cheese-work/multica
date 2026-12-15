@@ -1364,7 +1364,8 @@
       "recent_group": "최근",
       "members_group": "멤버",
       "agents_group": "에이전트",
-      "squads_group": "스쿼드"
+      "squads_group": "스쿼드",
+      "stop_runs_label": "현재 담당자의 활성 실행 중지"
     },
     "start_date": {
       "trigger_label": "시작일",

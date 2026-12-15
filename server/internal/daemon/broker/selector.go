@@ -20,6 +20,9 @@ type LaunchAuthority struct {
 	IntakeValid  bool             // true iff IntakeRun has valid PinnedBranch and GitHub PinnedRepo
 	DefaultRepo  string           // optional normalized lower-case "owner/repo" fallback for non-intake tasks
 	AllowedRepos map[string]int64 // normalized lower-case "owner/repo" -> positive repo ID
+	// AgentSegment is the agent part of this run's task branches
+	// (agent/<segment>/...); a merge uses it to refuse the agent's own PRs.
+	AgentSegment string
 }
 
 // Clone returns a deep copy of LaunchAuthority so caller map mutations cannot

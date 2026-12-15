@@ -20,11 +20,13 @@ func TestCancelledAuthorTaskEvidence(t *testing.T) {
 	dispatched := dbfx.Task(t, unknown, testutil.Cols{"issue_id": issueID, "runtime_id": runtimeID, "status": "cancelled", "dispatched_at": time.Now()})
 	started := dbfx.Task(t, unknown, testutil.Cols{"issue_id": issueID, "runtime_id": runtimeID, "status": "cancelled", "started_at": time.Now()})
 	got := authorTaskIDs(issueAuthorsForTest(t, issueID, nil))
-	if got[unstarted] || !got[dispatched] || !got[started] {
-		t.Fatalf("authors = %v; unstarted must be excluded and dispatched/started retained", got)
+	// CHE-12738: a cancelled run with no started_at never launched the agent,
+	// dispatched or not, so only the started run is author evidence.
+	if got[unstarted] || got[dispatched] || !got[started] {
+		t.Fatalf("authors = %v; unstarted and dispatched-but-unstarted must be excluded and started retained", got)
 	}
-	// Remove only the two known author-evidence rows before testing the guard.
-	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed', applied_model = 'gpt-5.5', runtime_id = (SELECT runtime_id FROM agent WHERE id = $2) WHERE id IN ($1, $3)`, dispatched, author, started)
+	// Remove only the known author-evidence row before testing the guard.
+	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed', applied_model = 'gpt-5.5', runtime_id = (SELECT runtime_id FROM agent WHERE id = $2) WHERE id = $1`, started, author)
 	updateIssueForTest(t, issueID, map[string]any{"status": statusAgentReview}).Want(http.StatusOK)
 	if status, typ, id := issueStatusAndAssignee(t, issueID); status != statusAgentReview || typ != "agent" || id != reviewer {
 		t.Fatalf("issue = (%s, %s, %s), want agent_review assigned to %s", status, typ, id, reviewer)

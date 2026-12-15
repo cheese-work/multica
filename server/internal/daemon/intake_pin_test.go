@@ -252,3 +252,70 @@ func TestRepoCheckoutOfContinuationRunUsesPRBranch(t *testing.T) {
 		})
 	}
 }
+
+func TestSameIssueRefBranch(t *testing.T) {
+	cases := []struct {
+		ref, issue, want string
+	}{
+		{"agent/other/che-12264-abc123", "CHE-12264", "agent/other/che-12264-abc123"},
+		{"origin/agent/other/che-12264-abc123", "CHE-12264", "agent/other/che-12264-abc123"},
+		{"refs/heads/agent/other/che-12264-abc123", "CHE-12264", "agent/other/che-12264-abc123"},
+		{"refs/remotes/origin/agent/other/che-12264-abc123", "CHE-12264", "agent/other/che-12264-abc123"},
+		{" agent/other/che-12264-abc123 ", "CHE-12264", "agent/other/che-12264-abc123"},
+		{"agent/other/che-12265-abc123", "CHE-12264", ""},
+		{"main", "CHE-12264", ""},
+		{"origin/main", "CHE-12264", ""},
+		{"v1.0.0", "CHE-12264", ""},
+		{"0123456789abcdef0123456789abcdef01234567", "CHE-12264", ""},
+		{"agent/other/che-12264-abc123", "", ""},
+		{"", "CHE-12264", ""},
+		{"agent/other/che-12264-abc..123", "CHE-12264", ""},
+	}
+	for _, c := range cases {
+		if got := sameIssueRefBranch(c.ref, c.issue); got != c.want {
+			t.Errorf("sameIssueRefBranch(%q, %q) = %q, want %q", c.ref, c.issue, got, c.want)
+		}
+	}
+}
+
+// `checkout --ref <task branch of this run's issue>` continues that branch in
+// place, by any agent, so the broker pins it and pushes reach its open PR. A
+// ref outside the issue keeps the ordinary task branch.
+func TestRepoCheckoutRefOfSameIssueBranchPinsIt(t *testing.T) {
+	t.Parallel()
+	const workspaceID = "ws-checkout"
+	const repo = "https://github.com/org/repo.git"
+	for _, c := range []struct {
+		name, ref, wantBranch string
+	}{
+		{"another agent's branch of the issue", "agent/other-agent/che-12264-abc123", "agent/other-agent/che-12264-abc123"},
+		{"remote-tracking form", "origin/agent/other-agent/che-12264-abc123", "agent/other-agent/che-12264-abc123"},
+		{"branch of another issue", "agent/other-agent/che-12265-abc123", ""},
+		{"default branch", "main", ""},
+		{"fork-style ref", "someone-else:agent/x/che-12264-abc123", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			cache := &recordingRepoCache{lookupPath: "/cache/org/repo.git"}
+			workDir := t.TempDir()
+			d := newRepoCheckoutTestDaemonWithRepos(t, workspaceID, []string{repo}, workDir, cache)
+			d.registerActiveRepoCheckoutTask("mat_repo_checkout_test", newActiveRepoCheckoutTask(Task{
+				ID: "task-1", WorkspaceID: workspaceID, IssueIdentifier: "CHE-12264", Agent: &AgentData{ID: "agent-1", Name: "Test Agent"},
+			}, workDir))
+
+			rec := httptest.NewRecorder()
+			body := strings.NewReader(`{"url":"` + repo + `","workspace_id":"` + workspaceID + `","workdir":"` + workDir + `","task_id":"task-1","ref":"` + c.ref + `"}`)
+			d.repoCheckoutHandler().ServeHTTP(rec, authorizedRepoCheckoutRequest(body))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+			}
+			got := cache.lastCreateParams()
+			if got.Branch != c.wantBranch {
+				t.Fatalf("CreateWorktree Branch=%q, want %q", got.Branch, c.wantBranch)
+			}
+			if c.wantBranch != "" && got.Ref != c.wantBranch {
+				t.Fatalf("CreateWorktree Ref=%q, want %q", got.Ref, c.wantBranch)
+			}
+		})
+	}
+}

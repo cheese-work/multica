@@ -24,10 +24,14 @@ type Modes struct {
 	Ask                          Mode
 	Stall                        Mode
 	HasRunaway, HasAsk, HasStall bool
+	// PingPong is the issue-wide ping-pong breaker (off, warn or block). It
+	// defaults to warn: a fresh workspace sees the finding before it refuses.
+	PingPong    Mode
+	HasPingPong bool
 }
 
 func Parse(settings []byte) (Modes, error) {
-	m := Modes{Runaway: Block, Ask: Block, Stall: Act}
+	m := Modes{Runaway: Block, Ask: Block, Stall: Act, PingPong: Warn}
 	if len(settings) == 0 {
 		return m, nil
 	}
@@ -44,11 +48,11 @@ func Parse(settings []byte) (Modes, error) {
 		return Modes{}, fmt.Errorf("run_guards must be an object")
 	}
 	for key := range group {
-		if key != "runaway" && key != "ask" && key != "stall" {
+		if key != "runaway" && key != "ask" && key != "stall" && key != "pingpong" {
 			return Modes{}, fmt.Errorf("unknown run_guards key %q", key)
 		}
 	}
-	for key, dst := range map[string]*Mode{"runaway": &m.Runaway, "ask": &m.Ask, "stall": &m.Stall} {
+	for key, dst := range map[string]*Mode{"runaway": &m.Runaway, "ask": &m.Ask, "stall": &m.Stall, "pingpong": &m.PingPong} {
 		v, present := group[key]
 		if !present {
 			continue
@@ -65,6 +69,8 @@ func Parse(settings []byte) (Modes, error) {
 			m.HasAsk = true
 		case "stall":
 			m.HasStall = true
+		case "pingpong":
+			m.HasPingPong = true
 		}
 	}
 	return m, nil
@@ -154,9 +160,32 @@ func EffectivePath(settings []byte, groupKey string, legacyPath []string, fallba
 		return "", fmt.Errorf("unknown run_guards key %q", groupKey)
 	}
 	if present {
-		return grouped, nil
+		// CHE-12636: the umbrella may only lower a sub-guard, never raise it.
+		// An operator who set a sub-guard to off or warn, or who left it unset
+		// with a milder default, keeps that; turning the umbrella to block
+		// must not switch on a weekly budget or stop-loss nobody enabled.
+		own, err := LegacyPath(settings, legacyPath, fallback)
+		if err != nil {
+			own = fallback
+		}
+		if severity(grouped) < severity(own) {
+			return grouped, nil
+		}
+		return own, nil
 	}
 	return LegacyPath(settings, legacyPath, fallback)
+}
+
+// severity orders the modes a guard can take; a higher value refuses more.
+func severity(m Mode) int {
+	switch m {
+	case Off:
+		return 0
+	case Warn:
+		return 1
+	default:
+		return 2
+	}
 }
 
 // Effective chooses a sibling mode when present and otherwise the exact
