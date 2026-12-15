@@ -393,10 +393,7 @@ func agentConfigIsProviderNeutral(a db.Agent) bool {
 	if strings.TrimSpace(a.Model.String) != "" || strings.TrimSpace(a.ThinkingLevel.String) != "" || strings.TrimSpace(a.ServiceTier.String) != "" {
 		return false
 	}
-	if len(a.CustomEnvSealed) > 0 || len(a.CustomArgsSealed) > 0 || len(a.McpConfigSealed) > 0 {
-		return false
-	}
-	return jsonIsEmpty(a.RuntimeConfig) && jsonIsEmpty(a.CustomEnv) && jsonIsEmpty(a.CustomArgs) && jsonIsEmpty(a.McpConfig)
+	return jsonIsEmpty(a.RuntimeConfig) && agentSecretColumnsAreEmpty(a)
 }
 
 func jsonIsEmpty(raw []byte) bool {
