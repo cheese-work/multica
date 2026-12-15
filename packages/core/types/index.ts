@@ -2,6 +2,9 @@ export type { Issue, IssueStatus, BuiltInIssueStatus, IssuePriority, IssueAssign
   IssueDuplicateOf,
   IssueBlocker,
   IssueUnread,
+  IssueWip,
+  IssueWipHold,
+  IssueWipParked,
 } from "./issue";
 export type {
   IssueStatusCategory,
@@ -147,9 +150,10 @@ export type {
   IssueUsageSummary,
   MikaBootstrapResponse,
   AgentBackgroundUse,
+  AgentWip,
 } from "./agent";
 export { RUNTIME_PROFILE_PROTOCOL_FAMILIES, RUNTIME_PROFILE_RUNTIME_TYPES } from "./agent";
-export type { Workspace, WorkspaceRepo, WorkspaceMcpServer, WorkspaceExportPrivacy, Member, MemberRole, User, MemberWithUser, Invitation, ShareLink, ShareLinkInfo } from "./workspace";
+export type { Workspace, WorkspaceWipCapPatch, WorkspaceWipDecayPatch, WorkspaceRepo, WorkspaceMcpServer, WorkspaceExportPrivacy, Member, MemberRole, User, MemberWithUser, Invitation, ShareLink, ShareLinkInfo } from "./workspace";
 export type {
   AccountDeletionWorkspace,
   AccountDeletionBlockerKind,

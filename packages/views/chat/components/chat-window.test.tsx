@@ -42,8 +42,9 @@ vi.mock("@multica/core/agents", async (importOriginal) => ({
   useAgentPresenceDetail: () => "loading",
   useWorkspaceAgentAvailability: () => "loading",
 }));
+const mobile = vi.hoisted(() => ({ isMobile: false }));
 vi.mock("@multica/ui/hooks/use-mobile", () => ({
-  useIsMobile: () => false,
+  useIsMobile: () => mobile.isMobile,
   useIsCompact: () => false,
 }));
 const resize = vi.hoisted(() => ({ isAtMax: false }));
@@ -107,6 +108,7 @@ function renderWindow() {
 }
 
 beforeEach(() => {
+  mobile.isMobile = false;
   resize.isAtMax = false;
   act(() => {
     useChatStore.setState({ isOpen: true, isExpanded: false, activeSessionId: session.id });
@@ -180,5 +182,71 @@ describe("ChatWindow minimize and close", () => {
     fireEvent.click(screen.getByRole("button", { name: enChat.window.minimize_tooltip }));
 
     expect(chatInputProps.last?.hidden).toBe(true);
+  });
+});
+
+describe("ChatWindow keyboard marker (data-keyboard-open)", () => {
+  // The shell drops its bottom safe-area padding while any element carries
+  // the marker, so it must only be set while an open mobile window is
+  // actually riding the keyboard.
+  function withKeyboard(run: () => void) {
+    const viewport = Object.assign(new EventTarget(), { height: 500, offsetTop: 0, scale: 1 });
+    Object.defineProperty(document.documentElement, "clientHeight", { configurable: true, value: 844 });
+    Object.defineProperty(window, "visualViewport", { configurable: true, value: viewport });
+    try {
+      run();
+    } finally {
+      Reflect.deleteProperty(window, "visualViewport");
+      Reflect.deleteProperty(document.documentElement, "clientHeight");
+    }
+  }
+
+  it("is set for an open mobile window while the keyboard is up", () => {
+    mobile.isMobile = true;
+    withKeyboard(() => {
+      const { container } = renderWindow();
+      expect(container.querySelector('[data-mc="chat-window"]')).toHaveAttribute("data-keyboard-open");
+    });
+  });
+
+  it("is unset again once the keyboard closes", () => {
+    mobile.isMobile = true;
+    const viewport = Object.assign(new EventTarget(), { height: 500, offsetTop: 0, scale: 1 });
+    Object.defineProperty(document.documentElement, "clientHeight", { configurable: true, value: 844 });
+    Object.defineProperty(window, "visualViewport", { configurable: true, value: viewport });
+    try {
+      const { container } = renderWindow();
+      const win = container.querySelector('[data-mc="chat-window"]')!;
+      expect(win).toHaveAttribute("data-keyboard-open");
+      act(() => {
+        viewport.height = 844;
+        viewport.dispatchEvent(new Event("resize"));
+      });
+      expect(win).not.toHaveAttribute("data-keyboard-open");
+    } finally {
+      Reflect.deleteProperty(window, "visualViewport");
+      Reflect.deleteProperty(document.documentElement, "clientHeight");
+    }
+  });
+
+  it("is unset while the window is closed but still mounted", () => {
+    mobile.isMobile = true;
+    act(() => {
+      useChatStore.setState({ isOpen: false });
+    });
+    withKeyboard(() => {
+      const { container } = renderWindow();
+      const win = container.querySelector('[data-mc="chat-window"]')!;
+      expect(win).toHaveAttribute("aria-hidden", "true");
+      expect(win).not.toHaveAttribute("data-keyboard-open");
+    });
+  });
+
+  it("is unset for the desktop floating window", () => {
+    mobile.isMobile = false;
+    withKeyboard(() => {
+      const { container } = renderWindow();
+      expect(container.querySelector('[data-mc="chat-window"]')).not.toHaveAttribute("data-keyboard-open");
+    });
   });
 });

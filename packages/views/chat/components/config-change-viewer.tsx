@@ -3,7 +3,7 @@ import { countDiffLines } from "@multica/core/issues/decision-artifacts";
 import { workflowStepTarget } from "@multica/core/issues/decision-action-preview";
 import type { DecisionConfigChange } from "@multica/core/types";
 import { useT } from "../../i18n";
-import { DiffRows } from "./diff-hunks";
+import { DiffRows, type DiffHunkLines } from "./diff-hunks";
 
 // The value that will be written, as the server stored it: text as is, lines one per row, JSON indented.
 function wholeText({ diff_kind, after }: DecisionConfigChange): string {
@@ -69,6 +69,102 @@ function serverCounts(meta: DecisionConfigChange["meta"]): { before: number; aft
   return { before, after, ...(count(cap) ? { cap } : {}) };
 }
 
+type BatchItem = {
+  index: number;
+  field: string;
+  targetId: string;
+  targetName: string;
+  keys: string[];
+  diff: DiffHunkLines[];
+};
+
+// The per-target summaries of a config.batch_write preview (meta.items), as the server stored them.
+// A list that is absent or malformed in any item is undefined: the viewer then shows the whole diff.
+function batchItems(change: DecisionConfigChange): BatchItem[] | undefined {
+  if (change.field !== "config.batch_write") return undefined;
+  const raw = change.meta?.items;
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const items: BatchItem[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== "object" || entry === null) return undefined;
+    const { index, field, target_id: targetId, target_name: targetName, keys, diff } = entry as Record<string, unknown>;
+    if (typeof index !== "number" || typeof field !== "string" || typeof targetId !== "string" || typeof targetName !== "string") return undefined;
+    if (!Array.isArray(diff) || !diff.every(isHunk)) return undefined;
+    const keyList = Array.isArray(keys) && keys.every((key) => typeof key === "string") ? (keys as string[]) : [];
+    items.push({ index, field, targetId, targetName, keys: keyList, diff: diff as DiffHunkLines[] });
+  }
+  return items;
+}
+
+function isHunk(value: unknown): value is DiffHunkLines {
+  if (typeof value !== "object" || value === null) return false;
+  const { old_start: oldStart, new_start: newStart, lines } = value as Record<string, unknown>;
+  return typeof oldStart === "number" && typeof newStart === "number" && Array.isArray(lines)
+    && lines.every((line) => typeof line === "string" && line.length > 0 && " +-".includes(line[0]!));
+}
+
+/**
+ * The collapsible per-target list of a batch write: one row per governed target, named from the live
+ * row by the server, each opening its own changed rows. The raw aggregate stays behind Show full.
+ */
+function BatchItemList({ items, fieldLabel }: { items: BatchItem[]; fieldLabel: (field: string) => string }) {
+  const { t } = useT("chat");
+  const baseId = useId();
+  const [open, setOpen] = useState<ReadonlySet<number>>(new Set());
+  const toggle = (index: number) =>
+    setOpen((current) => {
+      const next = new Set(current);
+      if (!next.delete(index)) next.add(index);
+      return next;
+    });
+  return (
+    <ul aria-label={t(($) => $.decision.config_change.batch_items)} data-testid="config-change-batch-items" className="space-y-1.5">
+      {items.map((item) => {
+        const { added, removed } = countDiffLines(item.diff);
+        const expanded = open.has(item.index);
+        const regionId = `${baseId}-${item.index}`;
+        return (
+          <li key={item.index} data-testid="config-change-batch-item" className="rounded-lg border border-surface-border px-2.5 py-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+              <p className="min-w-0 break-words text-label">
+                <span className="font-semibold">{item.targetName}</span>{" "}
+                <span className="text-caption text-muted-foreground">{fieldLabel(item.field)} +{added} −{removed}</span>
+              </p>
+              {/* ui-pattern-ref: allow inline disclosure toggle (aria-expanded) matching the card Details link; Button has no text-disclosure variant */}
+              <button
+                type="button"
+                aria-expanded={expanded}
+                aria-controls={regionId}
+                onClick={() => toggle(item.index)}
+                className="inline-flex min-h-9 items-center rounded-lg border border-surface-border px-3 text-label font-semibold hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                {expanded ? t(($) => $.decision.config_change.batch_item_hide) : t(($) => $.decision.config_change.batch_item_show)}{" "}
+                <span className="sr-only">{item.targetName}</span>
+              </button>
+            </div>
+            <div id={regionId} hidden={!expanded} className="mt-1.5 space-y-1">
+              {expanded && (
+                <>
+                  {item.keys.length > 0 && (
+                    <p className="break-all text-caption text-muted-foreground">
+                      {t(($) => $.decision.config_change.keys)}: <code className="font-mono">{item.keys.join(", ")}</code>
+                    </p>
+                  )}
+                  {item.diff.length === 0 ? (
+                    <p className="text-caption text-muted-foreground">{t(($) => $.decision.config_change.no_changes)}</p>
+                  ) : (
+                    <DiffRows hunks={item.diff} label={t(($) => $.decision.config_change.changes_region, { field: item.targetName })} />
+                  )}
+                </>
+              )}
+            </div>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 /**
  * The "you are approving" viewer for a config change (design direction B v9). It shows what the server
  * stored as the preview: the field, the target, the changed rows only (old struck through, new in a
@@ -81,8 +177,8 @@ export function ConfigChangeViewer({ change }: { change: DecisionConfigChange })
   const fullId = useId();
   const [showFull, setShowFull] = useState(false);
 
-  const field = (() => {
-    switch (change.field) {
+  const fieldLabel = (name: string): string => {
+    switch (name) {
       case "agent.instructions": return t(($) => $.decision.config_change.field_agent_instructions);
       case "squad.instructions": return t(($) => $.decision.config_change.field_squad_instructions);
       case "workspace.context": return t(($) => $.decision.config_change.field_workspace_context);
@@ -94,9 +190,12 @@ export function ConfigChangeViewer({ change }: { change: DecisionConfigChange })
       case "agent.skills": return t(($) => $.decision.config_change.field_agent_skills);
       case "workspace.settings": return t(($) => $.decision.config_change.field_workspace_settings);
       case "config.batch_delete": return t(($) => $.decision.config_change.field_config_batch_delete);
-      default: return change.field;
+      case "config.batch_write": return t(($) => $.decision.config_change.field_config_batch_write);
+      default: return name;
     }
-  })();
+  };
+  const field = fieldLabel(change.field);
+  const items = batchItems(change);
   const stepTarget = change.field === "workflow.instructions" ? workflowStepTarget(change) : undefined;
   const { added, removed } = countDiffLines(change.diff);
   const counts = serverCounts(change.meta);
@@ -105,9 +204,15 @@ export function ConfigChangeViewer({ change }: { change: DecisionConfigChange })
     <div data-testid="config-change-viewer" className="space-y-2 rounded-lg border border-surface-border p-2.5 text-label">
       <div className="space-y-0.5">
         <p className="font-semibold">{field} <span className="text-caption font-normal text-muted-foreground">+{added} −{removed}</span></p>
-        <p className="break-all text-caption text-muted-foreground">
-          {t(($) => $.decision.config_change.target)}: <code className="font-mono">{change.target_id}</code>
-        </p>
+        {items ? (
+          <p data-testid="config-change-batch-count" className="text-caption text-muted-foreground">
+            {t(($) => $.decision.config_change.batch_count, { count: items.length })}
+          </p>
+        ) : (
+          <p className="break-all text-caption text-muted-foreground">
+            {t(($) => $.decision.config_change.target)}: <code className="font-mono">{change.target_id}</code>
+          </p>
+        )}
         {stepTarget && (
           <>
             <p data-testid="config-change-workflow" className="break-all text-caption text-muted-foreground">
@@ -131,7 +236,9 @@ export function ConfigChangeViewer({ change }: { change: DecisionConfigChange })
           </p>
         )}
       </div>
-      {change.diff.length === 0 ? (
+      {items ? (
+        <BatchItemList items={items} fieldLabel={fieldLabel} />
+      ) : change.diff.length === 0 ? (
         <p className="text-caption text-muted-foreground">
           {change.meta?.whitespace_only === true
             ? t(($) => $.decision.config_change.whitespace_only)

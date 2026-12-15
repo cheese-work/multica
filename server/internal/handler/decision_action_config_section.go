@@ -23,6 +23,9 @@ var headingLine = regexp.MustCompile(`^ {0,3}#{1,6}[ \t]+(.*\S)[ \t]*$`)
 
 // previewSection returns the section scope for a read, or nil when there is none.
 func previewSection(read configChangeRead, kind string, hunks []decisiontx.DiffHunk) map[string]any {
+	if read.Field == decisionaction.ConfigBatchWriteField {
+		return nil // each item of a batch carries its own section
+	}
 	if read.Field == decisionaction.SettingsField && len(read.Keys) > 0 {
 		return namedSection("key", slices.Sorted(slices.Values(read.Keys)))
 	}
