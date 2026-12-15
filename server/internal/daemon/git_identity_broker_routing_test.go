@@ -326,3 +326,49 @@ func TestRepoCheckoutHandlerBrokerRoutedBotServerMapStillBlocksUnknownRepo(t *te
 		t.Fatalf("worktree created for blocked checkout: %d", len(cache.params))
 	}
 }
+
+// CHE-12616 review round 2: a run whose broker already resolved the repo ID at
+// launch stays authoritative at checkout. The workspace lookup lists the repo
+// without an ID (or would fail), yet another user's task keeps bot attribution
+// from the run's own map, with no raw token or credential helper.
+func TestRepoCheckoutHandlerBrokerRoutedBotPrefersRunBrokerRepoIDs(t *testing.T) {
+	var calls atomic.Int32
+	srv := serverRepoIDsOnlyServer(t, &calls, map[string]int64{})
+	cache := &recordingRepoCache{lookupPath: t.TempDir()}
+	d := newBrokerRefusalTestDaemon(t, srv.URL, true)
+	d.cfg.Broker = &BrokerConfig{AppID: "1", InstallationID: 2, TokenSource: "server", RepoIDs: map[string]int64{"acme/other": 7}}
+	d.repoCache = cache
+	rec := postBotCheckout(t, d, activeRepoCheckoutTask{
+		WorkspaceID:          "ws-1",
+		TaskID:               "task-1",
+		AgentName:            "Emacs",
+		WorkDir:              t.TempDir(),
+		RuntimeOwnerID:       "owner-1",
+		InitiatorID:          "other-user-2",
+		InitiatorGitName:     "Ada Lovelace",
+		InitiatorGitEmail:    "ada@example.com",
+		AgentGitIdentityMode: "bot",
+		GitHubBotName:        "acme-app[bot]",
+		GitHubBotEmail:       "7+acme-app[bot]@users.noreply.github.com",
+		Broker:               &runBroker{cfg: &BrokerConfig{RepoIDs: map[string]int64{"acme/demo": 42}}},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 from the run broker's map; body = %s", rec.Code, rec.Body.String())
+	}
+	if len(cache.params) != 1 {
+		t.Fatalf("expected 1 worktree call, got %d", len(cache.params))
+	}
+	gid := cache.params[0].GitIdentity
+	if gid == nil {
+		t.Fatal("run-broker-known repo lost bot attribution")
+	}
+	if gid.CommitterName != "acme-app[bot]" || gid.CoAuthorTrailer != "Co-authored-by: Ada Lovelace <ada@example.com>" || !gid.DisableSigning {
+		t.Fatalf("identity = %+v", gid)
+	}
+	if gid.CredentialHelperURL != "" || gid.RemoteHTTPSURL != "" {
+		t.Fatalf("broker-routed identity wired a credential path: %+v", gid)
+	}
+	if n := calls.Load(); n != 0 {
+		t.Fatalf("raw Bot token requested %d times", n)
+	}
+}

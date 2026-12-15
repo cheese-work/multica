@@ -4078,16 +4078,22 @@ func (d *Daemon) botGitIdentityBrokerRouted() bool {
 }
 
 // brokerKnowsRepo reports whether the broker has a GitHub repository ID for
-// repoURL, i.e. the repository is connected for brokered pushes. It resolves
-// the same owner/repo to ID map the run broker pins against
-// (resolveBrokerConfig): with the server token source that is the server's
-// workspace map overlaid by the local repo_ids, so a repository known only to
-// the server keeps bot attribution (CHE-12616).
-func (d *Daemon) brokerKnowsRepo(ctx context.Context, workspaceID, repoURL string) bool {
+// repoURL, i.e. the repository is connected for brokered pushes. A run that
+// already holds a broker (rb) is authoritative: its config is the map the run
+// resolved at launch, so a later failed server lookup cannot drop attribution
+// for a repository the run broker can pin. Without a run broker it resolves
+// the workspace map (resolveBrokerConfig): the server's map overlaid by the
+// local repo_ids (CHE-12616).
+func (d *Daemon) brokerKnowsRepo(ctx context.Context, workspaceID, repoURL string, rb *runBroker) bool {
 	if !d.botGitIdentityBrokerRouted() {
 		return false
 	}
-	cfg := d.resolveBrokerConfig(ctx, workspaceID)
+	var cfg *BrokerConfig
+	if rb != nil && rb.cfg != nil {
+		cfg = rb.cfg
+	} else {
+		cfg = d.resolveBrokerConfig(ctx, workspaceID)
+	}
 	if cfg == nil {
 		return false
 	}
