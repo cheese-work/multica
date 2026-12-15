@@ -242,3 +242,84 @@ func TestPressureMonitor_WarnInsideGapSweepsImmediately(t *testing.T) {
 		t.Fatalf("warn one second after a healthy sample must sweep: %+v", o)
 	}
 }
+
+// disk_min_free_pct moves the trip level and keeps the default 7/4 point gaps
+// for warn and recovery.
+func TestThresholdsForMinFree(t *testing.T) {
+	if got := thresholdsForMinFree(0); got != defaultPressureThresholds {
+		t.Fatalf("unset -> %+v", got)
+	}
+	if got := thresholdsForMinFree(DefaultDiskMinFreePct); got != defaultPressureThresholds {
+		t.Fatalf("default value must equal the built-in thresholds, got %+v", got)
+	}
+	th := thresholdsForMinFree(15)
+	if th.tripFree != 15 || th.warnFree != 22 || th.recoverFree != 19 {
+		t.Fatalf("15%% -> %+v", th)
+	}
+	// 1000 GiB volume, 18% free: ok at the default (trip 8), warn at trip 15
+	// (warn 22), and tripped at trip 20.
+	s := fsOf(1000, 180, 0, 0)
+	if lvl, _ := classifyFSWith(s, defaultPressureThresholds); lvl != pressureOK {
+		t.Fatalf("default: %v", lvl)
+	}
+	if lvl, _ := classifyFSWith(s, thresholdsForMinFree(15)); lvl != pressureWarn {
+		t.Fatalf("trip 15: %v", lvl)
+	}
+	if lvl, _ := classifyFSWith(s, thresholdsForMinFree(20)); lvl != pressureTrip {
+		t.Fatalf("trip 20: %v", lvl)
+	}
+	if recoveredFSWith(fsOf(1000, 230, 0, 0), thresholdsForMinFree(20)) {
+		t.Fatal("23% must not recover a trip-20 breaker (needs 24%)")
+	}
+	if !recoveredFSWith(fsOf(1000, 250, 0, 0), thresholdsForMinFree(20)) {
+		t.Fatal("25% should recover a trip-20 breaker")
+	}
+}
+
+func TestBreakerStateReportsLimitingMount(t *testing.T) {
+	m := newPressureMonitor()
+	now := time.Unix(1_700_000_000, 0)
+	ok := fsSample{Path: "/a", Total: 500 * gib, Avail: 300 * gib, Files: 1000, FilesFree: 900}
+	low := fsSample{Path: "/b", Total: 500 * gib, Avail: 10 * gib, Files: 1000, FilesFree: 900}
+
+	m.Observe(now, []fsSample{ok, ok})
+	if lvl, mount := m.breakerState(); lvl != "ok" || mount != "" {
+		t.Fatalf("healthy: %s %q", lvl, mount)
+	}
+	m.Observe(now.Add(time.Minute), []fsSample{ok, low})
+	if lvl, mount := m.breakerState(); lvl != "trip" || mount != "/b" {
+		t.Fatalf("tripped: %s %q", lvl, mount)
+	}
+	// Recovery window: the hold lasts two healthy samples and the mount that
+	// tripped it stays named until the hold lifts.
+	t1 := now.Add(2 * time.Minute)
+	m.Observe(t1, []fsSample{ok, ok})
+	if lvl, mount := m.breakerState(); lvl != "trip" || mount != "/b" {
+		t.Fatalf("first healthy sample: %s %q, want trip /b", lvl, mount)
+	}
+	m.Observe(t1.Add(pressureMinSampleGap), []fsSample{ok, ok})
+	if lvl, mount := m.breakerState(); lvl != "ok" || mount != "" {
+		t.Fatalf("recovered: %s %q, want ok and empty", lvl, mount)
+	}
+	// A second hold with distinct mounts: a mount that meets the recovery
+	// threshold while still warning must not take over the name of the mount
+	// that tripped the hold.
+	m2 := newPressureMonitor()
+	trip := fsSample{Path: "/trip", Total: 500 * gib, Avail: 10 * gib, Files: 1000, FilesFree: 900}
+	back := fsSample{Path: "/trip", Total: 500 * gib, Avail: 300 * gib, Files: 1000, FilesFree: 900}
+	warnRecovered := fsSample{Path: "/other", Total: 500 * gib, Avail: 70 * gib, Files: 1000, FilesFree: 900} // 14%: warn, but >= 12% recovery
+	n := now.Add(10 * time.Minute)
+	m2.Observe(n, []fsSample{trip, ok})
+	m2.Observe(n.Add(time.Minute), []fsSample{back, warnRecovered})
+	if lvl, mount := m2.breakerState(); lvl != "trip" || mount != "/trip" {
+		t.Fatalf("warning-level recovery sample: %s %q, want trip /trip", lvl, mount)
+	}
+	m2.Observe(n.Add(2*time.Minute), []fsSample{back, warnRecovered})
+	if lvl, mount := m2.breakerState(); lvl != "warn" || mount != "/other" {
+		t.Fatalf("after recovery: %s %q, want warn /other (hold lifted, its own warning remains)", lvl, mount)
+	}
+	var nilMonitor *pressureMonitor
+	if lvl, mount := nilMonitor.breakerState(); lvl != "ok" || mount != "" {
+		t.Fatalf("nil monitor: %s %q", lvl, mount)
+	}
+}
