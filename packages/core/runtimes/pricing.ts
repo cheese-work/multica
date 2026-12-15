@@ -111,6 +111,10 @@ const MODEL_PRICING: Record<string, ModelPricingEntry> = {
   //    = 1.25x input (see the header note above). Mirror
   //    server/internal/metrics/pricing.go.
   "gpt-6-astra":        { input: 10,   output: 50,   cacheRead: 1.00,  cacheWrite: 12.50 },
+  // GPT-6.2 / 6.3 Astra (CHE-13108): $8 / $40 / $0.40 cached / $10 cache write.
+  // Mirror server/internal/metrics/pricing.go.
+  "gpt-6.2-astra":      { input: 8,    output: 40,   cacheRead: 0.40,  cacheWrite: 10 },
+  "gpt-6.3-astra":      { input: 8,    output: 40,   cacheRead: 0.40,  cacheWrite: 10 },
   // GPT-6.2 Sol, GPT-6.1 Sol, and GPT-6.1 Terra cache reads cost 0.05x input.
   // GPT-6 Sol cache reads cost 0.1x input.
   "gpt-6.1-sol":        { input: 2,    output: 10,   cacheRead: 0.10,  cacheWrite: 2.50 },
