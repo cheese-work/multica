@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -33,7 +34,38 @@ func reconcileCapabilityRouting(stored, incoming map[string]any) {
 // (CHE-12272). A private agent is silently skipped at resolve time by
 // bgagents.WorkspaceEligible, so a table naming one would route nothing.
 func checkCapabilityRoutingAgents(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID, patch map[string]json.RawMessage) error {
-	raw := patch[capabilityRoutingKey]
+	return checkCapabilityRoutingValue(ctx, q, workspaceID, patch[capabilityRoutingKey])
+}
+
+// validateCapabilityRoutingWrite refuses an ordinary settings save (PUT
+// /api/workspaces/{id}, wakeups pause included) that carries a capability_routing
+// naming an unroutable agent. reconcileCapabilityRouting would otherwise drop
+// the value without a word and the client would believe it saved (CHE-12272).
+// A value equal to the stored one is a client round-trip, not a write, so a
+// legacy private entry never blocks an unrelated save.
+func (h *Handler) validateCapabilityRoutingWrite(ctx context.Context, workspaceID pgtype.UUID, settings any) error {
+	incoming, ok := settings.(map[string]any)
+	if !ok {
+		return nil
+	}
+	value, present := incoming[capabilityRoutingKey]
+	if !present || value == nil {
+		return nil
+	}
+	if row, err := h.Queries.GetWorkspace(ctx, workspaceID); err == nil {
+		var stored map[string]any
+		if json.Unmarshal(row.Settings, &stored) == nil && reflect.DeepEqual(stored[capabilityRoutingKey], value) {
+			return nil
+		}
+	}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return settingsInvalid("%v", err)
+	}
+	return checkCapabilityRoutingValue(ctx, h.Queries, workspaceID, raw)
+}
+
+func checkCapabilityRoutingValue(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID, raw json.RawMessage) error {
 	if len(raw) == 0 || string(raw) == "null" {
 		return nil
 	}

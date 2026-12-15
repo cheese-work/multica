@@ -181,3 +181,46 @@ func TestUpdateAgentRefusesPrivateWhileRoutedByCapabilityRouting(t *testing.T) {
 		t.Fatalf("private on an unrouted agent: %d %s", w.Code, w.Body.String())
 	}
 }
+
+// CHE-12272 review: an ordinary settings save used to drop capability_routing
+// without a word. It now refuses an unroutable agent with a 400 naming the
+// slot, keeps the stored table, and does not trip on a client round-trip of a
+// stored legacy table.
+func TestUpdateWorkspaceSettingsRefusesUnroutableCapabilityRouting(t *testing.T) {
+	author := createHandlerTestAgent(t, "cr save author", []byte("[]"))
+	private := createHandlerTestAgent(t, "cr save private", []byte("[]"))
+	dbfx.Exec(t, `UPDATE agent SET visibility = 'private' WHERE id = $1`, private)
+	setWorkspaceSettings(t, `{}`)
+
+	save := func(settings map[string]any) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		testHandler.UpdateWorkspace(w, withURLParam(newRequest(http.MethodPatch, "/api/workspaces/"+testWorkspaceID, map[string]any{"settings": settings}), "id", testWorkspaceID))
+		return w
+	}
+	w := save(map[string]any{capabilityrouting.SettingsKey: capabilityTable(author, private)})
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("private reviewer in an ordinary save: %d %s", w.Code, w.Body.String())
+	}
+	mustContain(t, w.Body.String(), "capability_routing.feat.reviewers[0]")
+	mustContain(t, w.Body.String(), private)
+	mustContain(t, w.Body.String(), "cr save private")
+	mustContain(t, w.Body.String(), "visibility must be workspace")
+	var stored string
+	dbfx.QueryRow(t, `SELECT settings::text FROM workspace WHERE id = $1`, testWorkspaceID).Scan(&stored)
+	if strings.Contains(stored, capabilityrouting.SettingsKey) {
+		t.Fatalf("refused save stored a table: %s", stored)
+	}
+
+	// A table of workspace agents is accepted (the governed key itself stays
+	// patch-only, so the stored value is unchanged).
+	if w = save(map[string]any{capabilityrouting.SettingsKey: capabilityTable(author)}); w.Code != http.StatusOK {
+		t.Fatalf("routable table in an ordinary save: %d %s", w.Code, w.Body.String())
+	}
+
+	// A legacy stored table naming a now-private agent round-trips untouched.
+	legacy, _ := json.Marshal(map[string]any{capabilityrouting.SettingsKey: capabilityTable(author, private)})
+	setWorkspaceSettings(t, string(legacy))
+	if w = save(map[string]any{capabilityrouting.SettingsKey: capabilityTable(author, private), "context_note": "x"}); w.Code != http.StatusOK {
+		t.Fatalf("round-trip of a stored legacy table: %d %s", w.Code, w.Body.String())
+	}
+}
