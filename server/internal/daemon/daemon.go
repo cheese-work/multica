@@ -954,6 +954,7 @@ type Daemon struct {
 	// is tripped the claim loop asks for chat tasks only. pressureProbe replaces
 	// the statfs probe in tests; pressureSweeping admits one Tier-0 sweep at a time.
 	pressure         *pressureMonitor
+	hygieneScan      *hygieneScan // cached retained-roots / HOME-cache measurement for the status block
 	pressureProbe    func() []fsSample
 	pressureNow      func() time.Time
 	deferredSyncMu   sync.Mutex
@@ -1117,7 +1118,8 @@ func New(cfg Config, logger *slog.Logger) *Daemon {
 		startedAt:                   time.Now(),
 		sandboxState:                daemonSandboxState(cfg, isolated),
 		hostSampler:                 newHostSampler(newProcHostCollector()),
-		pressure:                    newPressureMonitor(),
+		pressure:                    newPressureMonitorWithMinFree(cfg.DiskMinFreePct),
+		hygieneScan:                 &hygieneScan{},
 		client:                      client,
 		repoCache:                   repoCache,
 		skillCache:                  NewSkillBundleCache(skillCacheRoot),
