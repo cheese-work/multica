@@ -146,14 +146,10 @@ func runConfigShow(cmd *cobra.Command, _ []string) error {
 	fmt.Fprintf(os.Stdout, "%-34s %s\n", "auto_update_check_interval:", valueOrDefault(cfg.AutoUpdateCheckInterval, "(not set)"))
 	fmt.Fprintf(os.Stdout, "%-34s %t\n", "disable_auto_reload:", cfg.DisableAutoReload)
 	fmt.Fprintf(os.Stdout, "%-34s %t\n", "disable_tls_mlkem:", cfg.DisableTLSMLKEM)
-	fmt.Fprintf(os.Stdout, "%-34s %s\n", "sandbox_mode:", valueOrDefault(cfg.SandboxMode, "(not set)"))
-	fmt.Fprintf(os.Stdout, "%-34s %s\n", "gc_max_bytes:", valueOrDefault(cfg.GCMaxBytes, "(not set)"))
-	fmt.Fprintf(os.Stdout, "%-34s %s\n", "gc_completed_task_ttl:", valueOrDefault(cfg.GCCompletedTaskTTL, "(not set)"))
-	diskMinFree := "(not set)"
-	if cfg.DiskMinFreePct != 0 {
-		diskMinFree = strconv.FormatFloat(cfg.DiskMinFreePct, 'g', -1, 64)
-	}
-	fmt.Fprintf(os.Stdout, "%-34s %s\n", "disk_min_free_pct:", diskMinFree)
+	fmt.Fprintf(os.Stdout, "%-34s %s\n", "sandbox_mode:", hygieneDisplay(cfg.SandboxMode))
+	fmt.Fprintf(os.Stdout, "%-34s %s\n", "gc_max_bytes:", hygieneDisplay(cfg.GCMaxBytes))
+	fmt.Fprintf(os.Stdout, "%-34s %s\n", "gc_completed_task_ttl:", hygieneDisplay(cfg.GCCompletedTaskTTL))
+	fmt.Fprintf(os.Stdout, "%-34s %s\n", "disk_min_free_pct:", hygieneDisplay(cfg.DiskMinFreePct))
 	return nil
 }
 
@@ -344,18 +340,23 @@ func applyConfigSet(cfg *cli.CLIConfig, key, value string) error {
 		if err != nil {
 			return fmt.Errorf("%w; use `config set %s \"\"` to clear it", err, key)
 		}
+		var stored *cli.HygieneValue
+		if norm != "" {
+			stored = cli.HygieneString(norm)
+			if key == "disk_min_free_pct" {
+				f, _ := strconv.ParseFloat(norm, 64)
+				stored = cli.HygieneNumber(f)
+			}
+		}
 		switch key {
 		case "sandbox_mode":
-			cfg.SandboxMode = norm
+			cfg.SandboxMode = stored
 		case "gc_max_bytes":
-			cfg.GCMaxBytes = norm
+			cfg.GCMaxBytes = stored
 		case "gc_completed_task_ttl":
-			cfg.GCCompletedTaskTTL = norm
+			cfg.GCCompletedTaskTTL = stored
 		case "disk_min_free_pct":
-			cfg.DiskMinFreePct = 0
-			if norm != "" {
-				cfg.DiskMinFreePct, _ = strconv.ParseFloat(norm, 64)
-			}
+			cfg.DiskMinFreePct = stored
 		}
 	case "disable_tls_mlkem":
 		if err := assignBool(&cfg.DisableTLSMLKEM, key, value); err != nil {
@@ -493,4 +494,16 @@ func joinKeys(keys []string) string {
 		out += k
 	}
 	return out
+}
+
+// hygieneDisplay renders a raw config.json hygiene value for `config show`.
+func hygieneDisplay(v *cli.HygieneValue) string {
+	text, set, err := v.Text()
+	switch {
+	case err != nil:
+		return "(invalid: " + err.Error() + ")"
+	case !set:
+		return "(not set)"
+	}
+	return text
 }

@@ -330,10 +330,15 @@ func (m *pressureMonitor) Observe(now time.Time, samples []fsSample) pressureObs
 	}
 	m.level = level
 	m.reasons = reasons
-	m.limiting = limiting
-	if level == pressureOK && !m.tripped {
-		m.limiting = ""
+	// While claims are held, keep naming the mount that tripped through the
+	// healthy recovery samples; clear it only once the hold lifts.
+	if limiting == "" && m.tripped {
+		limiting = m.limiting
 	}
+	if !m.tripped && level == pressureOK {
+		limiting = ""
+	}
+	m.limiting = limiting
 
 	sweep := false
 	if level >= pressureWarn && (level > prev || now.Sub(m.lastSweep) >= pressureSweepCooldown) {

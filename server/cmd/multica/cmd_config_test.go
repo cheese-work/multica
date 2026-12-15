@@ -571,7 +571,8 @@ func TestApplyConfigSetHygieneKeys(t *testing.T) {
 			t.Fatalf("applyConfigSet(%s=%s): %v", p.key, p.val, err)
 		}
 	}
-	if cfg.SandboxMode != "on" || cfg.GCMaxBytes != "20GiB" || cfg.GCCompletedTaskTTL != "7d" || cfg.DiskMinFreePct != 10 {
+	text := func(v *cli.HygieneValue) string { s, _, _ := v.Text(); return s }
+	if text(cfg.SandboxMode) != "on" || text(cfg.GCMaxBytes) != "20GiB" || text(cfg.GCCompletedTaskTTL) != "7d" || text(cfg.DiskMinFreePct) != "10" {
 		t.Fatalf("cfg after set = %+v", cfg)
 	}
 	for _, key := range []string{"sandbox_mode", "gc_max_bytes", "gc_completed_task_ttl", "disk_min_free_pct"} {
@@ -579,7 +580,7 @@ func TestApplyConfigSetHygieneKeys(t *testing.T) {
 			t.Fatalf("clear %s: %v", key, err)
 		}
 	}
-	if cfg.SandboxMode != "" || cfg.GCMaxBytes != "" || cfg.GCCompletedTaskTTL != "" || cfg.DiskMinFreePct != 0 {
+	if cfg.SandboxMode != nil || cfg.GCMaxBytes != nil || cfg.GCCompletedTaskTTL != nil || cfg.DiskMinFreePct != nil {
 		t.Fatalf("cfg after clear = %+v", cfg)
 	}
 	for _, p := range []struct{ key, val string }{

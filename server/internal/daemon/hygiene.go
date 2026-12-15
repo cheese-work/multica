@@ -149,15 +149,21 @@ func ValidateHygieneConfigValue(key, value string) (string, error) {
 	return "", fmt.Errorf("%q is not a hygiene key", key)
 }
 
-// pick returns the first non-blank source: env, then config.json.
-func pick(envVal, cfgVal string) (raw string, src HygieneSource) {
+// pick returns the first non-blank source: env, then config.json. The config
+// field is read (and its JSON type checked) only when env does not decide, so
+// a malformed value shadowed by env cannot affect startup.
+func pick(envVal string, cfgVal *cli.HygieneValue) (raw string, src HygieneSource, err error) {
 	if v := strings.TrimSpace(envVal); v != "" {
-		return v, HygieneSourceEnv
+		return v, HygieneSourceEnv, nil
 	}
-	if v := strings.TrimSpace(cfgVal); v != "" {
-		return v, HygieneSourceConfig
+	text, set, err := cfgVal.Text()
+	if err != nil {
+		return "", HygieneSourceConfig, err
 	}
-	return "", HygieneSourceDefault
+	if set {
+		return text, HygieneSourceConfig, nil
+	}
+	return "", HygieneSourceDefault, nil
 }
 
 func hygieneErr(envKey, cfgKey string, src HygieneSource, err error) error {
@@ -173,7 +179,10 @@ func hygieneErr(envKey, cfgKey string, src HygieneSource, err error) error {
 func resolveHygiene(getenv func(string) string, cc cli.CLIConfig) (hygieneResolved, error) {
 	var r hygieneResolved
 
-	raw, src := pick(getenv(hygieneEnvSandboxMode), cc.SandboxMode)
+	raw, src, err := pick(getenv(hygieneEnvSandboxMode), cc.SandboxMode)
+	if err != nil {
+		return r, hygieneErr(hygieneEnvSandboxMode, "sandbox_mode", src, err)
+	}
 	mode, err := sandbox.ParseMode(raw)
 	if err != nil {
 		return r, hygieneErr(hygieneEnvSandboxMode, "sandbox_mode", src, err)
@@ -182,7 +191,10 @@ func resolveHygiene(getenv func(string) string, cc cli.CLIConfig) (hygieneResolv
 	r.Settings.SandboxMode = HygieneSetting{Value: string(mode), Source: src}
 
 	r.GCMaxBytes = DefaultGCMaxBytes
-	raw, src = pick(getenv(hygieneEnvGCMaxBytes), cc.GCMaxBytes)
+	raw, src, err = pick(getenv(hygieneEnvGCMaxBytes), cc.GCMaxBytes)
+	if err != nil {
+		return r, hygieneErr(hygieneEnvGCMaxBytes, "gc_max_bytes", src, err)
+	}
 	if src != HygieneSourceDefault {
 		if r.GCMaxBytes, err = parseHygieneBytes(raw); err != nil {
 			return r, hygieneErr(hygieneEnvGCMaxBytes, "gc_max_bytes", src, err)
@@ -191,7 +203,10 @@ func resolveHygiene(getenv func(string) string, cc cli.CLIConfig) (hygieneResolv
 	r.Settings.GCMaxBytes = HygieneSetting{Value: strconv.FormatInt(r.GCMaxBytes, 10), Source: src}
 
 	r.GCCompletedTaskTTL = DefaultGCCompletedTaskTTL
-	raw, src = pick(getenv(hygieneEnvGCTTL), cc.GCCompletedTaskTTL)
+	raw, src, err = pick(getenv(hygieneEnvGCTTL), cc.GCCompletedTaskTTL)
+	if err != nil {
+		return r, hygieneErr(hygieneEnvGCTTL, "gc_completed_task_ttl", src, err)
+	}
 	if src != HygieneSourceDefault {
 		if r.GCCompletedTaskTTL, err = parseHygieneTTL(raw); err != nil {
 			return r, hygieneErr(hygieneEnvGCTTL, "gc_completed_task_ttl", src, err)
@@ -200,15 +215,12 @@ func resolveHygiene(getenv func(string) string, cc cli.CLIConfig) (hygieneResolv
 	r.Settings.GCCompletedTaskTTL = HygieneSetting{Value: r.GCCompletedTaskTTL.String(), Source: src}
 
 	r.DiskMinFreePct = DefaultDiskMinFreePct
-	src = HygieneSourceDefault
-	if v := strings.TrimSpace(getenv(hygieneEnvDiskMinFree)); v != "" {
-		src = HygieneSourceEnv
-		if r.DiskMinFreePct, err = parseDiskMinFreePct(v); err != nil {
-			return r, hygieneErr(hygieneEnvDiskMinFree, "disk_min_free_pct", src, err)
-		}
-	} else if cc.DiskMinFreePct != 0 {
-		src = HygieneSourceConfig
-		if r.DiskMinFreePct, err = checkDiskMinFreePct(cc.DiskMinFreePct); err != nil {
+	raw, src, err = pick(getenv(hygieneEnvDiskMinFree), cc.DiskMinFreePct)
+	if err != nil {
+		return r, hygieneErr(hygieneEnvDiskMinFree, "disk_min_free_pct", src, err)
+	}
+	if src != HygieneSourceDefault {
+		if r.DiskMinFreePct, err = parseDiskMinFreePct(raw); err != nil {
 			return r, hygieneErr(hygieneEnvDiskMinFree, "disk_min_free_pct", src, err)
 		}
 	}

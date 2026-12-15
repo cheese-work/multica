@@ -25,9 +25,7 @@ func TestLoadConfigHygienePrecedenceFromProfileConfig(t *testing.T) {
 	for _, k := range []string{hygieneEnvSandboxMode, hygieneEnvGCMaxBytes, hygieneEnvGCTTL, hygieneEnvDiskMinFree} {
 		t.Setenv(k, "")
 	}
-	if err := cli.SaveCLIConfigForProfile(cli.CLIConfig{
-		SandboxMode: "on", GCMaxBytes: "20GiB", GCCompletedTaskTTL: "7d", DiskMinFreePct: 12,
-	}, "hyg"); err != nil {
+	if err := cli.SaveCLIConfigForProfile(cfgOf(`{"sandbox_mode":"on","gc_max_bytes":"20GiB","gc_completed_task_ttl":"7d","disk_min_free_pct":12}`), "hyg"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -118,7 +116,7 @@ func TestHealthReportsHygieneBlock(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "ws", "task", "home", ".cache", "f"), make([]byte, 64), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	res, err := resolveHygiene(envMap(map[string]string{"MULTICA_SANDBOX_MODE": "on"}), cli.CLIConfig{GCMaxBytes: "1GiB"})
+	res, err := resolveHygiene(envMap(map[string]string{"MULTICA_SANDBOX_MODE": "on"}), cfgOf(`{"gc_max_bytes":"1GiB"}`))
 	if err != nil {
 		t.Fatal(err)
 	}

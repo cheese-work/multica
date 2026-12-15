@@ -290,6 +290,17 @@ func TestBreakerStateReportsLimitingMount(t *testing.T) {
 	if lvl, mount := m.breakerState(); lvl != "trip" || mount != "/b" {
 		t.Fatalf("tripped: %s %q", lvl, mount)
 	}
+	// Recovery window: the hold lasts two healthy samples and the mount that
+	// tripped it stays named until the hold lifts.
+	t1 := now.Add(2 * time.Minute)
+	m.Observe(t1, []fsSample{ok, ok})
+	if lvl, mount := m.breakerState(); lvl != "trip" || mount != "/b" {
+		t.Fatalf("first healthy sample: %s %q, want trip /b", lvl, mount)
+	}
+	m.Observe(t1.Add(pressureMinSampleGap), []fsSample{ok, ok})
+	if lvl, mount := m.breakerState(); lvl != "ok" || mount != "" {
+		t.Fatalf("recovered: %s %q, want ok and empty", lvl, mount)
+	}
 	var nilMonitor *pressureMonitor
 	if lvl, mount := nilMonitor.breakerState(); lvl != "ok" || mount != "" {
 		t.Fatalf("nil monitor: %s %q", lvl, mount)

@@ -105,7 +105,7 @@ func runRuntimeProfileShowSandbox(cmd *cobra.Command, args []string) error {
 	// profile's config.json sandbox_mode, then off.
 	rawDaemonMode := os.Getenv("MULTICA_SANDBOX_MODE")
 	if strings.TrimSpace(rawDaemonMode) == "" {
-		rawDaemonMode = cfg.SandboxMode
+		rawDaemonMode, _, _ = cfg.SandboxMode.Text()
 	}
 	daemonDefaultMode, err := sandbox.ParseMode(rawDaemonMode)
 	daemonDefault := string(daemonDefaultMode)

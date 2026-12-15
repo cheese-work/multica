@@ -10,6 +10,14 @@ import (
 	"github.com/multica-ai/multica/server/internal/daemon/sandbox"
 )
 
+func cfgOf(js string) cli.CLIConfig {
+	var c cli.CLIConfig
+	if err := json.Unmarshal([]byte(js), &c); err != nil {
+		panic(err)
+	}
+	return c
+}
+
 func envMap(m map[string]string) func(string) string {
 	return func(k string) string { return m[k] }
 }
@@ -48,8 +56,7 @@ func TestResolveHygienePrecedence(t *testing.T) {
 		},
 		{
 			name: "config only",
-			cfg: cli.CLIConfig{SandboxMode: "audit", GCMaxBytes: "20GiB",
-				GCCompletedTaskTTL: "7d", DiskMinFreePct: 12},
+			cfg:  cfgOf(`{"sandbox_mode":"audit","gc_max_bytes":"20GiB","gc_completed_task_ttl":"7d","disk_min_free_pct":12}`),
 			want: want{sandbox.ModeAudit, 20 << 30, 7 * 24 * time.Hour, 12,
 				[4]HygieneSource{HygieneSourceConfig, HygieneSourceConfig, HygieneSourceConfig, HygieneSourceConfig}},
 		},
@@ -59,22 +66,21 @@ func TestResolveHygienePrecedence(t *testing.T) {
 				"MULTICA_SANDBOX_MODE": "off", "MULTICA_GC_MAX_BYTES": "0",
 				"MULTICA_GC_COMPLETED_TASK_TTL": "0", "MULTICA_DISK_MIN_FREE_PCT": "5",
 			},
-			cfg: cli.CLIConfig{SandboxMode: "on", GCMaxBytes: "20GiB",
-				GCCompletedTaskTTL: "7d", DiskMinFreePct: 12},
+			cfg: cfgOf(`{"sandbox_mode":"on","gc_max_bytes":"20GiB","gc_completed_task_ttl":"7d","disk_min_free_pct":12}`),
 			want: want{sandbox.ModeOff, 0, 0, 5,
 				[4]HygieneSource{HygieneSourceEnv, HygieneSourceEnv, HygieneSourceEnv, HygieneSourceEnv}},
 		},
 		{
 			name: "mixed per knob",
 			env:  map[string]string{"MULTICA_SANDBOX_MODE": "on"},
-			cfg:  cli.CLIConfig{GCMaxBytes: "1GiB"},
+			cfg:  cfgOf(`{"gc_max_bytes":"1GiB"}`),
 			want: want{sandbox.ModeOn, 1 << 30, DefaultGCCompletedTaskTTL, DefaultDiskMinFreePct,
 				[4]HygieneSource{HygieneSourceEnv, HygieneSourceConfig, HygieneSourceDefault, HygieneSourceDefault}},
 		},
 		{
 			name: "blank env falls through to config",
 			env:  map[string]string{"MULTICA_SANDBOX_MODE": "  "},
-			cfg:  cli.CLIConfig{SandboxMode: "on"},
+			cfg:  cfgOf(`{"sandbox_mode":"on"}`),
 			want: want{sandbox.ModeOn, DefaultGCMaxBytes, DefaultGCCompletedTaskTTL, DefaultDiskMinFreePct,
 				[4]HygieneSource{HygieneSourceConfig, HygieneSourceDefault, HygieneSourceDefault, HygieneSourceDefault}},
 		},
@@ -108,12 +114,14 @@ func TestResolveHygieneRejectsInvalid(t *testing.T) {
 		wantErr string
 	}{
 		{"bad env sandbox", map[string]string{"MULTICA_SANDBOX_MODE": "maybe"}, cli.CLIConfig{}, "MULTICA_SANDBOX_MODE"},
-		{"bad cfg sandbox", nil, cli.CLIConfig{SandboxMode: "maybe"}, "config.json sandbox_mode"},
-		{"bad cfg bytes", nil, cli.CLIConfig{GCMaxBytes: "lots"}, "config.json gc_max_bytes"},
-		{"bad cfg ttl", nil, cli.CLIConfig{GCCompletedTaskTTL: "soon"}, "config.json gc_completed_task_ttl"},
-		{"negative cfg ttl", nil, cli.CLIConfig{GCCompletedTaskTTL: "-1h"}, "config.json gc_completed_task_ttl"},
-		{"cfg pct too high", nil, cli.CLIConfig{DiskMinFreePct: 90}, "config.json disk_min_free_pct"},
-		{"cfg pct negative", nil, cli.CLIConfig{DiskMinFreePct: -1}, "config.json disk_min_free_pct"},
+		{"bad cfg sandbox", nil, cfgOf(`{"sandbox_mode":"maybe"}`), "config.json sandbox_mode"},
+		{"bad cfg bytes", nil, cfgOf(`{"gc_max_bytes":"lots"}`), "config.json gc_max_bytes"},
+		{"bad cfg ttl", nil, cfgOf(`{"gc_completed_task_ttl":"soon"}`), "config.json gc_completed_task_ttl"},
+		{"negative cfg ttl", nil, cfgOf(`{"gc_completed_task_ttl":"-1h"}`), "config.json gc_completed_task_ttl"},
+		{"cfg pct too high", nil, cfgOf(`{"disk_min_free_pct":90}`), "config.json disk_min_free_pct"},
+		{"cfg wrong type", nil, cfgOf(`{"disk_min_free_pct":"bad"}`), "config.json disk_min_free_pct"},
+		{"cfg object type", nil, cfgOf(`{"gc_max_bytes":{"x":1}}`), "config.json gc_max_bytes"},
+		{"cfg pct negative", nil, cfgOf(`{"disk_min_free_pct":-1}`), "config.json disk_min_free_pct"},
 		{"env pct junk", map[string]string{"MULTICA_DISK_MIN_FREE_PCT": "x"}, cli.CLIConfig{}, "MULTICA_DISK_MIN_FREE_PCT"},
 		{"env pct zero", map[string]string{"MULTICA_DISK_MIN_FREE_PCT": "0"}, cli.CLIConfig{}, "MULTICA_DISK_MIN_FREE_PCT"},
 	}
@@ -130,7 +138,7 @@ func TestResolveHygieneRejectsInvalid(t *testing.T) {
 // A bad config.json value must not fail startup when env already decides the
 // knob: only the winning source is parsed.
 func TestResolveHygieneIgnoresShadowedConfig(t *testing.T) {
-	got, err := resolveHygiene(envMap(map[string]string{"MULTICA_SANDBOX_MODE": "on"}), cli.CLIConfig{SandboxMode: "garbage"})
+	got, err := resolveHygiene(envMap(map[string]string{"MULTICA_SANDBOX_MODE": "on"}), cfgOf(`{"sandbox_mode":"garbage"}`))
 	if err != nil || got.SandboxMode != sandbox.ModeOn {
 		t.Fatalf("got %v, %v", got.SandboxMode, err)
 	}
@@ -161,7 +169,7 @@ func TestValidateHygieneConfigValue(t *testing.T) {
 // so its field names and order are part of the contract.
 func TestHygieneStatusGoldenJSON(t *testing.T) {
 	res, err := resolveHygiene(envMap(map[string]string{"MULTICA_SANDBOX_MODE": "on"}),
-		cli.CLIConfig{GCMaxBytes: "1GiB"})
+		cfgOf(`{"gc_max_bytes":"1GiB"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,5 +215,24 @@ func TestHygieneStatusBeforeFirstScan(t *testing.T) {
 	b, _ := json.Marshal(st)
 	if strings.Contains(string(b), "scanned_at") {
 		t.Fatalf("scanned_at must be omitted before the first scan: %s", b)
+	}
+}
+
+// A wrong JSON type in one hygiene field must neither drop the rest of the
+// profile nor matter while env decides that field (CHE-12917 review).
+func TestHygieneWrongTypeKeepsRestOfProfile(t *testing.T) {
+	cc := cfgOf(`{"disk_min_free_pct":"bad","gc_max_bytes":"20GiB","server_url":"http://x"}`)
+	if cc.ServerURL != "http://x" {
+		t.Fatalf("profile dropped: %+v", cc)
+	}
+	got, err := resolveHygiene(envMap(map[string]string{"MULTICA_DISK_MIN_FREE_PCT": "12"}), cc)
+	if err != nil {
+		t.Fatalf("env override must shadow the bad config value: %v", err)
+	}
+	if got.GCMaxBytes != 20<<30 || got.Settings.GCMaxBytes.Source != HygieneSourceConfig || got.DiskMinFreePct != 12 {
+		t.Fatalf("got %+v", got)
+	}
+	if _, err := resolveHygiene(envMap(nil), cc); err == nil || !strings.Contains(err.Error(), "config.json disk_min_free_pct") {
+		t.Fatalf("without the override the field-specific error must surface, got %v", err)
 	}
 }
