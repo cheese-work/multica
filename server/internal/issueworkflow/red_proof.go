@@ -7,15 +7,21 @@ import (
 
 // red_proof (CHE-12995): an entry gate of the Bug workflow. It holds once the
 // issue has a comment that records a failing proof: a RED: line whose value is
-// an http(s) URL or is followed by a closed fenced block with content, and the
-// base SHA the proof ran on (7 to 40 hex characters) in the same comment. It
+// an http(s) URL or is followed by a closed fenced block with content, and a
+// separate "Base: <sha>" line (also "Base SHA:") naming the base commit the
+// proof ran on, 7 to 40 hex characters, in the same comment. Hex inside the
+// proof itself (a URL, test output) does not count as the base SHA. It
 // reads the whole comment history, so a review return to the step passes once
 // the proof exists. The comment is text an agent wrote, so every value that
 // cannot be read fails closed.
 
 const GuardRedProof = "red_proof"
 
-var redLineRe = regexp.MustCompile(`(?i)^[\s>*_\-]*RED[\s*_]*:[\s*_]*(.*?)[\s*_]*$`)
+var (
+	redLineRe = regexp.MustCompile(`(?i)^[\s>*_\-]*RED[\s*_]*:[\s*_]*(.*?)[\s*_]*$`)
+	// redBaseRe reads the "Base: <sha>" line; the SHA is the first token of the value.
+	redBaseRe = regexp.MustCompile("(?i)^[\\s>*_\\-]*Base(?:[\\s_-]*SHA)?[\\s*_]*:[\\s*_`]*[0-9a-f]{7,40}\\b")
+)
 
 // REDFacts is what red_proof reads.
 type REDFacts struct {
@@ -29,7 +35,19 @@ type REDFacts struct {
 // all, such a line with proof (URL or fenced block), and a base SHA.
 func redProofParts(body string) (line, proof, sha bool) {
 	lines := strings.Split(body, "\n")
+	inFence := false
 	for i, l := range lines {
+		if strings.HasPrefix(strings.TrimSpace(l), "```") {
+			inFence = !inFence
+			continue
+		}
+		if inFence {
+			// Output inside a fence is proof, not the base SHA.
+			continue
+		}
+		if redBaseRe.MatchString(strings.TrimRight(l, "\r")) {
+			sha = true
+		}
 		m := redLineRe.FindStringSubmatch(strings.TrimRight(l, "\r"))
 		if m == nil {
 			continue
@@ -39,7 +57,7 @@ func redProofParts(body string) (line, proof, sha bool) {
 			proof = true
 		}
 	}
-	return line, proof, revisionRe.MatchString(body)
+	return line, proof, sha
 }
 
 // HasRedProof reports whether one comment carries a RED: line with proof and a
@@ -72,9 +90,9 @@ func (f *REDFacts) Refusal() string {
 	case !anyProof:
 		return "no RED: line has an http(s) URL or a closed fenced block with content right after it"
 	}
-	return "no comment with a RED: proof names the base SHA (7 to 40 hex characters)"
+	return "no comment with a RED: proof has a Base: <sha> line (7 to 40 hex characters) outside the proof"
 }
 
 func redFix() string {
-	return "comment a RED: line with an http(s) URL or a fenced block of the failing output, and the base SHA it failed on (7 to 40 hex characters) in the same comment, then retry the move"
+	return "comment a RED: line with an http(s) URL or a fenced block of the failing output, and a separate Base: <sha> line (7 to 40 hex characters) with the commit it failed on, in the same comment, then retry the move"
 }

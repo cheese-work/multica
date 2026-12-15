@@ -115,10 +115,12 @@ Core kinds that read what an agent wrote or the PR state: `intake_simple`
 
 `red_proof` takes no `param`. It holds once any comment on the issue, at any
 time, has a `RED:` line (a `https://` link as the value, or a closed fenced
-block with content right after it) and a 7 to 40 hex base SHA in the same
-comment. It reads the whole history, so a return from review passes once proof
-exists. Put it on `in_progress` of a Bug workflow so no fix starts without a
-failing proof:
+block with content right after it) and a separate `Base: <sha>` line (7 to 40
+hex characters, outside the proof) in the same comment. Hex inside the proof
+does not count. It reads the whole history, so a return from review passes once
+proof exists. In `block` mode PR-fact edges into the step (for example
+`pr.checks_red`) meet it too. Put it on `in_progress` of a Bug workflow so no
+fix starts without a failing proof:
 
 ````
 RED:

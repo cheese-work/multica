@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"testing"
@@ -285,14 +286,15 @@ func TestQAProofGateWarnAndOffAndOverride(t *testing.T) {
 	putIssue(t, c.issueID, map[string]any{"status": "in_review", "entry_gate_override_reason": "proof is in the PR"}).Want(http.StatusOK)
 }
 
-// CHE-12995: the red_proof entry guard, through the status write.
+// CHE-12995: the red_proof entry guard, through the status write and through
+// the PR-fact edges.
 
 func redSteps(mode string) []map[string]any {
 	return []map[string]any{
 		{"status_key": "backlog"},
 		{"status_key": "todo"},
 		{"status_key": "in_progress", "entry": []map[string]any{gate("red_proof", mode)}},
-		{"status_key": "in_review"},
+		{"status_key": "agent_review"},
 		{"status_key": "blocked"},
 	}
 }
@@ -303,12 +305,13 @@ func redWrite(t *testing.T, c edgeCase) *testutil.Response {
 	return testutil.Call(t, testHandler.UpdateIssue, asAgentTask(t, req))
 }
 
-const redProofComment = "Reproduced on base 3df5044a93.\nRED:\n```\n--- FAIL: TestX (0.01s)\n```"
+const redProofComment = "Reproduced.\nRED:\n```\n--- FAIL: TestX (0.01s)\n```\nBase: 3df5044a93"
 
 func TestRedProofGate(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("database not available")
 	}
+	createTestCustomStatus(t, "agent_review", "started")
 	agent := handlerTestAgentID(t)
 	for i, tc := range []struct {
 		name  string
@@ -320,31 +323,34 @@ func TestRedProofGate(t *testing.T) {
 		{"RED line without the base sha", "todo", func(t *testing.T, id string) {
 			addGateComment(t, id, "agent", agent, "RED: https://example.com/run/1", "2026-01-02T01:00:00Z")
 		}, http.StatusConflict},
+		{"hex only in the artifact url", "todo", func(t *testing.T, id string) {
+			addGateComment(t, id, "agent", agent, "RED: https://ci.example.com/run/3df5044a93", "2026-01-02T01:00:00Z")
+		}, http.StatusConflict},
 		{"sha without a RED line", "todo", func(t *testing.T, id string) {
-			addGateComment(t, id, "agent", agent, "base 3df5044a93 fails", "2026-01-02T01:00:00Z")
+			addGateComment(t, id, "agent", agent, "Base: 3df5044a93\nfails", "2026-01-02T01:00:00Z")
 		}, http.StatusConflict},
 		{"line and sha in different comments", "todo", func(t *testing.T, id string) {
 			addGateComment(t, id, "agent", agent, "RED: https://example.com/run/1", "2026-01-02T01:00:00Z")
-			addGateComment(t, id, "agent", agent, "base 3df5044a93", "2026-01-02T01:01:00Z")
+			addGateComment(t, id, "agent", agent, "Base: 3df5044a93", "2026-01-02T01:01:00Z")
 		}, http.StatusConflict},
 		{"proof with a fenced block", "todo", func(t *testing.T, id string) {
 			addGateComment(t, id, "agent", agent, redProofComment, "2026-01-02T01:00:00Z")
 		}, http.StatusOK},
 		{"proof with a url", "todo", func(t *testing.T, id string) {
-			addGateComment(t, id, "agent", agent, "RED: https://example.com/run/1\nbase 3df5044a93", "2026-01-02T01:00:00Z")
+			addGateComment(t, id, "agent", agent, "RED: https://example.com/run/1\nBase: 3df5044a93", "2026-01-02T01:00:00Z")
 		}, http.StatusOK},
 		{"proof left by another author", "todo", func(t *testing.T, id string) {
 			addGateComment(t, id, "member", testUserID, redProofComment, "2026-01-02T01:00:00Z")
 		}, http.StatusOK},
-		// A review return: the proof is older than the newest entry into the
-		// step, and the guard still reads the whole history.
-		{"review return with older proof", "in_review", func(t *testing.T, id string) {
+		// A review return: agent_review -> in_progress. The proof is older than
+		// the newest entry into the step, and the guard reads the whole history.
+		{"review return with older proof", "agent_review", func(t *testing.T, id string) {
 			addGateComment(t, id, "agent", agent, redProofComment, "2026-01-01T01:00:00Z")
 			markEntered(t, id, "in_progress", "2026-01-02T00:00:00Z")
-			markEntered(t, id, "in_review", "2026-01-03T00:00:00Z")
+			markEntered(t, id, "agent_review", "2026-01-03T00:00:00Z")
 		}, http.StatusOK},
-		{"review return without proof", "in_review", func(t *testing.T, id string) {
-			markEntered(t, id, "in_review", "2026-01-03T00:00:00Z")
+		{"review return without proof", "agent_review", func(t *testing.T, id string) {
+			markEntered(t, id, "agent_review", "2026-01-03T00:00:00Z")
 		}, http.StatusConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -369,6 +375,7 @@ func TestRedProofGateWarnAndOffAndOverride(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("database not available")
 	}
+	createTestCustomStatus(t, "agent_review", "started")
 	for i, tc := range []struct {
 		mode string
 		want int
@@ -382,4 +389,53 @@ func TestRedProofGateWarnAndOffAndOverride(t *testing.T) {
 	c := newEdgeCase(t, 12995045, redSteps("block"))
 	c.enter(t, "todo")
 	putIssue(t, c.issueID, map[string]any{"status": "in_progress", "entry_gate_override_reason": "proof is in the PR"}).Want(http.StatusOK)
+}
+
+// The pr.checks_red edge sends an issue in review back to the fix step. It is a
+// system move, which skips entry gates, so the move itself meets red_proof.
+func TestRedProofGateHoldsOnThePRChecksRedEdge(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	agent := handlerTestAgentID(t)
+	for i, tc := range []struct {
+		name  string
+		setup func(t *testing.T, issueID string)
+		want  string
+	}{
+		{"no proof: stays in review", func(t *testing.T, id string) {}, "in_review"},
+		{"hex only in the artifact: stays in review", func(t *testing.T, id string) {
+			addGateComment(t, id, "agent", agent, "RED: https://ci.example.com/run/3df5044a93", "2026-01-01T01:00:00Z")
+		}, "in_review"},
+		{"old proof: moves to the fix step", func(t *testing.T, id string) {
+			addGateComment(t, id, "agent", agent, redProofComment, "2026-01-01T01:00:00Z")
+		}, "in_progress"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prNum := int32(129950 + i)
+			installationID := int64(1299500 + i)
+			c := newEdgeCase(t, installationID, []map[string]any{
+				{"status_key": "in_progress", "entry": []map[string]any{gate("red_proof", "block")}},
+				{"status_key": "in_review", "edges": []map[string]any{
+					{"to": "in_progress", "guard": "pr.checks_red", "timeout": "72h", "on_timeout": "blocked"},
+				}},
+				{"status_key": "blocked"},
+			})
+			linkedPRForWakeup(t, c.fx, installationID, prNum, "edge-r")
+			ctx := context.Background()
+			if _, err := testPool.Exec(ctx, `UPDATE github_pull_request SET checks_rollup_state='FAILURE', snapshot_head_sha=head_sha WHERE workspace_id=$1 AND pr_number=$2`, testWorkspaceID, prNum); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := testPool.Exec(ctx, `INSERT INTO github_pull_request_check_run (pr_id, head_sha, ordinal, name, status, conclusion, red_cause)
+				SELECT id, head_sha, 0, 'backend-tests', 'completed', 'failure', 'pr' FROM github_pull_request WHERE workspace_id=$1 AND pr_number=$2`, testWorkspaceID, prNum); err != nil {
+				t.Fatal(err)
+			}
+			tc.setup(t, c.issueID)
+			c.enter(t, "in_review")
+			tickEdges(t)
+			if got := c.status(t); got != tc.want {
+				t.Fatalf("issue is %s, want %s", got, tc.want)
+			}
+		})
+	}
 }
