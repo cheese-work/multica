@@ -25,6 +25,7 @@ Companion to [FORK-FEATURES.md](FORK-FEATURES.md) and [FORK-MAP.md](FORK-MAP.md)
 | 8 | Comment routing | Keep the fork `invalid_agent_mentions` refusal and the strict agent-comment wake policy; two upstream outcome tests are adapted (422 for a missing agent, policy off for the implicit squad-leader route). |
 | 9 | Search ordering (`activity_at`) | Adopt upstream recency blend; `searchIssueSource` projects `last_activity_at`. |
 | 10 | Test guards | `UPSTREAM_ALLOWLIST` gains 6 UI files (`apps/web/app/cli/authorize`, five `packages/views/apps/components`); `route_write_scope_audit_test.go` audits the new `cli-login`, `cli-login-code`, Lark app, inbox snooze and daemon `gc-check` routes; the upstream `ExecDDL` guard lists the 61 fork test files that still send schema changes directly (convert and delist as follow-up). |
+| 11 | `AGENTS.md` testing bullet | Intentionally omitted: upstream added one line to `AGENTS.md` (DB-backed test fault-injection scoping, under Testing). Fork `main` `AGENTS.md` is kept unchanged so this branch's net diff does not touch the protected `**/AGENTS.md` path. Cheese approved the restore on PR #2810 (2026-12-16 01:35 ICT). Re-adopt in a follow-up with a scoped protected-path grant. |
 
 ## v0.14.3 -> v0.15.0 Overlap Dispositions (CHE-12509, 2026-12-12)
 
