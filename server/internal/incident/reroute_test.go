@@ -30,7 +30,7 @@ func waitReasons(p ReroutePlan) map[string]string {
 	return out
 }
 
-// Replay of 25/11 (CHE-9892 history): every X99 Codex agent fails with the concurrency
+// Replay of 25/11 (CHE-9892 history): every Codex agent fails with the concurrency
 // error. Author runs move to a healthy Claude agent. The two reviews stay queued because
 // the only other lab that may review them is the one that is down.
 func TestReplay25NovReroute(t *testing.T) {
