@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -181,6 +182,88 @@ func judgeDecidedScope(rows []db.ListDecidedAskCandidatesRow, scopeKey, class st
 	return hit, found
 }
 
+// similarThreshold is the Jaccard overlap of decision and option-label words
+// at which a re-ask with no scope_key counts as a reworded repeat.
+const similarThreshold = 0.8
+
+var wordSplit = regexp.MustCompile(`[^\p{L}\p{N}]+`)
+
+// askWords is the lower-cased word set of the decision and the option labels.
+func askWords(ask decisiontx.Ask) map[string]bool {
+	words := map[string]bool{}
+	add := func(text string) {
+		for _, word := range wordSplit.Split(strings.ToLower(text), -1) {
+			if word != "" {
+				words[word] = true
+			}
+		}
+	}
+	add(ask.Decision)
+	for _, option := range ask.Options {
+		add(option.Label)
+	}
+	return words
+}
+
+func jaccard(a, b map[string]bool) float64 {
+	if len(a) == 0 || len(b) == 0 {
+		return 0
+	}
+	shared := 0
+	for word := range a {
+		if b[word] {
+			shared++
+		}
+	}
+	return float64(shared) / float64(len(a)+len(b)-shared)
+}
+
+// quotesAnswer reports whether the new ask quotes the earlier answer's label.
+func quotesAnswer(ask decisiontx.Ask, label string) bool {
+	label = strings.TrimSpace(label)
+	if len([]rune(label)) < 4 {
+		return false
+	}
+	text := strings.ToLower(strings.Join([]string{ask.Decision, ask.ContextELI10, ask.AgentDid, ask.StakesIfWrong}, "\n"))
+	label = strings.ToLower(label)
+	for _, pair := range [][2]string{{`"`, `"`}, {"\u201c", "\u201d"}, {"`", "`"}, {"**", "**"}, {"'", "'"}} {
+		if strings.Contains(text, pair[0]+label+pair[1]) {
+			return true
+		}
+	}
+	return false
+}
+
+// judgeDecidedSimilar finds the newest standing card answer of the same
+// escalation class that the new ask repeats without a scope_key: a decision
+// and option labels with word overlap of at least similarThreshold, or an ask
+// that quotes the earlier answer. It is a receipt only: the caller never refuses on it.
+func judgeDecidedSimilar(rows []db.ListDecidedAskCandidatesRow, ask decisiontx.Ask, class string) (db.ListDecidedAskCandidatesRow, bool) {
+	var hit db.ListDecidedAskCandidatesRow
+	found := false
+	words := askWords(ask)
+	for _, row := range rows {
+		if row.EscalationClass != class || row.Status != "answered" || !row.AnswerID.Valid || !decidedAnswerStands(row) || row.ActionID.Valid || row.Origin == "unprompted" || len(row.AskJson) == 0 {
+			continue
+		}
+		prior, err := decisiontx.DecodeAskKind(row.AskJson, cmp.Or(row.Kind, decisiontx.KindDecision))
+		if err != nil {
+			continue
+		}
+		label := row.AnsweredLabel.String
+		if label == "" && row.ChosenOptionIndex.Valid && int(row.ChosenOptionIndex.Int32) < len(prior.Options) {
+			label = prior.Options[row.ChosenOptionIndex.Int32].Label
+		}
+		if jaccard(words, askWords(prior)) < similarThreshold && !quotesAnswer(ask, label) {
+			continue
+		}
+		if !found || row.AnswerEffectiveAt.Time.After(hit.AnswerEffectiveAt.Time) {
+			hit, found = row, true
+		}
+	}
+	return hit, found
+}
+
 // refuseDecidedAsk runs the check for a new request or ask of a person. It
 // returns nil to let the card be sent and a decidedAskRefusal to refuse it.
 // queries is the caller's transaction; the event goes through handler.Queries
@@ -202,19 +285,25 @@ func (handler *Handler) refuseDecidedAsk(ctx context.Context, queries *db.Querie
 		slog.Warn("decided ask check failed", "error", checkErr, "issue_id", uuidToString(issue.ID))
 	}
 	handler.Metrics.RecordDecidedAskCheck(outcome)
-	if outcome != "match" && outcome != "scope_match" {
+	if outcome != "match" && outcome != "scope_match" && outcome != "similar_match" {
 		return nil
 	}
 	op := askguard.Op{
 		IssueID: issue.ID, TaskID: taskID, MemberID: humanID, Kind: decidedAskKind, ModeKey: askguard.DecidedSettingKey,
 		Payload: []byte(uuidToString(hit.ID)), WarnOnly: warnOnly,
 	}
-	if outcome == "scope_match" {
-		// Same explicit scope, other wording: the answer may differ, so only record the earlier card.
-		op.Payload, op.WarnOnly = []byte("scope:"+uuidToString(hit.ID)), true
-		slog.Info("decided ask: same scope_key as an answered card", "issue_id", uuidToString(issue.ID), "decision_request_id", uuidToString(hit.ID), "answer_id", uuidToString(hit.AnswerID))
+	receiptOnly := outcome != "match"
+	if receiptOnly {
+		// Another scope key or wording: the answer may differ, so only record the earlier card.
+		prefix := map[string]string{"scope_match": "scope:", "similar_match": "similar:"}[outcome]
+		op.Payload, op.WarnOnly = []byte(prefix+uuidToString(hit.ID)), true
+		slog.Info("decided ask: repeats an answered card", "outcome", outcome, "issue_id", uuidToString(issue.ID), "decision_request_id", uuidToString(hit.ID), "answer_id", uuidToString(hit.AnswerID))
 	}
 	verdict, err := askguard.Guard{Queries: handler.Queries, Metrics: handler.Metrics}.Hit(ctx, issue.WorkspaceID, op)
+	if err != nil && receiptOnly {
+		slog.Warn("decided ask receipt not written", "error", err, "outcome", outcome) // a receipt never stops the card
+		return nil
+	}
 	if err != nil {
 		slog.Warn("decided ask guard hit failed", "error", err)
 		return decidedAskRefusal{http.StatusServiceUnavailable, map[string]any{"error": "ask guard unavailable; retry the same request"}}
@@ -299,10 +388,20 @@ func (handler *Handler) checkDecidedAsk(ctx context.Context, queries *db.Queries
 		return "error", none, nil, err
 	}
 	outcome, hit := judgeDecided(rows, subject, match)
+	scopeKey := effectiveDecisionScopeKey(input.ScopeKey, kind, nil)
+	explicit := strings.HasPrefix(scopeKey, "scope:")
+	if outcome == "match" && explicit && hit.ScopeKey != scopeKey {
+		// The asker named another scope for the same text: a changed-scope ask, never refused.
+		return "key_differs", none, chain, nil
+	}
 	if outcome != "match" {
-		if scopeKey := effectiveDecisionScopeKey(input.ScopeKey, kind, nil); strings.HasPrefix(scopeKey, "scope:") {
+		if explicit {
 			if scoped, ok := judgeDecidedScope(rows, scopeKey, input.EscalationClass); ok {
 				return "scope_match", scoped, chain, nil
+			}
+		} else if kind == decisiontx.KindDecision && input.Action == nil {
+			if similar, ok := judgeDecidedSimilar(rows, ask, input.EscalationClass); ok {
+				return "similar_match", similar, chain, nil
 			}
 		}
 	}

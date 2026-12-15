@@ -390,3 +390,78 @@ func TestDecidedAskSameScopeKeyParaphraseWarnsAndNeverBlocks(t *testing.T) {
 		t.Fatalf("warn events = %d after a changed-scope ask, want still 1", n)
 	}
 }
+
+// CHE-13156 review: a reworded re-ask with no scope_key still leaves a receipt
+// when its decision and option labels are nearly the answered ask's, and it
+// never blocks. A different question and a quoted earlier answer are covered.
+func TestDecidedAskKeylessParaphraseWarnsAndNeverBlocks(t *testing.T) {
+	f := newSingleCallFixture(t)
+	f.seed(t, f.details, time.Now().Add(-time.Hour))
+	setDecidedMode(t, "block")
+	other := f.otherAgent(t)
+
+	other.send(t, other.agentAsk(func(a *decisiontx.Ask) { a.Decision = "Please " + a.Decision }), http.StatusCreated, nil)
+	if n := decidedEvents(t, f.issueID, "block"); n != 0 {
+		t.Fatalf("a similarity match wrote %d block events", n)
+	}
+	if n := decidedEvents(t, f.issueID, "warn"); n != 1 {
+		t.Fatalf("warn events = %d, want 1 receipt for the paraphrase", n)
+	}
+
+	other.send(t, other.agentAsk(func(a *decisiontx.Ask) { a.Decision = "Rotate the signing key tonight?" }), http.StatusCreated, nil)
+	if n := decidedEvents(t, f.issueID, "warn"); n != 1 {
+		t.Fatalf("warn events = %d after an unrelated question, want still 1", n)
+	}
+
+}
+
+// An ask that quotes the earlier answer leaves a receipt even when its wording differs.
+func TestDecidedAskQuotedAnswerWarnsAndNeverBlocks(t *testing.T) {
+	f := newSingleCallFixture(t)
+	f.seed(t, f.details, time.Now().Add(-time.Hour))
+	setDecidedMode(t, "block")
+	other := f.otherAgent(t)
+	quoting := other.agentAsk(func(a *decisiontx.Ask) {
+		a.Decision = "Rotate the signing key tonight?"
+		a.ContextELI10 = `You chose "Hold" earlier on this change. The follow-up is ready. You decide when it ships.`
+	})
+	other.send(t, quoting, http.StatusCreated, nil)
+	if n := decidedEvents(t, f.issueID, "block"); n != 0 {
+		t.Fatalf("a quoted-answer match wrote %d block events", n)
+	}
+	if n := decidedEvents(t, f.issueID, "warn"); n != 1 {
+		t.Fatalf("warn events = %d, want 1 receipt for the quoted answer", n)
+	}
+}
+
+// CHE-13156 review: the receipt is only a record. When it cannot be written the
+// card is still sent, never a 503.
+func TestDecidedAskScopeReceiptWriteFailureStillSendsTheCard(t *testing.T) {
+	f := newSingleCallFixture(t)
+	withScope := func(body map[string]any) { body["scope_key"] = "release-train" }
+	requestID := f.send(t, f.details, http.StatusCreated, withScope)["id"].(string)
+	answer(t, requestID, f.humanID, 0, time.Now().Add(-time.Hour))
+	setDecidedMode(t, "warn")
+	dbfx.Exec(t, `CREATE OR REPLACE FUNCTION decided_receipt_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'receipt write failed'; END $$`)
+	dbfx.Exec(t, `CREATE TRIGGER decided_receipt_fail BEFORE INSERT ON ask_guard_event FOR EACH ROW EXECUTE FUNCTION decided_receipt_fail()`)
+	t.Cleanup(func() {
+		testPool.Exec(context.Background(), `DROP TRIGGER IF EXISTS decided_receipt_fail ON ask_guard_event`)
+		testPool.Exec(context.Background(), `DROP FUNCTION IF EXISTS decided_receipt_fail()`)
+	})
+	other := f.otherAgent(t)
+	other.send(t, other.agentAsk(func(a *decisiontx.Ask) { a.Decision = "Please " + a.Decision }), http.StatusCreated, withScope)
+}
+
+// CHE-13156 review: identical typed text with only the explicit scope_key
+// changed is a changed-scope ask. It passes in block mode with no event.
+func TestDecidedAskChangedExplicitScopeKeyIsNotBlocked(t *testing.T) {
+	f := newSingleCallFixture(t)
+	requestID := f.send(t, f.details, http.StatusCreated, func(body map[string]any) { body["scope_key"] = "release-train" })["id"].(string)
+	answer(t, requestID, f.humanID, 0, time.Now().Add(-time.Hour))
+	setDecidedMode(t, "block")
+	other := f.otherAgent(t)
+	other.send(t, other.details, http.StatusCreated, func(body map[string]any) { body["scope_key"] = "another-train" })
+	if n := decidedEvents(t, f.issueID, "block") + decidedEvents(t, f.issueID, "warn"); n != 0 {
+		t.Fatalf("a changed explicit scope wrote %d events, want 0", n)
+	}
+}

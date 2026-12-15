@@ -242,6 +242,7 @@ func TestCardLintKeepsGenuineProductChoicesAndOtherClasses(test *testing.T) {
 		"names a product topic":                  {"product_direction", lifecycleCard("Keep the free pricing tier or close it?", "Keep", "Close")},
 		"names an escalation class":              {"product_direction", lifecycleCard("Keep the irreversible migration or park it?", "Keep", "Park")},
 		"two product options":                    {"product_direction", lifecycleCard("Which direction should the roadmap take?", "Mobile first", "Web first")},
+		"keep or drop a product capability":      {"product_direction", lifecycleCard("Should saved searches remain available after the trial?", "Keep saved searches", "Drop saved searches")},
 		"genuine choice with bare keep and park": {"product_direction", lifecycleCard("Which layout should the new dashboard use?", "Keep", "Park")},
 	} {
 		test.Run(name, func(test *testing.T) {

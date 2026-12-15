@@ -136,11 +136,14 @@ func (ask Ask) CheckCard(mode, class string) (hints []string, err error) {
 	return hints, nil
 }
 
-// lifecycleLabel matches an option label that only applies a lifecycle or gate
-// step an agent owns under Standing Delivery Authorization: keep, close, finish,
-// park, waive, split, cancel, defer and their Vietnamese forms. A negation
-// ("do not waive") counts. Letters outside ASCII break \b, so the end of the verb is explicit.
-var lifecycleLabel = regexp.MustCompile(`(?i)^(?:(?:do not|don't|not|no|please|không)\s+)?(?:keep|close|finish|park|waive|refuse|split|step[- ]?split|cancel|abandon|drop|defer|archive|leave|hold|pause|finali[sz]e|complete|giữ|đóng|hoàn tất|tạm dừng|hoãn|hủy|bỏ qua|chia)(?:$|[^\p{L}\p{N}])`)
+// lifecycleLabel matches an option label that is only a lifecycle or gate step
+// an agent owns under Standing Delivery Authorization: keep, close, finish,
+// park, waive, split, cancel, defer and their Vietnamese forms, alone or with a
+// filler that names the agent-owned object ("keep open", "close it", "split the
+// step"). A negation ("do not waive") counts. A verb on any other object ("keep
+// saved searches") is a product choice and does not match. Letters outside
+// ASCII break \b, so the label is anchored at both ends.
+var lifecycleLabel = regexp.MustCompile(`(?i)^(?:(?:do not|don't|not|no|please|không)\s+)?(?:keep|close|finish|park|waive|refuse|split|step[- ]?split|cancel|abandon|drop|defer|archive|leave|hold|pause|finali[sz]e|complete|giữ|đóng|hoàn tất|tạm dừng|hoãn|hủy|bỏ qua|chia)(?:\s+(?:the\s+|this\s+|that\s+|current\s+)?(?:it|this|that|them|open|closed|issue|pr|pull request|work|step|steps|one step|two steps|hold|waiver|as is|as-is|for now|later|lại|này|issue này))?[\s.!]*$`)
 
 // productChoice marks text that names a real product decision or a class a person keeps.
 var productChoice = regexp.MustCompile(`(?i)\b(?:pricing|price|plan tiers?|tier|ux|ui|layout|copy|brand\w*|feature|roadmap|positioning|naming|onboarding|user[- ]facing|product|direction|strategy|mobile|web)\b`)
