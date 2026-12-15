@@ -1432,7 +1432,8 @@
       "recent_group": "Récents",
       "members_group": "Membres",
       "agents_group": "Agents",
-      "squads_group": "Squads"
+      "squads_group": "Squads",
+      "stop_runs_label": "Arrêter les exécutions actives du responsable actuel"
     },
     "start_date": {
       "trigger_label": "Date de début",
