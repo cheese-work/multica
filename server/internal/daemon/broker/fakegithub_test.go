@@ -37,10 +37,36 @@ type fakePR struct {
 	Closed  bool
 	Merged  bool
 	Comment []string
-	Sha     string // head commit; empty means "sha-<number>"
+	// Conflicting makes the ready gate's merge-state read answer CONFLICTING.
+	Conflicting bool
+	// Checks are the check results the ready gate reads for the PR's head.
+	Checks []fakeCheck
+	// Pager misbehaves the paging of the checks: "endless" always has a next
+	// page with a fresh cursor, "stuck" repeats the cursor it was given, and
+	// "nocursor" has a next page but no cursor.
+	Pager string
+	// Reads counts the ready gate's reads of this PR's merge and check state.
+	Reads int
+	// HeadSHA is the PR's head commit; the merge calls compare it with the
+	// sha they were given, as GitHub does.
+	HeadSHA string
+	// Queue makes the base branch enforce a merge queue: the REST merge is
+	// refused and only enqueuePullRequest works.
+	Queue bool
+	// MergeMethod is the merge_method of the REST merge that landed; Enqueued
+	// is set by a merge-queue enqueue.
+	MergeMethod string
+	Enqueued    bool
+	Sha         string // head commit; empty means "sha-<number>"
 	// MoveAfter, when > 0, makes the head change after that many GETs of this PR.
 	MoveAfter int
 	gets      int
+}
+
+// fakeCheck is one check result: a CheckRun (Conclusion) or a StatusContext (State).
+type fakeCheck struct {
+	Name, Conclusion, State string
+	StatusContext, Required bool
 }
 
 type fakeRun struct {
@@ -71,6 +97,7 @@ type fakeGitHub struct {
 	perms   map[string]map[string]string // token -> minted permissions
 	// rerunStatus, when non-zero, makes rerun-failed-jobs answer that status.
 	rerunStatus int
+	repoIDs     map[string]int64 // owner/repo -> ID of the repository a created PR belongs to; default o/r = 42
 	failMint,
 	failRevoke int // next N mint / DELETE calls answer 500; -1 means always
 	// revokeSeen, when set, is signalled as a DELETE arrives; the DELETE then
@@ -107,11 +134,12 @@ func newFakeGitHub(t testing.TB, remote string) *fakeGitHub {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /app/installations/77/access_tokens", f.handleMint)
 	mux.HandleFunc("DELETE /installation/token", f.handleRevoke)
-	mux.HandleFunc("GET /repos/o/r/pulls/{n}", f.api(f.getPR))
-	mux.HandleFunc("POST /repos/o/r/pulls", f.api(f.createPR))
-	mux.HandleFunc("GET /repos/o/r/pulls", f.api(f.listPRs))
-	mux.HandleFunc("PATCH /repos/o/r/pulls/{n}", f.api(f.editPR))
-	mux.HandleFunc("POST /repos/o/r/issues/{n}/comments", f.api(f.comment))
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{n}", f.api(f.getPR))
+	mux.HandleFunc("POST /repos/{owner}/{repo}/pulls", f.api(f.createPR))
+	mux.HandleFunc("PATCH /repos/{owner}/{repo}/pulls/{n}", f.api(f.editPR))
+	mux.HandleFunc("PUT /repos/{owner}/{repo}/pulls/{n}/merge", f.api(f.mergePR))
+	mux.HandleFunc("POST /repos/{owner}/{repo}/issues/{n}/comments", f.api(f.comment))
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls", f.api(f.listPRs))
 	mux.HandleFunc("POST /graphql", f.api(f.graphql))
 	mux.HandleFunc("GET /repos/o/r/actions/runs", f.api(f.listRuns))
 	mux.HandleFunc("POST /repos/o/r/actions/runs/{id}/rerun-failed-jobs", f.api(f.rerunFailed))
@@ -276,6 +304,8 @@ func (f *fakeGitHub) prJSON(p *fakePR) map[string]any {
 		"number": p.Number, "node_id": fmt.Sprintf("PR_node%d", p.Number),
 		"html_url": fmt.Sprintf("https://github.com/o/r/pull/%d", p.Number),
 		"head":     map[string]any{"ref": p.HeadRef, "sha": f.headSHA(p), "repo": map[string]any{"id": p.RepoID}},
+		"base":     map[string]any{"ref": p.Base},
+		"title":    p.Title,
 		"draft":    p.Draft,
 		"state":    map[bool]string{true: "closed", false: "open"}[p.Closed || p.Merged],
 		"merged":   p.Merged,
@@ -315,13 +345,42 @@ func (f *fakeGitHub) getPR(w http.ResponseWriter, r *http.Request, _ []byte) {
 	json.NewEncoder(w).Encode(out)
 }
 
+// mergePR is the REST merge: sha must be the head, a merge queue refuses it.
+func (f *fakeGitHub) mergePR(w http.ResponseWriter, r *http.Request, body []byte) {
+	var in struct {
+		SHA         string `json:"sha"`
+		MergeMethod string `json:"merge_method"`
+	}
+	json.Unmarshal(body, &in)
+	p := f.pr(r)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case p == nil:
+		http.NotFound(w, r)
+	case p.Queue:
+		http.Error(w, `{"message":"Changes must be made through the merge queue"}`, http.StatusMethodNotAllowed)
+	case in.SHA != f.headSHA(p):
+		http.Error(w, `{"message":"Head branch was modified. Review and try the merge again."}`, http.StatusConflict)
+	default:
+		p.Merged, p.MergeMethod = true, in.MergeMethod
+		json.NewEncoder(w).Encode(map[string]any{"merged": true, "sha": "merge1"})
+	}
+}
+
 func (f *fakeGitHub) createPR(w http.ResponseWriter, r *http.Request, body []byte) {
 	var in struct {
 		Title, Body, Head, Base string
 		Draft                   bool
 	}
 	json.Unmarshal(body, &in)
-	p := f.addPR(in.Head, 42)
+	repoID := int64(42) // o/r, unless the test registered the repository in repoIDs
+	f.mu.Lock()
+	if id, ok := f.repoIDs[r.PathValue("owner")+"/"+r.PathValue("repo")]; ok {
+		repoID = id
+	}
+	f.mu.Unlock()
+	p := f.addPR(in.Head, repoID)
 	f.mu.Lock()
 	p.Title, p.Body, p.Base, p.Draft = in.Title, in.Body, in.Base, in.Draft
 	f.mu.Unlock()
@@ -377,14 +436,106 @@ func (f *fakeGitHub) comment(w http.ResponseWriter, r *http.Request, body []byte
 	json.NewEncoder(w).Encode(map[string]any{"id": 1})
 }
 
-// graphql knows one mutation, the only way GitHub marks a draft ready.
+// fakePageSize is the most contexts one page of the ready gate's read holds.
+const fakePageSize = 100
+
+// readState answers the ready gate's query for one PR.
+func (f *fakeGitHub) readState(w http.ResponseWriter, id, after string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, p := range f.prs {
+		if fmt.Sprintf("PR_node%d", p.Number) != id {
+			continue
+		}
+		// Like GitHub, answer one page of at most fakePageSize contexts; the
+		// cursor is the index of the first context on the next page.
+		p.Reads++
+		start := 0
+		if after != "" {
+			start, _ = strconv.Atoi(after)
+		}
+		start = min(start, len(p.Checks))
+		end := min(start+fakePageSize, len(p.Checks))
+		pageInfo := map[string]any{"hasNextPage": end < len(p.Checks), "endCursor": strconv.Itoa(end)}
+		switch p.Pager {
+		case "endless":
+			pageInfo = map[string]any{"hasNextPage": true, "endCursor": strconv.Itoa(p.Reads)}
+		case "stuck":
+			pageInfo = map[string]any{"hasNextPage": true, "endCursor": "1"}
+		case "nocursor":
+			pageInfo = map[string]any{"hasNextPage": true, "endCursor": ""}
+		}
+		var nodes []map[string]any
+		for _, c := range p.Checks[start:end] {
+			n := map[string]any{"isRequired": c.Required}
+			if c.StatusContext {
+				n["__typename"], n["context"], n["state"] = "StatusContext", c.Name, c.State
+			} else {
+				n["__typename"], n["name"], n["conclusion"] = "CheckRun", c.Name, c.Conclusion
+			}
+			nodes = append(nodes, n)
+		}
+		mergeable := "MERGEABLE"
+		if p.Conflicting {
+			mergeable = "CONFLICTING"
+		}
+		json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"node": map[string]any{"mergeable": mergeable,
+			"commits": map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{
+				"statusCheckRollup": map[string]any{"contexts": map[string]any{"pageInfo": pageInfo, "nodes": nodes}}}}}}}}})
+		return
+	}
+	http.Error(w, "no such node", http.StatusNotFound)
+}
+
+// graphql knows the ready gate's read and two mutations, the only way GitHub marks a PR ready or draft.
 func (f *fakeGitHub) graphql(w http.ResponseWriter, _ *http.Request, body []byte) {
 	var in struct {
 		Query     string
 		Variables map[string]string
 	}
 	json.Unmarshal(body, &in)
-	if !strings.Contains(in.Query, "markPullRequestReadyForReview") {
+	if strings.Contains(in.Query, "statusCheckRollup") {
+		f.readState(w, in.Variables["id"], in.Variables["after"])
+		return
+	}
+	if strings.Contains(in.Query, "mergeQueue {") {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for _, p := range f.prs {
+			if fmt.Sprintf("PR_node%d", p.Number) == in.Variables["id"] {
+				var q any
+				if p.Queue {
+					q = map[string]any{"id": "MQ1"}
+				}
+				json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"node": map[string]any{"mergeQueue": q}}})
+				return
+			}
+		}
+		http.Error(w, "no such node", http.StatusNotFound)
+		return
+	}
+	if strings.Contains(in.Query, "enqueuePullRequest") {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for _, p := range f.prs {
+			if fmt.Sprintf("PR_node%d", p.Number) != in.Variables["id"] {
+				continue
+			}
+			if in.Variables["oid"] != f.headSHA(p) {
+				w.Write([]byte(`{"errors":[{"message":"Head branch was modified"}]}`))
+				return
+			}
+			p.Enqueued = true
+			w.Write([]byte(`{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"id":"MQE1"}}}}`))
+			return
+		}
+		http.Error(w, "no such node", http.StatusNotFound)
+		return
+	}
+	mutation := "markPullRequestReadyForReview"
+	if strings.Contains(in.Query, "convertPullRequestToDraft") {
+		mutation = "convertPullRequestToDraft"
+	} else if !strings.Contains(in.Query, mutation) {
 		http.Error(w, "unexpected query", http.StatusBadRequest)
 		return
 	}
@@ -392,12 +543,16 @@ func (f *fakeGitHub) graphql(w http.ResponseWriter, _ *http.Request, body []byte
 	reply := f.gqlReply
 	for _, p := range f.prs {
 		if fmt.Sprintf("PR_node%d", p.Number) == in.Variables["id"] {
-			p.Ready = true
+			if mutation == "convertPullRequestToDraft" {
+				p.Draft, p.Ready = true, false
+			} else {
+				p.Ready = true
+			}
 		}
 	}
 	f.mu.Unlock()
 	if reply == "" {
-		reply = `{"data":{"markPullRequestReadyForReview":{"pullRequest":{"id":"` + in.Variables["id"] + `"}}}}`
+		reply = `{"data":{"` + mutation + `":{"pullRequest":{"id":"` + in.Variables["id"] + `"}}}}`
 	}
 	w.Write([]byte(reply))
 }
@@ -418,6 +573,9 @@ func (f *fakeGitHub) writeCalls() []string {
 func (f *fakeGitHub) headSHA(p *fakePR) string {
 	if p.Sha != "" {
 		return p.Sha
+	}
+	if p.HeadSHA != "" {
+		return p.HeadSHA
 	}
 	return fmt.Sprintf("sha-%d", p.Number)
 }

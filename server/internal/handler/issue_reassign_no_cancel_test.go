@@ -39,10 +39,10 @@ func insertAgentAssignedIssue(t *testing.T, agentID string, number int, title st
 	return issueID
 }
 
-// TestUpdateIssueReassignDoesNotCancelActiveTasks locks in the #4963 / MUL-4113
-// decision: changing an issue's assignee cancels nothing. Both the previous
-// assignee's own in-flight run and an unrelated (mention-triggered) run for a
-// different agent must survive the reassignment.
+// TestUpdateIssueReassignDoesNotCancelActiveTasks: changing an issue's
+// assignee stops the previous assignee's own in-flight run (CHE-12534, which
+// replaces the #4963 / MUL-4113 no-cancel rule) and nothing else. An unrelated
+// (mention-triggered) run for a different agent must survive the reassignment.
 func TestUpdateIssueReassignDoesNotCancelActiveTasks(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("database not available")
@@ -68,8 +68,8 @@ func TestUpdateIssueReassignDoesNotCancelActiveTasks(t *testing.T) {
 		t.Fatalf("UpdateIssue reassign: expected 200, got %d: %s", w.Code, w.Body.String())
 	}
 
-	if got := taskStatus(t, ownerTask); got != "running" {
-		t.Fatalf("previous assignee's own task must survive reassignment, got status %q", got)
+	if got := taskStatus(t, ownerTask); got != "cancelled" {
+		t.Fatalf("previous assignee's own task must stop on reassignment, got status %q", got)
 	}
 	if got := taskStatus(t, mentionTask); got != "running" {
 		t.Fatalf("unrelated agent's task must survive reassignment (no collateral cancel), got status %q", got)
@@ -77,8 +77,8 @@ func TestUpdateIssueReassignDoesNotCancelActiveTasks(t *testing.T) {
 }
 
 // TestBatchUpdateIssueReassignDoesNotCancelActiveTasks is the batch-path mirror
-// of TestUpdateIssueReassignDoesNotCancelActiveTasks — BatchUpdateIssues shares
-// the same no-cancel-on-reassign behavior.
+// of TestUpdateIssueReassignDoesNotCancelActiveTasks — BatchUpdateIssues stops
+// the previous assignee's runs and nothing else.
 func TestBatchUpdateIssueReassignDoesNotCancelActiveTasks(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("database not available")
@@ -104,8 +104,8 @@ func TestBatchUpdateIssueReassignDoesNotCancelActiveTasks(t *testing.T) {
 		t.Fatalf("BatchUpdateIssues reassign: expected 200, got %d: %s", w.Code, w.Body.String())
 	}
 
-	if got := taskStatus(t, ownerTask); got != "running" {
-		t.Fatalf("previous assignee's own task must survive batch reassignment, got status %q", got)
+	if got := taskStatus(t, ownerTask); got != "cancelled" {
+		t.Fatalf("previous assignee's own task must stop on batch reassignment, got status %q", got)
 	}
 	if got := taskStatus(t, mentionTask); got != "running" {
 		t.Fatalf("unrelated agent's task must survive batch reassignment, got status %q", got)
@@ -127,9 +127,9 @@ func queuedTaskCountFor(t *testing.T, issueID, agentID string) int {
 
 // TestUpdateIssueReassignToAgentKeepsOldTaskAndEnqueuesNew covers the core
 // handoff path the member-target tests above do not: reassigning from one agent
-// to ANOTHER agent. The previous assignee's in-flight run must survive (the
-// #4963 / MUL-4113 no-cancel guarantee), and the new assignee must still get
-// its run enqueued by WillEnqueueRun — the two effects are independent.
+// to ANOTHER agent. The previous assignee's in-flight run stops by default
+// (CHE-12534), and the new assignee must still get its run enqueued by
+// WillEnqueueRun — the two effects are independent.
 func TestUpdateIssueReassignToAgentKeepsOldTaskAndEnqueuesNew(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("database not available")
@@ -153,8 +153,8 @@ func TestUpdateIssueReassignToAgentKeepsOldTaskAndEnqueuesNew(t *testing.T) {
 		t.Fatalf("UpdateIssue reassign: expected 200, got %d: %s", w.Code, w.Body.String())
 	}
 
-	if got := taskStatus(t, ownerTask); got != "running" {
-		t.Fatalf("previous agent's own task must survive agent→agent reassignment, got status %q", got)
+	if got := taskStatus(t, ownerTask); got != "cancelled" {
+		t.Fatalf("previous agent's own task must stop on agent→agent reassignment, got status %q", got)
 	}
 	if got := queuedTaskCountFor(t, issueID, newAgent); got != 1 {
 		t.Fatalf("new assignee must get exactly one run enqueued, got %d queued tasks", got)

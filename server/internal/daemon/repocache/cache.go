@@ -247,9 +247,15 @@ type Activity struct {
 // as soon as a foreground operation queues. The maintenance holder remains
 // responsible for stopping its Git process tree before unlocking.
 type repoLock struct {
-	mu                sync.Mutex
-	held              bool
-	maintenance       bool
+	mu          sync.Mutex
+	held        bool
+	maintenance bool
+	// procRoot is the cache root that scopes the cross-process lock file for
+	// barePath; empty means in-process only. proc is the flock held while
+	// held is true.
+	procRoot          string
+	procPath          string
+	proc              *procLock
 	maintenanceCancel context.CancelCauseFunc
 	foregroundWaiters int
 	sharedBorrowers   int
@@ -279,9 +285,22 @@ func (l *repoLock) LockContext(ctx context.Context) error {
 			l.maintenanceCancel(ErrMaintenancePreempted)
 		}
 		if !l.held {
+			// Claim the in-process slot first, then wait for other processes
+			// outside l.mu: the slot keeps same-process callers in order and
+			// the flock orders this holder against other worker generations.
 			l.held = true
 			l.maintenance = false
+			l.mu.Unlock()
+			proc, err := l.acquireProc(ctx, true)
+			l.mu.Lock()
 			l.foregroundWaiters--
+			if err != nil {
+				l.held = false
+				l.signalLocked()
+				l.mu.Unlock()
+				return err
+			}
+			l.proc = proc
 			l.mu.Unlock()
 			return nil
 		}
@@ -295,8 +314,13 @@ func (l *repoLock) LockContext(ctx context.Context) error {
 	}
 }
 
+// Lock blocks without a deadline. It panics when the cross-process lock file
+// cannot be used, because continuing unlocked would defeat the lock; callers
+// that must survive that use LockContext.
 func (l *repoLock) Lock() {
-	_ = l.LockContext(context.Background())
+	if err := l.LockContext(context.Background()); err != nil {
+		panic(fmt.Sprintf("repocache: lock repository: %v", err))
+	}
 }
 
 func (l *repoLock) Unlock() {
@@ -309,23 +333,50 @@ func (l *repoLock) Unlock() {
 		l.maintenanceCancel(nil)
 		l.maintenanceCancel = nil
 	}
+	// Drop the cross-process lock before the in-process one so a same-process
+	// waiter that wakes next always finds the file free or truly contended.
+	l.proc.release()
+	l.proc = nil
 	l.held = false
 	l.maintenance = false
 	l.signalLocked()
 	l.mu.Unlock()
 }
 
-func (l *repoLock) tryLockMaintenance(parent context.Context) (context.Context, bool) {
+// acquireProc takes the cross-process flock for this repository. A repoLock
+// without a root (a zero Cache) is in-process only.
+func (l *repoLock) acquireProc(ctx context.Context, wait bool) (*procLock, error) {
+	if l.procRoot == "" {
+		return nil, nil
+	}
+	return acquireProcLock(ctx, l.procRoot, l.procPath, wait)
+}
+
+// tryLockMaintenance takes the lock for maintenance only when the repo is idle.
+// A repo that is busy here or in another generation reports (nil, false, nil).
+// An unusable lock file is a fault, not idleness, and is returned as an error
+// so the caller can log it.
+func (l *repoLock) tryLockMaintenance(parent context.Context) (context.Context, bool, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if parent.Err() != nil || l.held || l.foregroundWaiters > 0 || l.sharedBorrowers > 0 {
-		return nil, false
+		return nil, false, nil
+	}
+	// Maintenance never waits for another generation: an owned repo is simply
+	// not idle.
+	proc, err := l.acquireProc(parent, false)
+	if errors.Is(err, errProcLockBusy) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
 	}
 	ctx, cancel := context.WithCancelCause(parent)
+	l.proc = proc
 	l.held = true
 	l.maintenance = true
 	l.maintenanceCancel = cancel
-	return ctx, true
+	return ctx, true, nil
 }
 
 func (l *repoLock) acquireSharedBorrower() {
@@ -421,6 +472,8 @@ func (c *Cache) lockForRepo(barePath string) *repoLock {
 		return l.(*repoLock)
 	}
 	newLock := newRepoLock()
+	newLock.procRoot = c.root
+	newLock.procPath = barePath
 	actual, _ := c.repoLocks.LoadOrStore(barePath, newLock)
 	return actual.(*repoLock)
 }
@@ -684,7 +737,10 @@ func (c *Cache) WithRepoLockContext(ctx context.Context, barePath string, fn fun
 // because foreground work already owned or was waiting for the repository.
 func (c *Cache) WithRepoMaintenance(ctx context.Context, barePath string, fn func(context.Context) error) (ran bool, err error) {
 	repoLock := c.lockForRepo(barePath)
-	maintenanceCtx, ok := repoLock.tryLockMaintenance(ctx)
+	maintenanceCtx, ok, err := repoLock.tryLockMaintenance(ctx)
+	if err != nil {
+		return false, err
+	}
 	if !ok {
 		return false, nil
 	}

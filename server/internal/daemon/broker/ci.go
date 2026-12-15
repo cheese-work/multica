@@ -147,6 +147,7 @@ func (b *Broker) ciRerun(parent context.Context, pin Pin, req CIRerunRequest) (r
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.activate(pin) // the mint reads the active pin's repository
 
 	rsv, err := cfg.Budget.Reserve(parent, ciReadCalls+ciMaxRuns)
 	if err != nil {

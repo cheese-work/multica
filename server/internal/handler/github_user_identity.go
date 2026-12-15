@@ -66,6 +66,29 @@ func workspaceAgentGitIdentityMode(settings json.RawMessage) string {
 	return AgentGitIdentityModeHost
 }
 
+// workspaceCommitAuthorAppLegacy reports whether the workspace still carries
+// the retired settings.commit_author_app opt-in (CHE-12618). It never changes
+// the claim's mode: the daemon maps it to bot mode only when it holds
+// server-minted tokens, so it needs the bot identity in the claim.
+func workspaceCommitAuthorAppLegacy(settings json.RawMessage) bool {
+	var parsed struct {
+		CommitAuthorApp bool `json:"commit_author_app"`
+	}
+	return len(settings) > 0 && json.Unmarshal(settings, &parsed) == nil && parsed.CommitAuthorApp
+}
+
+// claimGitIdentity returns the Git identity fields of a task claim. A workspace
+// still on the legacy commit_author_app opt-in keeps claim mode "host" but gets
+// the bot identity, because a server-token daemon maps it to bot mode and needs
+// the identity (CHE-12618).
+func claimGitIdentity(ctx context.Context, settings json.RawMessage) (mode, botName, botEmail string) {
+	mode = workspaceAgentGitIdentityMode(settings)
+	if mode == AgentGitIdentityModeBot || workspaceCommitAuthorAppLegacy(settings) {
+		botName, botEmail = githubBotIdentity(ctx)
+	}
+	return mode, botName, botEmail
+}
+
 func validateAgentGitIdentityModeSetting(incoming map[string]any) error {
 	raw, exists := incoming[agentGitIdentityModeKey]
 	if !exists || raw == nil {

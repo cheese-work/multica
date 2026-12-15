@@ -53,6 +53,7 @@ A seção **Pull requests e tarefas** de **Configurações → Código** oferece
 | Barra lateral de PRs | Exibe pull requests vinculados nos detalhes da tarefa. |
 | Identidade Git dos agentes | Escolha **Identidade Bot gerenciada (`multica[bot]`)** (padrão para novos workspaces: push e PR via GitHub App no ambiente local e na nuvem, agente como autor principal e solicitante em `Co-authored-by`) ou **Identidade Git da máquina local** (padrão de compatibilidade para workspaces existentes). |
 | Co-authored-by | No modo Bot gerenciado, adiciona a identidade Git configurada pelo solicitante em **Configurações → Perfil** (omitido sem vínculo ou em tarefas autônomas). No modo de compatibilidade, adiciona `Co-authored-by: multica-agent <github@multica.ai>`. |
+| Remover a assinatura do Claude de commits e PRs | Desativado por padrão. Ativado, os agentes Claude deixam de adicionar `Co-Authored-By: Claude` aos commits e a linha de atribuição do Claude às descrições de PR. Vale para execuções iniciadas depois; execuções com isolamento de credenciais mantêm o padrão do Claude Code, e um argumento `--settings` personalizado de um agente é substituído pelo arquivo de configurações do daemon. |
 | Vincular PRs automaticamente | Vincula um PR à tarefa cujo identificador aparece no nome da branch ou no título, ou logo após uma palavra-chave de fechamento no corpo. |
 | Após mesclar PRs, mover a tarefa para | Define o que acontece quando todos os PRs vinculados a uma tarefa são mesclados: mover para um status (`Done` — Concluído por padrão) ou não alterar. Consulte [Quando PRs mesclados movem uma tarefa](#when-merged-prs-move-an-issue). |
 | Cartão de PR → CI e capacidade de merge | Para cada PR vinculado, o Multica busca um snapshot da API do GitHub como o App e mostra seu status de CI e capacidade de merge no cartão. Consulte [Visualizar PRs em uma tarefa](#view-prs-on-an-issue). |
@@ -109,7 +110,7 @@ Um PR mesclado não significa necessariamente que a tarefa foi finalizada, por i
 
 Uma tarefa muda para o status escolhido quando todas as condições abaixo são verdadeiras:
 
-1. todos os PRs vinculados estão como `Merged`: um PR `Open` ou `Draft` mantém a tarefa aguardando, assim como um PR fechado sem merge até que você o remova da tarefa;
+1. pelo menos um PR vinculado está como `Merged` e nenhum está `Open` ou `Draft`: um PR `Open` ou `Draft` mantém a tarefa aguardando. Um PR fechado sem merge não bloqueia quando outro PR vinculado já foi mesclado, mas a tarefa nunca se move apenas com PRs fechados sem merge;
 2. a tarefa não está em `done` (Concluído) nem `cancelled` (Cancelado), ainda não possui o status de destino e não teve esse comportamento desativado para ela (**Pull requests → ⋯ → Manter status quando PRs forem mesclados**).
 
 <PrLinkDemo />

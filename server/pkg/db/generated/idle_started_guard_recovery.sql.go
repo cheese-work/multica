@@ -182,9 +182,29 @@ SELECT
         SELECT 1 FROM issue_status s
         WHERE s.workspace_id = child.workspace_id AND s.key = child.status AND s.category IN ('done', 'closed'))
   )::boolean AS has_open_child,
-  EXISTS (
-    SELECT 1 FROM issue_pull_request ip JOIN github_pull_request p ON p.id = ip.pull_request_id
-    WHERE ip.issue_id = i.id AND p.state IN ('open', 'draft') AND p.checks_rollup_state = 'PENDING'
+  -- CHE-11669: same rule as ListCorrectedIdleStartedGuardIssues. PENDING and
+  -- EXPECTED protect; in agent_review only a usable snapshot does, and a fresh
+  -- red PR outranks a PENDING sibling.
+  (
+    EXISTS (
+      SELECT 1 FROM issue_pull_request ip JOIN github_pull_request p ON p.id = ip.pull_request_id
+      WHERE ip.issue_id = i.id AND p.state IN ('open', 'draft')
+        AND p.checks_rollup_state IN ('PENDING', 'EXPECTED')
+        AND (
+          i.status <> 'agent_review'
+          OR (p.snapshot_head_sha <> '' AND p.snapshot_head_sha = p.head_sha
+              AND p.snapshot_fetched_at IS NOT NULL
+              AND p.snapshot_fetched_at >= clock_timestamp() - interval '30 minutes'
+              AND (p.pr_updated_at IS NULL OR p.snapshot_fetched_at >= p.pr_updated_at)))
+    )
+    AND NOT (i.status = 'agent_review' AND EXISTS (
+      SELECT 1 FROM issue_pull_request ip JOIN github_pull_request p ON p.id = ip.pull_request_id
+      WHERE ip.issue_id = i.id AND p.state IN ('open', 'draft')
+        AND p.checks_rollup_state IN ('FAILURE', 'ERROR')
+        AND p.snapshot_head_sha <> '' AND p.snapshot_head_sha = p.head_sha
+        AND p.snapshot_fetched_at IS NOT NULL
+        AND p.snapshot_fetched_at >= clock_timestamp() - interval '30 minutes'
+        AND (p.pr_updated_at IS NULL OR p.snapshot_fetched_at >= p.pr_updated_at)))
   )::boolean AS has_pending_pr,
   EXISTS (
     SELECT 1 FROM decision_request r

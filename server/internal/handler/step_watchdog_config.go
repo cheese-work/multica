@@ -9,7 +9,7 @@ import (
 
 // Workspace setting step_watchdog.mode and after_minutes (CHE-11666).
 // Absent or unknown mode defaults to shadow; absent or invalid after_minutes
-// defaults to 1440 (24 h).
+// defaults to 30 (CHE-12367; was 1440, 24 h).
 const (
 	stepWatchdogOff    = "off"
 	stepWatchdogShadow = "shadow"
@@ -17,7 +17,7 @@ const (
 
 	stepWatchdogMinMinutes     = 5
 	stepWatchdogMaxMinutes     = 4320
-	stepWatchdogDefaultMinutes = 1440
+	stepWatchdogDefaultMinutes = 30
 )
 
 var errStepWatchdogShape = fmt.Errorf("step_watchdog must be an object of mode (off, shadow or on) and after_minutes (integer %d to %d)", stepWatchdogMinMinutes, stepWatchdogMaxMinutes)

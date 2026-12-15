@@ -156,6 +156,7 @@ import { WorkflowDemo } from "@/components/demos/workflow-demo";
 
 - `intake_simple`：事项的描述或评论里有 `Estimate:`、`Repos:`、`Schema change:`、`Security change:`、`Human decision:` 这几行，且答案表明这是个简单事项时通过。每类行以最新的一条为准。缺少某行或无法读取、估时（如 `1h`、`45m`）超过关卡的 `param`（单位为小时，大于 0 且不超过 24）、`Repos:` 列出多个仓库、是/否行为 `yes`，或事项存在未关闭的决策请求时，都会失败。`param` 必填。
 - `qa_proof`：执行移动的智能体在事项进入当前步骤之后写过一条评论，其中有一行 `QA:`，值为链接（`https://…`）或其后紧跟代码块，并且该智能体自己设置了事项的 `post_close_work` 元数据（最新一次写入）时通过。其他主体或之前的运行留下的值不算。它不接受 `param`。其他人写的评论不算。
+- `intake_po`：标题类型为 `feat`、`plan` 或 `epic` 的事项，其描述或某条评论需带有非空的 `Problem:`、`GUI parity:` 和 `Metric:` 行（每个名称取最新一行；`TBD`、`n/a` 和 `<…>` 视为空）才满足；`bug`、`fix`、`ci`、`chore` 等其他类型直接通过。不接受 `param`。创建时读取描述。`outcome_measured`：自事项最近一次进入 `merged` 之后（从未进入则看全部评论）的评论中，需记录带有线上版本（7–40 位十六进制 SHA）或链接的 `Deployed:`、说明已生效的开关或工作流的 `Applied:`，以及带读数和 `source:`（行内，或同一评论中的 `Source:` 行）的 `Measured:`。适用于所有事项类型。在 `block` 模式下，平台的自动关闭也会等待它：缺少这些证据的已合并事项会启动该步骤处理人的运行，而不是关闭。
 
 两个关卡都按失败处理读不出的值。两者都不能用作流转守卫。每次评估 `intake_simple`，事项的活动记录里都会新增一条 `intake_call`，包含 `call`（`simple` 或 `rejected`）、原始的 `estimate` 和 `step`。
 

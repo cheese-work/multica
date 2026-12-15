@@ -68,7 +68,7 @@ func (s workflowSubject) projectOr(project db.Project) pgtype.UUID {
 func authorHumans(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID, subject workflowSubject) (issueworkflow.Humans, error) {
 	// The Router never implements (CHE-12075): a sticky or live-executor Router
 	// falls through to capability routing.
-	isRouter := routerAgentSet(ctx, q, workspaceID)
+	isRouter := routerAgentSet(ctx, q, workspaceID, routerScope(ctx, q, workspaceID, subject.WorkflowID, subject.ProjectID))
 	if subject.ID.Valid {
 		sticky, err := issueworkflow.StickyStepAssignee(ctx, q, workspaceID, subject.ID, issueworkflow.AuthorStepKey)
 		if err != nil {
@@ -132,18 +132,21 @@ func liveExecutor(ctx context.Context, q *db.Queries, workspaceID, issueID pgtyp
 }
 
 // recordAuthor keeps the issue's author in the transaction that moves it: the
-// assignee an author step handed the issue to, or the one a person gave the
-// issue while it sits in an author step.
+// assignee an author step handed the issue to, or the one a person or an agent
+// (a leader, a reviewer) gave the issue while it sits in an author step
+// (CHE-12408). The Router is never recorded: it never implements (CHE-12075).
 func (w *workflowWrite) recordAuthor(ctx context.Context, q *db.Queries, moved db.Issue) error {
 	if w == nil || !moved.AssigneeID.Valid || !moved.AssigneeType.Valid {
 		return nil
 	}
 	switch {
+	case w.handoff != nil && holdsReviewerRule(w.handoff.step):
+		return w.recordOutgoingAuthor(ctx, q, moved)
 	case w.handoff != nil:
 		if w.handoff.step.Handler.Type != issueworkflow.HandlerAuthor {
 			return nil
 		}
-	case w.assigneeTouched && !w.caller.agent &&
+	case w.assigneeTouched &&
 		(moved.AssigneeType != w.prev.AssigneeType || moved.AssigneeID != w.prev.AssigneeID):
 		def, _, err := issueworkflow.ForIssue(ctx, q, moved.WorkspaceID, moved.WorkflowID, moved.ProjectID)
 		if err != nil || def == nil {
@@ -158,11 +161,55 @@ func (w *workflowWrite) recordAuthor(ctx context.Context, q *db.Queries, moved d
 	return w.setAuthor(ctx, q, moved)
 }
 
+// recordOutgoingAuthor keeps the author of an issue that an author step hands
+// to a review step (CHE-12408). The agent that holds the issue on the author
+// step and makes the move itself is the author; recording it here lets a later
+// return to the author step reach it, whether or not a sticky row existed. Only
+// that mover is recorded: a run of another agent (a reviewer's comment run)
+// that finishes later never replaces the author. The Router is never recorded.
+func (w *workflowWrite) recordOutgoingAuthor(ctx context.Context, q *db.Queries, moved db.Issue) error {
+	prev := w.prev
+	if !w.caller.agent || w.entry.actorType != issueworkflow.HandlerAgent ||
+		!prev.AssigneeID.Valid || prev.AssigneeType.String != issueworkflow.HandlerAgent ||
+		w.entry.actorID != util.UUIDToString(prev.AssigneeID) {
+		return nil
+	}
+	def, _, err := issueworkflow.ForIssue(ctx, q, moved.WorkspaceID, moved.WorkflowID, moved.ProjectID)
+	if err != nil || def == nil {
+		return err
+	}
+	if step, ok := def.Step(prev.Status); !ok || step.Handler.Type != issueworkflow.HandlerAuthor {
+		return nil
+	}
+	if routerAgentSet(ctx, q, moved.WorkspaceID, routerScope(ctx, q, moved.WorkspaceID, moved.WorkflowID, moved.ProjectID))(prev.AssigneeID) {
+		return nil
+	}
+	author := issueworkflow.StepAssignee{Type: issueworkflow.HandlerAgent, ID: prev.AssigneeID}
+	return issueworkflow.SetStepAssignee(ctx, q, moved.WorkspaceID, moved.ID, issueworkflow.AuthorStepKey, author, w.entry.actorType, prev.AssigneeID)
+}
+
 func (w *workflowWrite) setAuthor(ctx context.Context, q *db.Queries, moved db.Issue) error {
+	if moved.AssigneeType.String == issueworkflow.HandlerAgent && routerAgentSet(ctx, q, moved.WorkspaceID, routerScope(ctx, q, moved.WorkspaceID, moved.WorkflowID, moved.ProjectID))(moved.AssigneeID) {
+		return nil
+	}
 	var setBy pgtype.UUID
 	if id, err := util.ParseUUID(w.entry.actorID); err == nil {
 		setBy = id
 	}
 	author := issueworkflow.StepAssignee{Type: moved.AssigneeType.String, ID: moved.AssigneeID}
 	return issueworkflow.SetStepAssignee(ctx, q, moved.WorkspaceID, moved.ID, issueworkflow.AuthorStepKey, author, w.entry.actorType, setBy)
+}
+
+// namedAuthorEligible is the check behind IssueCreateParams.KeepNamedAuthor
+// (CHE-12527): an agent the creator named takes an author step unless it is
+// retired or is the Router, which never implements (CHE-12075). The gates on
+// who may be assigned have already run on the named assignee.
+func (h *Handler) namedAuthorEligible(workspaceID pgtype.UUID) func(context.Context, pgtype.Text, pgtype.UUID, string) bool {
+	return func(ctx context.Context, assigneeType pgtype.Text, assigneeID pgtype.UUID, workflowScope string) bool {
+		if assigneeType.String != issueworkflow.HandlerAgent || !assigneeID.Valid ||
+			h.handoffTargetRetired(ctx, h.Queries, workspaceID, assigneeType.String, assigneeID) {
+			return false
+		}
+		return !routerAgentSet(ctx, h.Queries, workspaceID, workflowScope)(assigneeID)
+	}
 }

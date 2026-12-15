@@ -1,6 +1,6 @@
 import "./env";
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import pg from "pg";
 import { createTestApi } from "./helpers";
 import type { TestApiClient } from "./fixtures";
@@ -115,6 +115,34 @@ async function readScrollTop(page: Page, selector: string): Promise<number> {
   }, selector);
 }
 
+// Bring a virtualized row into the viewport and wait until its layout stops
+// moving. Virtuoso re-measures rows as they mount, which can detach the row
+// being scrolled to ("Element is not attached to the DOM") or shift it out of
+// the viewport right after scrollIntoViewIfNeeded resolved. Retry the scroll
+// against a freshly resolved locator, then require the scroll position and the
+// row's top to be identical across consecutive samples instead of sleeping.
+async function settleInViewport(page: Page, link: Locator, scrollSelector: string) {
+  await expect(async () => {
+    await link.scrollIntoViewIfNeeded({ timeout: 2_000 });
+    await expect(link).toBeInViewport({ timeout: 1_000 });
+  }).toPass({ timeout: 20_000 });
+
+  let previous = "";
+  await expect
+    .poll(
+      async () => {
+        const top = await link.evaluate((el) => Math.round(el.getBoundingClientRect().top));
+        const current = `${await readScrollTop(page, scrollSelector)}:${top}`;
+        const settled = current === previous;
+        previous = current;
+        return settled;
+      },
+      { intervals: [150], timeout: 10_000 },
+    )
+    .toBe(true);
+  await expect(link).toBeInViewport({ timeout: 2_000 });
+}
+
 async function installPopstateSpy(page: Page) {
   await page.evaluate(() => {
     const w = window as unknown as {
@@ -192,12 +220,10 @@ test.describe("Mobile Safari back navigation (WebKit iPhone)", () => {
         await page.waitForTimeout(80);
       }
       await expect(dmLink).toBeVisible({ timeout: 10_000 });
-      await dmLink.scrollIntoViewIfNeeded();
-      await page.waitForTimeout(300);
+      await settleInViewport(page, dmLink, scrollSelector);
 
       const beforeScrollTop = await readScrollTop(page, scrollSelector);
       expect(beforeScrollTop).toBeGreaterThan(200);
-      await expect(dmLink).toBeInViewport();
       const beforeTop = await dmLink.evaluate(
         (el) => el.getBoundingClientRect().top,
       );

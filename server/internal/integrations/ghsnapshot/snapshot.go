@@ -284,7 +284,12 @@ func FetchPRSnapshot(ctx context.Context, c *Client, installationID int64, owner
 		}
 	}
 	snap.MergeStateStatus = strings.ToUpper(latest.MergeableState)
-	if latest.Mergeable == nil || snap.MergeStateStatus == "" {
+	switch {
+	case latest.Mergeable == nil && snap.MergeStateStatus == "DIRTY":
+		// GitHub can report `mergeable: null` while `mergeable_state` already
+		// says "dirty". A conflict is a decided verdict: keep it.
+		snap.Mergeable = "CONFLICTING"
+	case latest.Mergeable == nil || snap.MergeStateStatus == "":
 		snap.MergeStateStatus = "UNKNOWN"
 	}
 	snap.HasChecks = len(snap.Contexts) > 0
@@ -388,15 +393,29 @@ func fetchSupersededSuites(ctx context.Context, c *Client, installationID int64,
 	}
 	// Another pull request can share this head commit. A workflow run that
 	// names a different source branch or repository than this PR's head
-	// belongs to that other PR, so its checks are not this PR's evidence.
+	// belongs to that other PR, so a run of this PR's own for the same
+	// workflow replaces it. When this PR has no run of that workflow, GitHub
+	// still counts the shared commit's check against this PR, so it stays.
 	// A run, or a PR, that names no branch or repository is kept.
+	ownWorkflows := make(map[int64]struct{})
 	for _, wr := range workflowRuns {
-		if (headRef != "" && wr.HeadBranch != "" && wr.HeadBranch != headRef) ||
-			(headRepo != "" && wr.HeadRepo.FullName != "" && !strings.EqualFold(wr.HeadRepo.FullName, headRepo)) {
+		if !foreignRun(wr, headRef, headRepo) {
+			ownWorkflows[wr.WorkflowID] = struct{}{}
+		}
+	}
+	for _, wr := range workflowRuns {
+		if _, replaced := ownWorkflows[wr.WorkflowID]; replaced && foreignRun(wr, headRef, headRepo) {
 			superseded[wr.CheckSuiteID] = struct{}{}
 		}
 	}
 	return superseded, triggers, nil
+}
+
+// foreignRun reports whether a workflow run names a source branch or
+// repository other than the pull request head's.
+func foreignRun(wr restWorkflowRun, headRef, headRepo string) bool {
+	return (headRef != "" && wr.HeadBranch != "" && wr.HeadBranch != headRef) ||
+		(headRepo != "" && wr.HeadRepo.FullName != "" && !strings.EqualFold(wr.HeadRepo.FullName, headRepo))
 }
 
 func fetchSnapshotPR(ctx context.Context, c *Client, installationID int64, path string) (*restPullRequest, error) {
