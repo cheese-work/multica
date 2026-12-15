@@ -263,10 +263,13 @@ func TestStepWatchdogCorrectedCandidatesAndUpgradeParity(t *testing.T) {
 	}
 
 	addPR := func(issueID, state, rollup string, prNum int) {
+		head := "head" + uuid.NewString()[:8]
 		pr := dbfx.Insert(t, "github_pull_request", testutil.Cols{
 			"workspace_id": testWorkspaceID, "installation_id": 1, "repo_owner": "o", "repo_name": "r",
 			"pr_number": prNum, "title": "t", "state": state, "html_url": "https://example.test/pr",
 			"pr_created_at": testutil.Raw("now()"), "pr_updated_at": testutil.Raw("now()"), "checks_rollup_state": rollup,
+			// A usable snapshot: current head, fetched now (CHE-11669 protects only usable waits in agent_review).
+			"head_sha": head, "snapshot_head_sha": head, "snapshot_fetched_at": testutil.Raw("now()"),
 		})
 		dbfx.InsertNoID(t, "issue_pull_request", testutil.Cols{"issue_id": issueID, "pull_request_id": pr}, "issue_id = $1", issueID)
 	}
