@@ -201,7 +201,7 @@ for (const [type, params] of Object.entries(TYPES)) {
     await expect(page.getByRole("button", { name: primaryLabel })).toBeEnabled();
     await expect(page.getByRole("radio")).toHaveCount(0);
     // The named old → new change is above the fold: nothing was clicked to open it.
-    await expectCardInvariants(page, card, testInfo, { name: type, aboveTheFold: [preview.locator("dd")] });
+    await expectCardInvariants(page, card, testInfo, { name: type, aboveTheFold: [preview.locator("dd")], primaryName: primaryLabel });
     health.expectClean();
   });
 }
