@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
@@ -27,15 +28,55 @@ type jevAnswerInput struct {
 	Confidence float64 `json:"confidence"`
 }
 
+// DecisionJevAnswerScope is the PAT scope that lets the recurring decider job
+// settle a reversible card without an agent task. It opens
+// POST /api/decisions/{id}/jev-answer and no other route, and only for a
+// workspace owner's token. Every Jev gate still applies (jevAnswerRefusal).
+const DecisionJevAnswerScope = "decisions:jev_answer"
+
 // JevAnswerDecisionRequest settles an open reversible decision card on behalf
 // of the workspace's registered decider agent in live mode.
 func (handler *Handler) JevAnswerDecisionRequest(writer http.ResponseWriter, request *http.Request) {
-	if request.Header.Get("X-Actor-Source") != "task_token" {
-		writeDecisionError(writer, permanentJevRefusal(http.StatusForbidden, "jev-answer requires a task token"), "jev decision answer")
-		return
-	}
-	workspaceID := handler.resolveWorkspaceID(request)
-	if _, ok := handler.requireWorkspaceMember(writer, request, workspaceID, "workspace not found"); !ok {
+	var workspaceID string
+	var agentUUID, taskUUID pgtype.UUID
+	viaPAT := false
+	switch request.Header.Get("X-Actor-Source") {
+	case "task_token":
+		workspaceID = handler.resolveWorkspaceID(request)
+		if _, ok := handler.requireWorkspaceMember(writer, request, workspaceID, "workspace not found"); !ok {
+			return
+		}
+		var err error
+		agentUUID, err = util.ParseUUID(request.Header.Get("X-Agent-ID"))
+		if err != nil {
+			writeDecisionError(writer, permanentJevRefusal(http.StatusForbidden, "jev-answer requires an agent task token"), "jev decision answer")
+			return
+		}
+		if rawTask := strings.TrimSpace(request.Header.Get("X-Task-ID")); rawTask != "" {
+			taskUUID, err = util.ParseUUID(rawTask)
+			if err != nil {
+				writeDecisionError(writer, permanentJevRefusal(http.StatusForbidden, "invalid task id"), "jev decision answer")
+				return
+			}
+		}
+	case "pat":
+		// The recurring decider job has no agent task. It calls with a PAT that
+		// carries only DecisionJevAnswerScope and belongs to the workspace owner.
+		// The acting agent is never read from the request: it is the agent the
+		// owner registered in the workspace settings (see jevAnswerDecisionRequestTx).
+		if !handler.patCarriesScope(request, DecisionJevAnswerScope) {
+			writeDecisionError(writer, permanentJevRefusal(http.StatusForbidden, "jev-answer requires an agent task token or a "+DecisionJevAnswerScope+" PAT"), "jev decision answer")
+			return
+		}
+		workspaceID = ctxWorkspaceID(request.Context())
+		member, err := handler.getWorkspaceMember(request.Context(), request.Header.Get("X-User-ID"), workspaceID)
+		if err != nil || !roleAllowed(member.Role, "owner") {
+			writeDecisionError(writer, permanentJevRefusal(http.StatusForbidden, "the "+DecisionJevAnswerScope+" PAT must belong to a workspace owner"), "jev decision answer")
+			return
+		}
+		viaPAT = true
+	default:
+		writeDecisionError(writer, permanentJevRefusal(http.StatusForbidden, "jev-answer requires an agent task token or a "+DecisionJevAnswerScope+" PAT"), "jev decision answer")
 		return
 	}
 	workspaceUUID, ok := parseUUIDOrBadRequest(writer, workspaceID, "workspace_id")
@@ -47,19 +88,6 @@ func (handler *Handler) JevAnswerDecisionRequest(writer http.ResponseWriter, req
 		writeDecisionError(writer, permanentJevRefusal(http.StatusBadRequest, "invalid decision request id"), "jev decision answer")
 		return
 	}
-	agentUUID, err := util.ParseUUID(request.Header.Get("X-Agent-ID"))
-	if err != nil {
-		writeDecisionError(writer, permanentJevRefusal(http.StatusForbidden, "jev-answer requires an agent task token"), "jev decision answer")
-		return
-	}
-	var taskUUID pgtype.UUID
-	if rawTask := strings.TrimSpace(request.Header.Get("X-Task-ID")); rawTask != "" {
-		taskUUID, err = util.ParseUUID(rawTask)
-		if err != nil {
-			writeDecisionError(writer, permanentJevRefusal(http.StatusForbidden, "invalid task id"), "jev decision answer")
-			return
-		}
-	}
 	var input jevAnswerInput
 	if err := json.NewDecoder(http.MaxBytesReader(writer, request.Body, 2*maxDecisionCardTextBytes)).Decode(&input); err != nil {
 		writeDecisionError(writer, permanentJevRefusal(http.StatusBadRequest, "invalid request body"), "jev decision answer")
@@ -67,7 +95,7 @@ func (handler *Handler) JevAnswerDecisionRequest(writer http.ResponseWriter, req
 	}
 	var result decisionRecordResult
 	for attempt := 0; ; attempt++ {
-		result, err = handler.jevAnswerDecisionRequestTx(request, workspaceUUID, requestID, agentUUID, taskUUID, input)
+		result, err = handler.jevAnswerDecisionRequestTx(request, workspaceUUID, requestID, agentUUID, taskUUID, viaPAT, input)
 		if err == nil || !decisiontx.IsRetryable(err) || attempt == 1 {
 			break
 		}
@@ -76,7 +104,10 @@ func (handler *Handler) JevAnswerDecisionRequest(writer http.ResponseWriter, req
 		writeDecisionError(writer, err, "jev decision answer")
 		return
 	}
-	actorID := uuidToString(agentUUID)
+	actorID := uuidToString(result.Comment.AuthorID)
+	if viaPAT {
+		slog.Info("jev answer via service PAT", "workspace_id", workspaceID, "decision_request_id", uuidToString(requestID), "agent_id", actorID, "user_id", request.Header.Get("X-User-ID"))
+	}
 	response := commentToResponse(result.Comment, nil, nil)
 	response.DecisionCommentFields = handler.decisionCommentFields(request.Context(), workspaceUUID, []db.Comment{result.Comment}, pgtype.UUID{})[response.ID]
 	handler.publish(protocol.EventCommentCreated, workspaceID, "agent", actorID, map[string]any{"comment": response})
@@ -95,7 +126,7 @@ func (handler *Handler) JevAnswerDecisionRequest(writer http.ResponseWriter, req
 	writeJSON(writer, http.StatusCreated, response)
 }
 
-func (handler *Handler) jevAnswerDecisionRequestTx(request *http.Request, workspaceID, requestID, agentID, taskID pgtype.UUID, input jevAnswerInput) (decisionRecordResult, error) {
+func (handler *Handler) jevAnswerDecisionRequestTx(request *http.Request, workspaceID, requestID, agentID, taskID pgtype.UUID, viaPAT bool, input jevAnswerInput) (decisionRecordResult, error) {
 	ctx := request.Context()
 	empty := decisionRecordResult{}
 	located, err := handler.Queries.GetDecisionRequest(ctx, db.GetDecisionRequestParams{WorkspaceID: workspaceID, ID: requestID})
@@ -161,6 +192,22 @@ func (handler *Handler) jevAnswerDecisionRequestTx(request *http.Request, worksp
 		return empty, err
 	}
 	regAgentID, mode, enabled, stopped := parseWorkspaceJevSettings(workspace.Settings)
+	if viaPAT {
+		// A service PAT acts as the registered agent and as nobody else. The agent
+		// must still exist in this workspace and not be archived.
+		registered, err := util.ParseUUID(regAgentID)
+		if err != nil {
+			return empty, permanentJevRefusal(http.StatusForbidden, "caller is not the registered decider agent")
+		}
+		agent, err := queries.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: registered, WorkspaceID: workspaceID})
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && agent.ArchivedAt.Valid) {
+			return empty, permanentJevRefusal(http.StatusForbidden, "caller is not the registered decider agent")
+		}
+		if err != nil {
+			return empty, err
+		}
+		agentID = registered
+	}
 	facts := jevAnswerFacts{
 		CallerAgentID:        uuidToString(agentID),
 		RegisteredAgentID:    regAgentID,

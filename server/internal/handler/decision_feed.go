@@ -61,26 +61,30 @@ func (h *Handler) requireDecisionFeedCaller(w http.ResponseWriter, r *http.Reque
 // The scope is read from the token row on every call, not from the auth cache, so a
 // revoked or re-scoped token stops at once.
 func (h *Handler) requireScopedPATOwner(w http.ResponseWriter, r *http.Request, scope string) (string, bool) {
-	deny := func() (string, bool) {
+	if !h.patCarriesScope(r, scope) {
 		writeError(w, http.StatusForbidden, "this route needs a "+scope+" PAT")
 		return "", false
-	}
-	if r.Header.Get("X-Actor-Source") != "pat" {
-		return deny()
-	}
-	bearer, found := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !found {
-		return deny()
-	}
-	pat, err := h.Queries.GetPersonalAccessTokenByHash(r.Context(), auth.HashToken(bearer))
-	if err != nil || !slices.Contains(pat.Scopes, scope) || uuidToString(pat.UserID) != r.Header.Get("X-User-ID") {
-		return deny()
 	}
 	workspaceID := ctxWorkspaceID(r.Context())
 	if _, ok := h.requireWorkspaceRole(w, r, workspaceID, "workspace not found", "owner"); !ok {
 		return "", false
 	}
 	return workspaceID, true
+}
+
+// patCarriesScope reports whether the request came in on a PAT that carries
+// scope and belongs to the user the middleware resolved. The scope is read from
+// the token row, not the auth cache.
+func (h *Handler) patCarriesScope(r *http.Request, scope string) bool {
+	if r.Header.Get("X-Actor-Source") != "pat" {
+		return false
+	}
+	bearer, found := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !found {
+		return false
+	}
+	pat, err := h.Queries.GetPersonalAccessTokenByHash(r.Context(), auth.HashToken(bearer))
+	return err == nil && slices.Contains(pat.Scopes, scope) && uuidToString(pat.UserID) == r.Header.Get("X-User-ID")
 }
 
 func (h *Handler) ListDecisionFeed(w http.ResponseWriter, r *http.Request) {

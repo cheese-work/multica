@@ -302,3 +302,43 @@ func parseTestUUID(t *testing.T, s string) (id pgtype.UUID) {
 	}
 	return id
 }
+
+// A decisions:jev_answer PAT reaches POST /api/decisions/{id}/jev-answer and
+// nothing else; the other decision scopes do not reach it.
+func TestJevAnswerScopedPATReachesOnlyItsRoute(t *testing.T) {
+	reached := func(scopes []string, method, path string) int {
+		queries, raw := scopedPATFixture(t, scopes)
+		handler := Auth(queries, auth.NewPATCache(nil), nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set("Authorization", "Bearer "+raw)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		return w.Code
+	}
+	jev, feed, ci, read := []string{"decisions:jev_answer"}, []string{"decisions:feed"}, []string{"decisions:ci_request"}, []string{"decisions:read"}
+	const id = "/api/decisions/0b4f7c1e-1111-4222-8333-444455556666"
+	for _, tc := range []struct {
+		scopes       []string
+		method, path string
+		want         int
+	}{
+		{jev, http.MethodPost, id + "/jev-answer", http.StatusOK},
+		{jev, http.MethodGet, id + "/jev-answer", http.StatusForbidden},
+		{jev, http.MethodPost, id + "/withdraw", http.StatusForbidden},
+		{jev, http.MethodPost, id + "/supersede", http.StatusForbidden},
+		{jev, http.MethodPost, "/api/decisions/ask", http.StatusForbidden},
+		{jev, http.MethodPost, "/api/decisions/ci", http.StatusForbidden},
+		{jev, http.MethodPost, "/api/decision-answers/" + id[len("/api/decisions/"):] + "/disclaim", http.StatusForbidden},
+		{jev, http.MethodGet, "/api/decisions/feed", http.StatusForbidden},
+		{jev, http.MethodGet, id + "/state", http.StatusForbidden},
+		{jev, http.MethodGet, "/api/me", http.StatusForbidden},
+		{jev, http.MethodPost, "/api/tokens", http.StatusForbidden},
+		{feed, http.MethodPost, id + "/jev-answer", http.StatusForbidden},
+		{ci, http.MethodPost, id + "/jev-answer", http.StatusForbidden},
+		{read, http.MethodPost, id + "/jev-answer", http.StatusForbidden},
+	} {
+		if got := reached(tc.scopes, tc.method, tc.path); got != tc.want {
+			t.Errorf("%v %s %s = %d, want %d", tc.scopes, tc.method, tc.path, got, tc.want)
+		}
+	}
+}
