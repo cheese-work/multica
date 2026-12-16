@@ -29,9 +29,6 @@ const (
 	// latency-sensitive 30-second liveness path. GC remains independently
 	// bounded by runtimeGCTickTimeout once each hourly round begins.
 	runtimeGCSweepInterval = time.Hour
-	// delegatedFailureRecoverySweepInterval keeps the low-probability durable
-	// recovery scan off the latency-sensitive runtime liveness path.
-	delegatedFailureRecoverySweepInterval = 5 * time.Minute
 	// backgroundDeadlineSweepInterval: the shortest background deadline is 5 s
 	// (quick_actions claim), so a deadline overshoots by at most about a second.
 	backgroundDeadlineSweepInterval = time.Second
@@ -102,7 +99,7 @@ const (
 	// chatFinalizeBatchSize caps deferred finalizations per tick.
 	chatFinalizeBatchSize = 100
 	// delegatedFailureRecoveryBatchSize bounds the durable recovery-outbox
-	// replay so a historical backlog cannot monopolise the runtime sweep tick.
+	// replay so a historical backlog cannot monopolise one scheduler run.
 	delegatedFailureRecoveryBatchSize = 100
 )
 
@@ -166,9 +163,8 @@ func runRuntimeSweeper(ctx context.Context, queries *db.Queries, liveness handle
 	})
 }
 
-// runtimeSweepRound is one round of runRuntimeSweeper. These stages retain
-// their existing cadence and ordering. Runtime GC and delegated-failure
-// recovery run in independent lower-frequency loops.
+// runtimeSweepRound is one round of runRuntimeSweeper. Runtime GC and
+// delegated-failure recovery run in independent loops.
 func runtimeSweepRound(ctx context.Context, queries *db.Queries, liveness handler.LivenessStore, taskSvc *service.TaskService, bus *events.Bus, reconnectGrace time.Duration) {
 	sweepStaleRuntimes(ctx, queries, liveness, taskSvc, bus)
 	sweepOfflineRuntimeTasks(ctx, queries, taskSvc, reconnectGrace)
@@ -183,12 +179,6 @@ func runtimeSweepRound(ctx context.Context, queries *db.Queries, liveness handle
 	sweepUnstartedCompactionTasks(ctx, taskSvc)
 	sweepDeferredChatFinalizations(ctx, queries, taskSvc)
 	taskSvc.CancelExpiredBudgetRecoveryRuns(ctx)
-}
-
-func runDelegatedFailureRecoverySweeper(ctx context.Context, taskSvc *service.TaskService) {
-	runPeriodicSweep(ctx, delegatedFailureRecoverySweepInterval, func() {
-		sweepPendingDelegatedFailureRecoveries(ctx, taskSvc)
-	})
 }
 
 // runBackgroundDeadlineSweeper enforces output-only background deadlines on
@@ -224,9 +214,12 @@ func runRuntimeGCSweeper(ctx context.Context, txStarter runtimeGCTxStarter, quer
 // sweepPendingDelegatedFailureRecoveries retries durable coordinator handoffs
 // that were not acquired by an executable task. It runs independently of
 // stale-task discovery, which is what repairs a recovery dispatch lost before
-// a server restart.
-func sweepPendingDelegatedFailureRecoveries(ctx context.Context, taskSvc *service.TaskService) (stats runtimeSweepStageStats) {
+// a server restart. It runs as the delegated_failure_recovery scheduler job,
+// one replica per bucket (MUL-11202), and returns how many signals it replayed
+// or exhausted.
+func sweepPendingDelegatedFailureRecoveries(ctx context.Context, taskSvc *service.TaskService) (int, error) {
 	startedAt := time.Now()
+	var stats runtimeSweepStageStats
 	defer func() {
 		observeRuntimeSweepStage(taskServiceMetrics(taskSvc), obsmetrics.RuntimeSweepStageDelegatedFailureRecovery, startedAt, stats)
 	}()
@@ -240,7 +233,7 @@ func sweepPendingDelegatedFailureRecoveries(ctx context.Context, taskSvc *servic
 			"exhausted", result.Exhausted,
 			"error", err,
 		)
-		return
+		return stats.changed, err
 	}
 	if result.Replayed > 0 {
 		slog.Info("delegated failure recovery sweeper: replayed pending recoveries", "count", result.Replayed)
@@ -248,7 +241,7 @@ func sweepPendingDelegatedFailureRecoveries(ctx context.Context, taskSvc *servic
 	if result.Exhausted > 0 {
 		slog.Warn("delegated failure recovery sweeper: automatic attempts exhausted", "count", result.Exhausted)
 	}
-	return
+	return stats.changed, nil
 }
 
 // sweepStaleRuntimes marks runtimes offline if they haven't heartbeated. Task

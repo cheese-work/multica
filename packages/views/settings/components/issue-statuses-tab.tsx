@@ -65,6 +65,7 @@ import type {
   IssueStatusIcon,
 } from "@multica/core/types";
 import { ISSUE_STATUS_ICONS } from "@multica/core/types/issue-status";
+import { isImeComposing } from "@multica/core/utils";
 import { Button } from "@multica/ui/components/ui/button";
 import { IconButton } from "@multica/ui/components/common/icon-button";
 import { TooltipHint } from "@multica/ui/components/common/tooltip-hint";
@@ -815,6 +816,7 @@ function StatusEditorDialog({
                   setDraft((current) => ({ ...current, description: event.target.value }))
                 }
                 onKeyDown={(event) => {
+                  if (isImeComposing(event)) return;
                   if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
                     event.currentTarget.form?.requestSubmit();
                   }

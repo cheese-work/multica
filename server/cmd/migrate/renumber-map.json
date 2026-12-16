@@ -822,5 +822,53 @@
   {
     "from": "819_cli_login_code",
     "to": "99zzzz98_cli_login_code"
+  },
+  {
+    "from": "820_issue_wakeup_pr_conflicts_index",
+    "to": "99zzzza0_issue_wakeup_pr_conflicts_index"
+  },
+  {
+    "from": "821_task_usage_hourly_rollup_hour_range",
+    "to": "99zzzza1_task_usage_hourly_rollup_hour_range"
+  },
+  {
+    "from": "822_github_pr_open_draft_idx",
+    "to": "99zzzza2_github_pr_open_draft_idx"
+  },
+  {
+    "from": "823_github_pr_check_run_incomplete_idx",
+    "to": "99zzzza3_github_pr_check_run_incomplete_idx"
+  },
+  {
+    "from": "824_agent_active_name_unique_idx",
+    "to": "99zzzza4_agent_active_name_unique_idx"
+  },
+  {
+    "from": "825_agent_drop_name_unique_constraint",
+    "to": "99zzzza5_agent_drop_name_unique_constraint"
+  },
+  {
+    "from": "826_agent_name_unique_rollback_idx",
+    "to": "99zzzza6_agent_name_unique_rollback_idx"
+  },
+  {
+    "from": "827_cli_login_code_consumed_at",
+    "to": "99zzzza7_cli_login_code_consumed_at"
+  },
+  {
+    "from": "828_cli_login_code_challenge_idx",
+    "to": "99zzzza8_cli_login_code_challenge_idx"
+  },
+  {
+    "from": "829_cli_login_code_user_idx",
+    "to": "99zzzza9_cli_login_code_user_idx"
+  },
+  {
+    "from": "830_cli_login_code_unredeemed_expires_idx",
+    "to": "99zzzzb0_cli_login_code_unredeemed_expires_idx"
+  },
+  {
+    "from": "831_cli_login_code_consumed_idx",
+    "to": "99zzzzb1_cli_login_code_consumed_idx"
   }
 ]

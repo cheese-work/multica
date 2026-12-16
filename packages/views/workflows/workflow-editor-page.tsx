@@ -57,6 +57,7 @@ import {
 } from "@multica/core/issue-workflows";
 import { useActorName } from "@multica/core/workspace/hooks";
 import { projectListOptions } from "@multica/core/projects/queries";
+import { isImeComposing } from "@multica/core/utils";
 import type {
   IssueStatusEntry,
   IssueWorkflow,
@@ -966,6 +967,7 @@ export function WorkflowEditorPage({
                     placeholder={t(($) => $.workflows.columns.name_placeholder)}
                     onChange={(e) => setNewName(e.target.value)}
                     onKeyDown={(e) => {
+                      if (isImeComposing(e)) return;
                       if (e.key === "Enter") addNew();
                       if (e.key === "Escape") setNewName(null);
                     }}

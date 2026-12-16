@@ -670,6 +670,15 @@ func buildCommentPromptWithOptions(task Task, provider string, opts promptOpts) 
 		// that run's transcript is what this session resumes. Say which version
 		// is current; the work already done is not undone by the edit.
 		editedSinceResume := resumed && task.TriggerCommentEditedAt != ""
+		hasEditedCoalesced := false
+		if resumed {
+			for _, cc := range task.CoalescedComments {
+				if cc.EditedAt != "" {
+					hasEditedCoalesced = true
+					break
+				}
+			}
+		}
 		// MUL-10754: when earlier comments were folded into this run, the
 		// header must not demote them to context — the block after the quote
 		// requires addressing every one of them.
@@ -688,7 +697,7 @@ func buildCommentPromptWithOptions(task Task, provider string, opts promptOpts) 
 		}
 		fmt.Fprintf(&b, "> %s\n\n", quote)
 		if editedSinceResume {
-			b.WriteString(buildEditedTriggerNote(task))
+			b.WriteString(buildEditedTriggerNote(task, !hasEditedCoalesced))
 		}
 		if task.TriggerRepeatCount > 0 {
 			name := task.TriggerAuthorName
@@ -1317,7 +1326,12 @@ func taskIsSquadLeader(task Task) bool {
 // text; only the version quoted in this prompt is an instruction. The note
 // deliberately does not call the previous run void: files it changed,
 // commands it ran and comments it posted still happened.
-func buildEditedTriggerNote(task Task) string {
+//
+// When includeGuidance is false (because edited coalesced comments follow and
+// will emit the shared rule once for every edit), the note keeps the trigger's
+// ID, revision, edit timestamp, and stale-history warning without repeating
+// editedCommentGuidance.
+func buildEditedTriggerNote(task Task, includeGuidance bool) string {
 	var b strings.Builder
 	b.WriteString("This comment")
 	if task.TriggerCommentID != "" {
@@ -1327,7 +1341,12 @@ func buildEditedTriggerNote(task Task) string {
 		}
 		b.WriteString(")")
 	}
-	fmt.Fprintf(&b, " was edited at %s. Your session history may still contain an earlier version of it. %s\n\n", task.TriggerCommentEditedAt, editedCommentGuidance)
+	fmt.Fprintf(&b, " was edited at %s. Your session history may still contain an earlier version of it.", task.TriggerCommentEditedAt)
+	if includeGuidance {
+		b.WriteString(" ")
+		b.WriteString(editedCommentGuidance)
+	}
+	b.WriteString("\n\n")
 	return b.String()
 }
 

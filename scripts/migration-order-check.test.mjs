@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { checkMigrationPrefixes } from "./migration-prefix-check.mjs";
 import { checkOrder, registryKeys } from "./migration-order-check.mjs";
@@ -108,4 +109,35 @@ test("a malformed mapped stem or registry key fails", () => {
     const errors = checkOrder({ map: [{ from: "700_a", to: bad }], ...t }).join("\n");
     assert.match(errors, new RegExp(`${bad}.*malformed`), bad);
   }
+});
+
+const v016Expected = [
+  ["820_issue_wakeup_pr_conflicts_index", "99zzzza0_issue_wakeup_pr_conflicts_index"],
+  ["821_task_usage_hourly_rollup_hour_range", "99zzzza1_task_usage_hourly_rollup_hour_range"],
+  ["822_github_pr_open_draft_idx", "99zzzza2_github_pr_open_draft_idx"],
+  ["823_github_pr_check_run_incomplete_idx", "99zzzza3_github_pr_check_run_incomplete_idx"],
+  ["824_agent_active_name_unique_idx", "99zzzza4_agent_active_name_unique_idx"],
+  ["825_agent_drop_name_unique_constraint", "99zzzza5_agent_drop_name_unique_constraint"],
+  ["826_agent_name_unique_rollback_idx", "99zzzza6_agent_name_unique_rollback_idx"],
+  ["827_cli_login_code_consumed_at", "99zzzza7_cli_login_code_consumed_at"],
+  ["828_cli_login_code_challenge_idx", "99zzzza8_cli_login_code_challenge_idx"],
+  ["829_cli_login_code_user_idx", "99zzzza9_cli_login_code_user_idx"],
+  ["830_cli_login_code_unredeemed_expires_idx", "99zzzzb0_cli_login_code_unredeemed_expires_idx"],
+  ["831_cli_login_code_consumed_idx", "99zzzzb1_cli_login_code_consumed_idx"],
+].map(([from, to]) => ({ from, to }));
+
+test("v0.16.0 migrations use ordered, registered fork slots", () => {
+  const root = new URL("../", import.meta.url);
+  const map = JSON.parse(readFileSync(new URL("server/cmd/migrate/renumber-map.json", root), "utf8"));
+  const imported = map.filter(({ from }) => /^(82[0-9]|83[01])_/.test(from));
+  assert.deepEqual(imported, v016Expected);
+
+  const migrations = readdirSync(new URL("server/migrations/", root));
+  const main = readFileSync(new URL("server/cmd/migrate/main.go", root), "utf8");
+  assert.deepEqual(checkOrder({
+    map,
+    upFiles: migrations.filter((name) => name.endsWith(".up.sql")),
+    downFiles: migrations.filter((name) => name.endsWith(".down.sql")),
+    registryKeys: registryKeys(main),
+  }), []);
 });

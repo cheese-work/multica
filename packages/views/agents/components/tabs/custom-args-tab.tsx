@@ -10,7 +10,7 @@ import {
   Trash2,
 } from "@multica/ui/icons";
 import type { Agent, RuntimeDevice } from "@multica/core/types";
-import { createSafeId } from "@multica/core/utils";
+import { createSafeId, isImeComposing } from "@multica/core/utils";
 import { usePersistedDraft } from "@multica/core/drafts";
 import {
   EMPTY_AGENT_CUSTOM_ARGS_DRAFT,
@@ -184,7 +184,7 @@ export function CustomArgsTab({
         commitEditor();
       }}
       onKeyDown={(event) => {
-        if (event.key === "Escape") closeEditor();
+        if (event.key === "Escape" && !isImeComposing(event)) closeEditor();
       }}
     >
       <Input

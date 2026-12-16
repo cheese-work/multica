@@ -1128,7 +1128,8 @@ func detectImportSource(raw string) (importSource, string, error) {
 	}
 
 	normalized := raw
-	if !strings.HasPrefix(normalized, "http://") && !strings.HasPrefix(normalized, "https://") {
+	lowerURL := strings.ToLower(normalized)
+	if !strings.HasPrefix(lowerURL, "http://") && !strings.HasPrefix(lowerURL, "https://") {
 		normalized = "https://" + normalized
 	}
 

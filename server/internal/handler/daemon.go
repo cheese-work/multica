@@ -358,17 +358,16 @@ type DaemonRegisterRequest struct {
 	// may have registered under before switching to a persistent UUID. The
 	// handler merges any matching runtime rows into the new row so agents
 	// and tasks keep working without manual intervention.
-	LegacyDaemonIDs []string `json:"legacy_daemon_ids"`
-	DeviceName      string   `json:"device_name"`
-	CLIVersion      string   `json:"cli_version"` // multica CLI version
-	LaunchedBy      string   `json:"launched_by"` // "desktop" when spawned by the Electron app
-	// CLICommit/CLIOS/CLIArch identify the daemon build so the server can
-	// compute the per-runtime update verdict (CHE-2641). Older daemons omit them.
-	CLICommit        string                       `json:"cli_commit"`
-	CLIOS            string                       `json:"cli_os"`
-	CLIArch          string                       `json:"cli_arch"`
-	DaemonSandbox    *protocol.DaemonSandboxState `json:"daemon_sandbox,omitempty"`
-	IssueDaemonToken bool                         `json:"issue_daemon_token,omitempty"`
+	LegacyDaemonIDs  []string                          `json:"legacy_daemon_ids"`
+	DeviceName       string                            `json:"device_name"`
+	CLIVersion       string                            `json:"cli_version"` // multica CLI version
+	LaunchedBy       string                            `json:"launched_by"` // "desktop" when spawned by the Electron app
+	CLICommit        string                            `json:"cli_commit"`
+	CLIOS            string                            `json:"cli_os"`
+	CLIArch          string                            `json:"cli_arch"`
+	DaemonSandbox    *protocol.DaemonSandboxState      `json:"daemon_sandbox,omitempty"`
+	IssueDaemonToken bool                              `json:"issue_daemon_token,omitempty"`
+	CLITools         map[string]protocol.CLIToolStatus `json:"cli_tools,omitempty"`
 	Runtimes         []struct {
 		Name        string `json:"name"`
 		RuntimeMode string `json:"runtime_mode,omitempty"`
@@ -866,10 +865,7 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 			status = "offline"
 		}
 		buildMetadata := func(resolvedProvider string) []byte {
-			// Persist what this daemon advertised, so surfaces that cannot see the
-			// live request — the resource-save gate and the UI — decide from the
-			// same signal the claim path uses, instead of re-deriving it from a
-			// version string (MUL-5707).
+			// Persist the daemon's advertised capabilities and build identity.
 			metadataFields := map[string]any{
 				"version":      runtime.Version,
 				"cli_version":  req.CLIVersion,
@@ -878,6 +874,9 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 				"cli_arch":     req.CLIArch,
 				"launched_by":  req.LaunchedBy,
 				"capabilities": requestClientCapabilities(r),
+			}
+			if cleanTools := sanitizeCLIToolsMap(req.CLITools); len(cleanTools) > 0 {
+				metadataFields["cli_tools"] = cleanTools
 			}
 			if sandboxState := resolveRuntimeSandboxState(hasPerRuntimeSandbox, runtime.DaemonSandbox, req.DaemonSandbox, resolvedProvider, status); sandboxState != nil {
 				metadataFields["daemon_sandbox"] = sandboxState
@@ -1146,6 +1145,9 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 					"command_name":                       resolvedCommandName,
 					// Failed profiles never inherit a top-level on/ready snapshot.
 					"daemon_sandbox": clearedDaemonSandboxState(),
+				}
+				if cleanTools := sanitizeCLIToolsMap(req.CLITools); len(cleanTools) > 0 {
+					metadataFields["cli_tools"] = cleanTools
 				}
 				metadata, _ := json.Marshal(metadataFields)
 				return db.UpsertAgentRuntimeWithProfileParams{
