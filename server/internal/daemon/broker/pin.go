@@ -2,6 +2,7 @@ package broker
 
 import (
 	"context"
+	"errors"
 	"strings"
 )
 
@@ -29,9 +30,14 @@ type pinProbe struct {
 	tip string // tree of the pushed commit
 }
 
+// errUnpinnable marks a tree entry a pin cannot hold (a directory where the
+// file was, a symlink). The exact approved commit still passes with it; it just
+// has no pin, so a later push never covers that path.
+var errUnpinnable = errors.New("entry cannot be pinned")
+
 // current returns the pushed tree's entry at p as a pin: its mode and OID, or a
-// deletion when p is absent. A tree, a symlink or a read failure is an error:
-// nothing is pinned or matched there.
+// deletion when p is absent. A tree or a symlink is errUnpinnable; any other
+// error is a read failure. Nothing is pinned or matched in either case.
 func (pp *pinProbe) current(p string) (PathPin, error) {
 	e, found, err := pp.entry(p)
 	if err != nil {
@@ -42,7 +48,7 @@ func (pp *pinProbe) current(p string) (PathPin, error) {
 	}
 	pin := PathPin{Mode: e.mode, OID: e.oid}
 	if !pin.Valid() {
-		return PathPin{}, errRefuse
+		return PathPin{}, errUnpinnable
 	}
 	return pin, nil
 }

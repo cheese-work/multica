@@ -597,16 +597,22 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 	type pinNote struct {
 		sha     string
 		entries map[string]PathPin
+		broken  bool // a path could not be read: record nothing
 	}
 	pinNotes := map[string]*pinNote{}
-	noteUse := func(e Exception, p string, cur PathPin) {
+	noteUse := func(e Exception, p string, cur PathPin, pinErr error) {
 		if e.Pins == nil && b.active.RecordPins != nil {
 			n := pinNotes[e.ID]
 			if n == nil {
 				n = &pinNote{sha: e.SHA, entries: map[string]PathPin{}}
 				pinNotes[e.ID] = n
 			}
-			n.entries[p] = cur
+			switch {
+			case pinErr == nil:
+				n.entries[p] = cur
+			case !errors.Is(pinErr, errUnpinnable):
+				n.broken = true
+			}
 		}
 		if !ChangesWorkflows(p) {
 			return
@@ -650,6 +656,9 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 	}
 	defer func() { b.finish(op, err) }()
 	for id, n := range pinNotes {
+		if n.broken || len(n.entries) == 0 {
+			continue // nothing recorded: the exception stays exact-commit only
+		}
 		// The approved content is stored before the write, so a follow-up push can
 		// rely on it; with no record, no push goes out under this exception.
 		rctx, cancel := context.WithTimeout(ctx, 30*time.Second)

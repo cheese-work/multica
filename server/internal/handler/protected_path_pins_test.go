@@ -79,9 +79,19 @@ func TestRecordProtectedPathPinsStoresOnceAndTheDaemonReadsThem(t *testing.T) {
 		t.Fatalf("a refused record stored pins")
 	}
 
+	// An audit failure rolls the pins back; the retry records and audits them.
+	t.Run("audit failure leaves no pins", func(t *testing.T) {
+		failAuditInsertFor(t, issueID)
+		assertAuditFailure(t, record(grant.ID, map[string]any{"head_sha": sha40, "entries": entries}).ResponseRecorder)
+		if n := dbfx.Count(t, `SELECT count(*) FROM run_capability_grant WHERE id = $1 AND pinned_entries IS NOT NULL`, grant.ID); n != 0 {
+			t.Fatalf("an audit failure left pins stored")
+		}
+	})
 	record(grant.ID, map[string]any{"head_sha": sha40, "entries": entries}).Want(http.StatusOK)
-	// The first record stands; a second changes nothing.
-	record(grant.ID, map[string]any{"head_sha": sha40, "entries": map[string]any{"AGENTS.md": map[string]any{"deleted": true}}}).Want(http.StatusOK)
+	// The first record stands. The same pins again are a no-op success; different
+	// pins are a conflict and change nothing.
+	record(grant.ID, map[string]any{"head_sha": sha40, "entries": entries}).Want(http.StatusOK)
+	record(grant.ID, map[string]any{"head_sha": sha40, "entries": map[string]any{"AGENTS.md": map[string]any{"deleted": true}}}).Want(http.StatusConflict)
 	got := daemonExceptions(t, taskID)
 	if len(got) != 1 || len(got[0].Pins) != 1 || got[0].Pins["AGENTS.md"].OID != oid || got[0].Pins["AGENTS.md"].Mode != "100644" {
 		t.Fatalf("daemon read after the record = %+v", got)

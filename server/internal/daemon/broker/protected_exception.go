@@ -82,7 +82,7 @@ func (b *Broker) exemption(ctx context.Context, ref, sha string) func(p string) 
 type exemptFn func(p string, probe *pinProbe) bool
 
 // exemptionUsed is exemption that also tells onUse which exception covered
-// which path, with the path's content in the pushed tree, so the push can ask
+// which path, with the path's content in the pushed tree (or why it has none), so the push can ask
 // for the extra credential that path needs and record what was approved.
 //
 // An exception covers p in one of two ways. Exact: the push IS the approved
@@ -93,7 +93,7 @@ type exemptFn func(p string, probe *pinProbe) bool
 // to p, any path outside the pin map, and any exception without a map stay
 // refused. onUse hears only of exact use: a pinned path is unchanged against the
 // approved commit already on the remote, so it needs no extra credential.
-func (b *Broker) exemptionUsed(ctx context.Context, ref, sha string, onUse func(e Exception, p string, cur PathPin)) exemptFn {
+func (b *Broker) exemptionUsed(ctx context.Context, ref, sha string, onUse func(e Exception, p string, cur PathPin, pinErr error)) exemptFn {
 	if b.active.Exceptions == nil {
 		return nil
 	}
@@ -111,17 +111,19 @@ func (b *Broker) exemptionUsed(ctx context.Context, ref, sha string, onUse func(
 		now := time.Now()
 		for _, e := range list {
 			if e.covers(b.active.Repo, ref, sha, p, now) {
+				// The exact approved commit always passes. What it holds at p is
+				// noted for the pin record; a path that cannot be pinned stays
+				// exact-commit only.
 				var cur PathPin
+				var pinErr error
 				if onUse != nil && probe != nil {
-					var err error
-					if cur, err = probe.current(p); err != nil {
-						b.log.Error("broker cannot read an excepted path", "task", b.active.Task, "path", p, "error", err)
-						return false
+					if cur, pinErr = probe.current(p); pinErr != nil {
+						b.log.Warn("broker cannot pin an excepted path", "task", b.active.Task, "path", p, "error", pinErr)
 					}
 				}
 				b.log.Info("broker protected-path exception used", "task", b.active.Task, "exception", e.ID, "ref", ref, "sha", sha, "path", p)
 				if onUse != nil {
-					onUse(e, p, cur)
+					onUse(e, p, cur, pinErr)
 				}
 				return true
 			}

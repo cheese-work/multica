@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"path"
 	"regexp"
@@ -469,19 +470,44 @@ func (h *Handler) RecordDaemonTaskProtectedPathPins(w http.ResponseWriter, r *ht
 		writeError(w, http.StatusForbidden, msg)
 		return
 	}
-	if len(grant.PinnedEntries) > 0 {
-		writeJSON(w, http.StatusOK, map[string]any{"recorded": false})
+	// The record and its audit row commit together: a failed audit leaves no pins,
+	// and the retry records and audits them.
+	tx, err := h.TxStarter.Begin(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to record the pins")
 		return
 	}
+	defer tx.Rollback(r.Context())
+	qtx := h.Queries.WithTx(tx)
+	// Whether a record already exists is decided by the update itself: it takes
+	// the row only while it is live and still has no pins.
 	raw, err := json.Marshal(req.Entries)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to encode the pins")
 		return
 	}
-	recorded, err := h.Queries.RecordProtectedPathExceptionPins(r.Context(), db.RecordProtectedPathExceptionPinsParams{
+	recorded, err := qtx.RecordProtectedPathExceptionPins(r.Context(), db.RecordProtectedPathExceptionPinsParams{
 		ID: grantID, WorkspaceID: grant.WorkspaceID, IssueID: task.IssueID, Scope: scope, Entries: raw,
 	})
-	if errors.Is(err, pgx.ErrNoRows) { // recorded by a concurrent push, or no longer live
+	if errors.Is(err, pgx.ErrNoRows) {
+		// Pins are already there, or the exception stopped being live. A repeat is
+		// answered only when a live record holds the very same pins.
+		current, rerr := qtx.GetLiveProtectedPathExceptionForIssue(r.Context(), db.GetLiveProtectedPathExceptionForIssueParams{
+			ID: grantID, WorkspaceID: grant.WorkspaceID, IssueID: task.IssueID, Scope: scope,
+		})
+		if errors.Is(rerr, pgx.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "the protected-path exception is no longer live")
+			return
+		}
+		if rerr != nil {
+			writeError(w, http.StatusInternalServerError, "failed to read the protected-path exception")
+			return
+		}
+		var held map[string]broker.PathPin
+		if len(current.PinnedEntries) == 0 || json.Unmarshal(current.PinnedEntries, &held) != nil || !maps.Equal(held, req.Entries) {
+			writeError(w, http.StatusConflict, "the protected-path exception already holds different pins")
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"recorded": false})
 		return
 	}
@@ -499,10 +525,14 @@ func (h *Handler) RecordDaemonTaskProtectedPathPins(w http.ResponseWriter, r *ht
 	slices.Sort(paths)
 	fields["pinned_paths"] = strings.Join(paths, ",")
 	actor := auditActor{Type: "agent", ID: task.AgentID, TaskID: task.ID, Source: "daemon"}
-	if err := h.writeAudit(r.Context(), h.Queries, r, auditInput{
+	if err := h.writeAudit(r.Context(), qtx, r, auditInput{
 		Kind: "issue.protected_path_exception.pins_recorded", WorkspaceID: grant.WorkspaceID, TargetID: task.IssueID, After: fields, Actor: &actor,
 	}); err != nil {
 		writeAuditFailure(w, r, err, "issue.protected_path_exception.pins_recorded")
+		return
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to record the pins")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"recorded": true})

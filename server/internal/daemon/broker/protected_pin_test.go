@@ -108,6 +108,26 @@ func TestPinnedExceptionRecordsTheApprovedEntries(t *testing.T) {
 	}
 }
 
+// An approved file-to-directory replacement still pushes under the exact
+// approval; the replaced path has no pin, so a later push never covers it.
+func TestApprovedFileToDirectoryReplacementPushesAndStaysExactOnly(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	git(t, r.work, "rm", "-q", ".github/ci.yml")
+	r.write(t, ".github/ci.yml/x.yml", "x\n")
+	c1, ex := r.grant(t, ".github/**")
+	r.start(t)
+	r.wantPush(t, 200, "C1 (file replaced by a directory)")
+	if _, ok := ex.Pins[".github/ci.yml"]; ok || ex.Pins[".github/ci.yml/x.yml"].Mode != "100644" {
+		t.Fatalf("recorded pins %+v, want only the file below the directory", ex.Pins)
+	}
+	r.write(t, "src/app.go", "package app\n")
+	r.wantPush(t, 403, "C2 (the replaced path has no pin)")
+	if got := r.remoteRef(t, r.pin.Ref); got != c1 {
+		t.Fatalf("remote moved to %q", got)
+	}
+}
+
 // A path the approved commit did not change is outside the map: being absent
 // from a later tree is not an approved deletion.
 func TestPinnedExceptionDoesNotApproveADeletionOutsideTheMap(t *testing.T) {
