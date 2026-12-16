@@ -465,3 +465,30 @@ func TestDecidedAskChangedExplicitScopeKeyIsNotBlocked(t *testing.T) {
 		t.Fatalf("a changed explicit scope wrote %d events, want 0", n)
 	}
 }
+
+// CHE-13156 review: two answered cards with the same typed text on scopes A and
+// B, B answered later. A re-ask on A links to A, never to the newer B. A new
+// scope C passes with no event.
+func TestDecidedAskExplicitScopePicksItsOwnAnswerBeforeTheLatest(t *testing.T) {
+	f := newSingleCallFixture(t)
+	withScope := func(scope string) func(map[string]any) {
+		return func(body map[string]any) { body["scope_key"] = scope }
+	}
+	scopeA := f.send(t, f.details, http.StatusCreated, withScope("scope-a"))["id"].(string)
+	answer(t, scopeA, f.humanID, 0, time.Now().Add(-2*time.Hour))
+	second := f.otherAgent(t)
+	scopeB := second.send(t, second.details, http.StatusCreated, withScope("scope-b"))["id"].(string)
+	answer(t, scopeB, f.humanID, 0, time.Now().Add(-time.Hour))
+	setDecidedMode(t, "block")
+	other := f.otherAgent(t)
+
+	wantBlocked(t, other.send(t, other.details, http.StatusConflict, withScope("scope-a")), scopeA)
+	if n := decidedEvents(t, f.issueID, "block"); n != 1 {
+		t.Fatalf("block events = %d, want 1 for the scope-a re-ask", n)
+	}
+
+	other.send(t, other.details, http.StatusCreated, withScope("scope-c"))
+	if n := decidedEvents(t, f.issueID, "block") + decidedEvents(t, f.issueID, "warn"); n != 1 {
+		t.Fatalf("events = %d after a new scope, want still 1", n)
+	}
+}

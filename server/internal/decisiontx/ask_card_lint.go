@@ -148,20 +148,32 @@ var lifecycleLabel = regexp.MustCompile(`(?i)^(?:(?:do not|don't|not|no|please|k
 // productChoice marks text that names a real product decision or a class a person keeps.
 var productChoice = regexp.MustCompile(`(?i)\b(?:pricing|price|plan tiers?|tier|ux|ui|layout|copy|brand\w*|feature|roadmap|positioning|naming|onboarding|user[- ]facing|product|direction|strategy|mobile|web)\b`)
 
+// agentOwnedSubject is the positive evidence a bare lifecycle label ("Keep",
+// "Drop") needs: the decision or a label names the agent-owned work or gate the
+// verb acts on. Without it the verb may act on a product capability ("Keep /
+// Drop" for saved searches), and the card stays a person's choice.
+var agentOwnedSubject = regexp.MustCompile(`(?i)\b(?:issues?|sub-?issues?|prs?|pull[- ]requests?|briefs?|tickets?|tasks?|work|steps?|branch(?:es)?|gates?|waiv(?:e|es|ed|er|ers|ing)|red runs?|runs?|reviews?|checks?|stages?|workflows?|autopilots?|wakeups?|follow-?ups?|(?:CHE|MUL)-\d+)\b|(?:^|[^\p{L}])(?:việc|bước)(?:$|[^\p{L}])`)
+
 // onlyAgentOwnableLifecycle reports a card whose every option label is a
-// lifecycle or gate step and whose question and options name no product topic
-// and none of the escalation classes. A single other option makes it a choice.
+// lifecycle or gate step, whose decision or labels name an agent-owned subject,
+// and whose question and options name no product topic and none of the
+// escalation classes. A single other option makes it a choice.
 func (ask Ask) onlyAgentOwnableLifecycle() bool {
 	if len(ask.Options) < 2 {
 		return false
 	}
 	text := []string{ask.Decision}
+	subject := []string{ask.Decision}
 	for _, option := range ask.Options {
 		label := strings.TrimSpace(strings.Trim(norm.NFC.String(option.Label), "*_` "))
 		if !lifecycleLabel.MatchString(label) {
 			return false
 		}
 		text = append(text, option.Label, option.WhatHappens)
+		subject = append(subject, option.Label)
+	}
+	if !agentOwnedSubject.MatchString(strings.Join(subject, "\n")) {
+		return false
 	}
 	joined := notIrreversible.ReplaceAllString(strings.Join(text, "\n"), " ")
 	return !productChoice.MatchString(joined) && !escalationClass.MatchString(joined)

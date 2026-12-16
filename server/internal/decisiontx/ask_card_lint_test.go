@@ -209,7 +209,7 @@ func TestCardLintRefusesProductDirectionThatIsOnlyALifecycleChoice(test *testing
 		"waive":           lifecycleCard("Waive the missing red run for this test?", "Waive", "Do not waive"),
 		"split the step":  lifecycleCard("Split the step into two?", "Split the step", "Keep one step"),
 		"vietnamese keep": lifecycleCard("Giữ issue này hay đóng lại?", "Giữ lại", "Đóng lại"),
-		"keep or cancel":  lifecycleCard("Keep or cancel?", "Keep", "Cancel"),
+		"keep or cancel":  lifecycleCard("Keep or cancel the follow-up task?", "Keep", "Cancel"),
 	} {
 		test.Run(name, func(test *testing.T) {
 			ask := lintAsk(test, edit)
@@ -236,14 +236,19 @@ func TestCardLintKeepsGenuineProductChoicesAndOtherClasses(test *testing.T) {
 		class string
 		edit  func(a, b map[string]any, ask map[string]any)
 	}{
-		"lifecycle words but reversible class":   {"reversible", lifecycleCard("Keep the issue open or close it?", "Keep open", "Close it")},
-		"lifecycle words but deploy class":       {"deploy", lifecycleCard("Keep the release open or close it?", "Keep open", "Close it")},
-		"one option is a real choice":            {"product_direction", lifecycleCard("Keep the old flow or rebuild it?", "Keep", "Rewrite the onboarding flow")},
-		"names a product topic":                  {"product_direction", lifecycleCard("Keep the free pricing tier or close it?", "Keep", "Close")},
-		"names an escalation class":              {"product_direction", lifecycleCard("Keep the irreversible migration or park it?", "Keep", "Park")},
-		"two product options":                    {"product_direction", lifecycleCard("Which direction should the roadmap take?", "Mobile first", "Web first")},
-		"keep or drop a product capability":      {"product_direction", lifecycleCard("Should saved searches remain available after the trial?", "Keep saved searches", "Drop saved searches")},
-		"genuine choice with bare keep and park": {"product_direction", lifecycleCard("Which layout should the new dashboard use?", "Keep", "Park")},
+		"lifecycle words but reversible class": {"reversible", lifecycleCard("Keep the issue open or close it?", "Keep open", "Close it")},
+		"lifecycle words but deploy class":     {"deploy", lifecycleCard("Keep the release open or close it?", "Keep open", "Close it")},
+		"one option is a real choice":          {"product_direction", lifecycleCard("Keep the old flow or rebuild it?", "Keep", "Rewrite the onboarding flow")},
+		"names a product topic":                {"product_direction", lifecycleCard("Keep the free pricing tier or close it?", "Keep", "Close")},
+		"names an escalation class":            {"product_direction", lifecycleCard("Keep the irreversible migration or park it?", "Keep", "Park")},
+		"two product options":                  {"product_direction", lifecycleCard("Which direction should the roadmap take?", "Mobile first", "Web first")},
+		"keep or drop a product capability":    {"product_direction", lifecycleCard("Should saved searches remain available after the trial?", "Keep saved searches", "Drop saved searches")},
+		"bare keep and drop on a product capability": {"product_direction", func(a, b map[string]any, ask map[string]any) {
+			lifecycleCard("Should saved searches remain available after the trial?", "Keep", "Drop")(a, b, ask)
+			a["what_happens"], b["what_happens"] = "Saved searches stay available after the trial.", "Saved searches are removed when the trial ends."
+		}},
+		"bare keep and drop, no agent-owned subject": {"product_direction", lifecycleCard("Keep or drop it?", "Keep", "Drop")},
+		"genuine choice with bare keep and park":     {"product_direction", lifecycleCard("Which layout should the new dashboard use?", "Keep", "Park")},
 	} {
 		test.Run(name, func(test *testing.T) {
 			ask := lintAsk(test, tc.edit)

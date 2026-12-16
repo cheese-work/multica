@@ -390,6 +390,19 @@ func (handler *Handler) checkDecidedAsk(ctx context.Context, queries *db.Queries
 	outcome, hit := judgeDecided(rows, subject, match)
 	scopeKey := effectiveDecisionScopeKey(input.ScopeKey, kind, nil)
 	explicit := strings.HasPrefix(scopeKey, "scope:")
+	if explicit {
+		// The asker's scope picks the candidates before the latest typed answer is
+		// chosen: a later answer on another scope must not hide the answer on this one.
+		inScope := make([]db.ListDecidedAskCandidatesRow, 0, len(rows))
+		for _, row := range rows {
+			if row.ScopeKey == scopeKey {
+				inScope = append(inScope, row)
+			}
+		}
+		if scopedOutcome, scopedHit := judgeDecided(inScope, subject, match); scopedOutcome == "match" {
+			outcome, hit = scopedOutcome, scopedHit
+		}
+	}
 	if outcome == "match" && explicit && hit.ScopeKey != scopeKey {
 		// The asker named another scope for the same text: a changed-scope ask, never refused.
 		return "key_differs", none, chain, nil
