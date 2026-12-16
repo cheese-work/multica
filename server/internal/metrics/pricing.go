@@ -57,7 +57,13 @@ var modelPrices = map[string]ModelPrice{
 	// CacheWritePerM mirrors InputPerM. Codex app-server v0.147 reports
 	// cache-write input separately while including it in the raw input total;
 	// the collector normalizes those into mutually exclusive billing buckets.
-	"openai:gpt-6-astra": {Provider: "openai", Model: "gpt-6-astra", InputPerM: 10.00, CacheReadPerM: 1.00, CacheWritePerM: 12.50, OutputPerM: 50.00},
+	// GPT-6.3 Astra: developers.openai.com/api/docs/models/gpt-6.3-astra
+	// (2026-12-14). Standard <=272000 request input tokens; 30-minute writes.
+	// Aggregates lack request tier, service tier and TTL: do not infer long
+	// context from totals. Fast (2x), Batch (half), >272000 and 12h writes
+	// are unsupported estimates; 12h is not the Anthropic 1h bucket.
+	"openai:gpt-6.3-astra": {Provider: "openai", Model: "gpt-6.3-astra", InputPerM: 8, CacheReadPerM: 0.40, CacheWritePerM: 10, OutputPerM: 40},
+	"openai:gpt-6-astra":   {Provider: "openai", Model: "gpt-6-astra", InputPerM: 10.00, CacheReadPerM: 1.00, CacheWritePerM: 12.50, OutputPerM: 50.00},
 	// GPT-6 Sol / Luna (openai.com/index/introducing-gpt-6-sol-and-luna,
 	// 2026-09-22): permanent Standard-tier rates, same 0.1x read / 1.25x write
 	// cache shape as 5.6. Long-prompt (>272K) surcharges are per request and
@@ -284,6 +290,7 @@ var modelAliasRules = []struct {
 	// slug is always dotted (`gpt-5.6-luna`), and the frontend resolver in
 	// utils.ts does NOT dash-normalize, so a dashed `gpt-5-6-luna` must surface
 	// as unmapped on both sides rather than silently borrowing a tier here.
+	{regexp.MustCompile(`(^|/|:)gpt-6\.3-astra$`), "openai:gpt-6.3-astra"},
 	{regexp.MustCompile(`(^|/|:)gpt-6-astra$`), "openai:gpt-6-astra"},
 	{regexp.MustCompile(`(^|/|:)gpt-6\.3-astra$`), "openai:gpt-6.3-astra"},
 	{regexp.MustCompile(`(^|/|:)gpt-6\.2-astra$`), "openai:gpt-6.2-astra"},
