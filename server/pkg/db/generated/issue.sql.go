@@ -1804,9 +1804,11 @@ WHERE i.workspace_id = $1
   AND ($9::uuid IS NULL OR i.requested_by_id = $9)
   AND ($10::uuid IS NULL OR (i.creator_type = 'member' AND i.creator_id = $10) OR i.requester_user_id = $10)
   AND ($11::uuid IS NULL OR i.project_id = $11)
+  -- CHE-13096: the issues holding one of this owner's WIP slots.
+  AND ($12::uuid IS NULL OR i.wip_owner_id = $12)
   -- MUL-8472: private projects the caller cannot see.
-  AND ($12::uuid[] IS NULL OR NOT (COALESCE(i.project_id, '00000000-0000-0000-0000-000000000000'::uuid) = ANY($12::uuid[])))
-  AND ($13::jsonb IS NULL OR i.metadata @> $13::jsonb)
+  AND ($13::uuid[] IS NULL OR NOT (COALESCE(i.project_id, '00000000-0000-0000-0000-000000000000'::uuid) = ANY($13::uuid[])))
+  AND ($14::jsonb IS NULL OR i.metadata @> $14::jsonb)
   -- properties_filter is a jsonb array of groups, each group an array of
   -- patterns (built by parsePropertiesFilterParam): the issue must match at
   -- least one pattern from EVERY group (AND of ORs). Three pattern shapes:
@@ -1824,10 +1826,10 @@ WHERE i.workspace_id = $1
   -- terminal-status predicate intentionally remains a filter rather than a
   -- positive index narrowing so unknown legacy status keys stay visible.
   AND (
-    $14::jsonb IS NULL
+    $15::jsonb IS NULL
     OR NOT EXISTS (
       SELECT 1
-      FROM jsonb_array_elements($14::jsonb) AS pf(alternatives)
+      FROM jsonb_array_elements($15::jsonb) AS pf(alternatives)
       WHERE NOT EXISTS (
         SELECT 1
         FROM jsonb_array_elements(pf.alternatives) AS alt(pattern)
@@ -1865,11 +1867,11 @@ WHERE i.workspace_id = $1
     )
   )
   AND (
-    $15::uuid IS NULL
+    $16::uuid IS NULL
     OR (i.assignee_type = 'agent' AND i.assignee_id IN (
           SELECT a.id FROM agent a
            WHERE a.workspace_id = $1
-             AND a.owner_id     = $15::uuid
+             AND a.owner_id     = $16::uuid
     ))
     OR (i.assignee_type = 'squad' AND i.assignee_id IN (
           SELECT s.id
@@ -1877,7 +1879,7 @@ WHERE i.workspace_id = $1
             JOIN agent a ON a.id = s.leader_id
            WHERE s.workspace_id = $1
              AND a.workspace_id = $1
-             AND a.owner_id     = $15::uuid
+             AND a.owner_id     = $16::uuid
     ))
   )
 ORDER BY i.position ASC, i.created_at DESC
@@ -1895,6 +1897,7 @@ type ListOpenIssuesParams struct {
 	RequestedByID      pgtype.UUID   `json:"requested_by_id"`
 	CreatedByUserID    pgtype.UUID   `json:"created_by_user_id"`
 	ProjectID          pgtype.UUID   `json:"project_id"`
+	WipOwner           pgtype.UUID   `json:"wip_owner"`
 	HiddenProjectIds   []pgtype.UUID `json:"hidden_project_ids"`
 	MetadataFilter     []byte        `json:"metadata_filter"`
 	PropertiesFilter   []byte        `json:"properties_filter"`
@@ -1948,6 +1951,7 @@ func (q *Queries) ListOpenIssues(ctx context.Context, arg ListOpenIssuesParams) 
 		arg.RequestedByID,
 		arg.CreatedByUserID,
 		arg.ProjectID,
+		arg.WipOwner,
 		arg.HiddenProjectIds,
 		arg.MetadataFilter,
 		arg.PropertiesFilter,

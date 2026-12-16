@@ -170,6 +170,9 @@ type AgentResponse struct {
 	SchedulingPausedBy *string `json:"scheduling_paused_by"`
 	// SchedulingPausedReason is the optional note given when the agent was paused.
 	SchedulingPausedReason *string `json:"scheduling_paused_reason"`
+	// WIP is the owner's WIP slots in use against the workspace limit
+	// (CHE-13096). Set on the list and the single-agent read; absent elsewhere.
+	WIP *AgentWIPResponse `json:"wip,omitempty"`
 }
 
 // runtimeConfigGatewayTokenMask is the placeholder the API substitutes for
@@ -1590,6 +1593,11 @@ func (h *Handler) ListAgents(w http.ResponseWriter, r *http.Request) {
 		}
 		visible = append(visible, resp)
 	}
+	wipRefs := make([]*AgentResponse, len(visible))
+	for i := range visible {
+		wipRefs[i] = &visible[i]
+	}
+	h.fillAgentsWIP(r.Context(), parseUUID(workspaceID), ws.Settings, wipRefs...)
 
 	writeJSON(w, http.StatusOK, visible)
 }
@@ -1656,6 +1664,7 @@ func (h *Handler) GetAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to load background agent use")
 		return
 	}
+	h.fillAgentsWIP(r.Context(), agent.WorkspaceID, ws.Settings, &resp)
 
 	writeJSON(w, http.StatusOK, resp)
 }

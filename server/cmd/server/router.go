@@ -1957,6 +1957,8 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		r.Post("/tasks/{taskId}/complete", h.CompleteTask)
 		r.Post("/tasks/{taskId}/fail", h.FailTask)
 		r.Get("/tasks/{taskId}/elevation", h.GetTaskElevation)
+		// CHE-13084: the live one-time protected-path exceptions the push broker enforces.
+		r.Get("/tasks/{taskId}/protected-path-exceptions", h.GetDaemonTaskProtectedPathExceptions)
 		r.Post("/tasks/{taskId}/elevation/launch-scopes-ended", h.EndTaskLaunchScopes)
 		r.Post("/tasks/{taskId}/elevation/authorize", h.AuthorizeElevatedOp)
 		r.Post("/tasks/{taskId}/elevation/ops/{opId}/complete", h.CompleteElevatedOp)
@@ -2324,7 +2326,24 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.With(handler.RequireHumanActor).Put("/ci-watch/repos/{repo}", h.PutCIWatchConfig)
 					r.With(handler.RequireHumanActor).Get("/ci-watch/repos/{repo}/events", h.ListCIWatchEvents)
 					// CHE-2490: admin-written protected-path policy for the push broker.
+					// CHE-13171: every write (replace or delete) carries a person's passkey assertion
+					// over the exact change; the challenge route issues it.
+					r.With(handler.RequireHumanActor).Post("/protected-path-policies/{name}/challenge", h.ChallengeProtectedPathPolicy)
 					r.With(handler.RequireHumanActor).Put("/protected-path-policies/{name}", h.SetProtectedPathPolicy)
+					// CHE-13084: live one-time exceptions of the workspace, for the settings screen.
+					r.With(handler.RequireHumanActor).Get("/protected-path-grants", h.ListWorkspaceProtectedPathExceptions)
+					r.With(handler.RequireHumanActor).Get("/protected-path-policies", h.ListProtectedPathPolicies)
+					r.With(handler.RequireHumanActor).Get("/protected-path-policies/{name}", h.GetProtectedPathPolicy)
+					r.With(handler.RequireHumanActor).Delete("/protected-path-policies/{name}", h.DeleteProtectedPathPolicy)
+					// CHE-13172: the CLI cannot sign, so it opens a pending change and polls it;
+					// the owner signs it in the browser (challenge, approve) or says no (reject).
+					r.With(handler.RequireHumanActor).Post("/protected-path-policies/{name}/changes", h.OpenProtectedPathPolicyChange)
+					r.With(handler.RequireHumanActor).Get("/protected-path-policy-changes", h.ListPendingProtectedPathPolicyChanges)
+					r.With(handler.RequireHumanActor).Get("/protected-path-policy-changes/{changeId}", h.GetProtectedPathPolicyChange)
+					r.With(handler.RequireHumanActor).Post("/protected-path-policy-changes/{changeId}/cancel", h.CancelProtectedPathPolicyChange)
+					r.With(handler.RequireHumanActor).Post("/protected-path-policy-changes/{changeId}/challenge", h.ChallengeProtectedPathPolicyChange)
+					r.With(handler.RequireHumanActor).Post("/protected-path-policy-changes/{changeId}/approve", h.ApproveProtectedPathPolicyChange)
+					r.With(handler.RequireHumanActor).Post("/protected-path-policy-changes/{changeId}/reject", h.RejectProtectedPathPolicyChange)
 					// Curating the shared MCP library is an admin action.
 					// Creating an entry binds it to no agent; an agent owner
 					// adds it to their own agent through the agent routes.
@@ -2739,6 +2758,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Post("/description/edits", h.EditIssueDescription)
 					r.Post("/collab-ticket", h.CreateIssueCollabTicket)
 					r.Post("/move", h.MoveIssue)
+					r.Post("/wip/resume", h.ResumeWIPParkedIssue)
 					r.Post("/route", h.RouteIssue)
 					r.Delete("/", h.DeleteIssue)
 					r.Post("/comments/trigger-preview", h.PreviewCommentTriggers)
@@ -2760,6 +2780,10 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.With(handler.RequireHumanActor).Post("/run-budget/requests", h.RequestIssueRunBudgetAction)
 					// CHE-2489: a person widens one issue's runs; machine credentials never reach the handler.
 					r.With(handler.RequireHumanActor).Post("/capability-grants", h.CreateRunCapabilityGrant)
+					// CHE-13084: a person lets one exact branch and commit change named protected paths.
+					r.With(handler.RequireHumanActor).Post("/protected-path-grants", h.CreateProtectedPathException)
+					r.With(handler.RequireHumanActor).Get("/protected-path-grants", h.ListIssueProtectedPathExceptions)
+					r.With(handler.RequireHumanActor).Delete("/protected-path-grants/{grantId}", h.RevokeProtectedPathException)
 					// CHE-2514: a person clears the taint that keeps one issue's runs restricted.
 					r.With(handler.RequireHumanActor).Post("/taint/clear", h.ClearIssueTaint)
 					r.With(handler.RequireHumanActor).Post("/read-approvals", h.ApproveReadSnapshot)
@@ -2903,6 +2927,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				r.Get("/", h.ListIssueWorkflows)
 				r.Post("/", h.CreateIssueWorkflow)
 				r.Get("/lint", h.LintIssueWorkflows)
+				r.Get("/drift", h.LintConfigDrift)
 				r.Route("/{id}", func(r chi.Router) {
 					r.Get("/", h.GetIssueWorkflow)
 					r.Get("/lint", h.LintIssueWorkflow)
@@ -3514,6 +3539,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				r.Get("/{id}/state", h.GetDecisionState)
 				r.Post("/{id}/withdraw", h.WithdrawDecision)
 				r.Post("/{id}/supersede", h.SupersedeDecision)
+				r.Post("/{id}/jev-answer", h.JevAnswerDecisionRequest)
 			})
 			r.With(handler.RequireHumanActor).Post("/api/decision-answers/{id}/disclaim", h.DisclaimDecisionAnswer)
 			r.With(handler.RequireHumanActor).Post("/api/decision-requests/{id}/class", h.RaiseDecisionClass)

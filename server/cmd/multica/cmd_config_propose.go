@@ -43,6 +43,15 @@ Fields:
   workspace.settings                           --set key=value | key:=<json> (repeatable)
   agent.skills_trim_batch                      --file <skill-trim manifest JSON array>
   config.batch_delete                          --file <deletion manifest JSON array>
+  config.batch_write (alias batch-write)       --file <manifest JSON array of the writes above>
+
+config.batch_write puts up to 25 of the writes above (agent.instructions,
+squad.instructions, workspace.context, workflow.steps, workflow.step.instructions,
+workspace.settings) on one decision card with one approval, all or none. Each
+manifest item names a field, a target_id, and the new value as after, file or
+(workflow.steps) steps; workflow.step.instructions adds status_key, and
+workspace.settings takes a settings object. Any invalid item stops the whole
+manifest before anything is written.
 
 Any other field, and any settings key off the allow table, is refused before
 anything is read. Use --dry-run to print both digests and the action.`,
@@ -71,10 +80,15 @@ var objectMergeKeys = []string{"auto_compact", "idle_started_guard", "step_watch
 type proposal struct {
 	Type, BaseSHA256, AfterSHA256 string
 	Params                        map[string]any
+	// Summary lists the writes of a batch, one line each.
+	Summary []string
 }
 
 func runConfigPropose(cmd *cobra.Command, args []string) error {
 	field := args[0]
+	if field == batchWriteAliasField {
+		field = decisionaction.ConfigBatchWriteField
+	}
 	file, _ := cmd.Flags().GetString("file")
 	out, _ := cmd.Flags().GetString("out")
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
@@ -119,7 +133,7 @@ func runConfigPropose(cmd *cobra.Command, args []string) error {
 	if len(args) == 2 {
 		target = args[1]
 	}
-	wantsTarget := field != "workspace.context" && field != decisionaction.SettingsField && field != decisionaction.ConfigBatchDeleteField && field != decisionaction.AgentSkillsTrimBatchField
+	wantsTarget := field != "workspace.context" && field != decisionaction.SettingsField && field != decisionaction.ConfigBatchDeleteField && field != decisionaction.AgentSkillsTrimBatchField && field != decisionaction.ConfigBatchWriteField
 	if wantsTarget != (target != "") {
 		return fmt.Errorf("%s: target id %s", field, map[bool]string{true: "is required", false: "is not accepted"}[wantsTarget])
 	}
@@ -138,6 +152,12 @@ func runConfigPropose(cmd *cobra.Command, args []string) error {
 	var batchEntries []batchManifestEntry
 	if field == decisionaction.ConfigBatchDeleteField {
 		if batchEntries, err = parseBatchDeleteManifest(file, text); err != nil {
+			return err
+		}
+	}
+	var batchWriteEntries []batchWriteManifestEntry
+	if field == decisionaction.ConfigBatchWriteField {
+		if batchWriteEntries, err = parseBatchWriteManifest(file, text); err != nil {
 			return err
 		}
 	}
@@ -170,6 +190,8 @@ func runConfigPropose(cmd *cobra.Command, args []string) error {
 		p, err = workflowBudgetProposal(ctx, client, target, maxRuns, includeChildPRs)
 	case decisionaction.ConfigBatchDeleteField:
 		p, err = batchDeleteProposal(ctx, client, batchEntries)
+	case decisionaction.ConfigBatchWriteField:
+		p, err = batchWriteProposal(ctx, client, batchWriteEntries)
 	case decisionaction.AgentSkillsTrimBatchField:
 		p, err = skillTrimBatchProposal(ctx, client, skillTrimEntries)
 	default:
@@ -193,6 +215,9 @@ func emitProposal(p *proposal, expires int, out string, dryRun bool) error {
 		return err
 	}
 	fmt.Printf("before_sha256: %s\nafter_sha256:  %s\n", p.BaseSHA256, p.AfterSHA256)
+	for _, line := range p.Summary {
+		fmt.Println(line)
+	}
 	if dryRun {
 		fmt.Printf("%s\n", encoded)
 		return nil
@@ -209,7 +234,7 @@ func emitProposal(p *proposal, expires int, out string, dryRun bool) error {
 func checkProposeField(field string, settings map[string]json.RawMessage) error {
 	gateField := field
 	switch field {
-	case "agent.instructions", "squad.instructions", "workspace.context", "workflow.steps", workflowBudgetField, decisionaction.SettingsField, decisionaction.ConfigBatchDeleteField, decisionaction.AgentSkillsTrimBatchField:
+	case "agent.instructions", "squad.instructions", "workspace.context", "workflow.steps", workflowBudgetField, decisionaction.SettingsField, decisionaction.ConfigBatchDeleteField, decisionaction.AgentSkillsTrimBatchField, decisionaction.ConfigBatchWriteField:
 	case "workflow.step.instructions":
 		gateField = "workflow.instructions"
 	default:

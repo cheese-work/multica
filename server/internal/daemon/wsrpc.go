@@ -380,10 +380,16 @@ func (d *Daemon) ClaimTasksWSFirst(ctx context.Context, daemonID string, runtime
 // legacy per-runtime fallback cannot express it: it only exists for servers that
 // predate the batch route, and those predate the reservation too.
 func (d *Daemon) claimTasksWSFirst(ctx context.Context, daemonID string, runtimeIDs []string, maxTasks int, maxNonDMTasks *int, forceRecheckIDs ...string) (claimTasksResult, error) {
+	// Disk pressure (CHE-12916): the server must hand out chat only. The legacy
+	// per-runtime route cannot express that, so it is skipped while held.
+	hold := d.pressure.Tripped()
 	// Un-upgraded server without the batch route: a prior poll already learned
 	// this (via a 404), so go straight to the legacy per-runtime claim and skip
 	// the WS + batch attempts each cycle.
 	if d.batchClaimUnsupported.Load() {
+		if hold {
+			return claimTasksResult{}, nil
+		}
 		tasks, err := d.client.claimTasksLegacy(ctx, runtimeIDs, maxTasks)
 		// The legacy route cannot honour the hint, so report ABSENT (nil): the
 		// caller drops it instead of re-forcing a server that will never ack.
@@ -413,6 +419,9 @@ func (d *Daemon) claimTasksWSFirst(ctx context.Context, daemonID string, runtime
 	sentRecovery := false
 	buildBody := func() map[string]any {
 		body := claimTasksBody(daemonID, runtimeIDs, maxTasks, maxNonDMTasks, forceRecheckIDs...)
+		if hold {
+			body["hold_non_chat"] = true
+		}
 		held, ok := d.claimRecoveryHeldTaskIDs()
 		sentRecovery = ok
 		if ok {
@@ -476,6 +485,9 @@ func (d *Daemon) claimTasksWSFirst(ctx context.Context, daemonID string, runtime
 	if isBatchClaimUnsupported(err) {
 		d.batchClaimUnsupported.Store(true)
 		d.logger.Info("batch claim route unsupported by server; using legacy per-runtime claim")
+		if hold {
+			return claimTasksResult{}, nil
+		}
 		tasks, legacyErr := d.client.claimTasksLegacy(ctx, runtimeIDs, maxTasks)
 		// An old server without the batch route can never acknowledge the hint,
 		// so report ABSENT (nil) and let the caller drop it (pre-#7452 behaviour)

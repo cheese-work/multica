@@ -123,6 +123,8 @@ import type {
   Reaction,
   IssueReaction,
   Workspace,
+  WorkspaceWipCapPatch,
+  WorkspaceWipDecayPatch,
   WorkspaceRepo,
   WorkspaceExportPrivacy,
   WorkspaceMcpServer,
@@ -400,8 +402,8 @@ import {
 } from "../recovery-claims/schema";
 import {
   DecisionActionViewSchema, PasskeyAnswerChallengeSchema, PasskeyChallengeSchema, PasskeyBatchOutcomeSchema, PasskeyDecisionOutcomeSchema, PasskeyEnrolledSchema, PasskeyEnrollStartSchema,
-  GuardPolicyVersionSchema, PasskeyListSchema, PasskeyRevokeCodeStartSchema, PasskeyRevokedSchema, parsePasskeyResponse,
-  type DecisionActionView, type GuardPolicyVersion, type PasskeyAnswerChallenge, type PasskeyAssertionEnvelope, type PasskeyBatchOutcome, type PasskeyChallenge, type PasskeyDecisionOutcome, type PasskeyEnrollStart, type PasskeySummary,
+  GuardPolicyVersionSchema, ProtectedPathPolicyChangeListSchema, ProtectedPathPolicyChangeSchema, PasskeyListSchema, PasskeyRevokeCodeStartSchema, PasskeyRevokedSchema, parsePasskeyResponse,
+  type DecisionActionView, type GuardPolicyVersion, type ProtectedPathPolicyChange, type PasskeyAnswerChallenge, type PasskeyAssertionEnvelope, type PasskeyBatchOutcome, type PasskeyChallenge, type PasskeyDecisionOutcome, type PasskeyEnrollStart, type PasskeySummary,
 } from "./passkey-schema";
 import { getApiRequestObserver } from "./request-observer";
 import {
@@ -1900,6 +1902,7 @@ export class ApiClient {
     if (params?.creator_id) search.set("creator_id", params.creator_id);
     if (params?.created_by_user_id) search.set("created_by_user_id", params.created_by_user_id);
     if (params?.requested_by_id) search.set("requested_by_id", params.requested_by_id);
+    if (params?.wip_owner) search.set("wip_owner", params.wip_owner);
     if (params?.project_id) search.set("project_id", params.project_id);
     if (params?.assignee_filters?.length) {
       search.set("assignee_filters", params.assignee_filters.map((f) => `${f.type}:${f.id}`).join(","));
@@ -2226,6 +2229,32 @@ export class ApiClient {
     return parsePasskeyResponse(raw, GuardPolicyVersionSchema, `PUT ${path}`);
   }
 
+  private protectedPathChangePath(workspaceId: string, changeId?: string): string {
+    const base = `/api/workspaces/${encodeURIComponent(workspaceId)}/protected-path-policy-changes`;
+    return changeId ? `${base}/${encodeURIComponent(changeId)}` : base;
+  }
+
+  /** Protected-path policy changes the command line opened and the owner has not yet signed. */
+  async listProtectedPathPolicyChanges(workspaceId: string): Promise<ProtectedPathPolicyChange[]> {
+    const path = this.protectedPathChangePath(workspaceId);
+    return parsePasskeyResponse(await this.fetch<unknown>(path), ProtectedPathPolicyChangeListSchema, `GET ${path}`).changes;
+  }
+
+  /** Opens the owner's passkey challenge over one pending change. */
+  challengeProtectedPathPolicyChange(workspaceId: string, changeId: string): Promise<PasskeyChallenge> {
+    return this.passkeyPost(`${this.protectedPathChangePath(workspaceId, changeId)}/challenge`, PasskeyChallengeSchema);
+  }
+
+  /** Applies the change the assertion signed. A stale or ended change is a 409 `ApiError`. */
+  approveProtectedPathPolicyChange(workspaceId: string, changeId: string, assertion: PasskeyAssertionEnvelope): Promise<ProtectedPathPolicyChange> {
+    return this.passkeyPost(`${this.protectedPathChangePath(workspaceId, changeId)}/approve`, ProtectedPathPolicyChangeSchema, { assertion });
+  }
+
+  /** The owner's "no": the command line sees `rejected` and the policy stays as it was. */
+  rejectProtectedPathPolicyChange(workspaceId: string, changeId: string): Promise<ProtectedPathPolicyChange> {
+    return this.passkeyPost(`${this.protectedPathChangePath(workspaceId, changeId)}/reject`, ProtectedPathPolicyChangeSchema);
+  }
+
   async listGuardDecisions(filters: GuardDecisionFilters): Promise<GuardDecision[]> {
     const query = new URLSearchParams();
     if (filters.plugin) query.set("plugin", filters.plugin);
@@ -2478,6 +2507,17 @@ export class ApiClient {
     await this.fetch<unknown>(`/api/issues/${id}/workflow`, {
       method: "PUT",
       body: JSON.stringify({ workflow_id: workflowId }),
+    });
+  }
+
+  /**
+   * Restarts an issue the stale-WIP sweep parked. A restart is a start: an agent
+   * at its cap gets 409 `wip_full`, an issue that is not parked gets 409 `not_parked`.
+   */
+  async resumeWipParkedIssue(id: string): Promise<Issue> {
+    return this.fetch(`/api/issues/${id}/wip/resume`, {
+      method: "POST",
+      body: JSON.stringify({}),
     });
   }
 
@@ -4537,7 +4577,7 @@ export class ApiClient {
     });
   }
 
-  async updateWorkspace(id: string, data: { name?: string; description?: string; context?: string; settings?: Record<string, unknown>; repos?: WorkspaceRepo[]; issue_prefix?: string; avatar_url?: string; compact_prompt?: string | null; wakeups_paused?: boolean; auto_compact?: { enabled?: boolean; threshold_pct?: number; threshold_tokens_200k?: number; threshold_tokens_1m?: number } | null; harness_profile?: "personal" | "managed" | null; idle_started_guard?: { mode?: "off" | "shadow" | "act"; after_hours?: number; after_minutes?: number | null; action?: "move" | "redispatch" }; step_watchdog?: { mode?: "off" | "shadow" | "on"; after_minutes?: number }; liveness_reconciler?: { mode?: "off" | "shadow" | "active"; orphan_minutes?: number }; github_review_members?: Record<string, string>; github_review_authors?: Record<string, string> }): Promise<Workspace> {
+  async updateWorkspace(id: string, data: { name?: string; description?: string; context?: string; settings?: Record<string, unknown>; repos?: WorkspaceRepo[]; issue_prefix?: string; avatar_url?: string; compact_prompt?: string | null; wakeups_paused?: boolean; auto_compact?: { enabled?: boolean; threshold_pct?: number; threshold_tokens_200k?: number; threshold_tokens_1m?: number } | null; harness_profile?: "personal" | "managed" | null; idle_started_guard?: { mode?: "off" | "shadow" | "act"; after_hours?: number; after_minutes?: number | null; action?: "move" | "redispatch" }; step_watchdog?: { mode?: "off" | "shadow" | "on"; after_minutes?: number }; liveness_reconciler?: { mode?: "off" | "shadow" | "active"; orphan_minutes?: number }; wip_cap?: WorkspaceWipCapPatch; wip_decay?: WorkspaceWipDecayPatch; github_review_members?: Record<string, string>; github_review_authors?: Record<string, string> }): Promise<Workspace> {
     return this.fetch(`/api/workspaces/${id}`, {
       method: "PATCH",
       body: JSON.stringify(data),

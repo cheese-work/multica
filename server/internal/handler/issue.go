@@ -176,6 +176,10 @@ type IssueResponse struct {
 	// StoppedRunIDs lists the previous assignee's runs this update cancelled
 	// (CHE-12534). Set only on the response to the caller's own update.
 	StoppedRunIDs []string `json:"stopped_run_ids,omitempty"`
+	// WIP is the issue's WIP stamp, hold and parked marker (CHE-13096). Set by
+	// the detail, the issue lists and the update response; absent elsewhere,
+	// where it means "not loaded".
+	WIP *IssueWIPResponse `json:"wip,omitempty"`
 	// duplicateOfIssueID is the raw mark, kept off the wire; see DuplicateOf.
 	duplicateOfIssueID pgtype.UUID
 }
@@ -3047,6 +3051,10 @@ func (h *Handler) ListIssues(w http.ResponseWriter, r *http.Request) {
 		involvesUserFilter = id
 	}
 
+	wipOwnerFilter, ok := parseWIPOwnerFilter(w, r)
+	if !ok {
+		return
+	}
 	metadataFilter, ok := parseMetadataFilterParam(w, r.URL.Query().Get("metadata"))
 	if !ok {
 		return
@@ -3087,6 +3095,7 @@ func (h *Handler) ListIssues(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		issues, err := h.Queries.ListOpenIssues(ctx, db.ListOpenIssuesParams{
+			WipOwner:           wipOwnerFilter,
 			BlockedOnly:        r.URL.Query().Get("blocked") == "true",
 			WorkspaceID:        wsUUID,
 			TerminalStatusKeys: terminalStatusKeys,
@@ -3121,8 +3130,10 @@ func (h *Handler) ListIssues(w http.ResponseWriter, r *http.Request) {
 		labelsMap := h.labelsByIssue(ctx, wsUUID, ids)
 		fillOpen := h.newStatusCategoryFiller(ctx, wsUUID, openHidden, originals, blockerPageIDs...)
 		resp := make([]IssueResponse, len(issues))
+		wipRefs := make([]*IssueResponse, len(issues))
 		for i, issue := range issues {
 			resp[i] = openIssueRowToResponse(issue, prefix)
+			wipRefs[i] = &resp[i]
 			rf.stubDescriptionOf(h, issue.DescriptionExternalRead, issue.Description, issue.CreatorType, issue.CreatorID, &resp[i])
 			fillOpen(&resp[i])
 			labels := labelsMap[resp[i].ID]
@@ -3131,6 +3142,7 @@ func (h *Handler) ListIssues(w http.ResponseWriter, r *http.Request) {
 			}
 			resp[i].Labels = &labels
 		}
+		h.fillIssueWIP(ctx, wsUUID, wipRefs...)
 
 		writeJSON(w, http.StatusOK, map[string]any{
 			"created_by_user_id": r.URL.Query().Get("created_by_user_id"),
@@ -3320,6 +3332,9 @@ func (h *Handler) ListIssues(w http.ResponseWriter, r *http.Request) {
 	}
 	if projectFilter.Valid {
 		where = append(where, fmt.Sprintf("i.project_id = %s::uuid", addArg(projectFilter)))
+	}
+	if wipOwnerFilter.Valid {
+		where = append(where, fmt.Sprintf("i.wip_owner_id = %s::uuid", addArg(wipOwnerFilter)))
 	}
 
 	// Table facets must be part of the server window. Applying them after
@@ -3563,6 +3578,11 @@ LIMIT %s OFFSET %s`, whereSql, orderBy, limitRef, offsetRef)
 		resp[i].Labels = &labels
 	}
 	h.fillStatusCategories(ctx, wsUUID, hidden, resp)
+	wipRefs := make([]*IssueResponse, len(resp))
+	for i := range resp {
+		wipRefs[i] = &resp[i]
+	}
+	h.fillIssueWIP(ctx, wsUUID, wipRefs...)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"created_by_user_id": r.URL.Query().Get("created_by_user_id"),
@@ -4255,6 +4275,7 @@ func (h *Handler) GetIssue(w http.ResponseWriter, r *http.Request) {
 		detailLabels = []LabelResponse{}
 	}
 	resp.Labels = &detailLabels
+	h.fillIssueWIP(r.Context(), issue.WorkspaceID, &resp)
 	if loaded, err := intakehold.Load(r.Context(), h.DB, uuidToString(issue.ID)); err != nil {
 		slog.Warn("load intake hold failed", append(logger.RequestAttrs(r), "issue_id", uuidToString(issue.ID), "error", err)...)
 	} else {
@@ -4931,6 +4952,9 @@ type CreateIssueRequest struct {
 type CreateIssueResponse struct {
 	IssueResponse
 	PRAutoCompleteDisabled bool `json:"pr_auto_complete_disabled"`
+	// Warnings names a state the create allowed but the caller should know,
+	// such as a todo issue in a paused project (CHE-12670).
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // UnmarshalJSON rejects duplicate object members before Go's ordinary map
@@ -5833,7 +5857,7 @@ func (h *Handler) CreateIssue(w http.ResponseWriter, r *http.Request) {
 	if req.PRAutoCompleteDisabled {
 		h.recordPRAutoCompleteActivity(r.Context(), issue, creatorType, actualCreatorID, true)
 	}
-	writeJSON(w, http.StatusCreated, CreateIssueResponse{IssueResponse: resp, PRAutoCompleteDisabled: req.PRAutoCompleteDisabled})
+	writeJSON(w, http.StatusCreated, CreateIssueResponse{IssueResponse: resp, PRAutoCompleteDisabled: req.PRAutoCompleteDisabled, Warnings: h.pausedProjectTodoWarning(r.Context(), issue)})
 }
 
 // UpdateIssueRequest leaves out blocked_by and remove_blocked_by: they are
@@ -7128,7 +7152,11 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	if statusRec != nil {
 		h.storeHandoffOperationResponse(r.Context(), statusRec.operation, resp)
 	}
-	writeJSON(w, http.StatusOK, resp)
+	out := IssueUpdateResponse{IssueResponse: resp}
+	if statusChanged || projectChanged {
+		out.Warnings = h.pausedProjectTodoWarning(r.Context(), issue)
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // validateAssigneePair verifies the (assignee_type, assignee_id) pair refers

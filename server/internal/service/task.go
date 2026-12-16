@@ -5362,13 +5362,14 @@ func (s *TaskService) claimTaskOutcome(ctx context.Context, agentID, runtimeID p
 			PrepareLeaseSecs: prepareLeaseDuration.Seconds(),
 			MinPriority:      minPriority,
 			ChatOnly:         scope.chatOnly,
+			HoldNonChat:      scope.holdNonChat,
 			AgingStepSecs:    queueAgingStep.Seconds(),
 		}
 		// CHE-12093 / CHE-12943: at the owner's WIP cap, runs of unstarted issues
 		// are not claimable. The agent row lock taken above is held to commit, so
 		// the claims of one owner admit one run per free slot.
 		var wip wipAdmission
-		if !scope.chatOnly {
+		if !scope.chatOnly && !scope.holdNonChat {
 			if wip, err = wipAdmissionFor(ctx, qtx, agent.WorkspaceID, agent.ID, claimRuntimeID); err != nil {
 				outcome = "error_claim"
 				return err
@@ -6079,6 +6080,18 @@ func (s *TaskService) ClaimTasksForRuntimesWithRecovery(ctx context.Context, run
 // ClaimTasksForRuntimesWithNonDMLimitAndRecovery combines reserved_chat_slots
 // limiting with immediate undelivered-claim recovery.
 func (s *TaskService) ClaimTasksForRuntimesWithNonDMLimitAndRecovery(ctx context.Context, runtimeIDs []pgtype.UUID, maxTasks int, maxNonDMTasks *int, recovery *UndeliveredClaimRecovery, forceRecheckRuntimeIDs ...pgtype.UUID) (polled []db.AgentTaskQueue, forceRechecked []string, pollErr error) {
+	return s.claimTasksForRuntimes(ctx, runtimeIDs, maxTasks, maxNonDMTasks, false, recovery, forceRecheckRuntimeIDs...)
+}
+
+// ClaimTasksForRuntimesHoldingNonChat is the batch claim of a daemon whose disk
+// is critically full (CHE-12916). With holdNonChat set it hands out chat tasks
+// only, DM and group alike, and it also keeps every other queued, redelivered
+// or reclaimed task in the queue, so a held daemon never starts new issue work.
+func (s *TaskService) ClaimTasksForRuntimesHoldingNonChat(ctx context.Context, runtimeIDs []pgtype.UUID, maxTasks int, maxNonDMTasks *int, holdNonChat bool, recovery *UndeliveredClaimRecovery, forceRecheckRuntimeIDs ...pgtype.UUID) (polled []db.AgentTaskQueue, forceRechecked []string, pollErr error) {
+	return s.claimTasksForRuntimes(ctx, runtimeIDs, maxTasks, maxNonDMTasks, holdNonChat, recovery, forceRecheckRuntimeIDs...)
+}
+
+func (s *TaskService) claimTasksForRuntimes(ctx context.Context, runtimeIDs []pgtype.UUID, maxTasks int, maxNonDMTasks *int, holdNonChat bool, recovery *UndeliveredClaimRecovery, forceRecheckRuntimeIDs ...pgtype.UUID) (polled []db.AgentTaskQueue, forceRechecked []string, pollErr error) {
 	if len(runtimeIDs) == 0 || maxTasks <= 0 {
 		return nil, nil, nil
 	}
@@ -6158,6 +6171,7 @@ func (s *TaskService) ClaimTasksForRuntimesWithNonDMLimitAndRecovery(ctx context
 		recovered, err := s.Queries.RecoverUndeliveredDispatchedTasks(ctx, db.RecoverUndeliveredDispatchedTasksParams{
 			RuntimeIds:         recovery.RuntimeIDs,
 			HeldTaskIds:        recovery.HeldTaskIDs,
+			HoldNonChat:        holdNonChat,
 			PrepareLeaseSecs:   prepareLeaseDuration.Seconds(),
 			DeliveryWindowSecs: DispatchDeliveryWindow.Seconds(),
 			MaxTasks:           int32(maxTasks),
@@ -6201,6 +6215,7 @@ func (s *TaskService) ClaimTasksForRuntimesWithNonDMLimitAndRecovery(ctx context
 		reclaimedRows, err := s.Queries.ReclaimStaleDispatchedTasksForRuntimes(ctx, db.ReclaimStaleDispatchedTasksForRuntimesParams{
 			RuntimeIds:         uniqueIDs,
 			ExcludeTaskIds:     heldTaskIDs,
+			HoldNonChat:        holdNonChat,
 			ClaimRecoverySecs:  claimResponseRecoveryWindow.Seconds(),
 			PrepareLeaseSecs:   prepareLeaseDuration.Seconds(),
 			DeliveryWindowSecs: DispatchDeliveryWindow.Seconds(),
@@ -6371,6 +6386,10 @@ func (s *TaskService) ClaimTasksForRuntimesWithNonDMLimitAndRecovery(ctx context
 	}()
 	for i := 0; i < len(candidates); {
 		nonDMBudgetSpent := maxNonDMTasks != nil && nonDMClaimed >= *maxNonDMTasks
+		if holdNonChat && !candidates[i].ChatSessionID.Valid {
+			i++
+			continue
+		}
 		if nonDMBudgetSpent && !candidates[i].ChatSessionID.Valid {
 			// Not marked skipped: the same agent's chat task may follow.
 			i++
@@ -6398,11 +6417,12 @@ func (s *TaskService) ClaimTasksForRuntimesWithNonDMLimitAndRecovery(ctx context
 		attempts++
 
 		task, claimOutcome, err := s.claimTaskOutcome(ctx, group.AgentID, group.RuntimeID, claimScope{
-			claimPath:  claimPathBatch,
-			candidates: candidatesByAgent[agentKey],
-			tally:      tally,
-			chatOnly:   nonDMBudgetSpent,
-			upto:       claimBoundOf(last),
+			claimPath:   claimPathBatch,
+			candidates:  candidatesByAgent[agentKey],
+			tally:       tally,
+			chatOnly:    nonDMBudgetSpent,
+			holdNonChat: holdNonChat,
+			upto:        claimBoundOf(last),
 		})
 		if err != nil {
 			// Each scoped claim commits in its own transaction, so earlier

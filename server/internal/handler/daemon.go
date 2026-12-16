@@ -2437,6 +2437,11 @@ func (h *Handler) ClaimTasksByRuntime(w http.ResponseWriter, r *http.Request) {
 		// the returned tasks may be non-DM tasks (issue tasks and group channel
 		// tasks). Absent means no limit.
 		MaxNonDMTasks *int `json:"max_non_dm_tasks"`
+		// HoldNonChat is set by a daemon whose disk is critically full
+		// (CHE-12916): only chat tasks, DM and group, may be returned. Queued,
+		// redelivered and reclaimed non-chat tasks stay queued. Absent means
+		// no hold.
+		HoldNonChat bool `json:"hold_non_chat"`
 		// HeldTaskIDs is an optional, additive signal (GH #12028): a daemon
 		// that may have lost a claim response sends every task it holds, and
 		// the server redelivers the dispatched tasks it does not hold right
@@ -2618,7 +2623,7 @@ func (h *Handler) ClaimTasksByRuntime(w http.ResponseWriter, r *http.Request) {
 		recovery = undeliveredClaimRecovery(req.DaemonID, *req.HeldTaskIDs, authorized, runtimeByID)
 	}
 
-	claimed, forceRechecked, err := h.TaskService.ClaimTasksForRuntimesWithNonDMLimitAndRecovery(r.Context(), authorized, maxTasks, req.MaxNonDMTasks, recovery, forceRecheck...)
+	claimed, forceRechecked, err := h.TaskService.ClaimTasksForRuntimesHoldingNonChat(r.Context(), authorized, maxTasks, req.MaxNonDMTasks, req.HoldNonChat, recovery, forceRecheck...)
 	if err != nil {
 		slog.Warn("claim tasks failed", append(logger.RequestAttrs(r), "error", err)...)
 		writeError(w, http.StatusInternalServerError, "failed to claim tasks")

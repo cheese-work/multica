@@ -11,10 +11,64 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const createProtectedPathExceptionGrant = `-- name: CreateProtectedPathExceptionGrant :one
+INSERT INTO run_capability_grant (workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, pinned_head_sha, pinned_branch, pinned_paths, pinned_repo_id)
+VALUES ($1, $2, $3, $4, now(), now() + make_interval(secs => $10::float8), $5, $6, $7, $8, $9)
+RETURNING id, workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, revoked_at, pinned_base_sha, pinned_head_sha, pinned_branch, pinned_paths, pinned_repo_id
+`
+
+type CreateProtectedPathExceptionGrantParams struct {
+	WorkspaceID       pgtype.UUID `json:"workspace_id"`
+	IssueID           pgtype.UUID `json:"issue_id"`
+	Scopes            []string    `json:"scopes"`
+	GrantedByMemberID pgtype.UUID `json:"granted_by_member_id"`
+	Reason            string      `json:"reason"`
+	PinnedHeadSha     pgtype.Text `json:"pinned_head_sha"`
+	PinnedBranch      pgtype.Text `json:"pinned_branch"`
+	PinnedPaths       []string    `json:"pinned_paths"`
+	PinnedRepoID      pgtype.Text `json:"pinned_repo_id"`
+	TtlSeconds        float64     `json:"ttl_seconds"`
+}
+
+// created_at and expires_at both come from now(), so a one-hour grant sits
+// exactly on the table's one-hour check whatever the clocks say.
+func (q *Queries) CreateProtectedPathExceptionGrant(ctx context.Context, arg CreateProtectedPathExceptionGrantParams) (RunCapabilityGrant, error) {
+	row := q.db.QueryRow(ctx, createProtectedPathExceptionGrant,
+		arg.WorkspaceID,
+		arg.IssueID,
+		arg.Scopes,
+		arg.GrantedByMemberID,
+		arg.Reason,
+		arg.PinnedHeadSha,
+		arg.PinnedBranch,
+		arg.PinnedPaths,
+		arg.PinnedRepoID,
+		arg.TtlSeconds,
+	)
+	var i RunCapabilityGrant
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.IssueID,
+		&i.Scopes,
+		&i.GrantedByMemberID,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+		&i.Reason,
+		&i.RevokedAt,
+		&i.PinnedBaseSha,
+		&i.PinnedHeadSha,
+		&i.PinnedBranch,
+		&i.PinnedPaths,
+		&i.PinnedRepoID,
+	)
+	return i, err
+}
+
 const createRunCapabilityGrant = `-- name: CreateRunCapabilityGrant :one
 INSERT INTO run_capability_grant (workspace_id, issue_id, scopes, granted_by_member_id, expires_at, reason, pinned_base_sha, pinned_head_sha)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-RETURNING id, workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, revoked_at, pinned_base_sha, pinned_head_sha
+RETURNING id, workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, revoked_at, pinned_base_sha, pinned_head_sha, pinned_branch, pinned_paths, pinned_repo_id
 `
 
 type CreateRunCapabilityGrantParams struct {
@@ -52,6 +106,185 @@ func (q *Queries) CreateRunCapabilityGrant(ctx context.Context, arg CreateRunCap
 		&i.RevokedAt,
 		&i.PinnedBaseSha,
 		&i.PinnedHeadSha,
+		&i.PinnedBranch,
+		&i.PinnedPaths,
+		&i.PinnedRepoID,
+	)
+	return i, err
+}
+
+const listActiveProtectedPathExceptionGrants = `-- name: ListActiveProtectedPathExceptionGrants :many
+SELECT id, workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, revoked_at, pinned_base_sha, pinned_head_sha, pinned_branch, pinned_paths, pinned_repo_id FROM run_capability_grant
+WHERE workspace_id = $1 AND pinned_branch IS NOT NULL AND revoked_at IS NULL AND expires_at > clock_timestamp()
+ORDER BY created_at DESC, id
+LIMIT 200
+`
+
+func (q *Queries) ListActiveProtectedPathExceptionGrants(ctx context.Context, workspaceID pgtype.UUID) ([]RunCapabilityGrant, error) {
+	rows, err := q.db.Query(ctx, listActiveProtectedPathExceptionGrants, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []RunCapabilityGrant{}
+	for rows.Next() {
+		var i RunCapabilityGrant
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.IssueID,
+			&i.Scopes,
+			&i.GrantedByMemberID,
+			&i.CreatedAt,
+			&i.ExpiresAt,
+			&i.Reason,
+			&i.RevokedAt,
+			&i.PinnedBaseSha,
+			&i.PinnedHeadSha,
+			&i.PinnedBranch,
+			&i.PinnedPaths,
+			&i.PinnedRepoID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLiveProtectedPathExceptionsForIssue = `-- name: ListLiveProtectedPathExceptionsForIssue :many
+SELECT id, workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, revoked_at, pinned_base_sha, pinned_head_sha, pinned_branch, pinned_paths, pinned_repo_id FROM run_capability_grant
+WHERE workspace_id = $1 AND issue_id = $2 AND pinned_branch IS NOT NULL
+  AND revoked_at IS NULL AND expires_at > clock_timestamp()
+  AND $3::text = ANY(scopes)
+ORDER BY created_at, id
+`
+
+type ListLiveProtectedPathExceptionsForIssueParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	IssueID     pgtype.UUID `json:"issue_id"`
+	Scope       string      `json:"scope"`
+}
+
+// The grants the push broker enforces for one run's issue: live, unrevoked and
+// naming the policy (scope protected_paths:<name>) it is checking.
+func (q *Queries) ListLiveProtectedPathExceptionsForIssue(ctx context.Context, arg ListLiveProtectedPathExceptionsForIssueParams) ([]RunCapabilityGrant, error) {
+	rows, err := q.db.Query(ctx, listLiveProtectedPathExceptionsForIssue, arg.WorkspaceID, arg.IssueID, arg.Scope)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []RunCapabilityGrant{}
+	for rows.Next() {
+		var i RunCapabilityGrant
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.IssueID,
+			&i.Scopes,
+			&i.GrantedByMemberID,
+			&i.CreatedAt,
+			&i.ExpiresAt,
+			&i.Reason,
+			&i.RevokedAt,
+			&i.PinnedBaseSha,
+			&i.PinnedHeadSha,
+			&i.PinnedBranch,
+			&i.PinnedPaths,
+			&i.PinnedRepoID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProtectedPathExceptionGrantsForIssue = `-- name: ListProtectedPathExceptionGrantsForIssue :many
+SELECT id, workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, revoked_at, pinned_base_sha, pinned_head_sha, pinned_branch, pinned_paths, pinned_repo_id FROM run_capability_grant
+WHERE workspace_id = $1 AND issue_id = $2 AND pinned_branch IS NOT NULL
+  AND ($3::bool OR (revoked_at IS NULL AND expires_at > clock_timestamp()))
+ORDER BY created_at DESC, id
+LIMIT 200
+`
+
+type ListProtectedPathExceptionGrantsForIssueParams struct {
+	WorkspaceID     pgtype.UUID `json:"workspace_id"`
+	IssueID         pgtype.UUID `json:"issue_id"`
+	IncludeInactive bool        `json:"include_inactive"`
+}
+
+func (q *Queries) ListProtectedPathExceptionGrantsForIssue(ctx context.Context, arg ListProtectedPathExceptionGrantsForIssueParams) ([]RunCapabilityGrant, error) {
+	rows, err := q.db.Query(ctx, listProtectedPathExceptionGrantsForIssue, arg.WorkspaceID, arg.IssueID, arg.IncludeInactive)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []RunCapabilityGrant{}
+	for rows.Next() {
+		var i RunCapabilityGrant
+		if err := rows.Scan(
+			&i.ID,
+			&i.WorkspaceID,
+			&i.IssueID,
+			&i.Scopes,
+			&i.GrantedByMemberID,
+			&i.CreatedAt,
+			&i.ExpiresAt,
+			&i.Reason,
+			&i.RevokedAt,
+			&i.PinnedBaseSha,
+			&i.PinnedHeadSha,
+			&i.PinnedBranch,
+			&i.PinnedPaths,
+			&i.PinnedRepoID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const revokeProtectedPathExceptionGrant = `-- name: RevokeProtectedPathExceptionGrant :one
+UPDATE run_capability_grant SET revoked_at = clock_timestamp()
+WHERE id = $1 AND workspace_id = $2 AND issue_id = $3 AND pinned_branch IS NOT NULL AND revoked_at IS NULL
+RETURNING id, workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, revoked_at, pinned_base_sha, pinned_head_sha, pinned_branch, pinned_paths, pinned_repo_id
+`
+
+type RevokeProtectedPathExceptionGrantParams struct {
+	ID          pgtype.UUID `json:"id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	IssueID     pgtype.UUID `json:"issue_id"`
+}
+
+func (q *Queries) RevokeProtectedPathExceptionGrant(ctx context.Context, arg RevokeProtectedPathExceptionGrantParams) (RunCapabilityGrant, error) {
+	row := q.db.QueryRow(ctx, revokeProtectedPathExceptionGrant, arg.ID, arg.WorkspaceID, arg.IssueID)
+	var i RunCapabilityGrant
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.IssueID,
+		&i.Scopes,
+		&i.GrantedByMemberID,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+		&i.Reason,
+		&i.RevokedAt,
+		&i.PinnedBaseSha,
+		&i.PinnedHeadSha,
+		&i.PinnedBranch,
+		&i.PinnedPaths,
+		&i.PinnedRepoID,
 	)
 	return i, err
 }

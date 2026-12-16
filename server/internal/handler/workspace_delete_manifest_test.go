@@ -338,6 +338,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"run_budget_refusal":                 workspaceDelete,
 	"run_capability_grant":               workspaceDelete,
 	"protected_path_policy":              workspaceDelete,
+	"protected_path_policy_change":       workspaceDelete,
 	"task_elevation":                     workspaceDelete,
 	"elevated_op":                        workspaceDelete,
 	"issue_taint":                        workspaceDelete,
