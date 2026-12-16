@@ -71,7 +71,10 @@ function ReceiptRow({ receipt }: { receipt: CIRerunReceipt }) {
           {when ? <span className="ml-auto shrink-0 text-micro text-muted-foreground">{timeAgo(when)}</span> : null}
         </p>
         <p className="truncate text-muted-foreground tabular-nums">
-          {receipt.repo}#{receipt.pr} · {t(($) => $.ci_rerun.detail, { runId: receipt.run_id, attempt: receipt.attempt })} · {receipt.head_sha.slice(0, 7)}
+          {receipt.repo}#{receipt.pr} · {receipt.head_sha.slice(0, 7)}
+        </p>
+        <p className="truncate text-muted-foreground tabular-nums">
+          {t(($) => $.ci_rerun.detail, { runId: receipt.run_id, attempt: receipt.attempt })}
         </p>
         {receipt.state === "refused" && receipt.reason ? (
           <p className="mt-0.5 line-clamp-3 break-words text-destructive" title={receipt.reason}>
