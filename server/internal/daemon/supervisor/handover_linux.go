@@ -262,9 +262,9 @@ func (s *Supervisor) startWorker(ctx context.Context, target Target, supID Proce
 		exited: make(chan struct{}),
 		supID:  supID,
 		sess: &workerSession{
-			sock:  parentSock,
-			pid:   cmd.Process.Pid,
-			genID: genID,
+			sock:    parentSock,
+			process: cmd.Process,
+			genID:   genID,
 		},
 		buildID: buildID,
 	}
