@@ -624,6 +624,9 @@ type brokerCheckout struct {
 	OnRateLimited func(time.Time)
 	// Elevation, when set, makes the run's pushes and PR operations elevated.
 	Elevation *broker.Elevation
+	// CIRerun switches on `multica git ci rerun` for the pin: the shared API
+	// budget and the durable receipt store (CHE-12698). Nil leaves it refusing.
+	CIRerun *broker.CIRerunConfig
 }
 
 // isPinned reports whether the broker already holds a pin for the repository
@@ -660,7 +663,7 @@ func (rb *runBroker) start(c brokerCheckout) error {
 	if err := rb.b.Pin(broker.Pin{
 		Repo: strconv.FormatInt(id, 10), Ref: "refs/heads/" + c.Branch, Base: c.Base,
 		RemoteURL: c.RepoURL, Objects: c.Objects, Tokens: rb.tokens, Slug: slug, Bases: c.Bases,
-		Task: c.TaskID, Policy: c.Policy, Exceptions: c.Exceptions, Elevation: c.Elevation, OnRateLimited: c.OnRateLimited,
+		Task: c.TaskID, Policy: c.Policy, Exceptions: c.Exceptions, Elevation: c.Elevation, OnRateLimited: c.OnRateLimited, CIRerun: c.CIRerun,
 	}); err != nil {
 		return err
 	}
@@ -792,6 +795,7 @@ func (d *Daemon) startRunBroker(ctx context.Context, t activeRepoCheckoutTask, r
 		TaskID: t.TaskID, RepoURL: req.URL, Branch: res.BranchName, Base: base,
 		LaunchPath: res.Path, Objects: repocache.ObjectsDir(bare), Bases: bases, Policy: d.client.BrokerPolicy(req.WorkspaceID), Exceptions: d.client.BrokerExceptions(t.TaskID),
 		OnRateLimited: d.client.GitHubRateLimitReporter(t.TaskID, d.logger),
+		CIRerun:       d.ciRerunConfig(t.TaskID, req.URL),
 	}); err != nil {
 		d.logger.Warn("run broker not pinned", "task_id", t.TaskID, "error", err)
 		return nil

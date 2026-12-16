@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -88,11 +89,14 @@ func (h *Handler) ReserveTaskGitHubBudget(w http.ResponseWriter, r *http.Request
 	}
 	var req struct {
 		InstallationID int64 `json:"installation_id"`
-		Cost           int   `json:"cost"`
+		// AccountLogin names the installation by its GitHub account when the
+		// caller does not know the id (the daemon only knows the repo owner).
+		AccountLogin string `json:"account_login"`
+		Cost         int    `json:"cost"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, budgetBodyLimitBytes)).Decode(&req); err != nil ||
-		req.InstallationID <= 0 || req.Cost <= 0 || req.Cost > maxBudgetCost {
-		writeError(w, http.StatusBadRequest, "installation_id and a cost of 1 to 100 are required")
+		(req.InstallationID <= 0 && strings.TrimSpace(req.AccountLogin) == "") || req.Cost <= 0 || req.Cost > maxBudgetCost {
+		writeError(w, http.StatusBadRequest, "installation_id or account_login, and a cost of 1 to 100, are required")
 		return
 	}
 	installs, err := h.Queries.ListGitHubInstallationsByWorkspace(r.Context(), parseUUID(workspaceID))
@@ -101,18 +105,22 @@ func (h *Handler) ReserveTaskGitHubBudget(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusInternalServerError, "failed to load the workspace installations")
 		return
 	}
-	allowed := false
+	var installationID int64
 	for _, in := range installs {
-		if in.InstallationID == req.InstallationID && h.githubInstallationAllowed(in) {
-			allowed = true
+		if !h.githubInstallationAllowed(in) {
+			continue
+		}
+		if req.InstallationID > 0 && in.InstallationID == req.InstallationID ||
+			req.InstallationID <= 0 && strings.EqualFold(in.AccountLogin, strings.TrimSpace(req.AccountLogin)) {
+			installationID = in.InstallationID
 			break
 		}
 	}
-	if !allowed {
-		writeError(w, http.StatusForbidden, "installation_id is not an installation of this workspace")
+	if installationID == 0 {
+		writeError(w, http.StatusForbidden, "the installation is not an installation of this workspace")
 		return
 	}
-	res, err := ledger.Reserve(r.Context(), req.InstallationID, req.Cost)
+	res, err := ledger.Reserve(r.Context(), installationID, req.Cost)
 	if writeBudgetError(w, err) {
 		return
 	}

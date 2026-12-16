@@ -106,6 +106,25 @@ func TestBudgetReserveSucceedsAndRefusesBadInput(t *testing.T) {
 	}
 }
 
+// CHE-12698: the daemon names the installation by the repository owner.
+func TestBudgetReserveByAccountLogin(t *testing.T) {
+	f := newBudgetFixture(t)
+	var out struct {
+		ReservationID  string `json:"reservation_id"`
+		InstallationID int64  `json:"installation_id"`
+	}
+	f.reserve(map[string]any{"account_login": "CHE12696", "cost": 5}).Want(http.StatusOK).JSON(&out) // case-insensitive
+	if out.ReservationID == "" || out.InstallationID != f.inst || f.rows(f.inst) != 1 {
+		t.Fatalf("reserve by account answered %+v (rows %d), want a reservation on %d", out, f.rows(f.inst), f.inst)
+	}
+	// An account with no installation in this workspace is refused, and so is a blank one.
+	f.reserve(map[string]any{"account_login": "someone-else", "cost": 5}).Want(http.StatusForbidden)
+	f.reserve(map[string]any{"account_login": "  ", "cost": 5}).Want(http.StatusBadRequest)
+	if f.rows(f.inst) != 1 {
+		t.Fatalf("rows = %d, want only the first reservation", f.rows(f.inst))
+	}
+}
+
 func TestBudgetReserveBelowFloorAnswers429WithDueAt(t *testing.T) {
 	f := newBudgetFixture(t)
 	f.fetch.snap = ghbudget.Snapshot{Remaining: ghbudget.Floor, ResetAt: time.Now().Add(20 * time.Minute)}

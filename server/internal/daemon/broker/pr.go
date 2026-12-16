@@ -544,9 +544,17 @@ func readyOutcome(mutation string, data json.RawMessage, hasErrors bool) error {
 // gh makes one authorized call and returns the HTTP status to answer with if
 // it failed. GitHub's own error message is passed on; it never holds a token.
 func (b *Broker) gh(ctx context.Context, g grant, method, path string, in, out any) (int, error) {
+	status, _, err := b.ghHeader(ctx, g, method, path, in, out)
+	return status, err
+}
+
+// ghHeader is gh that also returns the response headers once GitHub answered,
+// so a caller that spends the shared API budget can settle it with them. The
+// header is nil when no answer arrived.
+func (b *Broker) ghHeader(ctx context.Context, g grant, method, path string, in, out any) (int, http.Header, error) {
 	resp, err := b.tokens.call(ctx, method, path, g.token, in)
 	if err != nil {
-		return http.StatusBadGateway, fmt.Errorf("github %s %s: %w", method, path, err)
+		return http.StatusBadGateway, nil, fmt.Errorf("github %s %s: %w", method, path, err)
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -554,18 +562,18 @@ func (b *Broker) gh(ctx context.Context, g grant, method, path string, in, out a
 		var msg struct{ Message string }
 		_ = json.Unmarshal(body, &msg)
 		if rl, ok := ParseRateLimit(resp.StatusCode, resp.Header, body, time.Now()); ok {
-			return http.StatusTooManyRequests, notApplied{rl}
+			return http.StatusTooManyRequests, resp.Header, notApplied{rl}
 		}
 		err := fmt.Errorf("github %s %s: status %d: %.200s", method, path, resp.StatusCode, msg.Message)
 		if resp.StatusCode/100 == 4 && resp.StatusCode != http.StatusRequestTimeout { // GitHub refused it
 			err = notApplied{err}
 		}
-		return http.StatusBadGateway, err
+		return http.StatusBadGateway, resp.Header, err
 	}
 	if out != nil {
 		if err := json.Unmarshal(body, out); err != nil {
-			return http.StatusBadGateway, fmt.Errorf("github %s %s: malformed response", method, path)
+			return http.StatusBadGateway, resp.Header, fmt.Errorf("github %s %s: malformed response", method, path)
 		}
 	}
-	return 0, nil
+	return 0, resp.Header, nil
 }
