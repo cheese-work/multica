@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { api } from "@multica/core/api";
+import { api, ApiError } from "@multica/core/api";
+import { signPasskeyChallenge } from "@multica/core/auth/webauthn";
 import { useProtectedPathDraftStore } from "@multica/core/settings/draft-stores";
 import { renderWithI18n } from "../../test/i18n";
 import { ProtectedPathsSection, validPattern } from "./protected-paths-section";
@@ -9,10 +10,11 @@ import { ProtectedPathsSection, validPattern } from "./protected-paths-section";
 vi.mock("@multica/core/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@multica/core/api")>()),
   api: {
-    listProtectedPathPolicies: vi.fn(), setProtectedPathPolicy: vi.fn(), deleteProtectedPathPolicy: vi.fn(),
+    listProtectedPathPolicies: vi.fn(), challengeProtectedPathPolicy: vi.fn(), setProtectedPathPolicy: vi.fn(), deleteProtectedPathPolicy: vi.fn(),
     listProtectedPathExceptions: vi.fn(), revokeProtectedPathException: vi.fn(),
   },
 }));
+vi.mock("@multica/core/auth/webauthn", () => ({ signPasskeyChallenge: vi.fn() }));
 let role: "owner" | "admin" | "member" = "owner";
 vi.mock("@multica/core/permissions", () => ({ useCurrentMember: () => ({ role }) }));
 vi.mock("@multica/core/hooks", () => ({ useWorkspaceId: () => "ws" }));
@@ -20,7 +22,13 @@ const toastError = vi.fn();
 vi.mock("sonner", () => ({ toast: { error: (...a: unknown[]) => toastError(...a) } }));
 
 const list = vi.mocked(api.listProtectedPathPolicies);
+const challenge = vi.mocked(api.challengeProtectedPathPolicy);
+const sign = vi.mocked(signPasskeyChallenge);
 const put = vi.mocked(api.setProtectedPathPolicy);
+const BASE = "a".repeat(64);
+const assertion = { challenge_id: "c1", credential: { id: "cred" } };
+/** The write the screen sent: the patterns and base digest, signed with the passkey. */
+const signed = (patterns: string[]) => ({ patterns, base_sha256: BASE, assertion });
 const del = vi.mocked(api.deleteProtectedPathPolicy);
 const listEx = vi.mocked(api.listProtectedPathExceptions);
 const revokeEx = vi.mocked(api.revokeProtectedPathException);
@@ -32,7 +40,7 @@ const exception = (over: Partial<Awaited<ReturnType<typeof api.listProtectedPath
 });
 
 const policy = (over: Partial<Awaited<ReturnType<typeof api.listProtectedPathPolicies>>[number]> = {}) => ({
-  name: "default", patterns: ["a/**", "b/**"], source: "workspace" as const, updated_at: null, ...over,
+  name: "default", patterns: ["a/**", "b/**"], source: "workspace" as const, updated_at: null, sha256: BASE, ...over,
 });
 
 function mount() {
@@ -49,7 +57,9 @@ beforeEach(() => {
   role = "owner";
   useProtectedPathDraftStore.setState({ drafts: {} });
   list.mockResolvedValue([policy()]);
-  put.mockImplementation(async (_ws, name, patterns) => policy({ name, patterns }));
+  challenge.mockResolvedValue({ challenge_id: "c1", options: { publicKey: {} }, expires_at: "2099-01-01T00:00:00Z" });
+  sign.mockResolvedValue(assertion);
+  put.mockResolvedValue(undefined);
   del.mockResolvedValue(undefined);
   listEx.mockResolvedValue([]);
   revokeEx.mockResolvedValue(undefined);
@@ -83,7 +93,7 @@ it("adds a pattern to the existing ones", async () => {
   const box = await screen.findByLabelText("Add a pattern to policy default");
   fireEvent.change(box, { target: { value: " docs/** " } });
   fireEvent.click(screen.getByRole("button", { name: "Add" }));
-  await waitFor(() => expect(put).toHaveBeenCalledWith("ws", "default", ["a/**", "b/**", "docs/**"]));
+  await waitFor(() => expect(put).toHaveBeenCalledWith("ws", "default", signed(["a/**", "b/**", "docs/**"])));
 });
 
 it("refuses an invalid or duplicate pattern before any request", async () => {
@@ -100,7 +110,67 @@ it("refuses an invalid or duplicate pattern before any request", async () => {
 it("removes one pattern and keeps the rest", async () => {
   mount();
   fireEvent.click(await screen.findByRole("button", { name: "Remove a/**" }));
-  await waitFor(() => expect(put).toHaveBeenCalledWith("ws", "default", ["b/**"]));
+  await waitFor(() => expect(put).toHaveBeenCalledWith("ws", "default", signed(["b/**"])));
+});
+
+it("signs every write with the owner's passkey over the exact change and the digest the page read", async () => {
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: "Remove a/**" }));
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+  expect(challenge).toHaveBeenCalledWith("ws", "default", { patterns: ["b/**"], base_sha256: BASE });
+  expect(sign).toHaveBeenCalledTimes(1);
+});
+
+it("challenges a reset as a delete over the stored version", async () => {
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: "Reset to built-in" }));
+  fireEvent.click(screen.getByRole("button", { name: "Reset" }));
+  await waitFor(() => expect(del).toHaveBeenCalledTimes(1));
+  expect(challenge).toHaveBeenCalledWith("ws", "default", { delete: true, base_sha256: BASE });
+});
+
+it("saves nothing and keeps the edit when the passkey prompt is dismissed", async () => {
+  sign.mockRejectedValue(new Error("NotAllowedError"));
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: "Edit a/**" }));
+  fireEvent.change(screen.getByLabelText("Edit pattern a/**"), { target: { value: "c/**" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(toastError).toHaveBeenCalledWith(expect.stringMatching(/passkey prompt was closed/)));
+  expect(put).not.toHaveBeenCalled();
+  expect((screen.getByLabelText("Edit pattern a/**") as HTMLInputElement).value).toBe("c/**");
+});
+
+it("shows a refresh notice on a stale base, shows the current version, and keeps the unsent edit", async () => {
+  const current = "b".repeat(64);
+  challenge.mockRejectedValue(new ApiError("stale", 409, "Conflict", { code: "stale_base", current_sha256: current, patterns: ["new/**"], source: "workspace" }));
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: "Edit a/**" }));
+  fireEvent.change(screen.getByLabelText("Edit pattern a/**"), { target: { value: "c/**" } });
+  list.mockResolvedValue([policy({ patterns: ["new/**", "b/**"], sha256: current })]);
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect((await screen.findByRole("alert", {}, { timeout: 3000 })).textContent).toMatch(/changed since you opened the page/);
+  expect(put).not.toHaveBeenCalled();
+  expect(sign).not.toHaveBeenCalled();
+  expect(await screen.findByText("new/**")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+  expect(screen.queryByText(/changed since you opened the page/)).toBeNull();
+});
+
+it("shows an admin the policies read-only, with the reason and no write control", async () => {
+  role = "admin";
+  mount();
+  expect(await screen.findByText("a/**")).toBeTruthy();
+  expect(screen.getByText(/Only the workspace owner can change protected paths/)).toBeTruthy();
+  for (const name of [/^Remove /, /^Edit /, "Add", "Reset to built-in"]) expect(screen.queryByRole("button", { name })).toBeNull();
+  expect(screen.queryByLabelText("Add a pattern to policy default")).toBeNull();
+});
+
+it("lets an admin revoke an exception even though the policies are read-only", async () => {
+  role = "admin";
+  listEx.mockResolvedValue([exception()]);
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: /^Revoke the exception/ }));
+  await waitFor(() => expect(revokeEx).toHaveBeenCalledWith("i1", "g1"));
 });
 
 it("cannot remove the last pattern", async () => {
@@ -116,7 +186,7 @@ it("resets a stored policy after a confirmation, and offers no reset for the bui
   fireEvent.click(await screen.findByRole("button", { name: "Reset to built-in" }));
   expect(del).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Reset" }));
-  await waitFor(() => expect(del).toHaveBeenCalledWith("ws", "default"));
+  await waitFor(() => expect(del).toHaveBeenCalledWith("ws", "default", { base_sha256: BASE, assertion }));
 });
 
 it("offers no reset when the policy is the built-in one", async () => {
@@ -203,7 +273,7 @@ it("edits one pattern in place and saves all patterns in one write", async () =>
   fireEvent.change(box, { target: { value: " c/** " } });
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(put).toHaveBeenCalledTimes(1));
-  expect(put).toHaveBeenCalledWith("ws", "default", ["c/**", "b/**"]);
+  expect(put).toHaveBeenCalledWith("ws", "default", signed(["c/**", "b/**"]));
 });
 
 it("refuses an edit to an invalid or duplicate pattern before any request", async () => {
@@ -260,7 +330,7 @@ it("drops the unsent edit only on Cancel or after a successful Save", async () =
   expect(screen.getByLabelText("Edit pattern b/**")).toBeTruthy();
   fireEvent.change(screen.getByLabelText("Edit pattern b/**"), { target: { value: "z/**" } });
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(put).toHaveBeenCalledWith("ws", "default", ["a/**", "z/**"]));
+  await waitFor(() => expect(put).toHaveBeenCalledWith("ws", "default", signed(["a/**", "z/**"])));
   await waitFor(() => expect(screen.queryByLabelText("Edit pattern b/**")).toBeNull());
 });
 

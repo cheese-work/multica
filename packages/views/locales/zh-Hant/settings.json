@@ -3192,7 +3192,12 @@
       "edit": "編輯",
       "edit_pattern": "編輯 {{pattern}}",
       "edit_label": "編輯模式 {{pattern}}",
-      "edit_save": "儲存"
+      "edit_save": "儲存",
+      "owner_only": "只有工作區擁有者可以變更受保護路徑,因為每次變更都要用通行金鑰簽署。你在這裡只能檢視。",
+      "passkey_cancelled": "通行金鑰提示已關閉,未儲存任何內容。",
+      "signing": "正在等待你的通行金鑰...",
+      "conflict": "自你開啟頁面後,此政策已變更。清單顯示的是目前版本,請檢查後重試。",
+      "conflict_dismiss": "略過"
     }
   },
   "ci_watch": {

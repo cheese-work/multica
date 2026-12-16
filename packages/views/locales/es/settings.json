@@ -3335,7 +3335,12 @@
       "edit": "Editar",
       "edit_pattern": "Editar {{pattern}}",
       "edit_label": "Editar el patrón {{pattern}}",
-      "edit_save": "Guardar"
+      "edit_save": "Guardar",
+      "owner_only": "Solo el propietario del espacio de trabajo puede cambiar las rutas protegidas, porque cada cambio se firma con una passkey. Aquí puedes verlas.",
+      "passkey_cancelled": "Se cerró el aviso de la passkey. No se guardó nada.",
+      "signing": "Esperando tu passkey...",
+      "conflict": "Esta política cambió desde que abriste la página. La lista muestra la versión actual; revísala e inténtalo de nuevo.",
+      "conflict_dismiss": "Descartar"
     }
   }
 }

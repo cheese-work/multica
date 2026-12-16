@@ -3192,7 +3192,12 @@
       "edit": "편집",
       "edit_pattern": "{{pattern}} 편집",
       "edit_label": "패턴 {{pattern}} 편집",
-      "edit_save": "저장"
+      "edit_save": "저장",
+      "owner_only": "보호된 경로는 모든 변경이 패스키로 서명되므로 워크스페이스 소유자만 변경할 수 있습니다. 여기에서는 볼 수만 있습니다.",
+      "passkey_cancelled": "패스키 창이 닫혔습니다. 저장된 내용이 없습니다.",
+      "signing": "패스키를 기다리는 중...",
+      "conflict": "페이지를 연 뒤 이 정책이 변경되었습니다. 목록에는 현재 버전이 표시됩니다. 확인한 뒤 다시 시도하세요.",
+      "conflict_dismiss": "닫기"
     }
   },
   "ci_watch": {

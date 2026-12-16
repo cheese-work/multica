@@ -50,7 +50,7 @@ import type { ProviderBreaker } from "../types/provider-breaker";
 import type { GuardDecision, GuardDecisionFilters, GuardStats, ProtectedPathException, ProtectedPathPolicy } from "../types/guard";
 import type { GitHubRateLimitResume, IssueWakeup, IssueWakeupInput, IssueWakeupSummaryRow, PausedWakeup, SystemWakeup, WakeupRun, WorkspaceSystemWakeup } from "../types/issue-wakeup";
 import type { WorkspaceWakeupPage, WorkspaceWakeupFilters, WakeupDefinition, WakeupDefinitionConfig, WakeupDefinitionList, WakeupDefinitionScope, WakeupEffectiveRule } from "../types/issue-wakeup";
-import { GuardDecisionListSchema, GuardStatsSchema, ProtectedPathExceptionListSchema, ProtectedPathPolicyListSchema, ProtectedPathPolicySchema, ProviderBreakerListSchema, WorkspaceWakeupPageSchema, IssueWakeupSchema, IssueWakeupSummaryRowSchema, GitHubRateLimitResumeListSchema, PausedWakeupSchema, SystemWakeupSchema, WakeupRunSchema, WorkspaceSystemWakeupSchema, WakeupDefinitionSchema, WakeupDefinitionListSchema, WakeupEffectiveRuleSchema } from "./schemas";
+import { GuardDecisionListSchema, GuardStatsSchema, ProtectedPathExceptionListSchema, ProtectedPathPolicyListSchema, ProviderBreakerListSchema, WorkspaceWakeupPageSchema, IssueWakeupSchema, IssueWakeupSummaryRowSchema, GitHubRateLimitResumeListSchema, PausedWakeupSchema, SystemWakeupSchema, WakeupRunSchema, WorkspaceSystemWakeupSchema, WakeupDefinitionSchema, WakeupDefinitionListSchema, WakeupEffectiveRuleSchema } from "./schemas";
 import { archivedInboxQuery, type ArchivedInboxFilters } from "../inbox/filters";
 import type { ArchivedInboxPage, ArchivedInboxFacets } from "../types/inbox";
 import { parseRunBudget, parseRunBudgetActionResponse, type RunBudgetActionResponse } from "../run-budget/schema";
@@ -2190,18 +2190,23 @@ export class ApiClient {
     return parsed.policies;
   }
 
-  /** Replaces one policy with exactly these 1 to 64 patterns. */
-  async setProtectedPathPolicy(workspaceId: string, name: string, patterns: string[]): Promise<ProtectedPathPolicy> {
-    const path = `/api/workspaces/${encodeURIComponent(workspaceId)}/protected-path-policies/${encodeURIComponent(name)}`;
-    const raw: unknown = await this.fetch(path, { method: "PUT", body: JSON.stringify({ patterns }) });
-    const parsed = parseWithFallback<ProtectedPathPolicy | null>(raw, ProtectedPathPolicySchema, null, { endpoint: `PUT ${path}` });
-    if (!parsed) throw new Error("Could not save the protected-path policy");
-    return parsed;
+  private protectedPathPolicyPath(workspaceId: string, name: string): string {
+    return `/api/workspaces/${encodeURIComponent(workspaceId)}/protected-path-policies/${encodeURIComponent(name)}`;
   }
 
-  /** Deletes the stored row; the name then serves the built-in policy again. */
-  async deleteProtectedPathPolicy(workspaceId: string, name: string): Promise<void> {
-    await this.fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/protected-path-policies/${encodeURIComponent(name)}`, { method: "DELETE" });
+  /** Opens the owner's passkey challenge over one write: a replace (`patterns`) or a delete. A stale `base_sha256` is a 409 `ApiError`. */
+  challengeProtectedPathPolicy(workspaceId: string, name: string, input: { patterns?: string[]; delete?: boolean; base_sha256: string }): Promise<PasskeyChallenge> {
+    return this.passkeyPost(`${this.protectedPathPolicyPath(workspaceId, name)}/challenge`, PasskeyChallengeSchema, input);
+  }
+
+  /** Replaces one policy with exactly these 1 to 64 patterns, once the owner signed that change. Owner only. */
+  async setProtectedPathPolicy(workspaceId: string, name: string, input: { patterns: string[]; base_sha256: string; assertion: PasskeyAssertionEnvelope }): Promise<void> {
+    await this.fetch(this.protectedPathPolicyPath(workspaceId, name), { method: "PUT", body: JSON.stringify(input) });
+  }
+
+  /** Deletes the stored row, once the owner signed it; the name then serves the built-in policy again. */
+  async deleteProtectedPathPolicy(workspaceId: string, name: string, input: { base_sha256: string; assertion: PasskeyAssertionEnvelope }): Promise<void> {
+    await this.fetch(this.protectedPathPolicyPath(workspaceId, name), { method: "DELETE", body: JSON.stringify(input) });
   }
 
   /** Live one-time protected-path exceptions of the workspace. Owner and admin only. */

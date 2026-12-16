@@ -3192,7 +3192,12 @@
       "edit": "编辑",
       "edit_pattern": "编辑 {{pattern}}",
       "edit_label": "编辑模式 {{pattern}}",
-      "edit_save": "保存"
+      "edit_save": "保存",
+      "owner_only": "只有工作区所有者可以更改受保护路径,因为每次更改都要用通行密钥签名。你在这里只能查看。",
+      "passkey_cancelled": "通行密钥提示已关闭,未保存任何内容。",
+      "signing": "正在等待你的通行密钥...",
+      "conflict": "自你打开页面后,该策略已变更。列表显示的是当前版本,请检查后重试。",
+      "conflict_dismiss": "忽略"
     }
   },
   "ci_watch": {

@@ -8,6 +8,7 @@ import { useWorkspaceId } from "@multica/core/hooks";
 import { useCurrentMember } from "@multica/core/permissions";
 import { protectedPathExceptionsOptions, protectedPathPoliciesOptions } from "@multica/core/guard/queries";
 import { useResetProtectedPathPolicy, useRevokeProtectedPathException, useSetProtectedPathPolicy } from "@multica/core/guard/mutations";
+import { ProtectedPathPolicyConflict, ProtectedPathWriteCancelled } from "@multica/core/guard/protected-path-save";
 import { useProtectedPathDraftStore, type SettingsFieldsDraft } from "@multica/core/settings/draft-stores";
 import type { ProtectedPathException, ProtectedPathPolicy } from "@multica/core/types";
 import { Button } from "@multica/ui/components/ui/button";
@@ -28,17 +29,18 @@ export function validPattern(p: string): boolean {
 
 /**
  * Protected Paths (Settings → Guards): the globs the push broker refuses to change.
- * Same rows as `multica guard protected-paths`. Owner and admin only; the routes
- * answer 403 to everyone else, so the section is not shown to them.
+ * Same rows as `multica guard protected-paths`. Owner and admin read it; the routes
+ * answer 403 to everyone else, so the section is not shown to them. Every write is
+ * signed with the owner's passkey, so an admin sees the policies read-only.
  */
 export function ProtectedPathsSection() {
   const wsId = useWorkspaceId();
   const { role } = useCurrentMember(wsId);
   if (role !== "owner" && role !== "admin") return null;
-  return <ProtectedPathsPanel wsId={wsId} />;
+  return <ProtectedPathsPanel wsId={wsId} canWrite={role === "owner"} />;
 }
 
-function ProtectedPathsPanel({ wsId }: { wsId: string }) {
+function ProtectedPathsPanel({ wsId, canWrite }: { wsId: string; canWrite: boolean }) {
   const { t } = useT("settings");
   const { data, isError, refetch } = useQuery(protectedPathPoliciesOptions(wsId));
   return (
@@ -57,7 +59,10 @@ function ProtectedPathsPanel({ wsId }: { wsId: string }) {
       ) : !data ? (
         <p role="status" className="text-caption text-muted-foreground">{t(($) => $.guard.protected_paths.loading)}</p>
       ) : (
-        data.map((policy) => <PolicyCard key={policy.name} wsId={wsId} policy={policy} />)
+        <>
+          {!canWrite && <p className="text-caption text-muted-foreground">{t(($) => $.guard.protected_paths.owner_only)}</p>}
+          {data.map((policy) => <PolicyCard key={policy.name} wsId={wsId} policy={policy} canWrite={canWrite} />)}
+        </>
       )}
       <ExceptionsPanel wsId={wsId} />
       <p className="text-caption text-muted-foreground">
@@ -67,7 +72,7 @@ function ProtectedPathsPanel({ wsId }: { wsId: string }) {
   );
 }
 
-function PolicyCard({ wsId, policy }: { wsId: string; policy: ProtectedPathPolicy }) {
+function PolicyCard({ wsId, policy, canWrite }: { wsId: string; policy: ProtectedPathPolicy; canWrite: boolean }) {
   const { t } = useT("settings");
   const set = useSetProtectedPathPolicy(wsId);
   const reset = useResetProtectedPathPolicy(wsId);
@@ -82,7 +87,13 @@ function PolicyCard({ wsId, policy }: { wsId: string; policy: ProtectedPathPolic
     : duplicate ? t(($) => $.guard.protected_paths.duplicate)
     : policy.patterns.length >= MAX_PATTERNS ? t(($) => $.guard.protected_paths.limit_reached, { max: MAX_PATTERNS })
     : null;
-  const fail = (e: unknown) => toast.error(e instanceof Error ? e.message : t(($) => $.guard.protected_paths.save_error));
+  // A write that lost to a newer version leaves the page on the refetched policy; the unsent text stays in the draft.
+  const [conflict, setConflict] = useState(false);
+  const fail = (e: unknown) => {
+    if (e instanceof ProtectedPathPolicyConflict) setConflict(true);
+    else if (e instanceof ProtectedPathWriteCancelled) toast.error(t(($) => $.guard.protected_paths.passkey_cancelled));
+    else toast.error(e instanceof Error ? e.message : t(($) => $.guard.protected_paths.save_error));
+  };
 
   // An open edit lives in the draft store under `edit:<pattern>`, so opening another row, a refetch or a
   // remount never drops what was typed; it ends on Save (success) or Cancel.
@@ -101,8 +112,10 @@ function PolicyCard({ wsId, policy }: { wsId: string; policy: ProtectedPathPolic
     return v !== "" && v !== p && !editErrorOf(p);
   };
 
-  const save = (patterns: string[], after?: () => void) =>
-    set.mutate({ name: policy.name, patterns }, { onSuccess: after, onError: fail });
+  const save = (patterns: string[], after?: () => void) => {
+    setConflict(false);
+    set.mutate({ name: policy.name, patterns, base_sha256: policy.sha256 }, { onSuccess: after, onError: fail });
+  };
 
   return (
     <div className="space-y-2 rounded-lg border border-surface-border bg-card p-3">
@@ -148,7 +161,7 @@ function PolicyCard({ wsId, policy }: { wsId: string; policy: ProtectedPathPolic
         ) : (
           <li key={p} className="flex items-center justify-between gap-2">
             <code className="min-w-0 break-all font-mono text-caption">{p}</code>
-            <span className="flex shrink-0 items-center gap-1">
+            {canWrite && <span className="flex shrink-0 items-center gap-1">
               <Button
                 type="button"
                 size="sm"
@@ -172,11 +185,11 @@ function PolicyCard({ wsId, policy }: { wsId: string; policy: ProtectedPathPolic
               >
                 {t(($) => $.guard.protected_paths.remove)}
               </Button>
-            </span>
+            </span>}
           </li>
         ))}
       </ul>
-      <form
+      {canWrite && <form
         className="flex flex-wrap items-start gap-2"
         onSubmit={(e) => {
           e.preventDefault();
@@ -198,8 +211,17 @@ function PolicyCard({ wsId, policy }: { wsId: string; policy: ProtectedPathPolic
         <Button type="submit" size="sm" className="min-h-11 md:min-h-0" disabled={busy || trimmed === "" || !!error}>
           {t(($) => $.guard.protected_paths.add)}
         </Button>
-      </form>
-      {policy.source === "workspace" && (
+      </form>}
+      {busy && <p role="status" className="text-caption text-muted-foreground">{t(($) => $.guard.protected_paths.signing)}</p>}
+      {conflict && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 text-caption text-destructive">
+          <span>{t(($) => $.guard.protected_paths.conflict)}</span>
+          <Button type="button" size="sm" variant="outline" className="min-h-11 md:min-h-0" onClick={() => setConflict(false)}>
+            {t(($) => $.guard.protected_paths.conflict_dismiss)}
+          </Button>
+        </div>
+      )}
+      {canWrite && policy.source === "workspace" && (
         <div className="flex flex-wrap items-center gap-2">
           {confirmReset ? (
             <>
@@ -210,7 +232,10 @@ function PolicyCard({ wsId, policy }: { wsId: string; policy: ProtectedPathPolic
                 variant="destructive"
                 className="min-h-11 md:min-h-0"
                 disabled={busy}
-                onClick={() => reset.mutate(policy.name, { onSuccess: () => setConfirmReset(false), onError: fail })}
+                onClick={() => {
+                  setConflict(false);
+                  reset.mutate({ name: policy.name, base_sha256: policy.sha256 }, { onSuccess: () => setConfirmReset(false), onError: (e) => { setConfirmReset(false); fail(e); } });
+                }}
               >
                 {t(($) => $.guard.protected_paths.reset_yes)}
               </Button>

@@ -3219,7 +3219,12 @@
       "edit": "Edit",
       "edit_pattern": "Edit {{pattern}}",
       "edit_label": "Edit pattern {{pattern}}",
-      "edit_save": "Save"
+      "edit_save": "Save",
+      "owner_only": "Only the workspace owner can change protected paths, because every change is signed with a passkey. You can read them here.",
+      "passkey_cancelled": "The passkey prompt was closed. Nothing was saved.",
+      "signing": "Waiting for your passkey...",
+      "conflict": "This policy changed since you opened the page. The list shows the current version; check it, then try again.",
+      "conflict_dismiss": "Dismiss"
     }
   },
   "ci_watch": {

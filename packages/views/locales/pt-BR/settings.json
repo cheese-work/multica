@@ -3219,7 +3219,12 @@
       "edit": "Editar",
       "edit_pattern": "Editar {{pattern}}",
       "edit_label": "Editar o padrão {{pattern}}",
-      "edit_save": "Salvar"
+      "edit_save": "Salvar",
+      "owner_only": "Somente o proprietário do workspace pode alterar os caminhos protegidos, porque cada alteração é assinada com uma passkey. Aqui você pode apenas consultá-los.",
+      "passkey_cancelled": "A janela da passkey foi fechada. Nada foi salvo.",
+      "signing": "Aguardando sua passkey...",
+      "conflict": "Esta política mudou desde que você abriu a página. A lista mostra a versão atual; confira e tente novamente.",
+      "conflict_dismiss": "Dispensar"
     }
   },
   "ci_watch": {

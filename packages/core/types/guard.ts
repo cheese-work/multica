@@ -74,4 +74,6 @@ export interface ProtectedPathPolicy {
   /** `workspace` is a stored row; `initial` is the built-in policy a name has until it is written. */
   source: "workspace" | "initial";
   updated_at: string | null;
+  /** Digest of this version; a write names it as its base so a stale page cannot overwrite a newer policy. */
+  sha256: string;
 }

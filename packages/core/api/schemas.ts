@@ -6298,6 +6298,8 @@ export const ProtectedPathPolicySchema = z.lazy(() => z.object({
   patterns: z.array(z.string()).nullish().transform((v) => v ?? []),
   source: z.enum(["workspace", "initial"]).catch("workspace"),
   updated_at: z.string().nullish().transform((v) => v ?? null),
+  // The version a passkey write names as its base (CHE-13171). Empty from a server that predates it.
+  sha256: z.string().catch(""),
 }));
 export const ProtectedPathPolicyListSchema = z.lazy(() => z.object({
   policies: z.array(ProtectedPathPolicySchema).nullish().transform((v) => v ?? []),

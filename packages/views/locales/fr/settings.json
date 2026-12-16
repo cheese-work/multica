@@ -3219,7 +3219,12 @@
       "edit": "Modifier",
       "edit_pattern": "Modifier {{pattern}}",
       "edit_label": "Modifier le motif {{pattern}}",
-      "edit_save": "Enregistrer"
+      "edit_save": "Enregistrer",
+      "owner_only": "Seul le propriétaire de l'espace de travail peut modifier les chemins protégés, car chaque modification est signée avec une clé d'accès. Vous pouvez les consulter ici.",
+      "passkey_cancelled": "La fenêtre de la clé d'accès a été fermée. Rien n'a été enregistré.",
+      "signing": "En attente de votre clé d'accès...",
+      "conflict": "Cette politique a changé depuis l'ouverture de la page. La liste affiche la version actuelle ; vérifiez-la, puis réessayez.",
+      "conflict_dismiss": "Ignorer"
     }
   },
   "ci_watch": {
