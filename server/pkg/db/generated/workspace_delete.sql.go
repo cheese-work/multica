@@ -725,6 +725,9 @@ deleted_read_snapshot_approvals AS (
 deleted_protected_path_policies AS (
     DELETE FROM protected_path_policy WHERE workspace_id = $1
 ),
+deleted_protected_path_policy_changes AS (
+    DELETE FROM protected_path_policy_change WHERE workspace_id = $1
+),
 deleted_task_elevations AS (
     DELETE FROM task_elevation WHERE workspace_id = $1
 ),
@@ -1102,6 +1105,7 @@ WHERE channel_media_pending_object.workspace_id = $1
 // CHE-2489 run capability grants: workspace-owned leaf, no FK.
 // CHE-2509 elevated-read snapshot approvals: workspace-owned leaf, no FK.
 // CHE-2490 protected-path policies: workspace-owned leaf, no FK.
+// CHE-13172 pending protected-path policy changes: workspace-owned leaf, no FK.
 // CHE-2510 elevation state and authorized operations: workspace-owned leaves, no FK.
 // CHE-2514 issue taint and its clear audit: workspace-owned leaves, no FK.
 // CHE-12141 runtime-recovery wake claims: workspace-owned leaf, no FK.

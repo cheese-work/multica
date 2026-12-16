@@ -163,8 +163,10 @@ var routeParamsOutsideProjects = map[string]outsideProjectParam{
 	"protected-path-grants/{grantId}": {why: "an exception grant of one issue; the issue is loaded, and its project checked, first", value: func(*privateRouteFixture) string { return "00000000-0000-4000-8000-000000000001" }},
 
 	"protected-path-policies/{name}": {why: "a workspace protected-path policy"},
-	"provider-breakers/{provider}":   {why: "a workspace provider-breaker setting"},
-	"w/{slug}":                       {why: "a workspace slug for the public MCP gateway"},
+	// CHE-13172: a pending change of a workspace protected-path policy.
+	"protected-path-policy-changes/{changeId}": {why: "a pending change of a workspace protected-path policy"},
+	"provider-breakers/{provider}":             {why: "a workspace provider-breaker setting"},
+	"w/{slug}":                                 {why: "a workspace slug for the public MCP gateway"},
 }
 
 // routePrefixesNotProbed are route trees a member session cannot probe, each
