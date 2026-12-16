@@ -21,6 +21,10 @@ func init() {
 	// "authorized" is written before GitHub is asked; "minted" only once a token exists.
 	auditKinds["issue.protected_path_exception.workflows_token_authorized"] = mint
 	auditKinds["issue.protected_path_exception.workflows_token_minted"] = mint
+	// The approved content is recorded once by the push broker (CHE-13227).
+	pins := spec
+	pins.Allow = append(append([]string{}, spec.Allow...), "issue_id", "pinned_sha", "pinned_paths")
+	auditKinds["issue.protected_path_exception.pins_recorded"] = pins
 	for _, kind := range []string{"issue.protected_path_exception.create", "issue.protected_path_exception.revoke"} {
 		auditKinds[kind] = spec
 	}

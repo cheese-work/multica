@@ -75,3 +75,14 @@ RETURNING *;
 UPDATE run_capability_grant
 SET workflows_token_claimed_at = NULL, workflows_token_push_sha256 = NULL, workflows_token_minted_at = NULL
 WHERE id = $1 AND workspace_id = $2 AND pinned_branch IS NOT NULL;
+
+-- The approved content of one exception (CHE-13227), written once by the push
+-- broker that pushed the approved commit. A second write changes nothing: the
+-- first record is the one a person's approval produced.
+-- name: RecordProtectedPathExceptionPins :one
+UPDATE run_capability_grant SET pinned_entries = sqlc.arg('entries')::jsonb
+WHERE id = $1 AND workspace_id = $2 AND issue_id = $3 AND pinned_branch IS NOT NULL
+  AND revoked_at IS NULL AND expires_at > clock_timestamp()
+  AND pinned_entries IS NULL
+  AND sqlc.arg('scope')::text = ANY(scopes)
+RETURNING *;

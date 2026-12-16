@@ -1083,12 +1083,14 @@ func (c *Client) BrokerExceptions(taskID string) func(context.Context) ([]broker
 	return func(ctx context.Context) ([]broker.Exception, error) {
 		var resp struct {
 			Exceptions []struct {
-				ID        string   `json:"id"`
-				RepoID    string   `json:"repo_id"`
-				Branch    string   `json:"branch"`
-				HeadSHA   string   `json:"head_sha"`
-				Paths     []string `json:"paths"`
-				ExpiresAt string   `json:"expires_at"`
+				ID      string   `json:"id"`
+				RepoID  string   `json:"repo_id"`
+				Branch  string   `json:"branch"`
+				HeadSHA string   `json:"head_sha"`
+				Paths   []string `json:"paths"`
+				// Pins is the approved content the broker recorded (CHE-13227).
+				Pins      map[string]broker.PathPin `json:"pins"`
+				ExpiresAt string                    `json:"expires_at"`
 			} `json:"exceptions"`
 		}
 		if err := c.getJSON(ctx, path, &resp); err != nil {
@@ -1100,7 +1102,7 @@ func (c *Client) BrokerExceptions(taskID string) func(context.Context) ([]broker
 			if err != nil || e.Branch == "" || e.RepoID == "" {
 				continue
 			}
-			out = append(out, broker.Exception{ID: e.ID, Repo: e.RepoID, Ref: "refs/heads/" + e.Branch, SHA: e.HeadSHA, Paths: e.Paths, ExpiresAt: exp})
+			out = append(out, broker.Exception{ID: e.ID, Repo: e.RepoID, Ref: "refs/heads/" + e.Branch, SHA: e.HeadSHA, Paths: e.Paths, Pins: e.Pins, ExpiresAt: exp})
 		}
 		return out, nil
 	}

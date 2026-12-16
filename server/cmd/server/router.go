@@ -1967,6 +1967,8 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		r.Get("/tasks/{taskId}/protected-path-exceptions", h.GetDaemonTaskProtectedPathExceptions)
 		// CHE-13226: the first step of a workflows:write push token for one exception.
 		r.Post("/tasks/{taskId}/protected-path-exceptions/workflows-push", h.AuthorizeDaemonWorkflowsPush)
+		// CHE-13227: the approved content of one exception, recorded once by the broker.
+		r.Post("/tasks/{taskId}/protected-path-exceptions/{grantId}/pins", h.RecordDaemonTaskProtectedPathPins)
 		r.Post("/tasks/{taskId}/elevation/launch-scopes-ended", h.EndTaskLaunchScopes)
 		r.Post("/tasks/{taskId}/elevation/authorize", h.AuthorizeElevatedOp)
 		r.Post("/tasks/{taskId}/elevation/ops/{opId}/complete", h.CompleteElevatedOp)
