@@ -45,6 +45,15 @@ done
 grep -q 's/TAILNET_API_HOST_PIN/' deploy/cd/router.sh && grep -q 's/TAILNET_WEB_HOST_PIN/' deploy/cd/router.sh || {
   echo "router.sh must render both Host pins" >&2; exit 1; }
 
+# cutover.sh export_tailnet_pins: CD sources the compose .env without
+# exporting it, so the two pins must be read from the file (exported wins).
+pins_dir="$(mktemp -d)"
+printf "FOO=1\nROUTER_TAILNET_API_HOST='node.example.ts.net:19444'\nROUTER_TAILNET_WEB_HOST=node.example.ts.net:19443\r\n" >"$pins_dir/.env"
+pins_out="$(bash -c "compose_dir='$pins_dir'; $(awk '/^export_tailnet_pins\(\) \{/,/^}/' deploy/cd/cutover.sh); export_tailnet_pins; echo \"\$ROUTER_TAILNET_API_HOST \$ROUTER_TAILNET_WEB_HOST\"; ROUTER_TAILNET_API_HOST=pre; export_tailnet_pins; echo \"\$ROUTER_TAILNET_API_HOST\"")"
+rm -rf "$pins_dir"
+[[ "$pins_out" == $'node.example.ts.net:19444 node.example.ts.net:19443\npre' ]] || {
+  echo "export_tailnet_pins read '$pins_out'" >&2; exit 1; }
+
 image="${ROUTER_NGINX_IMAGE:-nginx:1.27-alpine}"
 api_host="tailnet-node.example.ts.net:19444"
 web_host="tailnet-node.example.ts.net:19443"
