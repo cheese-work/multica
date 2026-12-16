@@ -4432,20 +4432,23 @@ type RunBudgetWindowCutover struct {
 }
 
 type RunCapabilityGrant struct {
-	ID                pgtype.UUID        `json:"id"`
-	WorkspaceID       pgtype.UUID        `json:"workspace_id"`
-	IssueID           pgtype.UUID        `json:"issue_id"`
-	Scopes            []string           `json:"scopes"`
-	GrantedByMemberID pgtype.UUID        `json:"granted_by_member_id"`
-	CreatedAt         pgtype.Timestamptz `json:"created_at"`
-	ExpiresAt         pgtype.Timestamptz `json:"expires_at"`
-	Reason            string             `json:"reason"`
-	RevokedAt         pgtype.Timestamptz `json:"revoked_at"`
-	PinnedBaseSha     pgtype.Text        `json:"pinned_base_sha"`
-	PinnedHeadSha     pgtype.Text        `json:"pinned_head_sha"`
-	PinnedBranch      pgtype.Text        `json:"pinned_branch"`
-	PinnedPaths       []string           `json:"pinned_paths"`
-	PinnedRepoID      pgtype.Text        `json:"pinned_repo_id"`
+	ID                       pgtype.UUID        `json:"id"`
+	WorkspaceID              pgtype.UUID        `json:"workspace_id"`
+	IssueID                  pgtype.UUID        `json:"issue_id"`
+	Scopes                   []string           `json:"scopes"`
+	GrantedByMemberID        pgtype.UUID        `json:"granted_by_member_id"`
+	CreatedAt                pgtype.Timestamptz `json:"created_at"`
+	ExpiresAt                pgtype.Timestamptz `json:"expires_at"`
+	Reason                   string             `json:"reason"`
+	RevokedAt                pgtype.Timestamptz `json:"revoked_at"`
+	PinnedBaseSha            pgtype.Text        `json:"pinned_base_sha"`
+	PinnedHeadSha            pgtype.Text        `json:"pinned_head_sha"`
+	PinnedBranch             pgtype.Text        `json:"pinned_branch"`
+	PinnedPaths              []string           `json:"pinned_paths"`
+	PinnedRepoID             pgtype.Text        `json:"pinned_repo_id"`
+	WorkflowsTokenClaimedAt  pgtype.Timestamptz `json:"workflows_token_claimed_at"`
+	WorkflowsTokenPushSha256 pgtype.Text        `json:"workflows_token_push_sha256"`
+	WorkflowsTokenMintedAt   pgtype.Timestamptz `json:"workflows_token_minted_at"`
 }
 
 type RunGateEvent struct {

@@ -189,6 +189,13 @@ type recordingDaemonGitHubTokenMinter struct {
 	permissions     mint.Permissions
 	configuredRepos []string
 	calls           int
+	revoked         []mint.Secret
+}
+
+// Revoke records a token the handler took back.
+func (m *recordingDaemonGitHubTokenMinter) Revoke(_ context.Context, _ int64, token mint.Secret) error {
+	m.revoked = append(m.revoked, token)
+	return nil
 }
 
 func (m *recordingDaemonGitHubTokenMinter) Mint(_ context.Context, installationID, repositoryID int64, permissions mint.Permissions, configuredRepos []string) (daemonGitHubToken, error) {
