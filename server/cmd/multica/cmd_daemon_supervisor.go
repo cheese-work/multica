@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -87,21 +88,36 @@ func daemonSupervisorConfig(profile string, o daemonSupervisorOptions) (supervis
 	}
 	rotator := newDaemonLogRotator(daemonLogPathForProfile(profile), fileCfg)
 	return supervisor.Config{
-		Profile:            profile,
-		StateDir:           dir,
-		WorkerBinary:       o.Executable,
-		WorkerArgs:         []string{supervisor.WorkerHelperArg, "--profile", profile},
-		WorkerEnv:          []string{"MULTICA_SERVER_URL=" + o.ServerURL},
-		HealthPort:         resolveHealthPort(profile),
-		CLIVersion:         o.Version,
-		CLICommit:          o.Commit,
-		MaxConcurrentTasks: maxTasks,
-		ReservedChatSlots:  reserved,
-		LogPath:            rotator.Filename,
-		LogMaxMegabytes:    rotator.MaxSize,
-		LogMaxBackups:      rotator.MaxBackups,
-		OnExit:             daemonSupervisorOnExit(profile),
+		Profile:             profile,
+		StateDir:            dir,
+		WorkerBinary:        o.Executable,
+		ResolveWorkerBinary: func() (string, error) { return resolveDaemonReloadBinary(o.Executable) },
+		WorkerArgs:          []string{supervisor.WorkerHelperArg, "--profile", profile},
+		WorkerEnv:           []string{"MULTICA_SERVER_URL=" + o.ServerURL},
+		HealthPort:          resolveHealthPort(profile),
+		CLIVersion:          o.Version,
+		CLICommit:           o.Commit,
+		MaxConcurrentTasks:  maxTasks,
+		ReservedChatSlots:   reserved,
+		LogPath:             rotator.Filename,
+		LogMaxMegabytes:     rotator.MaxSize,
+		LogMaxBackups:       rotator.MaxBackups,
+		OnExit:              daemonSupervisorOnExit(profile),
 	}, nil
+}
+
+// daemonStableExecutable maps a captured executable path to the path that
+// survives an upgrade: the stable install path a worker probes for its reload.
+// Tests replace it.
+var daemonStableExecutable = cli.StableSelfExecutable
+
+// resolveDaemonReloadBinary is the file a worker reload starts. The worker
+// compares itself with the stable install path, so the supervisor follows the
+// same path: after an upgrade the captured path may be removed or may still name
+// the previous version, while the stable path names the new one. The supervisor
+// only starts regular files, so the symlink is resolved here, per request.
+func resolveDaemonReloadBinary(captured string) (string, error) {
+	return filepath.EvalSymlinks(daemonStableExecutable(captured))
 }
 
 // daemonSupervisorOnExit records the final shutdown outcome that `daemon stop`

@@ -43,6 +43,9 @@ const (
 	// for a handover to the binary on disk, hoReloadRepeatEnv times (default 1).
 	hoReloadEnv       = "H_RELOAD_FILE"
 	hoReloadRepeatEnv = "H_RELOAD_REPEAT"
+	// hoHoldUniqueEnv makes every worker process hold its own task, named
+	// <value>-<pid>, so an incumbent and its reload successor never share one.
+	hoHoldUniqueEnv = "H_HOLD_UNIQUE"
 )
 
 func hoAppend(path, label, event string) {
@@ -114,7 +117,7 @@ func runHandoverHelperWorker() int {
 				cctx, cancel := context.WithTimeout(context.Background(), time.Second)
 				// A worker that holds a task reports it as a provider session.
 				var running int64
-				if os.Getenv(hoHoldTaskEnv) != "" {
+				if os.Getenv(hoHoldTaskEnv) != "" || os.Getenv(hoHoldUniqueEnv) != "" {
 					running = 1
 				}
 				err := client.PublishOwnership(cctx, OwnershipFacts{Seq: 1, Complete: true, RunningTasks: &running})
@@ -130,6 +133,9 @@ func runHandoverHelperWorker() int {
 				go hoRequestReload(client, trigger, label, ev)
 			}
 			task := os.Getenv(hoHoldTaskEnv)
+			if u := os.Getenv(hoHoldUniqueEnv); u != "" {
+				task = u + "-" + strconv.Itoa(os.Getpid())
+			}
 			if task == "" {
 				return
 			}
@@ -288,7 +294,7 @@ func (e *hoEnvT) workerEnv(label string, extra ...string) []string {
 // target resets every behaviour knob the incumbent was given, so a candidate
 // only misbehaves when the test says so.
 func (e *hoEnvT) target(label string, extra ...string) Target {
-	reset := []string{hoParkTaskEnv + "=", hoPublishEnv + "=", hoPrepareEnv + "=", hoQuiesceEnv + "=", hoActivateEnv + "=", hoHoldTaskEnv + "=", hoFloodEnv + "=", hoSyncCallEnv + "=", hoReloadEnv + "=", hoReloadRepeatEnv + "="}
+	reset := []string{hoParkTaskEnv + "=", hoPublishEnv + "=", hoPrepareEnv + "=", hoQuiesceEnv + "=", hoActivateEnv + "=", hoHoldTaskEnv + "=", hoFloodEnv + "=", hoSyncCallEnv + "=", hoReloadEnv + "=", hoReloadRepeatEnv + "=", hoHoldUniqueEnv + "="}
 	return Target{WorkerBinary: e.exe, ExpectedHash: e.digest, WorkerEnv: e.workerEnv(label, append(reset, extra...)...)}
 }
 

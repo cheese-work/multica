@@ -29,6 +29,7 @@ import (
 const (
 	sdHomeEnv    = "MULTICA_TEST_SYSTEMD_HOME"
 	sdRequireEnv = "MULTICA_REQUIRE_SYSTEMD_USER"
+	sdCgroupRoot = "/sys/fs/cgroup"
 )
 
 // TestSystemdSupervisorHostMain is the unit's main process: a supervisor over
@@ -38,10 +39,20 @@ func TestSystemdSupervisorHostMain(t *testing.T) {
 	if home == "" {
 		return
 	}
+	code, err := runSystemdSupervisorHost(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Exit(code)
+}
+
+// runSystemdSupervisorHost runs the supervisor until SIGTERM and returns the
+// process exit code. It returns, not exits, so its deferred stop runs.
+func runSystemdSupervisorHost(home string) (int, error) {
 	bin := filepath.Join(home, "multica")
 	id, err := VerifyBinaryFile(bin, "")
 	if err != nil {
-		t.Fatal(err)
+		return 1, err
 	}
 	sup, err := New(Config{
 		Profile:            "sd",
@@ -57,7 +68,7 @@ func TestSystemdSupervisorHostMain(t *testing.T) {
 		MaxConcurrentTasks: 2,
 	})
 	if err != nil {
-		t.Fatal(err)
+		return 1, err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
@@ -65,13 +76,15 @@ func TestSystemdSupervisorHostMain(t *testing.T) {
 	go func() { errCh <- sup.Run(ctx) }()
 	for ctx.Err() == nil {
 		if s := sup.Snapshot(); s.State == StateActive && s.HealthPort > 0 {
-			_ = os.WriteFile(filepath.Join(home, "port"), []byte(strconv.Itoa(s.HealthPort)), 0o600)
+			if err := os.WriteFile(filepath.Join(home, "port"), []byte(strconv.Itoa(s.HealthPort)), 0o600); err != nil {
+				return 1, err
+			}
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	<-errCh
-	os.Exit(0)
+	return 0, nil
 }
 
 func systemctlUser(args ...string) (string, error) {
@@ -90,7 +103,7 @@ func sdShow(t *testing.T, unit, prop string) string {
 
 func sdCgroupPIDs(t *testing.T, controlGroup string) map[int]bool {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join("/sys/fs/cgroup", controlGroup, "cgroup.procs"))
+	raw, err := os.ReadFile(filepath.Join(sdCgroupRoot, controlGroup, "cgroup.procs"))
 	if err != nil {
 		t.Fatalf("read cgroup.procs of %s: %v", controlGroup, err)
 	}

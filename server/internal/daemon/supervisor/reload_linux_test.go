@@ -3,8 +3,12 @@
 package supervisor
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -35,16 +39,24 @@ func newReloadEnv(t *testing.T) *reloadEnv {
 // binary carrying n trailing bytes, which changes its digest but not its code.
 func (e *reloadEnv) install(t *testing.T, n int) {
 	t.Helper()
+	e.copyBinary(t, e.bin, n)
+}
+
+func (e *reloadEnv) copyBinary(t *testing.T, dst string, n int) {
+	t.Helper()
 	data, err := os.ReadFile(e.exe)
 	if err != nil {
 		t.Fatal(err)
 	}
 	data = append(data, []byte(strings.Repeat("\x00", n))...)
-	tmp := e.bin + ".new"
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tmp := dst + ".new"
 	if err := os.WriteFile(tmp, data, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Rename(tmp, e.bin); err != nil {
+	if err := os.Rename(tmp, dst); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -66,11 +78,6 @@ func (e *reloadEnv) fire(t *testing.T) {
 	if err := os.WriteFile(e.trigger, []byte("1"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func (e *reloadEnv) reset(t *testing.T) {
-	t.Helper()
-	_ = os.Remove(e.trigger)
 }
 
 func TestWorkerReloadRequestHandsOverToTheBinaryOnDisk(t *testing.T) {
@@ -238,5 +245,178 @@ func TestHealthContractUnchangedAcrossWorkerReload(t *testing.T) {
 	}
 	if after["drainer_generation"] == nil {
 		t.Errorf("the old worker is not listed as a drainer: %v", after)
+	}
+}
+
+// A package manager upgrade replaces the install directory and retargets the
+// stable path. The reload follows the stable path at request time: the
+// directory the supervisor started from is gone and must not be hashed.
+func TestWorkerReloadFollowsAStableInstallPathAcrossAnUpgrade(t *testing.T) {
+	e := newReloadEnv(t)
+	oldKeg := filepath.Join(e.home, "keg-1", "multica")
+	newKeg := filepath.Join(e.home, "keg-2", "multica")
+	stable := filepath.Join(e.home, "stable")
+	e.copyBinary(t, oldKeg, 0)
+	if err := os.Symlink(oldKeg, stable); err != nil {
+		t.Fatal(err)
+	}
+	id, err := VerifyBinaryFile(oldKeg, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := e.config(t)
+	cfg.WorkerBinary, cfg.ExpectedHash = oldKeg, id.Digest
+	cfg.ResolveWorkerBinary = func() (string, error) { return filepath.EvalSymlinks(stable) }
+	r := startHo(t, cfg)
+
+	// Upgrade: install the new version, retarget the stable path, remove the old.
+	e.copyBinary(t, newKeg, 17)
+	tmp := stable + ".tmp"
+	if err := os.Symlink(newKeg, tmp); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, stable); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Dir(oldKeg)); err != nil {
+		t.Fatal(err)
+	}
+	e.fire(t)
+
+	rec := r.waitReceipt(1, 20*time.Second)
+	if rec.Outcome != HandoverCompleted {
+		t.Fatalf("outcome = %q (%s), want completed", rec.Outcome, rec.Reason)
+	}
+	want, err := VerifyBinaryFile(newKeg, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Target.WorkerBinary != newKeg || rec.Target.ExpectedHash != want.Digest {
+		t.Fatalf("target = %+v, want the retargeted install %s@%s", rec.Target, newKeg, want.Digest)
+	}
+	if got := r.sup.Snapshot().ActiveWorker.BinaryDigest; got != want.Digest {
+		t.Fatalf("active digest = %s, want %s", got, want.Digest)
+	}
+}
+
+// A stable path that cannot be resolved is an error to the worker, which keeps
+// serving and asks again; it never starts anything.
+func TestWorkerReloadResolveFailureStartsNothing(t *testing.T) {
+	e := newReloadEnv(t)
+	cfg := e.config(t)
+	cfg.ResolveWorkerBinary = func() (string, error) { return "", os.ErrNotExist }
+	r := startHo(t, cfg)
+	e.fire(t)
+	hoWait(t, 10*time.Second, "worker's request answered", func() bool {
+		return hoHas(hoReadEvents(t, e.events), "W", "reload-error")
+	})
+	if snap := r.sup.Snapshot(); len(snap.Handovers) != 0 || snap.Candidate != nil || snap.PendingTarget != nil {
+		t.Fatalf("an unresolvable binary started a handover: %+v", snap)
+	}
+}
+
+// healthFixturePath is the post-reload /health payload Desktop's TypeScript
+// tests read. The test below keeps it honest: same keys, same JSON types.
+const healthFixturePath = "../../../../apps/desktop/src/main/__fixtures__/supervisor-health-after-reload.json"
+
+func jsonKinds(m map[string]any) map[string]string {
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		switch v.(type) {
+		case nil:
+			out[k] = "null"
+		case bool:
+			out[k] = "bool"
+		case float64:
+			out[k] = "number"
+		case string:
+			out[k] = "string"
+		case []any:
+			out[k] = "array"
+		default:
+			out[k] = "object"
+		}
+	}
+	return out
+}
+
+// After a worker-requested reload, with a task held on each generation,
+// `daemon stop` (Desktop's quit and stop path) posts /shutdown and every
+// generation drains: both workers run their cleanup, no process outlives it,
+// and the exit receipt is a clean stop that a waiting stop reads under the lock.
+func TestShutdownAfterWorkerReloadDrainsBothGenerations(t *testing.T) {
+	e := newReloadEnv(t)
+	var exitErr error
+	var lockHeldAtExit bool
+	exited := make(chan struct{})
+	cfg := e.config(t, hoHoldUniqueEnv+"=task", hoPublishEnv+"=1")
+	cfg.Profile = "reload"
+	cfg.CLIVersion = "v-reload"
+	cfg.OnExit = func(err error) {
+		exitErr = err
+		if lock, lerr := acquireExclusiveLock(filepath.Join(e.state, "daemon.lock")); lerr == nil {
+			lock.Close()
+		} else {
+			lockHeldAtExit = true
+		}
+		close(exited)
+	}
+	r := startHo(t, cfg)
+	hoWaitEvent(t, e.events, "W", "task-start")
+	old := r.sup.Snapshot().ActiveWorker
+
+	e.install(t, 19)
+	e.fire(t)
+	if rec := r.waitReceipt(1, 20*time.Second); rec.Outcome != HandoverCompleted {
+		t.Fatalf("reload = %q (%s)", rec.Outcome, rec.Reason)
+	}
+	hoWait(t, 10*time.Second, "a task on each generation", func() bool {
+		return hoCount(hoReadEvents(t, e.events), "W", "task-start") == 2
+	})
+	snap := r.sup.Snapshot()
+	if snap.Drainer == nil || snap.Drainer.GenerationID != old.GenerationID {
+		t.Fatalf("old worker is not the drainer: %+v", snap.Drainer)
+	}
+	health := getHealth(t, snap.HealthPort)
+	if health["active_task_count"] != float64(2) {
+		t.Fatalf("active_task_count = %v, want the tasks of both generations", health["active_task_count"])
+	}
+
+	// What Desktop reads after the reload has the shape its tests pin.
+	raw, err := os.ReadFile(healthFixturePath)
+	if err != nil {
+		t.Fatalf("read Desktop health fixture: %v", err)
+	}
+	var fixture map[string]any
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	live := jsonKinds(health)
+	for key, kind := range jsonKinds(fixture) {
+		if got, ok := live[key]; !ok || got != kind {
+			t.Errorf("fixture field %q is %s, live health has %q (present=%v): update the fixture", key, kind, got, ok)
+		}
+	}
+
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+	resp, err := client.Post("http://127.0.0.1:"+strconv.Itoa(snap.HealthPort)+"/shutdown", "application/json", nil)
+	if err != nil {
+		t.Fatalf("POST /shutdown: %v", err)
+	}
+	resp.Body.Close()
+	select {
+	case <-exited:
+	case <-time.After(20 * time.Second):
+		t.Fatal("supervisor did not stop")
+	}
+	if exitErr != context.Canceled { //nolint:errorlint // exactly Canceled means every generation stopped cleanly
+		t.Errorf("exit receipt = %v, want a clean stop", exitErr)
+	}
+	if !lockHeldAtExit {
+		t.Error("profile lock released before the exit receipt")
+	}
+	hoWait(t, 10*time.Second, "worker processes gone", func() bool { return len(hoWorkerPIDs(t)) == 0 })
+	if got := hoCount(hoReadEvents(t, e.events), "W", "shutdown"); got != 2 {
+		t.Errorf("cleanup ran %d times, want once per generation (2)", got)
 	}
 }

@@ -109,7 +109,8 @@ func (s *Supervisor) queueHandoverLocked(target Target) {
 }
 
 // requestReload serves a worker's request to move to the binary now on disk.
-// The target is always the supervisor's own worker binary and arguments: a
+// The target is always the supervisor's own worker binary (re-resolved per
+// request, see Config.ResolveWorkerBinary) and arguments: a
 // worker only says that it wants a reload, never what to run. Only the active
 // worker may ask, so a drainer or an unused candidate cannot move the profile.
 //
@@ -129,7 +130,14 @@ func (s *Supervisor) requestReload(genID string) (HandoverRequestResult, error) 
 	if active == nil || active.GenerationID != genID {
 		return declined("not the active worker")
 	}
-	id, err := VerifyBinaryFile(s.cfg.WorkerBinary, "")
+	binary := s.cfg.WorkerBinary
+	if s.cfg.ResolveWorkerBinary != nil {
+		var err error
+		if binary, err = s.cfg.ResolveWorkerBinary(); err != nil {
+			return HandoverRequestResult{}, fmt.Errorf("resolve worker binary: %w", err)
+		}
+	}
+	id, err := VerifyBinaryFile(binary, "")
 	if err != nil {
 		return HandoverRequestResult{}, fmt.Errorf("verify worker binary: %w", err)
 	}
@@ -149,7 +157,7 @@ func (s *Supervisor) requestReload(genID string) (HandoverRequestResult, error) 
 	case s.pending != nil && s.pending.target.ExpectedHash == id.Digest:
 		return declined("already pending: a handover to this binary is queued")
 	}
-	s.queueHandoverLocked(Target{WorkerBinary: s.cfg.WorkerBinary, ExpectedHash: id.Digest})
+	s.queueHandoverLocked(Target{WorkerBinary: binary, ExpectedHash: id.Digest})
 	s.wake()
 	return HandoverRequestResult{Requested: true}, nil
 }

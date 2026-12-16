@@ -1,10 +1,9 @@
 package supervisor
 
 import (
+	"errors"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -14,12 +13,9 @@ import (
 // handler live in Linux-only files. This proves, per target, that a Darwin or
 // Windows build compiles the stub instead, so no overlap can activate there.
 func TestOverlapMachineryIsLinuxOnly(t *testing.T) {
-	goBin := filepath.Join(runtime.GOROOT(), "bin", "go")
-	if _, err := os.Stat(goBin); err != nil {
-		var lerr error
-		if goBin, lerr = exec.LookPath("go"); lerr != nil {
-			t.Skip("NOT RUN: no go tool to list the files of another GOOS")
-		}
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		t.Skip("NOT RUN: no go tool to list the files of another GOOS")
 	}
 	linuxOnly := []string{"supervisor_linux.go", "handover_linux.go", "channel_linux.go", "identity_linux.go"}
 	for _, goos := range []string{"darwin", "windows"} {
@@ -29,7 +25,8 @@ func TestOverlapMachineryIsLinuxOnly(t *testing.T) {
 			out, err := cmd.Output()
 			if err != nil {
 				var stderr []byte
-				if ee, ok := err.(*exec.ExitError); ok {
+				var ee *exec.ExitError
+				if errors.As(err, &ee) {
 					stderr = ee.Stderr
 				}
 				t.Fatalf("go list for %s: %v: %s", goos, err, stderr)
