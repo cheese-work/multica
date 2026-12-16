@@ -315,23 +315,52 @@ func LockWIPOwner(ctx context.Context, q *db.Queries, ownerID pgtype.UUID) error
 // blocks one of the owner's started issues pass and are audited. With the cap
 // off, or without an owner, it admits.
 func AdmitWIPStart(ctx context.Context, q *db.Queries, issue db.Issue, ownerID pgtype.UUID, priority string) error {
-	if !ownerID.Valid {
+	bypass, err := decideWIPStart(ctx, q, issue, ownerID, priority)
+	if err != nil || bypass == nil {
+		return err
+	}
+	return bypass.Audit(ctx, q, issue)
+}
+
+// WIPBypass is an admitted start that passed the cap by an exception and still
+// has to be audited as wip_cap_bypass.
+type WIPBypass struct {
+	reason   string
+	limit    int
+	inFlight int64
+	ownerID  pgtype.UUID
+}
+
+// Audit records the bypass on issue. The activity row references the issue, so
+// the issue must exist in the transaction.
+func (b *WIPBypass) Audit(ctx context.Context, q *db.Queries, issue db.Issue) error {
+	if b == nil {
 		return nil
+	}
+	return auditWIPBypass(ctx, q, issue, b.reason, b.limit, b.inFlight, b.ownerID, pgtype.UUID{})
+}
+
+// decideWIPStart is the admission decision without the audit write. It returns
+// *ErrWIPFull at the cap, a non-nil bypass for an exception to audit, and nil
+// when the start is admitted within the cap.
+func decideWIPStart(ctx context.Context, q *db.Queries, issue db.Issue, ownerID pgtype.UUID, priority string) (*WIPBypass, error) {
+	if !ownerID.Valid {
+		return nil, nil
 	}
 	ws, err := q.GetWorkspace(ctx, issue.WorkspaceID)
 	if err != nil {
-		return fmt.Errorf("load workspace for wip cap: %w", err)
+		return nil, fmt.Errorf("load workspace for wip cap: %w", err)
 	}
 	cap := WIPCapFromSettings(ws.Settings)
 	if !cap.enabled() {
-		return nil
+		return nil, nil
 	}
 	n, err := countWIPInFlight(ctx, q, issue.WorkspaceID, ownerID, pgtype.UUID{}, cap, false)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if n < int64(cap.Limit) {
-		return nil
+		return nil, nil
 	}
 	reason := ""
 	switch {
@@ -340,16 +369,34 @@ func AdmitWIPStart(ctx context.Context, q *db.Queries, issue db.Issue, ownerID p
 	default:
 		unblocks, err := q.IssueUnblocksOwnerWIP(ctx, db.IssueUnblocksOwnerWIPParams{IssueID: issue.ID, OwnerID: ownerID})
 		if err != nil {
-			return fmt.Errorf("check wip unblock: %w", err)
+			return nil, fmt.Errorf("check wip unblock: %w", err)
 		}
 		if unblocks {
 			reason = "unblocks_owner_wip"
 		}
 	}
 	if reason == "" {
-		return &ErrWIPFull{Limit: cap.Limit, InFlight: n, OwnerID: ownerID}
+		return nil, &ErrWIPFull{Limit: cap.Limit, InFlight: n, OwnerID: ownerID}
 	}
-	return auditWIPBypass(ctx, q, issue, reason, cap.Limit, n, ownerID, pgtype.UUID{})
+	return &WIPBypass{reason: reason, limit: cap.Limit, inFlight: n, ownerID: ownerID}, nil
+}
+
+// AdmitWIPCreate gates an agent's create of an issue directly in a started
+// status, the same start AdmitWIPStart gates on a status move. It must run in
+// the create's transaction before the row is inserted, so the new issue does
+// not count against itself. Unstarted and terminal statuses, creates without an
+// agent assignee, and a cap that is off are admitted. It returns *ErrWIPFull at
+// the cap. An urgent create passes with a *WIPBypass: the caller audits it with
+// Audit once the issue row exists, because the activity row references it.
+func AdmitWIPCreate(ctx context.Context, q *db.Queries, workspaceID, issueID pgtype.UUID, status string, assigneeType pgtype.Text, assigneeID pgtype.UUID, priority string) (*WIPBypass, error) {
+	owner := WIPStartOwner(assigneeType, assigneeID)
+	if !owner.Valid || issuestatus.Category(ctx, q, workspaceID, status) != issuestatus.CategoryStarted {
+		return nil, nil
+	}
+	if err := LockWIPOwner(ctx, q, owner); err != nil {
+		return nil, err
+	}
+	return decideWIPStart(ctx, q, db.Issue{ID: issueID, WorkspaceID: workspaceID}, owner, priority)
 }
 
 // ReleaseWIPHeld wakes the runtimes of the workspace's held runs after an

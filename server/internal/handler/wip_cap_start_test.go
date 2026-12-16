@@ -291,3 +291,86 @@ func TestRouteStartAtOwnerCapIsRefused(t *testing.T) {
 		t.Fatalf("refused route changed the row: status %s stamped %v", status, stamped)
 	}
 }
+
+// An agent that creates an issue directly in a started status is a start too:
+// it takes the assignee's slot, so the cap gates it like a status move.
+func (f wipStartFixture) agentCreate(title, status string, over map[string]any) *http.Request {
+	body := map[string]any{"title": title, "status": status, "assignee_type": "agent", "assignee_id": f.agentID}
+	for k, v := range over {
+		body[k] = v
+	}
+	return f.agentRequest(http.MethodPost, "/api/issues?workspace_id="+testWorkspaceID, body)
+}
+
+func issuesTitled(t *testing.T, title string) int {
+	t.Helper()
+	var n int
+	dbfx.QueryRow(t, `SELECT count(*) FROM issue WHERE workspace_id = $1 AND title = $2`, testWorkspaceID, title).Scan(&n)
+	return n
+}
+
+func TestAgentCreateInStartedStatusAtOwnerCapIsRefused(t *testing.T) {
+	f := newWIPStartFixture(t, 1)
+	for _, status := range []string{"in_progress", "in_review", "blocked"} {
+		title := "created-" + status + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+		var got struct {
+			Code string `json:"code"`
+		}
+		testutil.Call(t, testHandler.CreateIssue, f.agentCreate(title, status, nil)).Want(http.StatusConflict).JSON(&got)
+		if got.Code != "wip_full" {
+			t.Fatalf("%s: code = %q, want wip_full", status, got.Code)
+		}
+		if n := issuesTitled(t, title); n != 0 {
+			t.Fatalf("%s: refused create left %d rows", status, n)
+		}
+	}
+}
+
+func TestAgentCreateInUnstartedStatusAtOwnerCapIsNotGated(t *testing.T) {
+	f := newWIPStartFixture(t, 1)
+	for _, status := range []string{"todo", "backlog"} {
+		testutil.Call(t, testHandler.CreateIssue, f.agentCreate("unstarted-"+status+"-"+strconv.FormatInt(time.Now().UnixNano(), 36), status, nil)).Want(http.StatusCreated)
+	}
+}
+
+func TestAgentCreateInStartedStatusUnderCapIsStampedAndTakesTheSlot(t *testing.T) {
+	f := newWIPStartFixture(t, 2)
+	title := "under-cap-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	var created struct {
+		ID string `json:"id"`
+	}
+	testutil.Call(t, testHandler.CreateIssue, f.agentCreate(title, "in_progress", nil)).Want(http.StatusCreated).JSON(&created)
+	if status, stamped, owner := wipRow(t, created.ID); status != "in_progress" || !stamped || owner != f.agentID {
+		t.Fatalf("created start: status %s stamped %v owner %s, want in_progress, stamped, owner %s", status, stamped, owner, f.agentID)
+	}
+	// The owner now holds both slots: the next created start is refused.
+	testutil.Call(t, testHandler.CreateIssue, f.agentCreate("over-cap-"+title, "in_progress", nil)).Want(http.StatusConflict)
+}
+
+func TestAgentCreateInStartedStatusBypassesForUrgentAndAudits(t *testing.T) {
+	f := newWIPStartFixture(t, 1)
+	var created struct {
+		ID string `json:"id"`
+	}
+	testutil.Call(t, testHandler.CreateIssue, f.agentCreate("urgent-create-"+strconv.FormatInt(time.Now().UnixNano(), 36), "in_progress", map[string]any{"priority": "urgent"})).Want(http.StatusCreated).JSON(&created)
+	var n int
+	dbfx.QueryRow(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'wip_cap_bypass'`, created.ID).Scan(&n)
+	if n != 1 {
+		t.Fatalf("wip_cap_bypass rows = %d, want 1", n)
+	}
+}
+
+func TestMemberCreateInStartedStatusAtOwnerCapIsStampedAndCounted(t *testing.T) {
+	f := newWIPStartFixture(t, 1)
+	var created struct {
+		ID string `json:"id"`
+	}
+	req := newRequest(http.MethodPost, "/api/issues?workspace_id="+testWorkspaceID, map[string]any{
+		"title": "member-create-" + strconv.FormatInt(time.Now().UnixNano(), 36), "status": "in_progress",
+		"assignee_type": "agent", "assignee_id": f.agentID,
+	})
+	testutil.Call(t, testHandler.CreateIssue, req).Want(http.StatusCreated).JSON(&created)
+	if status, stamped, owner := wipRow(t, created.ID); status != "in_progress" || !stamped || owner != f.agentID {
+		t.Fatalf("member create: status %s stamped %v owner %s", status, stamped, owner)
+	}
+}

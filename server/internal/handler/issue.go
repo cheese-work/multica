@@ -5774,6 +5774,9 @@ func (h *Handler) CreateIssue(w http.ResponseWriter, r *http.Request) {
 	if writeAgentIssueStatusError(w, err) {
 		return
 	}
+	if writeWIPFullError(w, err) {
+		return
+	}
 	var handoffErr *createHandoffError
 	if errors.As(err, &handoffErr) {
 		writeError(w, handoffErr.status, handoffErr.message)
