@@ -61,6 +61,62 @@ func (q *Queries) GetAskRecoveryNoticeByComment(ctx context.Context, arg GetAskR
 	return i, err
 }
 
+const getLatestTaskCommentOnIssue = `-- name: GetLatestTaskCommentOnIssue :one
+SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id, actor_source, actor_source_label FROM comment
+WHERE workspace_id = $1 AND issue_id = $2 AND source_task_id = $3 AND deleted_at IS NULL
+ORDER BY created_at DESC, id DESC
+LIMIT 1
+`
+
+type GetLatestTaskCommentOnIssueParams struct {
+	WorkspaceID  pgtype.UUID `json:"workspace_id"`
+	IssueID      pgtype.UUID `json:"issue_id"`
+	SourceTaskID pgtype.UUID `json:"source_task_id"`
+}
+
+// The newest live comment the run posted on the issue: the thread it was in.
+func (q *Queries) GetLatestTaskCommentOnIssue(ctx context.Context, arg GetLatestTaskCommentOnIssueParams) (Comment, error) {
+	row := q.db.QueryRow(ctx, getLatestTaskCommentOnIssue, arg.WorkspaceID, arg.IssueID, arg.SourceTaskID)
+	var i Comment
+	err := row.Scan(
+		&i.ID,
+		&i.IssueID,
+		&i.AuthorType,
+		&i.AuthorID,
+		&i.Content,
+		&i.Type,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ParentID,
+		&i.WorkspaceID,
+		&i.ResolvedAt,
+		&i.ResolvedByType,
+		&i.ResolvedByID,
+		&i.SourceTaskID,
+		&i.QuickActionID,
+		&i.ViaPluginID,
+		&i.Revision,
+		&i.RecoverySettledAt,
+		&i.DeletedAt,
+		&i.SuppressedAgentIds,
+		&i.DecisionRequestID,
+		&i.DecisionAnswerID,
+		&i.DecisionIntentID,
+		&i.DecisionCommentKind,
+		&i.GithubNotifyOnly,
+		&i.TaintIds,
+		&i.ExternalRead,
+		&i.NotifyOnly,
+		&i.AskSourceRootID,
+		&i.PinnedAt,
+		&i.PinnedByType,
+		&i.PinnedByID,
+		&i.ActorSource,
+		&i.ActorSourceLabel,
+	)
+	return i, err
+}
+
 const insertAskRecoveryNotice = `-- name: InsertAskRecoveryNotice :one
 INSERT INTO ask_recovery_notice (id, workspace_id, issue_id, event_id, member_id, chat_session_id, chat_message_id, comment_id)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
@@ -306,6 +362,52 @@ WHERE id = $1 AND state = 'delivered'
 func (q *Queries) MarkAskRecoveryNoticeAnswered(ctx context.Context, id pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, markAskRecoveryNoticeAnswered, id)
 	return err
+}
+
+const memberPingOpenOnIssue = `-- name: MemberPingOpenOnIssue :one
+WITH answered AS (
+  SELECT GREATEST(
+    COALESCE((SELECT max(comment.created_at) FROM comment
+      WHERE comment.workspace_id = $1 AND comment.issue_id = $2
+        AND comment.author_type = 'member' AND comment.author_id = $3 AND comment.deleted_at IS NULL), '-infinity'::timestamptz),
+    COALESCE((SELECT max(answer.effective_at) FROM decision_answer answer
+      JOIN decision_request request ON request.id = answer.decision_request_id
+      WHERE request.workspace_id = $1 AND request.issue_id = $2
+        AND request.human_user_id = $3), '-infinity'::timestamptz)
+  ) AS at
+)
+SELECT (
+  EXISTS (SELECT 1 FROM decision_request request
+    WHERE request.workspace_id = $1 AND request.issue_id = $2
+      AND request.human_user_id = $3 AND request.status = 'open')
+  OR EXISTS (SELECT 1 FROM ask_recovery_notice notice, answered
+    WHERE notice.workspace_id = $1 AND notice.issue_id = $2
+      AND notice.member_id = $3 AND notice.state = 'delivered' AND notice.delivered_at > answered.at)
+  OR EXISTS (SELECT 1 FROM comment, answered
+    WHERE comment.workspace_id = $1 AND comment.issue_id = $2
+      AND comment.author_type = 'agent' AND comment.deleted_at IS NULL AND comment.created_at > answered.at
+      AND comment.decision_intent_id IS NULL AND comment.decision_request_id IS NULL
+      AND comment.content ILIKE '%mention://member/' || $3::uuid::text || '%')
+)::boolean AS open
+`
+
+type MemberPingOpenOnIssueParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	IssueID     pgtype.UUID `json:"issue_id"`
+	MemberID    pgtype.UUID `json:"member_id"`
+}
+
+// One tag per ask (CHE-10352): true when the member was already pinged on the
+// issue and has not answered since. A ping is an open decision card for the
+// member, a delivered recovery notice, or a live agent comment that links the
+// member (an intent or card comment is not a ping: it waits for the card). The member answers with a comment of their own or a decision answer;
+// a notice or comment older than the answer is closed. A later ping or recovery
+// notice for the same person and issue would repeat the first.
+func (q *Queries) MemberPingOpenOnIssue(ctx context.Context, arg MemberPingOpenOnIssueParams) (bool, error) {
+	row := q.db.QueryRow(ctx, memberPingOpenOnIssue, arg.WorkspaceID, arg.IssueID, arg.MemberID)
+	var open bool
+	err := row.Scan(&open)
+	return open, err
 }
 
 const serveAskGuardEvent = `-- name: ServeAskGuardEvent :execrows

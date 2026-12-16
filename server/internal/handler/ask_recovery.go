@@ -145,6 +145,18 @@ func (handler *Handler) deliverAskRecovery(ctx context.Context, listed db.AskGua
 	} else if err != nil {
 		return err
 	}
+	// One tag per ask (CHE-10352): the member was already pinged on this issue
+	// (a card, a notice or an agent comment that links them) and has not answered,
+	// so a notice would tag them again. The event is closed, not repaired.
+	if pinged, err := queries.MemberPingOpenOnIssue(ctx, db.MemberPingOpenOnIssueParams{WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, MemberID: event.MemberID}); err != nil {
+		return err
+	} else if pinged {
+		slog.Info("ask recovery withheld: member already pinged", "event_id", uuidToString(event.ID))
+		if _, err := queries.ServeAskGuardEvent(ctx, db.ServeAskGuardEventParams{ID: event.ID, WorkspaceID: event.WorkspaceID}); err != nil {
+			return err
+		}
+		return transaction.Commit(ctx)
+	}
 	task, err := queries.GetAgentTask(ctx, event.TaskID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return repair(askRecoveryNoAgent)
@@ -165,8 +177,12 @@ func (handler *Handler) deliverAskRecovery(ctx context.Context, listed db.AskGua
 	}
 	identifier := fmt.Sprintf("%s-%d", workspace.IssuePrefix, issue.Number)
 	content := askRecoveryContent(identifier, uuidToString(issue.ID), source)
+	parent, err := askRecoveryThreadParent(ctx, queries, event)
+	if err != nil {
+		return err
+	}
 	sent, err := handler.writeMemberNotice(ctx, queries, memberNotice{
-		Issue: issue, Agent: agent, MemberID: event.MemberID, Content: content,
+		Issue: issue, Agent: agent, MemberID: event.MemberID, Content: content, ParentID: parent,
 		Kind: protocol.ChatMessageKindAskRecovery, AuthorType: "agent", AuthorID: agent.ID,
 		Link: func(commentID, messageID, sessionID pgtype.UUID) (string, pgtype.UUID, error) {
 			notice, err := queries.InsertAskRecoveryNotice(ctx, db.InsertAskRecoveryNoticeParams{ID: dbid.NewV7(), WorkspaceID: event.WorkspaceID, IssueID: issue.ID, EventID: event.ID, MemberID: event.MemberID, ChatSessionID: sessionID, ChatMessageID: messageID, CommentID: commentID})
@@ -193,13 +209,61 @@ func (handler *Handler) deliverAskRecovery(ctx context.Context, listed db.AskGua
 	return askRecoveryFaultAt("after_commit")
 }
 
+// askRecoveryThreadParent returns the thread a recovery notice joins, so it never
+// opens a second top-level thread beside the one the ask is in (CHE-10352). It is
+// the root of the comment the event is about, else the root of the thread the
+// run last commented in; invalid when the run only wrote top-level comments.
+func askRecoveryThreadParent(ctx context.Context, queries *db.Queries, event db.AskGuardEvent) (pgtype.UUID, error) {
+	var from db.Comment
+	aboutEvent := false
+	if event.CommentID.Valid {
+		comment, err := queries.GetComment(ctx, event.CommentID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return pgtype.UUID{}, err
+		}
+		if err == nil && comment.IssueID == event.IssueID && !comment.DeletedAt.Valid {
+			from, aboutEvent = comment, true
+		}
+	}
+	if !from.ID.Valid {
+		comment, err := queries.GetLatestTaskCommentOnIssue(ctx, db.GetLatestTaskCommentOnIssueParams{WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, SourceTaskID: event.TaskID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return pgtype.UUID{}, nil
+		}
+		if err != nil {
+			return pgtype.UUID{}, err
+		}
+		from = comment
+	}
+	if !aboutEvent && !from.ParentID.Valid {
+		return pgtype.UUID{}, nil
+	}
+	root := from
+	for range 64 {
+		if !root.ParentID.Valid {
+			return root.ID, nil
+		}
+		parent, err := queries.GetComment(ctx, root.ParentID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return root.ID, nil
+		}
+		if err != nil {
+			return pgtype.UUID{}, err
+		}
+		root = parent
+	}
+	return pgtype.UUID{}, nil
+}
+
 // memberNotice is one notice to one member: an issue comment, a message in the
 // member's decision DM for the issue's topic, and a mandatory inbox item.
 type memberNotice struct {
-	Issue      db.Issue
-	Agent      db.Agent // owns the DM lane when the topic has no DM yet
-	MemberID   pgtype.UUID
-	Content    string
+	Issue    db.Issue
+	Agent    db.Agent // owns the DM lane when the topic has no DM yet
+	MemberID pgtype.UUID
+	Content  string
+	// ParentID is the thread root the issue comment joins; invalid starts a new thread.
+	ParentID   pgtype.UUID
 	Kind       string // chat message kind
 	AuthorType string // comment author; the inbox actor is the same
 	AuthorID   pgtype.UUID
@@ -236,7 +300,7 @@ func (handler *Handler) writeMemberNotice(ctx context.Context, queries *db.Queri
 			return sentMemberNotice{}, err
 		}
 	}
-	commentRow, err := queries.CreateComment(ctx, db.CreateCommentParams{ID: dbid.NewV7(), IssueID: issue.ID, WorkspaceID: issue.WorkspaceID, AuthorType: n.AuthorType, AuthorID: n.AuthorID, Content: n.Content, Type: "comment"})
+	commentRow, err := queries.CreateComment(ctx, db.CreateCommentParams{ID: dbid.NewV7(), IssueID: issue.ID, WorkspaceID: issue.WorkspaceID, AuthorType: n.AuthorType, AuthorID: n.AuthorID, ParentID: n.ParentID, Content: n.Content, Type: "comment"})
 	if err != nil {
 		return sentMemberNotice{}, err
 	}
