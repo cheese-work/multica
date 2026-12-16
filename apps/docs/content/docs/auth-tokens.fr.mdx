@@ -80,6 +80,7 @@ Un PAT peut être créé avec une liste `scopes`. Un PAT à portée limitée n'o
 | `decisions:feed` | `GET /api/decisions/feed` et son accusé de réception |
 | `decisions:ci_request` | `POST /api/decisions/ci` |
 | `decisions:read` | `GET /api/decisions/{id}/state` |
+| `decisions:jev_answer` | `POST /api/decisions/{id}/jev-answer` |
 
 `decisions:ci_request` permet à un job de CI, qui n'a aucune tâche d'agent en cours, d'ouvrir une carte de décision. La carte est toujours de classe `deploy`, pour le ticket nommé et le membre nommé (`for`). Le corps contient un `ask` structuré, un `candidate_sha` (7 à 64 chiffres hexadécimaux) et un `candidate_at` (heure du commit, RFC 3339). Il ne contient ni `action` ni cartes couvertes.
 
@@ -102,6 +103,8 @@ curl -X POST https://api.multica.ai/api/decisions/ci \
 - Un SHA plus récent (selon `candidate_at`) retire la carte ouverte plus ancienne de ce ticket.
 - Un SHA plus ancien après un plus récent renvoie `409` et ne crée rien.
 - Tout autre identifiant, un PAT sans la portée, ou un PAT dont l'utilisateur n'est pas propriétaire de l'espace de travail renvoie `403`.
+
+`decisions:jev_answer` permet à la tâche récurrente de décision, qui n'a aucune tâche d'agent en cours, de régler une carte de décision réversible ouverte, en tant qu'agent décideur enregistré. La route ne lit jamais d'agent dans la requête : la réponse est enregistrée au nom de l'agent que le propriétaire de l'espace de travail a enregistré dans `agent_decisions_jev`, sans utilisateur ni tâche. Toutes les barrières du décideur restent en vigueur : mode live, décisions d'agent activées et non arrêtées, classe `reversible`, décision posée et encore ouverte, option présente sur la carte, une seule réponse par carte. Un refus renvoie `403`, `409` ou `400` avec le code `jev_answer_refused`. Chaque appel accepté est journalisé avec l'utilisateur du jeton et l'agent. Les réponses peuvent être annulées pendant le délai d'annulation de l'espace de travail.
 
 `decisions:read` permet à un job de CI de lire ce qu'est devenue une décision d'action, par exemple `doop.deploy_lift` (version 1, paramètres `marker_value` et `repo`). Seule l'approbation par passkey du propriétaire de l'espace de travail répond à cette action. La route est en lecture seule et se base sur l'identifiant de la décision (requête).
 
