@@ -181,7 +181,7 @@ Rows in a cycle are ordered as one unit in [UPSTREAM-READINESS.md](UPSTREAM-READ
 | D14 | D06 | hard | server/internal/service/provider_failure_guard.go:297 uses RecordProviderFailureRecoveryParams reservation (D06 layer) |
 | D15 | D21 | hard | server/internal/handler/silence_alert.go:118 calls redact.Prose (server/pkg/redact/redact.go:227) |
 | D19 | W04 | hard | server/internal/handler/idle_started_guard_act.go:173 calls tryMoveIssueOnEdge defined at server/internal/handler/issue_workflow_ci_advance.go:104 |
-| D20 | G04 | hard | server/internal/handler/daemon_preset.go:80 writes ClaimedModel (claimed_model column, migrations/668_governed_vote_task_identity.up.sql:9) |
+| D20 | G04 | hard | server/internal/handler/daemon_preset.go:90 writes ClaimedModel (claimed_model column, migrations/668_governed_vote_task_identity.up.sql:9) |
 | D22 | D02 | soft | server/internal/daemon/daemon.go:5072 builds the update progress reporter inside the daemon update flow; without D02 there is no update flow to report on |
 | D23 | D06 | hard | server/internal/service/task.go:6156 trips the breaker when a failed task carries ReasonAgentProviderServerError (classification D06 owns) |
 | D23 | G09 | hard | server/internal/service/provider_breaker.go:95 resolves the agent model to a provider with ResolveModelProvider (provider_hold.go:83) |
