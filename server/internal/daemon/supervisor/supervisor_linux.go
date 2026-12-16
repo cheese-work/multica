@@ -785,18 +785,21 @@ func (s *Supervisor) shutdownWorker(sess *workerSession) error {
 }
 
 // taskTotals reports the single-process daemon's task counters for every
-// generation together, active worker and drainers alike, from the admission
-// budget that charges each claimed task to its generation:
+// generation together, active worker and drainers alike:
 //
-//   - active_task_count: every claimed task, parked or not.
+//   - active_task_count: every claimed task, parked or not, from the admission
+//     budget that charges each task to its generation.
 //   - resource_wait_task_count: tasks parked behind a directory lock.
-//   - running_task_count: provider sessions, which only the worker observes. It
-//     is null here, never zero.
+//   - running_task_count: live provider sessions, summed from the count each
+//     worker reports with its ownership facts.
 //
-// The totals are complete only when every open generation has published
-// complete ownership facts and no claim is in flight. Otherwise a task may
-// exist that the budget does not show, so the active count is reported as at
-// least one, never as no work, and the wait count is null.
+// The budget numbers come from one snapshot that also holds the claims in
+// flight, so a claim that settles while sampling shows as a claim or as a task,
+// never as neither. The totals are complete only when every open generation
+// has published complete facts and its running count, and no claim is in
+// flight. Otherwise a task may exist that the sample does not show: the active
+// count is reported as at least one, never as no work, and the wait and
+// running counts are null.
 func (s *Supervisor) taskTotals() map[string]any {
 	out := map[string]any{"running_task_count": nil}
 	if s.budget == nil {
@@ -806,11 +809,13 @@ func (s *Supervisor) taskTotals() map[string]any {
 		return out
 	}
 	b := s.budget.Snapshot()
-	complete := s.ownership.Union(s.budget, "").Complete
+	factsComplete, runningKnown, running := s.ownership.RunningTotals()
+	complete := factsComplete && runningKnown && b.Reservations == 0
 	active := b.ActiveTotal
 	out["task_totals_complete"] = complete
 	if complete {
 		out["resource_wait_task_count"] = b.ActiveTotal - b.ActiveNonParked
+		out["running_task_count"] = running
 	} else {
 		out["resource_wait_task_count"] = nil
 		active = max(active, 1)

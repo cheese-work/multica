@@ -151,6 +151,18 @@ func TestBuiltCLISupervisorStartStatusStop(t *testing.T) {
 		if err != nil || strings.TrimSpace(string(pidData)) != strconv.Itoa(supPID) {
 			t.Fatalf("daemon.pid = %q (%v), want the supervisor pid %d", pidData, err, supPID)
 		}
+		// The legacy totals are present as numbers and proven once the worker
+		// has published its facts.
+		deadline := time.Now().Add(15 * time.Second)
+		for health["task_totals_complete"] != true && time.Now().Before(deadline) {
+			time.Sleep(100 * time.Millisecond)
+			health = c.status()
+		}
+		for _, key := range []string{"active_task_count", "running_task_count", "resource_wait_task_count"} {
+			if n, ok := health[key].(float64); !ok || n != 0 {
+				t.Fatalf("status %s = %v, want the number 0 for an idle supervised daemon (totals complete: %v)", key, health[key], health["task_totals_complete"])
+			}
+		}
 		gens, _ := health["generations"].([]any)
 		if len(gens) != 1 {
 			t.Fatalf("generations = %v, want exactly the active worker", health["generations"])

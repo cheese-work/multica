@@ -201,8 +201,7 @@ func healthNumber(t *testing.T, health map[string]any, key string) float64 {
 
 // During an overlap the totals cover the active worker and the drainer: every
 // claimed task, and the tasks parked behind a directory lock. What the
-// supervisor cannot observe (provider sessions) is reported as unknown, never
-// as zero.
+// provider-session count is the sum of what each generation reported.
 func TestSupervisorHealthTotalsCoverOverlapGenerations(t *testing.T) {
 	e := newHoEnv(t)
 	cfg := e.config("A", hoHoldTaskEnv+"=task-A", hoParkTaskEnv+"=1", hoPublishEnv+"=1")
@@ -227,8 +226,8 @@ func TestSupervisorHealthTotalsCoverOverlapGenerations(t *testing.T) {
 	if got := healthNumber(t, health, "resource_wait_task_count"); got != 1 {
 		t.Errorf("resource_wait_task_count = %v, want the one parked task of the drainer", got)
 	}
-	if v, present := health["running_task_count"]; !present || v != nil {
-		t.Errorf("running_task_count = %v (present %v), want null: the supervisor cannot observe provider sessions", v, present)
+	if got := healthNumber(t, health, "running_task_count"); got != 2 {
+		t.Errorf("running_task_count = %v, want the sum of both generations' provider sessions (2)", got)
 	}
 	if health["task_totals_complete"] != true {
 		t.Errorf("task_totals_complete = %v, want true with every generation's facts published", health["task_totals_complete"])

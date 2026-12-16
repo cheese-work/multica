@@ -108,7 +108,12 @@ func runHandoverHelperWorker() int {
 			}
 			if os.Getenv(hoPublishEnv) != "" {
 				cctx, cancel := context.WithTimeout(context.Background(), time.Second)
-				err := client.PublishOwnership(cctx, OwnershipFacts{Seq: 1, Complete: true})
+				// A worker that holds a task reports it as a provider session.
+				var running int64
+				if os.Getenv(hoHoldTaskEnv) != "" {
+					running = 1
+				}
+				err := client.PublishOwnership(cctx, OwnershipFacts{Seq: 1, Complete: true, RunningTasks: &running})
 				cancel()
 				if err != nil {
 					ev("publish-error " + err.Error())
