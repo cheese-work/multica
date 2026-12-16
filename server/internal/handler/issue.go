@@ -6791,7 +6791,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		statusRec.comment, statusRec.attach = commentSeed, attached
 		statusRec.operation = operation
 		if actorType == "agent" {
-			statusRec.waitNotice = h.typedWaitingMoveNotice(r, prevIssue, req.WaitingOn)
+			statusRec.waitNotice = h.typedWaitingMoveNotice(r, prevIssue, req.WaitingOn, handed.agent != "")
 		}
 		if handoff != nil && handed.agent != "" {
 			armHandoffIntent(statusRec, r, actorType, actorID, existingContext, req.HandoffNote, handed.write)

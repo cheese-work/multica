@@ -55,7 +55,7 @@ func TestTypedAskCommentSendsOneNotice(t *testing.T) {
 	}
 }
 
-func TestTypedAskNoticePerComment(t *testing.T) {
+func TestTypedAskNoticeOncePerUnansweredAsk(t *testing.T) {
 	setWaitingAudienceMode(t, "warn")
 	f := typedAskFixture(t)
 	f.setStatus(t, "in_review")
@@ -66,8 +66,8 @@ func TestTypedAskNoticePerComment(t *testing.T) {
 	deliverRecoveries(t)
 	deliverRecoveries(t)
 
-	if n := f.notices(t); n != 2 {
-		t.Fatalf("notices = %d, want 2 (one per --ask comment, none for --no-ask)", n)
+	if n := f.notices(t); n != 1 {
+		t.Fatalf("notices = %d, want 1 (one tag per unanswered ask: the second --ask rides the first notice, --no-ask sends none)", n)
 	}
 }
 
