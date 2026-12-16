@@ -3,9 +3,9 @@
 This is the feature-level record for the 2026-10-23 upstream reconciliation.
 It describes the fork; it does not authorize implementation, merging or deployment.
 
-## Refresh 2026-12-14 (CHE-12848)
+## Refresh 2026-12-16 (CHE-12848)
 
-This refresh moves the upstream sync pin from `v0.15.0` to upstream `main` `05ffe746a861175cee9ba2532cd37bd751b6d8d7` (97 commits after `v0.15.0`, including the `0.15.1` release stamp) against fork `main` `4e5461a4443ac3cfcac3ebd0a220964d98b6bd83` (CHE-12848).
+This candidate refresh tracks upstream `v0.16.0` at `122478446817690efd8a94fa4af77927ed048be3` against fork `main` base `e530342f33c530e223b8171d4f51fe960b408c45` in PR #2844. The existing feature ratings remain from the `v0.15.1` audit. CHE-13336 tracks post-deployment adoption evidence.
 It describes the fork; it does not authorize a PR, merge or deployment.
 
 - Adopted upstream `#12670` (`route_by_instructions` / `#Step`); the fork refuses a write that sets fixed `next`/`back` routes together with `route_by_instructions`, so hard-gate routes are never cleared.

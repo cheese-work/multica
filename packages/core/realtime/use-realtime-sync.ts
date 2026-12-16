@@ -127,7 +127,6 @@ import {
   removePendingChatTask,
 } from "../chat/pending";
 import { resolvePostAuthDestination, useHasOnboarded } from "../paths";
-import { specificEvents } from "./specific-events";
 import type {
   IssueTableFacetsRequest,
   IssueTableQuerySpec,
