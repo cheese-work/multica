@@ -119,6 +119,8 @@ func init() {
 	f.Bool("no-auto-update", false, "Disable periodic CLI self-update (env: MULTICA_DAEMON_AUTO_UPDATE=false)")
 	f.Duration("auto-update-interval", 0, "How often to poll GitHub for a newer release (env: MULTICA_DAEMON_AUTO_UPDATE_INTERVAL)")
 	f.Bool("no-auto-reload", false, "Disable restarting when the multica binary on disk changes version (env: MULTICA_DAEMON_AUTO_RELOAD=false)")
+	f.Bool("supervisor", false, "Run the daemon under a supervisor that hands over between worker generations (Linux only)")
+	_ = f.MarkHidden("supervisor")
 	daemonStopCmd.Flags().Bool("force", false, "Wait for graceful shutdown, then force termination if needed")
 
 	daemonLogsCmd.Flags().BoolP("follow", "f", false, "Follow log output")
@@ -574,6 +576,11 @@ func runDaemonStart(cmd *cobra.Command, _ []string) error {
 	if err := requireHumanLocalDaemonCommand(cmd, "daemon start"); err != nil {
 		return err
 	}
+	if daemonSupervisorRequested(cmd) {
+		if err := requireDaemonSupervisorSupported(cmd); err != nil {
+			return err
+		}
+	}
 	foreground, _ := cmd.Flags().GetBool("foreground")
 	if foreground {
 		return runDaemonForeground(cmd)
@@ -984,6 +991,9 @@ func buildDaemonStartArgs(cmd *cobra.Command) []string {
 	if b, _ := cmd.Flags().GetBool("no-auto-reload"); b {
 		args = append(args, "--no-auto-reload")
 	}
+	if daemonSupervisorRequested(cmd) {
+		args = append(args, "--supervisor")
+	}
 
 	// Forward global persistent flags.
 	if v, _ := cmd.Flags().GetString("server-url"); v != "" {
@@ -1008,6 +1018,11 @@ func runDaemonForeground(cmd *cobra.Command) error {
 	// external supervisor (see syncDaemonAutostartDefault). The hint is
 	// announced only to a watching human (stderr is a terminal).
 	syncDaemonAutostart(profile, logger_pkg.StderrIsTerminal())
+
+	// The opt-in supervisor host. Without the flag nothing below changes.
+	if daemonSupervisorRequested(cmd) {
+		return daemonSupervisorForeground(cmd, profile)
+	}
 
 	// Load the profile config once — several daemon knobs fall back to
 	// values persisted here when both the CLI flag and the env var are
@@ -1789,6 +1804,13 @@ func printDaemonStatusReport(w io.Writer, label string, health map[string]any) {
 	if ws, ok := health["workspaces"].([]any); ok {
 		rows = append(rows, row{"Workspaces", strconv.Itoa(len(ws))})
 	}
+	// Additive: only a supervised daemon reports these.
+	if on, _ := health["supervisor_mode"].(bool); on {
+		rows = append(rows, row{"Mode", "supervisor"})
+		if gens := describeSupervisorGenerations(health); gens != "" {
+			rows = append(rows, row{"Generations", gens})
+		}
+	}
 
 	keyWidth := 0
 	for _, r := range rows {
@@ -1799,6 +1821,27 @@ func printDaemonStatusReport(w io.Writer, label string, health map[string]any) {
 	for _, r := range rows {
 		fmt.Fprintf(w, "%-*s  %s\n", keyWidth+1, r.key+":", r.value)
 	}
+}
+
+// describeSupervisorGenerations lists each worker generation of a supervised
+// daemon as "role (pid N)", and flags a drainer that outlived its stall window.
+func describeSupervisorGenerations(health map[string]any) string {
+	gens, _ := health["generations"].([]any)
+	parts := make([]string, 0, len(gens))
+	for _, g := range gens {
+		gen, _ := g.(map[string]any)
+		role, _ := gen["role"].(string)
+		proc, _ := gen["process"].(map[string]any)
+		if role == "" {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%s (pid %s)", role, formatHealthPID(proc["pid"])))
+	}
+	out := strings.Join(parts, ", ")
+	if stalled, _ := health["drain_stalled"].(bool); stalled {
+		out += "; drain stalled"
+	}
+	return out
 }
 
 // --- daemon logs ---
