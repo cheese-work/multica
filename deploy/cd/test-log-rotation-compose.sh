@@ -74,10 +74,20 @@ check_ab() {
     assert.deepEqual(published(services["frontend-green"], 3000), [["127.0.0.1", "13002", 3000]]);
     assert.equal(services["frontend-blue"].environment.REMOTE_API_URL, "http://backend-blue:8080");
     assert.equal(services["frontend-green"].environment.REMOTE_API_URL, "http://backend-green:8080");
+    // CHE-12839: `compose start` follows depends_on, so a slot must never depend on the
+    // base (pre-A/B) backend/frontend, which would resurrect them on a recovery start.
+    for (const colour of ["blue", "green"]) {
+      assert.deepEqual(Object.keys(services[`frontend-${colour}`].depends_on ?? {}), [`backend-${colour}`],
+        `frontend-${colour} must depend only on backend-${colour}`);
+      for (const dep of Object.keys(services[`backend-${colour}`].depends_on ?? {})) {
+        assert.ok(!["backend", "frontend"].includes(dep), `backend-${colour} must not depend on base ${dep}`);
+      }
+    }
+    assert.deepEqual(Object.keys(services.frontend.depends_on ?? {}), ["backend"], "base frontend is left unchanged");
     assert.deepEqual(Object.keys(services).filter((name) => /^(backend|frontend)-(blue|green)$/.test(name)).sort(), [
       "backend-blue", "backend-green", "frontend-blue", "frontend-green",
     ]);
-  ' || fail "A/B render changed log policy, images, mounts, ports, or slot mapping"
+  ' || fail "A/B render changed log policy, images, mounts, ports, or slot mapping, or depends_on edges"
 }
 
 check_router

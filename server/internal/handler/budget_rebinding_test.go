@@ -359,6 +359,7 @@ var budgetGuardFor = map[string][]string{
 // budgetGuardExempt names callers that cannot change a binding.
 var budgetGuardExempt = map[string]string{
 	"MoveIssue":             "delegates to the UpdateIssue handler, which sets the actor for the guard",
+	"ResumeWIPParkedIssue":  "delegates to the UpdateIssue handler, which sets the actor for the guard",
 	"applyIssueProjectMove": "write tail; its callers are held to loadIssueProjectMove above",
 	"applyProjectSwitch":    "write tail; its callers are held to a price check above",
 }

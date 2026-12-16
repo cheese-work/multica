@@ -16,6 +16,7 @@ import { descriptionPreview } from "./description-preview";
 import { formatDateOnly, isPastDateOnly } from "@multica/core/issues/date";
 import { CalendarClock, CalendarDays } from "@multica/ui/icons";
 import { ActorAvatar } from "../../common/actor-avatar";
+import { AgentWipChipById, IssueWipBadges } from "./wip-state";
 import { CardControl } from "../../common/card-control";
 import { PropertyIcon } from "../../common/property-icon";
 import { useWorkspacePaths, issueRouteRef } from "@multica/core/paths";
@@ -184,6 +185,9 @@ export const BoardCardContent = memo(function BoardCardContent({
       {assigneeName && (
         <span className="min-w-0 truncate text-caption text-foreground">{assigneeName}</span>
       )}
+      {issue.assignee_type === "agent" && issue.assignee_id ? (
+        <AgentWipChipById agentId={issue.assignee_id} className="shrink-0" />
+      ) : null}
     </span>
   ) : (
     <span className="text-caption text-muted-foreground">{t(($) => $.pickers.assignee.trigger_unassigned)}</span>
@@ -243,9 +247,10 @@ export const BoardCardContent = memo(function BoardCardContent({
       {/* Chip row: status + project + labels + PRs + custom property values.
           The status chip renders only for a CUSTOM status — the column header
           already names the category. (MUL-6243) */}
-      {(showCustomStatus || showBudgetChip || showProject || showWorkflow || showLabels || showPullRequests || cardCustomProperties.length > 0) && (
+      {(showCustomStatus || showBudgetChip || showProject || showWorkflow || showLabels || showPullRequests || cardCustomProperties.length > 0 || !!issue.wip?.hold || !!issue.wip?.parked) && (
         <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
           <CustomStatusChip status={issue.status} />
+          <IssueWipBadges issue={issue} />
           <RunBudgetChip issue={issue} />
           {showProject && (
             <span className="inline-flex items-center gap-1 rounded-full bg-muted/60 px-1.5 py-0.5 text-micro text-muted-foreground max-w-[160px]">

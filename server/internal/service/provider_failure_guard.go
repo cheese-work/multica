@@ -339,7 +339,7 @@ func providerSuccessAfter(ctx context.Context, q *db.Queries, failedTaskID pgtyp
 	if err != nil {
 		return time.Time{}, false, fmt.Errorf("load failed provider task agent: %w", err)
 	}
-	provider, ok := ResolveBreakerProvider(agent.Model.String)
+	provider, ok := agentBreakerKey(agent)
 	if !ok {
 		return time.Time{}, false, nil
 	}

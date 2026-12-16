@@ -21,6 +21,8 @@ func init() {
 		"POST /api/agents/{id}/resume":                        "agent.resume",
 		"POST /api/agents/{id}/cancel-tasks":                  "agent.tasks.cancel",
 		"POST /api/agents/mika":                               "agent.create",
+		"PUT /api/agents/{id}/runtime-pool":                   "agent.runtime_pool.set",
+		"PUT /api/runtimes/{runtimeId}/tags":                  "runtime.tags.update",
 	} {
 		auditedRoutes[route] = kind
 		delete(auditPendingL5b, route)

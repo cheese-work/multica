@@ -747,12 +747,23 @@ func debugEnabled() bool {
 	}
 }
 
+// ExitCoder overrides the default tiered process exit code for a command error.
+type ExitCoder interface {
+	error
+	ExitCode() int
+}
+
 // ExitCodeFor maps an error onto a tiered process exit code so callers can
 // branch in scripts: network=2, auth(401/403)=3, not-found(404)=4,
 // validation(400/422)=5, everything else=1.
 func ExitCodeFor(err error) int {
 	if err == nil {
 		return 0
+	}
+
+	var coder ExitCoder
+	if errors.As(err, &coder) {
+		return coder.ExitCode()
 	}
 
 	var netErr *NetworkError

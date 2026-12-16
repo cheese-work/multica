@@ -794,7 +794,7 @@ func (q *Queries) ListLiveDaemonPauses(ctx context.Context, arg ListLiveDaemonPa
 }
 
 const listMachineRuntimes = `-- name: ListMachineRuntimes :many
-SELECT id, workspace_id, daemon_id, name, runtime_mode, provider, status, device_info, metadata, last_seen_at, created_at, updated_at, owner_id, legacy_daemon_id, visibility, profile_id, custom_name, shared_with, max_concurrent_tasks FROM agent_runtime
+SELECT id, workspace_id, daemon_id, name, runtime_mode, provider, status, device_info, metadata, last_seen_at, created_at, updated_at, owner_id, legacy_daemon_id, visibility, profile_id, custom_name, shared_with, max_concurrent_tasks, tags FROM agent_runtime
 WHERE COALESCE(owner_id, workspace_id) = $1 AND daemon_id = $2
 ORDER BY (status = 'online') DESC, last_seen_at DESC NULLS LAST, id
 `
@@ -834,6 +834,7 @@ func (q *Queries) ListMachineRuntimes(ctx context.Context, arg ListMachineRuntim
 			&i.CustomName,
 			&i.SharedWith,
 			&i.MaxConcurrentTasks,
+			&i.Tags,
 		); err != nil {
 			return nil, err
 		}

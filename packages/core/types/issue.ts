@@ -199,6 +199,45 @@ export interface IssueAutopilotOrigin {
   webhook_event?: string;
 }
 
+/**
+ * The hold a full per-owner WIP cap put on an unstarted issue's queued run.
+ * `limit` and `in_flight` are the cap's numbers when the hold was stamped; the
+ * owner's live count is `Agent.wip`.
+ */
+export interface IssueWipHold {
+  reason: string;
+  scope: "owner" | "project" | (string & {});
+  since: string;
+  limit?: number;
+  in_flight?: number;
+  task_id: string;
+  owner_id: string | null;
+}
+
+/** An issue the stale-WIP sweep moved back to backlog and nobody has touched since. */
+export interface IssueWipParked {
+  parked_at: string;
+  /** The status it was parked from; a resume goes back there. */
+  from: string;
+  idle_since: string | null;
+  ttl_hours: number | null;
+  owner_id: string | null;
+  activity_id: string;
+}
+
+/**
+ * WIP state of an issue. Absent on a rendering that did not load it (realtime
+ * payloads, grouped and table rows): absent means "not loaded", never "not
+ * started". Loaded by the issue detail, the issue lists and the update response.
+ */
+export interface IssueWip {
+  /** Null while the issue holds no slot. */
+  started_at: string | null;
+  owner_id: string | null;
+  hold: IssueWipHold | null;
+  parked: IssueWipParked | null;
+}
+
 export interface Issue {
  blocked_by?: IssueBlocker[];
  blocked_count?: number;
@@ -284,6 +323,8 @@ export interface Issue {
    * created_at/updated_at values are second-precision; parse before comparing.
    */
   last_activity_at?: string | null;
+  /** WIP stamp, hold and parked marker (CHE-13096). See `IssueWip`. */
+  wip?: IssueWip;
   /** Present only on issue detail responses for issues created from a comment. */
   source_context?: IssueSourceContext;
   /** Present only on issue detail responses for issues created by an autopilot. */

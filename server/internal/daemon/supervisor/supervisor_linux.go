@@ -11,12 +11,12 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -56,6 +56,27 @@ type Config struct {
 	// ServiceGenerationDone runs after a worker generation's service socket
 	// closes, so profile-owned services can release state it held.
 	ServiceGenerationDone func(genID string)
+
+	// AttemptTimeout is the single budget Quiesce and Activate share for one
+	// handover attempt. Zero means 4 seconds.
+	AttemptTimeout time.Duration
+	// DrainStallAfter is when a drainer is reported as stalled. It is never
+	// killed for it. Zero means 30 minutes.
+	DrainStallAfter time.Duration
+	// LogPath receives every worker's stdout and stderr, one tagged line each.
+	// Empty discards worker output.
+	LogPath string
+	// LogMaxMegabytes, LogMaxBackups and LogMaxLineBytes bound LogPath. Zero
+	// means 50 MB, 3 backups and 16 KiB.
+	LogMaxMegabytes int
+	LogMaxBackups   int
+	LogMaxLineBytes int
+
+	// OnExit runs once at the end of Run with its result, after every worker
+	// generation has been stopped and while the profile lock is still held. A
+	// host uses it to record a final shutdown outcome that a waiting stop reads
+	// the moment the lock is released.
+	OnExit func(runErr error)
 }
 
 type WorkerInfo struct {
@@ -74,6 +95,19 @@ type Snapshot struct {
 	HealthPort   int         `json:"health_port"`
 	Epoch        uint64      `json:"epoch"`
 	ActiveWorker *WorkerInfo `json:"active_worker,omitempty"`
+	// Candidate is the unused worker being prepared or activated.
+	Candidate *WorkerInfo `json:"candidate,omitempty"`
+	// Drainer is the previous active worker finishing its tasks.
+	Drainer *WorkerInfo `json:"drainer,omitempty"`
+	// PendingTarget is the latest requested target not yet started.
+	PendingTarget *Target `json:"pending_target,omitempty"`
+	// Maintenance is true while a maintenance hold blocks activation.
+	Maintenance bool `json:"maintenance,omitempty"`
+	// Handovers lists settled attempts, oldest first.
+	Handovers []HandoverReceipt `json:"handovers,omitempty"`
+	// DrainStalled is true once a drainer outlives Config.DrainStallAfter. The
+	// drainer is never killed for it.
+	DrainStalled bool `json:"drain_stalled,omitempty"`
 }
 
 type controlOp int
@@ -107,6 +141,17 @@ type workerSession struct {
 	ctrlReplyCh   chan Envelope
 	readErrCh     chan struct{}
 	readErr       error
+	// epoch is the latest control epoch granted to this worker; it stamps
+	// every message sent to it.
+	epoch atomic.Uint64
+}
+
+// sessEpoch is the epoch to stamp on a message to sess.
+func (s *Supervisor) sessEpoch(sess *workerSession) uint64 {
+	if e := sess.epoch.Load(); e > 0 {
+		return e
+	}
+	return s.epochs.Current()
 }
 
 func (ws *workerSession) sendEnvelope(msgType MessageType, epoch uint64, payload any) error {
@@ -131,6 +176,18 @@ type Supervisor struct {
 	active    *WorkerInfo
 	startAt   time.Time
 	controlCh chan controlRequest
+
+	// Handover state, guarded by mu.
+	candidate    *WorkerInfo
+	drainer      *WorkerInfo
+	pending      *pendingTarget
+	maintenance  bool
+	drainStalled bool
+	receipts     []HandoverReceipt
+	nextAttempt  uint64
+	kick         chan struct{}
+	sink         *logSink
+	stopRun      context.CancelFunc
 }
 
 func New(cfg Config) (*Supervisor, error) {
@@ -161,6 +218,7 @@ func New(cfg Config) (*Supervisor, error) {
 		ownership: NewOwnershipRegistry(),
 		state:     StateStarting,
 		controlCh: make(chan controlRequest),
+		kick:      make(chan struct{}, 1),
 	}, nil
 }
 
@@ -185,12 +243,28 @@ func (s *Supervisor) Snapshot() Snapshot {
 		cp := *s.active
 		workerCopy = &cp
 	}
-	return Snapshot{
+	snap := Snapshot{
 		State:        s.state,
 		HealthPort:   s.port,
 		Epoch:        s.epochs.Current(),
 		ActiveWorker: workerCopy,
+		Maintenance:  s.maintenance,
+		DrainStalled: s.drainStalled,
+		Handovers:    append([]HandoverReceipt(nil), s.receipts...),
 	}
+	if s.candidate != nil {
+		cp := *s.candidate
+		snap.Candidate = &cp
+	}
+	if s.drainer != nil {
+		cp := *s.drainer
+		snap.Drainer = &cp
+	}
+	if s.pending != nil {
+		cp := s.pending.target
+		snap.PendingTarget = &cp
+	}
+	return snap
 }
 
 func (s *Supervisor) setState(st State) {
@@ -204,7 +278,12 @@ func (s *Supervisor) setState(st State) {
 // the supervisor PID, launches and validates one active worker over an
 // inherited socketpair, and cleanly shuts down the worker before releasing
 // the profile lock.
-func (s *Supervisor) Run(ctx context.Context) error {
+func (s *Supervisor) Run(ctx context.Context) (runErr error) {
+	ctx, stopRun := context.WithCancel(ctx)
+	defer stopRun()
+	s.mu.Lock()
+	s.stopRun = stopRun
+	s.mu.Unlock()
 	if err := os.MkdirAll(s.cfg.StateDir, 0o700); err != nil {
 		return fmt.Errorf("create supervisor state dir: %w", err)
 	}
@@ -214,6 +293,13 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		return err
 	}
 	defer lockFile.Close()
+	// Registered after the lock release so it runs first: the outcome is
+	// final before any waiter can take the lock.
+	defer func() {
+		if s.cfg.OnExit != nil {
+			s.cfg.OnExit(runErr)
+		}
+	}()
 	if s.cfg.StartServices != nil {
 		stop, err := s.cfg.StartServices(ctx)
 		if err != nil {
@@ -262,216 +348,60 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		defer close(srvDone)
 		_ = srv.Serve(ln)
 	}()
+	// Shutdown, not Close: a reply already being written (the /shutdown
+	// answer) finishes before its connection closes.
+	srvClosed := make(chan struct{})
 	go func() {
+		defer close(srvClosed)
 		<-srvCtx.Done()
-		_ = srv.Close()
+		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if srv.Shutdown(sctx) != nil {
+			_ = srv.Close()
+		}
 	}()
 	defer func() {
 		srvCancel()
 		<-srvDone
+		<-srvClosed
 	}()
 
-	buildID, err := VerifyBinaryFile(s.cfg.WorkerBinary, s.cfg.ExpectedHash)
-	if err != nil {
-		return err
-	}
 	supID, err := CurrentProcessIdentity()
 	if err != nil {
 		return fmt.Errorf("read supervisor process identity: %w", err)
 	}
-
-	genID, err := NewGenerationID()
+	sink, err := s.openLogSink()
 	if err != nil {
 		return err
 	}
+	defer sink.Close()
+	s.sink = sink
 
-	parentSock, childSock, err := NewSocketPair()
+	first, err := s.startWorker(ctx, Target{WorkerBinary: s.cfg.WorkerBinary, ExpectedHash: s.cfg.ExpectedHash}, supID, RoleActive)
 	if err != nil {
 		return err
 	}
-	defer parentSock.Close()
-
-	cmd := exec.Command(buildID.ExecPath, s.cfg.WorkerArgs...)
-	env := append([]string(nil), os.Environ()...)
-	env = append(env, s.cfg.WorkerEnv...)
-	env = append(env,
-		WorkerChannelEnv+"=3",
-		WorkerGenIDEnv+"="+genID,
-		WorkerSupervisorPIDEnv+"="+strconv.Itoa(supPID),
-	)
-	cmd.Env = env
-	cmd.ExtraFiles = []*os.File{childSock}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-
-	if err := cmd.Start(); err != nil {
-		_ = childSock.Close()
-		return fmt.Errorf("start worker process: %w", err)
-	}
-	_ = childSock.Close()
-
-	waitCh := make(chan error, 1)
-	goneCh := make(chan struct{})
-	go func() {
-		waitCh <- cmd.Wait()
-		close(goneCh)
-	}()
-
-	var outSeq uint64
-	var inSeq uint64
-	sess := &workerSession{
-		sock:   parentSock,
-		pid:    cmd.Process.Pid,
-		waitCh: waitCh,
-		genID:  genID,
-	}
-
-	cleanupChild := func() error {
-		sess.outSeq = outSeq
-		sess.inSeq = inSeq
-		return s.shutdownWorker(sess)
-	}
-
-	_ = parentSock.SetReadDeadline(time.Now().Add(s.cfg.PrepareTimeout))
-	prepEnv, err := ReadEnvelope(parentSock)
-	_ = parentSock.SetReadDeadline(time.Time{})
-	if err != nil {
-		_ = cleanupChild()
-		return fmt.Errorf("read worker prepared: %w", err)
-	}
-	if err := prepEnv.Validate(genID, 0, inSeq); err != nil {
-		_ = cleanupChild()
-		return err
-	}
-	if prepEnv.Type != MsgPrepared {
-		_ = cleanupChild()
-		return fmt.Errorf("%w: expected %s, got %s", ErrInvalidEnvelope, MsgPrepared, prepEnv.Type)
-	}
-	inSeq = prepEnv.Seq
-
-	var prep PreparedPayload
-	if err := json.Unmarshal(prepEnv.Payload, &prep); err != nil {
-		_ = cleanupChild()
-		return fmt.Errorf("%w: decode prepared payload: %w", ErrInvalidEnvelope, err)
-	}
-	if !prep.Ready {
-		_ = cleanupChild()
-		return errors.New("worker reported not ready during preparation")
-	}
-	if prep.BinaryDigest != buildID.Digest {
-		_ = cleanupChild()
-		return fmt.Errorf("%w: worker reported %s, supervisor verified %s", ErrBuildDigestMismatch, prep.BinaryDigest, buildID.Digest)
-	}
-	workerID, err := ReadProcessIdentity(cmd.Process.Pid)
-	if err != nil {
-		_ = cleanupChild()
-		return fmt.Errorf("read worker process identity: %w", err)
-	}
-	if !workerID.Matches(prep.Worker) {
-		_ = cleanupChild()
-		return fmt.Errorf("worker identity mismatch: proc=%+v, reported=%+v", workerID, prep.Worker)
-	}
-
 	const firstEpoch uint64 = 1
 	if err := s.epochs.ValidateGrant(firstEpoch); err != nil {
-		_ = cleanupChild()
+		s.reapUnused(first)
 		return err
 	}
-
-	receipt := GenerationReceipt{
-		GenerationID: genID,
-		Role:         RoleActive,
-		Epoch:        firstEpoch,
-		Supervisor:   supID,
-		Worker:       workerID,
-		BinaryDigest: buildID.Digest,
-		CreatedAt:    time.Now().UTC().Format(time.RFC3339),
-	}
-	if err := WriteGenerationReceipt(filepath.Join(s.cfg.StateDir, "generations"), receipt); err != nil {
-		_ = cleanupChild()
-		return fmt.Errorf("persist generation receipt: %w", err)
-	}
-
-	outSeq++
-	actEnv, err := NewEnvelope(MsgActivate, genID, firstEpoch, outSeq, ActivatePayload{Epoch: firstEpoch})
-	if err != nil {
-		_ = cleanupChild()
+	if err := s.activateWorker(ctx, first, firstEpoch, time.Now().Add(s.cfg.PrepareTimeout)); err != nil {
+		s.reapUnused(first)
 		return err
 	}
-	if err := WriteEnvelope(parentSock, actEnv); err != nil {
-		_ = cleanupChild()
-		return fmt.Errorf("send activate: %w", err)
-	}
+	s.setActive(first)
+	return s.runLoop(ctx, first)
+}
 
-	_ = parentSock.SetReadDeadline(time.Now().Add(s.cfg.PrepareTimeout))
-	ackEnv, err := ReadEnvelope(parentSock)
-	_ = parentSock.SetReadDeadline(time.Time{})
-	if err != nil {
-		_ = cleanupChild()
-		return fmt.Errorf("read active ack: %w", err)
-	}
-	if err := ackEnv.Validate(genID, firstEpoch, inSeq); err != nil {
-		_ = cleanupChild()
-		return err
-	}
-	if ackEnv.Type != MsgActiveAck {
-		_ = cleanupChild()
-		return fmt.Errorf("%w: expected %s, got %s", ErrInvalidEnvelope, MsgActiveAck, ackEnv.Type)
-	}
-	inSeq = ackEnv.Seq
-	sess.outSeq = outSeq
-	sess.inSeq = inSeq
-	if err := s.startSessionReader(sess); err != nil {
-		_ = cleanupChild()
-		return err
-	}
-	defer s.releaseGeneration(genID, goneCh)
-
-	s.mu.Lock()
-	s.state = StateActive
-	s.active = &WorkerInfo{
-		GenerationID:   genID,
-		Role:           RoleActive,
-		Epoch:          firstEpoch,
-		Process:        workerID,
-		BinaryDigest:   buildID.Digest,
-		TaskListenAddr: prep.TaskListenAddr,
-		CLIVersion:     prep.CLIVersion,
-		CLICommit:      prep.CLICommit,
-	}
-	s.mu.Unlock()
-
-	for {
-		select {
-		case <-ctx.Done():
-			s.setState(StateStopping)
-			err = s.shutdownWorker(sess)
-			s.setState(StateStopped)
-			if err != nil {
-				return err
-			}
-			return ctx.Err()
-		case waitErr := <-waitCh:
-			s.setState(StateStopped)
-			if waitErr != nil {
-				return fmt.Errorf("active worker exited unexpectedly: %w", waitErr)
-			}
-			return errors.New("active worker exited unexpectedly")
-		case req := <-s.controlCh:
-			switch req.op {
-			case controlOpQuiesce:
-				qPayload, qerr := s.quiesceWorker(req.ctx, sess, req.reason)
-				if qerr == nil {
-					s.setState(StateQuiesced)
-				}
-				req.resp <- controlResponse{quiesced: qPayload, err: qerr}
-			case controlOpResume:
-				rerr := s.resumeWorker(req.ctx, sess)
-				if rerr == nil {
-					s.setState(StateActive)
-				}
-				req.resp <- controlResponse{err: rerr}
-			}
-		}
+// Stop asks Run to stop every worker generation and return. It returns at
+// once and is safe to call before, during or after Run.
+func (s *Supervisor) Stop() {
+	s.mu.RLock()
+	stop := s.stopRun
+	s.mu.RUnlock()
+	if stop != nil {
+		stop()
 	}
 }
 
@@ -527,6 +457,9 @@ func (s *Supervisor) startSessionReader(sess *workerSession) error {
 	sess.readerStarted = true
 	sess.ctrlReplyCh = make(chan Envelope, 4)
 	sess.readErrCh = make(chan struct{})
+	// A worker's own messages carry the epoch it was first activated under;
+	// a later epoch granted to it only raises what the supervisor sends.
+	floor := s.sessEpoch(sess)
 	go func() {
 		defer close(sess.readErrCh)
 		for {
@@ -535,8 +468,8 @@ func (s *Supervisor) startSessionReader(sess *workerSession) error {
 				sess.readErr = err
 				return
 			}
-			epoch := s.epochs.Current()
-			if err := env.Validate(sess.genID, epoch, sess.inSeq); err != nil {
+			epoch := s.sessEpoch(sess)
+			if err := env.Validate(sess.genID, floor, sess.inSeq); err != nil {
 				sess.readErr = err
 				return
 			}
@@ -697,12 +630,21 @@ func (s *Supervisor) handleServiceRequest(genID string, req ServiceRequestPayloa
 func (s *Supervisor) readControlReply(ctx context.Context, sess *workerSession, timeout time.Duration) (Envelope, error) {
 	if !sess.readerStarted {
 		_ = sess.sock.SetReadDeadline(time.Now().Add(timeout))
+		readDone := make(chan struct{})
+		defer close(readDone)
+		go func() {
+			select {
+			case <-ctx.Done():
+				_ = sess.sock.SetReadDeadline(time.Now())
+			case <-readDone:
+			}
+		}()
 		reply, err := ReadEnvelope(sess.sock)
 		_ = sess.sock.SetReadDeadline(time.Time{})
 		if err != nil {
 			return Envelope{}, err
 		}
-		if err := reply.Validate(sess.genID, s.epochs.Current(), sess.inSeq); err != nil {
+		if err := reply.Validate(sess.genID, s.sessEpoch(sess), sess.inSeq); err != nil {
 			return Envelope{}, err
 		}
 		sess.inSeq = reply.Seq
@@ -729,7 +671,7 @@ func (s *Supervisor) quiesceWorker(ctx context.Context, sess *workerSession, rea
 	if s.Snapshot().State != StateActive {
 		return QuiescedPayload{}, fmt.Errorf("cannot quiesce worker in state %s", s.Snapshot().State)
 	}
-	epoch := s.epochs.Current()
+	epoch := s.sessEpoch(sess)
 	if err := sess.sendEnvelope(MsgQuiesce, epoch, QuiescePayload{Reason: reason}); err != nil {
 		return QuiescedPayload{}, fmt.Errorf("send quiesce: %w", err)
 	}
@@ -768,7 +710,7 @@ func (s *Supervisor) resumeWorker(ctx context.Context, sess *workerSession) erro
 	if s.Snapshot().State != StateQuiesced {
 		return fmt.Errorf("cannot resume worker in state %s", s.Snapshot().State)
 	}
-	epoch := s.epochs.Current()
+	epoch := s.sessEpoch(sess)
 	if err := sess.sendEnvelope(MsgResume, epoch, ResumePayload{Epoch: epoch}); err != nil {
 		return fmt.Errorf("send resume: %w", err)
 	}
@@ -797,7 +739,7 @@ func (s *Supervisor) resumeWorker(ctx context.Context, sess *workerSession) erro
 }
 
 func (s *Supervisor) shutdownWorker(sess *workerSession) error {
-	_ = sess.sendEnvelope(MsgShutdown, s.epochs.Current(), ShutdownPayload{Reason: "supervisor_shutdown"})
+	_ = sess.sendEnvelope(MsgShutdown, s.sessEpoch(sess), ShutdownPayload{Reason: "supervisor_shutdown"})
 
 	readDone := make(chan error, 1)
 	go func() {
@@ -842,6 +784,49 @@ func (s *Supervisor) shutdownWorker(sess *workerSession) error {
 	return errors.New("worker required SIGKILL during shutdown")
 }
 
+// taskTotals reports the single-process daemon's task counters for every
+// generation together, active worker and drainers alike:
+//
+//   - active_task_count: every claimed task, parked or not, from the admission
+//     budget that charges each task to its generation.
+//   - resource_wait_task_count: tasks parked behind a directory lock.
+//   - running_task_count: live provider sessions, summed from the count each
+//     worker reports with its ownership facts.
+//
+// The budget numbers come from one snapshot that also holds the claims in
+// flight, so a claim that settles while sampling shows as a claim or as a task,
+// never as neither. The totals are complete only when every open generation
+// has published complete facts and its running count, and no claim is in
+// flight. Otherwise a task may exist that the sample does not show: the active
+// count is reported as at least one, never as no work, and the wait and
+// running counts are null.
+func (s *Supervisor) taskTotals() map[string]any {
+	out := map[string]any{"running_task_count": nil}
+	if s.budget == nil {
+		out["active_task_count"] = 1
+		out["resource_wait_task_count"] = nil
+		out["task_totals_complete"] = false
+		return out
+	}
+	b := s.budget.Snapshot()
+	factsComplete, runningKnown, running := s.ownership.RunningTotals()
+	complete := factsComplete && runningKnown && b.Reservations == 0
+	active := b.ActiveTotal
+	out["task_totals_complete"] = complete
+	if complete {
+		out["resource_wait_task_count"] = b.ActiveTotal - b.ActiveNonParked
+		out["running_task_count"] = running
+	} else {
+		out["resource_wait_task_count"] = nil
+		active = max(active, 1)
+	}
+	out["active_task_count"] = active
+	out["reserved_chat_slots"] = b.ReservedChatSlots
+	// Same rule as the daemon: chat runs are the tasks that are not issue runs.
+	out["reserved_chat_slots_free"] = max(0, b.ReservedChatSlots-(b.ActiveTotal-b.ActiveNonDM))
+	return out
+}
+
 func (s *Supervisor) healthMux() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
@@ -865,8 +850,43 @@ func (s *Supervisor) healthMux() http.Handler {
 			resp["active_generation"] = snap.ActiveWorker.GenerationID
 			resp["worker_pid"] = snap.ActiveWorker.Process.PID
 		}
+		if snap.Drainer != nil {
+			resp["drainer_generation"] = snap.Drainer.GenerationID
+			resp["drain_stalled"] = snap.DrainStalled
+		}
+		// Additive: one entry per worker generation, so a status reader sees
+		// the candidate and the drainer as well as the active worker.
+		gens := make([]WorkerInfo, 0, 3)
+		for _, g := range []*WorkerInfo{snap.ActiveWorker, snap.Candidate, snap.Drainer} {
+			if g != nil {
+				gens = append(gens, *g)
+			}
+		}
+		resp["generations"] = gens
+		resp["generation_count"] = len(gens)
+		for k, v := range s.taskTotals() {
+			resp[k] = v
+		}
+		if snap.Maintenance {
+			resp["maintenance_held"] = true
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(resp)
+	})
+	// Same contract as the single-process daemon: POST stops it, and the reply
+	// flushes before the stop starts. The listener is loopback only.
+	mux.HandleFunc("/shutdown", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "shutting down"})
+		// The reply must be on the wire before the stop closes the listener.
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		s.Stop()
 	})
 	return mux
 }
@@ -878,7 +898,11 @@ type WorkerCallbacks struct {
 	OnQuiesce       func(ctx context.Context) (QuiescedPayload, error)
 	OnResume        func(ctx context.Context, epoch uint64) error
 	OnShutdown      func(ctx context.Context) error
-	OnParentDeath   func()
+	// OnRetire runs when the supervisor commits a successor. The worker is a
+	// drainer from then on. It is sent after the commit, so a worker that is
+	// rolled back or stopped without a successor never receives it.
+	OnRetire      func()
+	OnParentDeath func()
 }
 
 // RunWorker executes the worker side of the Slice 1 supervisor socketpair
@@ -978,10 +1002,6 @@ func RunWorker(ctx context.Context, getenv func(string) string, cb WorkerCallbac
 	if err := sendWorkerEnvelope(MsgActiveAck, epochs.Current(), ActiveAckPayload{Epoch: epochs.Current()}); err != nil {
 		return fmt.Errorf("send active ack: %w", err)
 	}
-	if cb.OnServiceClient != nil {
-		cb.OnServiceClient(svcClient)
-	}
-
 	type readResult struct {
 		env     Envelope
 		err     error
@@ -1014,6 +1034,12 @@ func RunWorker(ctx context.Context, getenv func(string) string, cb WorkerCallbac
 			msgCh <- readResult{env: env}
 		}
 	}()
+
+	// The reader above runs before the callback, so a worker may call the
+	// supervisor from it and get the reply.
+	if cb.OnServiceClient != nil {
+		cb.OnServiceClient(svcClient)
+	}
 
 	var parentDeathOnce sync.Once
 	notifyParentDeath := func() {
@@ -1087,6 +1113,10 @@ func RunWorker(ctx context.Context, getenv func(string) string, cb WorkerCallbac
 				}
 				if merr := sendWorkerEnvelope(MsgActiveAck, epochs.Current(), ActiveAckPayload{Epoch: epochs.Current()}); merr != nil {
 					return fmt.Errorf("send resume active ack: %w", merr)
+				}
+			case MsgRetire:
+				if cb.OnRetire != nil {
+					cb.OnRetire()
 				}
 			case MsgShutdown:
 				var cleanErr error

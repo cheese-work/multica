@@ -428,3 +428,46 @@ func overlapLogLevel() slog.Level {
 	}
 	return slog.LevelWarn
 }
+
+// Each generation reports how many provider sessions it runs, so the
+// supervisor's health can sum the legacy running_task_count across overlap.
+func TestOverlapGenerationsPublishRunningTaskCount(t *testing.T) {
+	p := newOverlapPair(t)
+	p.old.runningTasks.Store(2)
+	p.active.runningTasks.Store(3)
+	p.old.noteRunningChanged()
+	p.active.noteRunningChanged()
+
+	want := map[string]int64{"gen-old": 2, "gen-active": 3}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		ok := true
+		for gen, n := range want {
+			facts, published := p.sup.Ownership().Facts(gen)
+			if !published || facts.RunningTasks == nil || *facts.RunningTasks != n {
+				ok = false
+			}
+		}
+		if ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("running counts never reached the supervisor: %v", want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	p.old.runningTasks.Store(0)
+	p.old.noteRunningChanged()
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		facts, _ := p.sup.Ownership().Facts("gen-old")
+		if facts.RunningTasks != nil && *facts.RunningTasks == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("a falling running count was not republished")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

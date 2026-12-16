@@ -94,6 +94,15 @@ case "\$1" in
       echo '{"admit":false,"decision":"denied_test"}'
       exit 1
     fi
+    # CHE-13038: the pre-migrator launch gate is the final-gate call that
+    # carries --launch-wait-ms; a scenario can deny only that call.
+    if [ "\$sub" = final-gate ] && [[ " \$* " == *" --launch-wait-ms "* ]]; then
+      echo launch-gate >>"\$control_dir/events.log"
+      if [ -f "\$control_dir/deny-launch-gate" ]; then
+        echo '{"admit":false,"decision":"final_gate_denied"}'
+        exit 1
+      fi
+    fi
     echo '{"admit":true,"decision":"admitted_test"}'
     exit 0
     ;;
@@ -187,6 +196,37 @@ if [ "\$1" = "image" ] && [ "\$2" = "inspect" ]; then
   else
     printf '%s %s@%s\n' "\$id" "\$repo" "\$digest"
   fi
+  exit 0
+fi
+
+# docker start <container id>... — cutover.sh resumes a colour's stopped
+# containers by ID (CHE-12839), so it can never start a base service. Same
+# effects as the old "compose start" of the two services; the IDs are
+# cid-<service>. fail-docker-start-second: the second container does not start
+# (the first stays up). start-resurrects-base: a base service comes up anyway
+# (a state outside the start the controller asked for).
+if [ "\$1" = "start" ]; then
+  shift
+  printf '%s\n' "\$*" >>"\$control_dir/docker-start-calls.log"
+  started=()
+  n=0
+  for id in "\$@"; do
+    a="\${id#cid-}"
+    n=\$((n + 1))
+    if [ "\$n" -eq 2 ] && [ -f "\$control_dir/fail-docker-start-second" ]; then
+      # stop-noop-after-partial-start: the container that did start can no
+      # longer be stopped (stop exits 0, it keeps running).
+      [ ! -f "\$control_dir/stop-noop-after-partial-start" ] || touch "\$control_dir/stop-noop-\${started[0]}"
+      echo "mock docker: forced failure (fail-docker-start-second)" >&2
+      exit 1
+    fi
+    [ ! -f "\$control_dir/start-image-\$a" ] || cp "\$control_dir/start-image-\$a" "\$control_dir/image-\$a"
+    [ -f "\$control_dir/commit-\$a" ] || printf '%s\n' "\${MOCK_EXPECTED_COMMIT:-}" >"\$control_dir/commit-\$a"
+    touch "\$control_dir/running-\$a" "\$control_dir/exists-\$a"
+    started+=("\$a")
+  done
+  [ ! -f "\$control_dir/start-resurrects-base" ] || touch "\$control_dir/base-services-running"
+  printf '%s\n' "\${started[*]}" >>"\$control_dir/start-calls.log"
   exit 0
 fi
 
@@ -432,6 +472,11 @@ if [ "\$1" = "compose" ]; then
         done
       fi
       [ "\$sub" = start ] && printf '%s\n' "\$*" >>"\$control_dir/start-calls.log"
+      # start-resurrects-base (CHE-12839): "compose start" also brings up the
+      # dormant pre-A/B base services, as a depends_on edge to them would.
+      if [ "\$sub" = start ] && [ -f "\$control_dir/start-resurrects-base" ]; then
+        touch "\$control_dir/base-services-running"
+      fi
       for a in "\$@"; do
         case "\$a" in
           backend-* | frontend-*)
@@ -473,9 +518,13 @@ if [ "\$1" = "compose" ]; then
       printf '%s\n' "\$*" >>"\$control_dir/stop-calls.log"
       status=0
       for a in "\$@"; do
+        if [ "\$a" = backend ] || [ "\$a" = frontend ]; then
+          rm -f "\$control_dir/base-services-running"
+        fi
         if [ -f "\$control_dir/fail-stop-\$a" ]; then
           status=1
         elif [ ! -f "\$control_dir/stop-noop-\$a" ]; then
+          [ ! -f "\$control_dir/running-\$a" ] || touch "\$control_dir/exists-\$a"
           rm -f "\$control_dir/running-\$a"
         fi
       done
@@ -512,6 +561,10 @@ if [ "\$1" = "compose" ]; then
       ;;
     ps)
       if [ "\$1" = "--all" ] && [ "\$2" = "-q" ]; then
+        if [ -f "\$control_dir/fail-ps-all-\$3" ]; then
+          echo "mock docker: forced failure (fail-ps-all-\$3)" >&2
+          exit 1
+        fi
         if [ -f "\$control_dir/running-\$3" ] || [ -f "\$control_dir/flags-mount-\$3" ] || [ -f "\$control_dir/exists-\$3" ]; then
           printf 'cid-%s\n' "\$3"
           [ ! -f "\$control_dir/extra-container-\$3" ] || printf 'cid-extra-%s\n' "\$3"
@@ -531,6 +584,11 @@ if [ "\$1" = "compose" ]; then
       if [ "\$1" = "-q" ]; then
         [ -f "\$control_dir/running-\$2" ] && printf 'cid-%s\n' "\$2"
         exit 0
+      fi
+      # fail-ps-base: the base-service state cannot be read.
+      if [ -f "\$control_dir/fail-ps-base" ] && [[ " \$* " == *" backend frontend"* ]]; then
+        echo "mock docker: forced failure (fail-ps-base)" >&2
+        exit 1
       fi
       # ps --status running --format ... <slot services>: which are running.
       for a in "\$@"; do
@@ -1032,6 +1090,29 @@ expect_exit 1 "$status" final-gate-denied
 expect_contains "$output" "quiescence final-gate denied cutover" final-gate-denied
 
 # ---------------------------------------------------------------------------
+# CHE-13038: the launch gate (strict about autovacuum, bounded wait) runs
+# right before the migrator. Its denial recovers the incumbent and the
+# migrator never runs; the normal final-gate before it is unchanged.
+# ---------------------------------------------------------------------------
+state_dir="$(fresh_scenario_dir launch-gate-denied)"
+mkdir -p "$state_dir/control"
+touch "$state_dir/control/deny-launch-gate"
+set +e
+output="$(run_cutover "$state_dir" 2>&1)"
+status=$?
+set -e
+expect_exit 1 "$status" launch-gate-denied
+expect_contains "$output" "quiescence launch gate denied cutover" launch-gate-denied
+if grep -q '^migrate-run' "$state_dir/control/events.log" 2>/dev/null; then
+  echo "scenario launch-gate-denied: the migrator ran after the launch gate denied" >&2
+  exit 1
+fi
+grep -q -- '--launch-wait-ms 4000' "$state_dir/control/quiescence-calls.log" || {
+  echo "scenario launch-gate-denied: the launch gate did not pass --launch-wait-ms 4000" >&2
+  exit 1
+}
+
+# ---------------------------------------------------------------------------
 # CHE-9367 (CHE-9223 S1): the preflight's exit status is a signal. Only a
 # healthy `deferred_contention` denial (admit=false, nothing drained) exits 75,
 # so cd-deploy.yml can mark the run as deferred. Everything else stays 1:
@@ -1173,6 +1254,85 @@ set -e
 expect_exit 1 "$status" candidate-never-ready
 expect_contains "$output" "did not become ready on port 18082 within 180s" candidate-never-ready
 expect_contains "$output" "RECOVERED: cutover to green failed" candidate-never-ready
+
+# ---------------------------------------------------------------------------
+# CHE-12839: recover_incumbent resumes the drained incumbent by container ID
+# (never `compose start`, which follows depends_on), so a dormant pre-A/B base
+# `backend`/`frontend` cannot come along; it proves the base services are down
+# and, on any failure, stops the colour again and says so in the alert.
+#   exists-backend / exists-frontend   dormant base containers on the host
+#   start-resurrects-base              a base service comes up after the start
+#   fail-docker-start-second           the second container does not start
+#   fail-ps-base / fail-ps-all-<svc>   the base state / a container list is unreadable
+# ---------------------------------------------------------------------------
+che12839_recover() {
+  local name=$1
+  shift
+  state_dir="$(fresh_scenario_dir "$name")"
+  mkdir -p "$state_dir/control"
+  touch "$state_dir/control/health-never-ready-${BACKEND_GREEN_PORT:-18082}"
+  for spec in "$@"; do : >"$state_dir/control/$spec"; done
+  set +e
+  output="$(run_cutover "$state_dir" 2>&1)"
+  status=$?
+  set -e
+}
+che12839_alert() { cat "$state_dir/outage-alert.json" 2>/dev/null || true; }
+che12839_blue_down() {
+  [ ! -f "$state_dir/control/running-backend-blue" ] && [ ! -f "$state_dir/control/running-frontend-blue" ] \
+    || { echo "scenario $1: blue is still running" >&2; echo "$output" >&2; exit 1; }
+  [ ! -f "$state_dir/control/base-services-running" ] \
+    || { echo "scenario $1: base services are running" >&2; echo "$output" >&2; exit 1; }
+}
+
+# Dormant base containers exist: recovery starts exactly the two blue IDs.
+che12839_recover che12839-recover-dormant-base exists-backend exists-frontend
+expect_exit 1 "$status" che12839-recover-dormant-base
+expect_contains "$output" "RECOVERED" che12839-recover-dormant-base
+[ "$(cat "$state_dir/control/docker-start-calls.log")" = "cid-backend-blue cid-frontend-blue" ] \
+  || { echo "scenario che12839-recover-dormant-base: docker start was not exactly the two blue IDs" >&2; cat "$state_dir/control/docker-start-calls.log" >&2; exit 1; }
+[ ! -f "$state_dir/control/base-services-running" ] || { echo "scenario che12839-recover-dormant-base: base services running" >&2; exit 1; }
+! grep -qE 'compose .* start ' "$state_dir/control/docker-calls.log" || { echo "scenario che12839-recover-dormant-base: compose start was used" >&2; exit 1; }
+
+# A base service is up after the start: stopped again, blue stopped, alert.
+che12839_recover che12839-recover-resurrects-base start-resurrects-base
+expect_exit 1 "$status" che12839-recover-resurrects-base
+expect_not_contains "$output" "RECOVERED" che12839-recover-resurrects-base
+expect_contains "$(che12839_alert)" "restarting blue failed (base (pre-A/B) service(s) running after the blue start: backend frontend)" che12839-recover-resurrects-base
+expect_contains "$(che12839_alert)" "both colours are stopped" che12839-recover-resurrects-base
+grep -qx 'backend frontend' "$state_dir/control/stop-calls.log" || { echo "scenario che12839-recover-resurrects-base: base services were not stopped" >&2; exit 1; }
+grep -qx 'backend-blue frontend-blue' "$state_dir/control/stop-calls.log" || { echo "scenario che12839-recover-resurrects-base: blue was not stopped again" >&2; exit 1; }
+che12839_blue_down che12839-recover-resurrects-base
+
+# Partial start: the first container is up, the second fails. Blue is stopped
+# again and the alert says both colours are stopped.
+che12839_recover che12839-recover-partial-start fail-docker-start-second
+expect_exit 1 "$status" che12839-recover-partial-start
+expect_not_contains "$output" "RECOVERED" che12839-recover-partial-start
+expect_contains "$(che12839_alert)" "restarting blue failed (docker start of the blue containers failed)" che12839-recover-partial-start
+expect_contains "$(che12839_alert)" "both colours are stopped" che12839-recover-partial-start
+che12839_blue_down che12839-recover-partial-start
+
+# Partial start and the stop is not confirmed: the alert must not claim that
+# both colours are stopped.
+che12839_recover che12839-recover-partial-start-unconfirmed fail-docker-start-second stop-noop-after-partial-start
+expect_exit 1 "$status" che12839-recover-partial-start-unconfirmed
+expect_contains "$(che12839_alert)" "was NOT confirmed" che12839-recover-partial-start-unconfirmed
+expect_not_contains "$(che12839_alert)" "both colours are stopped" che12839-recover-partial-start-unconfirmed
+
+# The base state cannot be read after the start: failure, blue stopped again.
+che12839_recover che12839-recover-base-unreadable fail-ps-base
+expect_exit 1 "$status" che12839-recover-base-unreadable
+expect_not_contains "$output" "RECOVERED" che12839-recover-base-unreadable
+expect_contains "$(che12839_alert)" "cannot read whether the base (pre-A/B) services are running" che12839-recover-base-unreadable
+che12839_blue_down che12839-recover-base-unreadable
+
+# A container list fails: nothing is started.
+che12839_recover che12839-recover-list-fails fail-ps-all-frontend-blue
+expect_exit 1 "$status" che12839-recover-list-fails
+expect_contains "$(che12839_alert)" "cannot list the frontend-blue containers" che12839-recover-list-fails
+expect_contains "$(che12839_alert)" "nothing was started" che12839-recover-list-fails
+[ ! -e "$state_dir/control/docker-start-calls.log" ] || { echo "scenario che12839-recover-list-fails: a container was started" >&2; exit 1; }
 
 # ---------------------------------------------------------------------------
 # Scenario 7 (negative control): candidate /health reports the wrong commit
@@ -1571,7 +1731,7 @@ expect_contains "$output" "did not become ready on port 18092" che773-candidate-
 expect_contains "$output" "RECOVERED: cutover to green failed" che773-candidate-not-ready-recovers
 expect_contains "$output" "commit $incumbent_commit" che773-candidate-not-ready-recovers
 last_green_stop="$(grep -n 'stop backend-green' "$state_dir/control/docker-calls.log" | tail -1 | cut -d: -f1)"
-blue_start="$(grep -n 'start backend-blue' "$state_dir/control/docker-calls.log" | tail -1 | cut -d: -f1)"
+blue_start="$(grep -n '^start cid-backend-blue' "$state_dir/control/docker-calls.log" | tail -1 | cut -d: -f1)"
 if [ -z "$last_green_stop" ] || [ -z "$blue_start" ] || [ "$last_green_stop" -gt "$blue_start" ]; then
   echo "scenario che773-candidate-not-ready-recovers: blue restarted before green was stopped (two backends)" >&2; exit 1
 fi
@@ -2061,8 +2221,8 @@ if [ -z "$attempt_id" ]; then
   cat "$events" >&2 || true
   exit 1
 fi
-got_order="$(grep -E '^(final-gate|psql-copy|rename-attempt|migrate-run)' "$events" | sed 's/attempt=[0-9a-f]*/attempt=ID/')"
-want_order="$(printf '%s\n' 'final-gate' 'psql-copy n5a_alpha' 'psql-copy n5a_beta' 'rename-attempt' 'migrate-run direction=up attempt=ID passed=yes')"
+got_order="$(grep -E '^(final-gate|launch-gate|psql-copy|rename-attempt|migrate-run)' "$events" | sed 's/attempt=[0-9a-f]*/attempt=ID/')"
+want_order="$(printf '%s\n' 'final-gate' 'psql-copy n5a_alpha' 'psql-copy n5a_beta' 'rename-attempt' 'final-gate' 'launch-gate' 'migrate-run direction=up attempt=ID passed=yes')"
 if [ "$got_order" != "$want_order" ]; then
   echo "scenario n5a-contract-success: wrong order of final-gate, snapshot, attempt record and migrator" >&2
   echo "--- got ---" >&2; echo "$got_order" >&2
@@ -2640,6 +2800,47 @@ stop_line="$(n5b2_calls | grep -n "stop backend-green" | head -1 | cut -d: -f1 |
   || n5b1_fail n5b2-completed-proven "the proof (line ${proof_line:-none}) did not precede the drain (line ${stop_line:-none})"
 [ "$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).active_colour)' "$n5b1_dir/cutover-state.json")" = blue ] \
   || n5b1_fail n5b2-completed-proven "active_colour is not blue after the rollback"
+
+# CHE-12839: the same start in the contract rollback. Dormant base containers
+# stay stopped (only the two blue IDs are started); a base service that is up
+# after the start, a partial start and an unreadable base state each stop blue
+# again and raise an alert that states what is true.
+n5b2_completed n5b2-dormant-base
+n5b2_ctl exists-backend exists-frontend
+rm -f "$n5b1_dir/control/docker-start-calls.log"
+n5b2_rollback
+expect_exit 0 "$n5b1_status" n5b2-dormant-base
+[ "$(cat "$n5b1_dir/control/docker-start-calls.log")" = "cid-backend-blue cid-frontend-blue" ] \
+  || n5b1_fail n5b2-dormant-base "docker start was not exactly the two blue IDs"
+[ ! -f "$n5b1_dir/control/base-services-running" ] || n5b1_fail n5b2-dormant-base "base services are running"
+! n5b2_calls | grep -qE '^compose .* start ' || n5b1_fail n5b2-dormant-base "compose start was used"
+
+n5b2_fault() {
+  local name=$1 want=$2
+  shift 2
+  n5b2_completed "$name"
+  n5b2_ctl exists-backend exists-frontend "$@"
+  n5b2_rollback
+  expect_exit 1 "$n5b1_status" "$name"
+  expect_contains "$(cat "$n5b1_dir/outage-alert.json")" "rollback failed to start retained predecessor colour=blue ($want" "$name"
+  [ ! -f "$n5b1_dir/control/running-backend-blue" ] && [ ! -f "$n5b1_dir/control/running-frontend-blue" ] \
+    || n5b1_fail "$name" "blue is still running"
+  [ ! -f "$n5b1_dir/control/base-services-running" ] || n5b1_fail "$name" "base services are running"
+  [ "$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).active_colour)' "$n5b1_dir/cutover-state.json")" = green ] \
+    || n5b1_fail "$name" "the state file was rewritten"
+}
+n5b2_fault n5b2-start-resurrects-base "base (pre-A/B) service(s) running after the blue start: backend frontend)" start-resurrects-base
+expect_contains "$(cat "$n5b1_dir/outage-alert.json")" "both colours are stopped" n5b2-start-resurrects-base
+grep -qx 'backend frontend' "$n5b1_dir/control/stop-calls.log" || n5b1_fail n5b2-start-resurrects-base "base services were not stopped"
+n5b2_fault n5b2-partial-start "docker start of the blue containers failed)" fail-docker-start-second
+expect_contains "$(cat "$n5b1_dir/outage-alert.json")" "both colours are stopped" n5b2-partial-start
+n5b2_completed n5b2-partial-start-unconfirmed
+n5b2_ctl exists-backend exists-frontend fail-docker-start-second stop-noop-after-partial-start
+n5b2_rollback
+expect_exit 1 "$n5b1_status" n5b2-partial-start-unconfirmed
+expect_contains "$(cat "$n5b1_dir/outage-alert.json")" "was NOT confirmed" n5b2-partial-start-unconfirmed
+expect_not_contains "$(cat "$n5b1_dir/outage-alert.json")" "both colours are stopped" n5b2-partial-start-unconfirmed
+n5b2_fault n5b2-base-unreadable "cannot read whether the base (pre-A/B) services are running)" fail-ps-base
 
 # After the start the container's image id must equal the proven one;
 # otherwise both are stopped again and the alert is raised, exit 1.

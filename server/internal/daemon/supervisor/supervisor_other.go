@@ -36,6 +36,13 @@ type Config struct {
 	ServiceHandler        func(string, ServiceRequestPayload) ServiceResponsePayload
 	StartServices         func(context.Context) (func(), error)
 	ServiceGenerationDone func(string)
+	AttemptTimeout        time.Duration
+	DrainStallAfter       time.Duration
+	LogPath               string
+	LogMaxMegabytes       int
+	LogMaxBackups         int
+	LogMaxLineBytes       int
+	OnExit                func(error)
 }
 
 type WorkerInfo struct {
@@ -49,10 +56,16 @@ type WorkerInfo struct {
 }
 
 type Snapshot struct {
-	State        State       `json:"state"`
-	HealthPort   int         `json:"health_port"`
-	Epoch        uint64      `json:"epoch"`
-	ActiveWorker *WorkerInfo `json:"active_worker,omitempty"`
+	State         State             `json:"state"`
+	HealthPort    int               `json:"health_port"`
+	Epoch         uint64            `json:"epoch"`
+	ActiveWorker  *WorkerInfo       `json:"active_worker,omitempty"`
+	Candidate     *WorkerInfo       `json:"candidate,omitempty"`
+	Drainer       *WorkerInfo       `json:"drainer,omitempty"`
+	PendingTarget *Target           `json:"pending_target,omitempty"`
+	Maintenance   bool              `json:"maintenance,omitempty"`
+	Handovers     []HandoverReceipt `json:"handovers,omitempty"`
+	DrainStalled  bool              `json:"drain_stalled,omitempty"`
 }
 
 type WorkerCallbacks struct {
@@ -62,6 +75,7 @@ type WorkerCallbacks struct {
 	OnQuiesce       func(ctx context.Context) (QuiescedPayload, error)
 	OnResume        func(ctx context.Context, epoch uint64) error
 	OnShutdown      func(ctx context.Context) error
+	OnRetire        func()
 	OnParentDeath   func()
 }
 
@@ -78,6 +92,8 @@ func (s *Supervisor) Snapshot() Snapshot {
 func (s *Supervisor) Run(_ context.Context) error {
 	return ErrUnsupportedPlatform
 }
+
+func (s *Supervisor) Stop() {}
 
 func (s *Supervisor) Quiesce(_ context.Context, _ string) (QuiescedPayload, error) {
 	return QuiescedPayload{}, ErrUnsupportedPlatform
@@ -98,3 +114,9 @@ func (s *Supervisor) Budget() *AdmissionBudget {
 func (s *Supervisor) SetMaxConcurrentTasks(_ int) error {
 	return ErrUnsupportedPlatform
 }
+
+func (s *Supervisor) RequestHandover(_ Target) error {
+	return ErrUnsupportedPlatform
+}
+
+func (s *Supervisor) SetMaintenance(_ bool) {}

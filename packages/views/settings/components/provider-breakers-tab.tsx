@@ -116,6 +116,7 @@ function BreakerTable({
         <thead className="text-caption text-muted-foreground">
           <tr>
             <th className="px-4 py-2 font-medium">{t(($) => $.provider_breakers.columns.provider)}</th>
+            <th className="px-4 py-2 font-medium">{t(($) => $.provider_breakers.columns.route)}</th>
             <th className="px-4 py-2 font-medium">{t(($) => $.provider_breakers.columns.state)}</th>
             <th className="px-4 py-2 font-medium">{t(($) => $.provider_breakers.columns.reason)}</th>
             <th className="px-4 py-2 font-medium">{t(($) => $.provider_breakers.columns.failures)}</th>
@@ -133,7 +134,8 @@ function BreakerTable({
         <tbody className="divide-y divide-surface-border">
           {breakers.map((b) => (
             <tr key={b.provider}>
-              <td className="px-4 py-2 font-medium">{b.provider}</td>
+              <td className="px-4 py-2 font-medium">{b.base_provider}</td>
+              <td className="px-4 py-2">{b.route || t(($) => $.provider_breakers.default_route)}</td>
               <td className={`px-4 py-2 ${STATE_TONE[b.state]}`}>{t(($) => $.provider_breakers.states[b.state])}</td>
               <td className="px-4 py-2">{b.open_reason || t(($) => $.provider_breakers.none)}</td>
               <td className="px-4 py-2 tabular-nums">{b.failure_count}</td>

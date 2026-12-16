@@ -194,6 +194,10 @@ const JUMP_AIM_MS = 1000;
 const RESTORE_SETTLE_MS = 1000;
 /** After touchend, iOS momentum keeps scrolling: no anchor writes for this long. */
 const TOUCH_COAST_MS = 300;
+/** A scroll this soon after wheel, key or touch input is the reader's; later ones are the list's own. */
+const READER_INPUT_MS = 400;
+/** Virtuoso answers a resize of a known row within this long; its scrollBy is held against then. */
+const KNOWN_RESIZE_MS = 150;
 /** Min gap between persisted scroll-anchor writes; the in-memory anchor stays per-frame (CHE-3234). */
 const ANCHOR_PERSIST_MS = 500;
 
@@ -210,6 +214,7 @@ const ANCHOR_PERSIST_MS = 500;
 // ordinary prop (re-render, not remount).
 
 interface ChatListContext {
+  hasOlderMessages: boolean;
   isFetchingOlderMessages: boolean;
   continuedFromSessionId?: string | null;
   /** Earlier DMs of the continuation chain, oldest first; empty while the session list is unknown. */
@@ -282,11 +287,18 @@ function ChatListHeader({ context }: { context?: ChatListContext }) {
           onQuoteMessage={context.onQuoteMessage}
         />
       )}
-      {context?.isFetchingOlderMessages && (
-        <div className="text-center text-caption text-muted-foreground">
-          {t(($) => $.message_list.loading_older)}
-        </div>
-      )}
+      {/* Zero height, always: a banner that takes room above index 0 (or a slot reserved
+          for one) is a header size Virtuoso has to estimate, restore against and re-measure.
+          The pill floats over the oldest row instead, so the fetch moves nothing. */}
+      <div data-older-loading-slot="" className="relative h-0" aria-live="polite">
+        {context?.isFetchingOlderMessages ? (
+          <div className="pointer-events-none absolute inset-x-0 top-1 z-10 flex justify-center">
+            <span className="rounded-full bg-background/90 px-3 py-0.5 text-caption text-muted-foreground shadow-floating">
+              {t(($) => $.message_list.loading_older)}
+            </span>
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -546,7 +558,11 @@ function pointRect(point: Node, char: Range | undefined): DOMRect | undefined {
   if (!point.isConnected) return undefined;
   if (!char) return rectOf(point);
   if (char.collapsed || char.startContainer !== point) return undefined;
-  return char.getBoundingClientRect();
+  const box = char.getBoundingClientRect();
+  // A character with no rendered box (collapsed whitespace at a wrap) reports an
+  // all-zero rect at the page origin: that is no position, not the viewport top.
+  if (box.width === 0 && box.height === 0) return undefined;
+  return box;
 }
 
 export function ChatMessageList({
@@ -624,8 +640,11 @@ export function ChatMessageList({
     id: string;
     top: number;
     point: Node;
+    ancestors: { element: Element; top: number }[];
     char: Range | undefined;
     pointTop: number;
+    /** `scrollTop` when the anchor was measured, to carry it across a scroll. */
+    scrollTop: number;
   } | null>(null);
   // A restored list holds its saved position (a fixed target) until the reader
   // moves or the list has had RESTORE_SETTLE_MS to land; before then a scroll
@@ -652,8 +671,16 @@ export function ChatMessageList({
         id: row.getAttribute("data-message-id")!,
         top: top - viewportTop,
         point,
+        ancestors: (() => {
+          const nodes: { element: Element; top: number }[] = [];
+          for (let parent = point.parentElement; parent && parent !== row; parent = parent.parentElement) {
+            nodes.push({ element: parent, top: parent.getBoundingClientRect().top - viewportTop });
+          }
+          return nodes;
+        })(),
         char,
         pointTop: (char ? char.getBoundingClientRect() : rectOf(point)).top - viewportTop,
+        scrollTop: scroller.scrollTop,
       };
       return;
     }
@@ -697,23 +724,99 @@ export function ChatMessageList({
     const anchor = readingAnchor.current;
     if (!scroller || !anchor) return;
     if (touchingUntil.current > Date.now()) return captureAnchor();
-    // The content point can be re-rendered away; the row is then the anchor.
+    // The content point can be re-rendered away when an inline chip hydrates.
     const pointBox = pointRect(anchor.point, anchor.char);
-    const row = pointBox
-      ? undefined
-      : scroller.querySelector(`[data-message-id="${CSS.escape(anchor.id)}"]`);
-    if (!pointBox && !row) return;
-    const delta =
-      (pointBox ?? row!.getBoundingClientRect()).top -
-      scroller.getBoundingClientRect().top -
-      (pointBox ? anchor.pointTop : anchor.top);
+    if (!pointBox) {
+      // RichContent can replace the anchored text node while an entity chip
+      // hydrates. Its nearest surviving block keeps the original reading point.
+      const row = scroller.querySelector(`[data-message-id="${CSS.escape(anchor.id)}"]`);
+      if (!row) return;
+      // With no surviving ancestor the row itself is the anchor.
+      const container =
+        anchor.ancestors.find(({ element }) => element.isConnected && row.contains(element)) ??
+        { element: row, top: anchor.top };
+      const delta =
+        container.element.getBoundingClientRect().top -
+        scroller.getBoundingClientRect().top -
+        container.top;
+      if (Math.abs(delta) < 1) return;
+      if (!correctionGuard.current!.allow(delta)) return captureAnchor();
+      scroller.scrollTop += delta;
+      captureAnchor();
+      return;
+    }
+    const delta = pointBox.top - scroller.getBoundingClientRect().top - anchor.pointTop;
     if (Math.abs(delta) < 1) return;
     if (!correctionGuard.current!.allow(delta)) return captureAnchor();
     scroller.scrollTop += delta;
+    // Our own write is not a scroll the reader made: keep the anchor's reference in step.
+    anchor.scrollTop = scroller.scrollTop;
   }, [captureAnchor]);
+  const rowHeights = useRef(new WeakMap<Element, number>());
+  // A row resized in this frame whose observer has not been delivered yet. The scroll
+  // event of a reader moving in that same frame arrives first: capturing now would
+  // measure the anchor on the new layout and the growth would never be corrected.
+  const lastReaderInput = useRef(0);
+  // When a row we already knew changed height. Virtuoso compensates rows it mounts and
+  // measures while the reader scrolls up by itself, exactly; only its answer to a
+  // resize of a known row (a chip hydrating, an image landing) stacks on our hold.
+  const lastKnownRowResize = useRef(0);
+  const hasPendingRowResize = useCallback(() => {
+    const scroller = scrollRef.current;
+    // Only a reader's own scroll is carried: a hidden list, or a scroll with no input
+    // behind it (restore, tab switch), is measured afresh.
+    if (!scroller || scroller.clientHeight === 0) return false;
+    for (const row of scroller.querySelectorAll("[data-message-id]")) {
+      const known = rowHeights.current.get(row);
+      const height = row.getBoundingClientRect().height;
+      if (known !== undefined && known > 0 && height > 0 && Math.abs(known - height) >= 1) return true;
+    }
+    return false;
+  }, []);
+  // Carry the anchor across the reader's scroll without re-measuring it: everything
+  // in the viewport moved up by the scrolled distance.
+  const carryAnchor = useCallback(() => {
+    const scroller = scrollRef.current;
+    const anchor = readingAnchor.current;
+    if (!scroller || !anchor) return;
+    const scrolled = scroller.scrollTop - anchor.scrollTop;
+    anchor.top -= scrolled;
+    anchor.pointTop -= scrolled;
+    for (const ancestor of anchor.ancestors) ancestor.top -= scrolled;
+    anchor.scrollTop = scroller.scrollTop;
+  }, []);
   useEffect(() => {
     if (!scrollContainerEl) return;
+    // Virtuoso answers a resized row above the viewport, while the reader scrolls up,
+    // with its own `scrollBy` of that row's height change. It lands after our hold and
+    // on top of it (the same growth corrected twice), and the scroll event it raises
+    // would be taken for the reader's. Re-measure the reading point right after it.
+    const virtuosoScrollBy = scrollContainerEl.scrollBy;
+    scrollContainerEl.scrollBy = function (this: Element, ...args: Parameters<typeof virtuosoScrollBy>) {
+      const anchor = readingAnchor.current;
+      // Our hold already puts the reading point back for a resize of a known row, so
+      // Virtuoso's answer to the same resize would count it twice: ours is the single
+      // correction. Only against an anchor measured at this very offset: input arrives
+      // before its scroll event, and an anchor captured on it is still where the reader
+      // WAS. Rows Virtuoso mounts and measures itself are not ours to hold (a remount's
+      // restore lands through them), so those scrollBy calls run untouched.
+      if (
+        anchor &&
+        Math.abs(anchor.scrollTop - scrollContainerEl.scrollTop) < 2 &&
+        readerMoved.current &&
+        !restoreTarget.current &&
+        !isFollowingRef.current() &&
+        scrollContainerEl.clientHeight > 0 &&
+        (Date.now() - lastKnownRowResize.current <= KNOWN_RESIZE_MS || hasPendingRowResize())
+      ) {
+        holdAnchor();
+        anchor.scrollTop = scrollContainerEl.scrollTop;
+        return;
+      }
+      virtuosoScrollBy.apply(this, args);
+    } as typeof virtuosoScrollBy;
     const mark = () => {
+      lastReaderInput.current = Date.now();
       readerMoved.current = true;
       restoreTarget.current = null;
       setRestoreSettled(true);
@@ -722,7 +825,10 @@ export function ChatMessageList({
     const onScroll = () => {
       landRestore();
       const restored = restoreUntil.current > 0;
-      if (readerMoved.current || (restored && Date.now() >= restoreUntil.current)) captureAnchor();
+      if (readerMoved.current || (restored && Date.now() >= restoreUntil.current)) {
+        if (Date.now() - lastReaderInput.current <= READER_INPUT_MS && hasPendingRowResize()) carryAnchor();
+        else captureAnchor();
+      }
     };
     const onTouchStart = () => {
       touchingUntil.current = Infinity;
@@ -739,14 +845,14 @@ export function ChatMessageList({
     scrollContainerEl.addEventListener("touchcancel", onTouchEnd, { passive: true });
     scrollContainerEl.addEventListener("scroll", onScroll, { passive: true });
     return () => {
+      delete (scrollContainerEl as { scrollBy?: unknown }).scrollBy;
       for (const e of events) scrollContainerEl.removeEventListener(e, mark);
       scrollContainerEl.removeEventListener("touchstart", onTouchStart);
       scrollContainerEl.removeEventListener("touchend", onTouchEnd);
       scrollContainerEl.removeEventListener("touchcancel", onTouchEnd);
       scrollContainerEl.removeEventListener("scroll", onScroll);
     };
-  }, [scrollContainerEl, captureAnchor, landRestore]);
-  const rowHeights = useRef(new WeakMap<Element, number>());
+  }, [scrollContainerEl, captureAnchor, landRestore, holdAnchor, hasPendingRowResize, carryAnchor]);
   const rowObserver = useRef<ResizeObserver | null>(null);
   const observeRow = useCallback(
     (node: HTMLDivElement | null) => {
@@ -759,7 +865,10 @@ export function ChatMessageList({
           const height = borderBoxSize?.[0]?.blockSize ?? target.getBoundingClientRect().height;
           const prev = rowHeights.current.get(target);
           rowHeights.current.set(target, height);
-          if (prev !== undefined && prev !== height) resized = true;
+          if (prev !== undefined && prev !== height) {
+            resized = true;
+            lastKnownRowResize.current = Date.now();
+          }
         }
         landRestore();
         if (resized && !isFollowingRef.current()) holdAnchor();
@@ -980,6 +1089,15 @@ export function ChatMessageList({
 
   const firstItemIndex = useChatFirstItemIndex(renderItems.map((item) => item.key));
   const firstIndex = renderItems.length > 0 ? firstItemIndex : 0;
+  const previousFirstIndex = useRef(firstIndex);
+  // No capture here: React runs layout-effect cleanups after the host DOM has
+  // mutated, so a capture would record the post-prepend geometry. The anchor
+  // from the last scroll/input event is the pre-prepend reading point.
+  useLayoutEffect(() => {
+    const previous = previousFirstIndex.current;
+    previousFirstIndex.current = firstIndex;
+    if (firstIndex < previous && restoreSettled && !isFollowingRef.current()) holdAnchor();
+  }, [firstIndex, holdAnchor, restoreSettled]);
   const tailItem = renderItems[renderItems.length - 1];
   const [atBottom, setAtBottom] = useState(false);
   const tailRendersCards = tailItem?.kind === "live" || (tailItem?.kind === "message" && tailItem.message.role === "assistant" && !tailItem.message.decision_request && !tailItem.message.decision_requests?.length && !tailItem.message.scheduled_wakeup && !["wakeup", "continuation_summary", "compaction_summary", "compact_notice", "model_change_notice"].includes(tailItem.message.message_kind ?? ""));
@@ -1222,6 +1340,7 @@ export function ChatMessageList({
   }, [messages]);
 
   const listContext: ChatListContext = {
+    hasOlderMessages,
     isFetchingOlderMessages,
     continuedFromSessionId: hasOlderMessages ? null : continuedFromSessionId,
     predecessors,
@@ -1267,7 +1386,7 @@ export function ChatMessageList({
       ref={setScrollContainerRef}
       data-tab-scroll-root
       data-chat-enter-transition={playedTransition ?? undefined}
-      style={fadeStyle}
+      style={{ ...fadeStyle, overflowAnchor: "none" }}
       // The gutter lives on the scroll container, so it applies once to the
       // whole list — rows, header, footer — and the scrollbar still rides the
       // surface edge rather than being inset with the text.
