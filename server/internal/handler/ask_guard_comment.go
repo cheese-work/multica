@@ -33,11 +33,11 @@ func (h *Handler) askGuardAllowsComment(w http.ResponseWriter, r *http.Request, 
 		return true
 	}
 	if len(askguard.MentionedMembers(content)) > 0 {
-		if !h.askGuardMemberMention(w, r, issue, task, pgtype.UUID{}, "comment", content, askGuardCommentFix) {
+		if !h.askGuardMemberMention(w, r, issue, task, pgtype.UUID{}, commentParentID(parent), "comment", content, askGuardCommentFix) {
 			return false
 		}
 	} else if err := decisiontx.CheckCommentAskFor(content, commentAudience(content, parent, ask, noAsk)); err != nil {
-		if !h.askGuardMemberMention(w, r, issue, task, pgtype.UUID{}, "comment_ask", content, h.commentAskFix()+" (comment refused: "+err.Error()+")") {
+		if !h.askGuardMemberMention(w, r, issue, task, pgtype.UUID{}, commentParentID(parent), "comment_ask", content, h.commentAskFix()+" (comment refused: "+err.Error()+")") {
 			return false
 		}
 	}
@@ -81,13 +81,13 @@ func (h *Handler) askGuardAllowsCommentEdit(w http.ResponseWriter, r *http.Reque
 		actorTask = &task
 	}
 	if addsMemberMention(oldContent, newContent) {
-		return h.askGuardMemberMention(w, r, issue, actorTask, commentID, "comment_edit", newContent, askGuardEditFix)
+		return h.askGuardMemberMention(w, r, issue, actorTask, commentID, pgtype.UUID{}, "comment_edit", newContent, askGuardEditFix)
 	}
 	// An ask the comment already held stays editable, but an edit may not bring
 	// in a command, file or UI step it did not cite before (CHE-6354).
 	err := decisiontx.CheckCommentAskFor(newContent, commentAudience(newContent, nil, "", false))
 	if err != nil && (decisiontx.CheckCommentAskFor(oldContent, commentAudience(oldContent, nil, "", false)) == nil || decisiontx.AddsAskItem(oldContent, newContent)) {
-		return h.askGuardMemberMention(w, r, issue, actorTask, commentID, "comment_edit", newContent, askGuardEditAskFix+" (edit refused: "+err.Error()+")")
+		return h.askGuardMemberMention(w, r, issue, actorTask, commentID, pgtype.UUID{}, "comment_edit", newContent, askGuardEditAskFix+" (edit refused: "+err.Error()+")")
 	}
 	return true
 }
@@ -128,7 +128,7 @@ func (h *Handler) askGuardAllowsMemberTag(w http.ResponseWriter, r *http.Request
 		if err != nil {
 			continue
 		}
-		pinged, err := h.Queries.MemberPingOpenOnIssue(r.Context(), db.MemberPingOpenOnIssueParams{WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, MemberID: member})
+		pinged, err := memberPinged(r.Context(), h.Queries, issue.WorkspaceID, issue.ID, member)
 		if err != nil {
 			slog.Warn("member tag cap: read pings failed", "error", err, "issue_id", uuidToString(issue.ID))
 			return true
@@ -139,6 +139,13 @@ func (h *Handler) askGuardAllowsMemberTag(w http.ResponseWriter, r *http.Request
 		}
 	}
 	return true
+}
+
+func commentParentID(parent *db.Comment) pgtype.UUID {
+	if parent == nil {
+		return pgtype.UUID{}
+	}
+	return parent.ID
 }
 
 func addsMemberMention(oldContent, newContent string) bool {
@@ -172,11 +179,11 @@ func refuseAgentOwnedComment(w http.ResponseWriter, task *db.AgentTaskQueue, con
 	return true
 }
 
-func (h *Handler) askGuardMemberMention(w http.ResponseWriter, r *http.Request, issue db.Issue, task *db.AgentTaskQueue, commentID pgtype.UUID, kind, content, fix string) bool {
+func (h *Handler) askGuardMemberMention(w http.ResponseWriter, r *http.Request, issue db.Issue, task *db.AgentTaskQueue, commentID, parentID pgtype.UUID, kind, content, fix string) bool {
 	if refuseAgentOwnedComment(w, task, content) {
 		return false
 	}
-	op := askguard.Op{IssueID: issue.ID, Kind: kind, Payload: []byte(content), Source: content, CommentID: commentID}
+	op := askguard.Op{IssueID: issue.ID, Kind: kind, Payload: []byte(content), Source: content, CommentID: commentID, ParentCommentID: parentID}
 	if members := askguard.MentionedMembers(content); len(members) == 1 {
 		op.MemberID = parseUUID(members[0])
 	}

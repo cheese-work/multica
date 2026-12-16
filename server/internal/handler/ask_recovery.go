@@ -131,6 +131,7 @@ func (handler *Handler) deliverAskRecovery(ctx context.Context, listed db.AskGua
 	}
 	// An ask that names no single member goes to the issue's requester, else the
 	// workspace owner, so it is delivered instead of sent to repair.
+	namedMember := event.MemberID.Valid
 	if !event.MemberID.Valid {
 		if event.MemberID, err = defaultAskRecipient(ctx, queries, issue); err != nil {
 			return err
@@ -145,12 +146,14 @@ func (handler *Handler) deliverAskRecovery(ctx context.Context, listed db.AskGua
 	} else if err != nil {
 		return err
 	}
-	// One tag per ask (CHE-10352): the member was already pinged on this issue
-	// (a card, a notice or an agent comment that links them) and has not answered,
-	// so a notice would tag them again. The event is closed, not repaired.
-	if pinged, err := queries.MemberPingOpenOnIssue(ctx, db.MemberPingOpenOnIssueParams{WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, MemberID: event.MemberID}); err != nil {
+	// One tag per ask (CHE-10352): the member was already pinged, so a notice
+	// would tag them again. The event is closed, not repaired. The run's own
+	// earlier tag or card counts even once answered; so does any open ping.
+	covered, err := askAlreadyReached(ctx, queries, event, namedMember)
+	if err != nil {
 		return err
-	} else if pinged {
+	}
+	if covered {
 		slog.Info("ask recovery withheld: member already pinged", "event_id", uuidToString(event.ID))
 		if _, err := queries.ServeAskGuardEvent(ctx, db.ServeAskGuardEventParams{ID: event.ID, WorkspaceID: event.WorkspaceID}); err != nil {
 			return err
@@ -210,42 +213,71 @@ func (handler *Handler) deliverAskRecovery(ctx context.Context, listed db.AskGua
 }
 
 // askRecoveryThreadParent returns the thread a recovery notice joins, so it never
-// opens a second top-level thread beside the one the ask is in (CHE-10352). It is
-// the root of the comment the event is about, else the root of the thread the
-// run last commented in; invalid when the run only wrote top-level comments.
+// opens a second top-level thread beside the one the ask is in (CHE-10352). In
+// order: the comment the refused reply sat under, the comment the event is
+// about, the thread the run last commented in, then the newest open thread
+// that tags the member. Invalid when none applies: the notice is a new thread.
 func askRecoveryThreadParent(ctx context.Context, queries *db.Queries, event db.AskGuardEvent) (pgtype.UUID, error) {
-	var from db.Comment
-	aboutEvent := false
-	if event.CommentID.Valid {
-		comment, err := queries.GetComment(ctx, event.CommentID)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return pgtype.UUID{}, err
+	for _, id := range []pgtype.UUID{event.ParentCommentID, event.CommentID} {
+		if !id.Valid {
+			continue
 		}
-		if err == nil && comment.IssueID == event.IssueID && !comment.DeletedAt.Valid {
-			from, aboutEvent = comment, true
-		}
-	}
-	if !from.ID.Valid {
-		comment, err := queries.GetLatestTaskCommentOnIssue(ctx, db.GetLatestTaskCommentOnIssueParams{WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, SourceTaskID: event.TaskID})
+		comment, err := queries.GetComment(ctx, id)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return pgtype.UUID{}, nil
+			continue
 		}
 		if err != nil {
 			return pgtype.UUID{}, err
 		}
-		from = comment
+		if comment.IssueID != event.IssueID || comment.DeletedAt.Valid {
+			continue
+		}
+		if root, err := threadRoot(ctx, queries, comment); err != nil || root.Valid {
+			return root, err
+		}
 	}
-	if !aboutEvent && !from.ParentID.Valid {
+	latest, err := queries.GetLatestTaskCommentOnIssue(ctx, db.GetLatestTaskCommentOnIssueParams{WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, SourceTaskID: event.TaskID})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return pgtype.UUID{}, err
+	}
+	if err == nil && latest.ParentID.Valid {
+		if root, err := threadRoot(ctx, queries, latest); err != nil || root.Valid {
+			return root, err
+		}
+	}
+	if !event.MemberID.Valid {
 		return pgtype.UUID{}, nil
 	}
-	root := from
+	linked, err := linkComments(ctx, queries, event.WorkspaceID, event.IssueID, event.MemberID, pgtype.UUID{}, pgtype.Timestamptz{})
+	if err != nil {
+		return pgtype.UUID{}, err
+	}
+	for _, row := range linked {
+		comment, err := queries.GetComment(ctx, row.ID)
+		if err != nil {
+			return pgtype.UUID{}, err
+		}
+		if root, err := threadRoot(ctx, queries, comment); err != nil || root.Valid {
+			return root, err
+		}
+	}
+	return pgtype.UUID{}, nil
+}
+
+// threadRoot returns the root of the comment's thread, or invalid when the
+// thread is resolved or its chain is broken.
+func threadRoot(ctx context.Context, queries *db.Queries, comment db.Comment) (pgtype.UUID, error) {
+	root := comment
 	for range 64 {
 		if !root.ParentID.Valid {
+			if root.ResolvedAt.Valid || root.DeletedAt.Valid {
+				return pgtype.UUID{}, nil
+			}
 			return root.ID, nil
 		}
 		parent, err := queries.GetComment(ctx, root.ParentID)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return root.ID, nil
+			return pgtype.UUID{}, nil
 		}
 		if err != nil {
 			return pgtype.UUID{}, err
@@ -253,6 +285,26 @@ func askRecoveryThreadParent(ctx context.Context, queries *db.Queries, event db.
 		root = parent
 	}
 	return pgtype.UUID{}, nil
+}
+
+// askAlreadyReached reports whether the ask of the event already reached its
+// member through another route: the run tagged them in a comment or, for an ask
+// that named nobody, opened a card for them; they hold an open ping on the
+// issue; or the event is a wait notice of a run that commented on the issue.
+func askAlreadyReached(ctx context.Context, queries *db.Queries, event db.AskGuardEvent, namedMember bool) (bool, error) {
+	if event.OperationKind == moveNoticeKind {
+		_, err := queries.GetLatestTaskCommentOnIssue(ctx, db.GetLatestTaskCommentOnIssueParams{WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, SourceTaskID: event.TaskID})
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return false, err
+		}
+	}
+	if sameRun, err := taskPingedMember(ctx, queries, event, event.MemberID, !namedMember); err != nil || sameRun {
+		return sameRun, err
+	}
+	return memberPinged(ctx, queries, event.WorkspaceID, event.IssueID, event.MemberID)
 }
 
 // memberNotice is one notice to one member: an issue comment, a message in the

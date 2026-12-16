@@ -163,8 +163,71 @@ func (q *Queries) InsertAskRecoveryNotice(ctx context.Context, arg InsertAskReco
 	return i, err
 }
 
+const listAgentMemberLinkComments = `-- name: ListAgentMemberLinkComments :many
+SELECT comment.id, comment.parent_id, comment.created_at, comment.content
+FROM comment
+WHERE comment.workspace_id = $1 AND comment.issue_id = $2
+  AND comment.author_type = 'agent' AND comment.deleted_at IS NULL
+  AND comment.decision_intent_id IS NULL AND comment.decision_request_id IS NULL
+  AND ($3::timestamptz IS NULL OR comment.created_at > $3::timestamptz)
+  AND ($4::uuid IS NULL OR comment.source_task_id = $4::uuid)
+  AND comment.content ILIKE '%mention://member/' || $5::uuid::text || '%'
+ORDER BY comment.created_at DESC, comment.id DESC
+LIMIT 50
+`
+
+type ListAgentMemberLinkCommentsParams struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	IssueID     pgtype.UUID        `json:"issue_id"`
+	Since       pgtype.Timestamptz `json:"since"`
+	TaskID      pgtype.UUID        `json:"task_id"`
+	MemberID    pgtype.UUID        `json:"member_id"`
+}
+
+type ListAgentMemberLinkCommentsRow struct {
+	ID        pgtype.UUID        `json:"id"`
+	ParentID  pgtype.UUID        `json:"parent_id"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	Content   string             `json:"content"`
+}
+
+// Live agent comments on the issue that may link the member (a text prefilter:
+// the caller confirms a real link with the notification parser). since keeps
+// newer comments only; task keeps one run's comments. An intent or card comment
+// is not a ping: it waits for its card.
+func (q *Queries) ListAgentMemberLinkComments(ctx context.Context, arg ListAgentMemberLinkCommentsParams) ([]ListAgentMemberLinkCommentsRow, error) {
+	rows, err := q.db.Query(ctx, listAgentMemberLinkComments,
+		arg.WorkspaceID,
+		arg.IssueID,
+		arg.Since,
+		arg.TaskID,
+		arg.MemberID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAgentMemberLinkCommentsRow{}
+	for rows.Next() {
+		var i ListAgentMemberLinkCommentsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ParentID,
+			&i.CreatedAt,
+			&i.Content,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAskRecoveryEvents = `-- name: ListAskRecoveryEvents :many
-SELECT event.id, event.workspace_id, event.issue_id, event.task_id, event.operation_kind, event.payload_sha256, event.mode, event.created_at, event.intent_id, event.member_id, event.cleared_at, event.cleared_by_request_id, event.source_text, event.delivered_at, event.repair_reason, event.root_id, event.repair_handled_at, event.cleared_by_comment_id, event.comment_id FROM ask_guard_event event
+SELECT event.id, event.workspace_id, event.issue_id, event.task_id, event.operation_kind, event.payload_sha256, event.mode, event.created_at, event.intent_id, event.member_id, event.cleared_at, event.cleared_by_request_id, event.source_text, event.delivered_at, event.repair_reason, event.root_id, event.repair_handled_at, event.cleared_by_comment_id, event.comment_id, event.parent_comment_id FROM ask_guard_event event
 JOIN agent_task_queue task ON task.id = event.task_id AND task.status IN ('completed', 'failed', 'cancelled')
 WHERE event.mode = 'block' AND event.cleared_at IS NULL AND event.repair_reason IS NULL
 ORDER BY event.id
@@ -202,6 +265,7 @@ func (q *Queries) ListAskRecoveryEvents(ctx context.Context, batchSize int32) ([
 			&i.RepairHandledAt,
 			&i.ClearedByCommentID,
 			&i.CommentID,
+			&i.ParentCommentID,
 		); err != nil {
 			return nil, err
 		}
@@ -301,7 +365,7 @@ func (q *Queries) ListDeliveredAskSnapshots(ctx context.Context, arg ListDeliver
 }
 
 const lockAskGuardEvent = `-- name: LockAskGuardEvent :one
-SELECT id, workspace_id, issue_id, task_id, operation_kind, payload_sha256, mode, created_at, intent_id, member_id, cleared_at, cleared_by_request_id, source_text, delivered_at, repair_reason, root_id, repair_handled_at, cleared_by_comment_id, comment_id FROM ask_guard_event WHERE id = $1 AND workspace_id = $2 FOR UPDATE
+SELECT id, workspace_id, issue_id, task_id, operation_kind, payload_sha256, mode, created_at, intent_id, member_id, cleared_at, cleared_by_request_id, source_text, delivered_at, repair_reason, root_id, repair_handled_at, cleared_by_comment_id, comment_id, parent_comment_id FROM ask_guard_event WHERE id = $1 AND workspace_id = $2 FOR UPDATE
 `
 
 type LockAskGuardEventParams struct {
@@ -332,6 +396,7 @@ func (q *Queries) LockAskGuardEvent(ctx context.Context, arg LockAskGuardEventPa
 		&i.RepairHandledAt,
 		&i.ClearedByCommentID,
 		&i.CommentID,
+		&i.ParentCommentID,
 	)
 	return i, err
 }
@@ -364,50 +429,51 @@ func (q *Queries) MarkAskRecoveryNoticeAnswered(ctx context.Context, id pgtype.U
 	return err
 }
 
-const memberPingOpenOnIssue = `-- name: MemberPingOpenOnIssue :one
+const memberPingStateOnIssue = `-- name: MemberPingStateOnIssue :one
 WITH answered AS (
   SELECT GREATEST(
-    COALESCE((SELECT max(comment.created_at) FROM comment
+    (SELECT max(comment.created_at) FROM comment
       WHERE comment.workspace_id = $1 AND comment.issue_id = $2
-        AND comment.author_type = 'member' AND comment.author_id = $3 AND comment.deleted_at IS NULL), '-infinity'::timestamptz),
-    COALESCE((SELECT max(answer.effective_at) FROM decision_answer answer
+        AND comment.author_type = 'member' AND comment.author_id = $3 AND comment.deleted_at IS NULL),
+    (SELECT max(answer.effective_at) FROM decision_answer answer
       JOIN decision_request request ON request.id = answer.decision_request_id
       WHERE request.workspace_id = $1 AND request.issue_id = $2
-        AND request.human_user_id = $3), '-infinity'::timestamptz)
-  ) AS at
+        AND request.human_user_id = $3)
+  )::timestamptz AS at
 )
-SELECT (
+SELECT
   EXISTS (SELECT 1 FROM decision_request request
     WHERE request.workspace_id = $1 AND request.issue_id = $2
-      AND request.human_user_id = $3 AND request.status = 'open')
-  OR EXISTS (SELECT 1 FROM ask_recovery_notice notice, answered
+      AND request.human_user_id = $3 AND request.status = 'open')::boolean AS open_card,
+  EXISTS (SELECT 1 FROM ask_recovery_notice notice, answered
     WHERE notice.workspace_id = $1 AND notice.issue_id = $2
-      AND notice.member_id = $3 AND notice.state = 'delivered' AND notice.delivered_at > answered.at)
-  OR EXISTS (SELECT 1 FROM comment, answered
-    WHERE comment.workspace_id = $1 AND comment.issue_id = $2
-      AND comment.author_type = 'agent' AND comment.deleted_at IS NULL AND comment.created_at > answered.at
-      AND comment.decision_intent_id IS NULL AND comment.decision_request_id IS NULL
-      AND comment.content ILIKE '%mention://member/' || $3::uuid::text || '%')
-)::boolean AS open
+      AND notice.member_id = $3 AND notice.state = 'delivered'
+      AND (answered.at IS NULL OR notice.delivered_at > answered.at))::boolean AS open_notice,
+  (SELECT at FROM answered)::timestamptz AS answered_at
 `
 
-type MemberPingOpenOnIssueParams struct {
+type MemberPingStateOnIssueParams struct {
 	WorkspaceID pgtype.UUID `json:"workspace_id"`
 	IssueID     pgtype.UUID `json:"issue_id"`
 	MemberID    pgtype.UUID `json:"member_id"`
 }
 
-// One tag per ask (CHE-10352): true when the member was already pinged on the
-// issue and has not answered since. A ping is an open decision card for the
-// member, a delivered recovery notice, or a live agent comment that links the
-// member (an intent or card comment is not a ping: it waits for the card). The member answers with a comment of their own or a decision answer;
-// a notice or comment older than the answer is closed. A later ping or recovery
-// notice for the same person and issue would repeat the first.
-func (q *Queries) MemberPingOpenOnIssue(ctx context.Context, arg MemberPingOpenOnIssueParams) (bool, error) {
-	row := q.db.QueryRow(ctx, memberPingOpenOnIssue, arg.WorkspaceID, arg.IssueID, arg.MemberID)
-	var open bool
-	err := row.Scan(&open)
-	return open, err
+type MemberPingStateOnIssueRow struct {
+	OpenCard   bool               `json:"open_card"`
+	OpenNotice bool               `json:"open_notice"`
+	AnsweredAt pgtype.Timestamptz `json:"answered_at"`
+}
+
+// One tag per ask (CHE-10352): what pings the member still holds on the issue.
+// open_card: an open decision card for them. open_notice: a delivered recovery
+// notice newer than their last answer. answered_at: their last comment or
+// decision answer on the issue (NULL when none); an agent comment that links
+// them counts as a ping only when it is newer.
+func (q *Queries) MemberPingStateOnIssue(ctx context.Context, arg MemberPingStateOnIssueParams) (MemberPingStateOnIssueRow, error) {
+	row := q.db.QueryRow(ctx, memberPingStateOnIssue, arg.WorkspaceID, arg.IssueID, arg.MemberID)
+	var i MemberPingStateOnIssueRow
+	err := row.Scan(&i.OpenCard, &i.OpenNotice, &i.AnsweredAt)
+	return i, err
 }
 
 const serveAskGuardEvent = `-- name: ServeAskGuardEvent :execrows
@@ -443,4 +509,33 @@ type SetAskGuardEventRepairParams struct {
 func (q *Queries) SetAskGuardEventRepair(ctx context.Context, arg SetAskGuardEventRepairParams) error {
 	_, err := q.db.Exec(ctx, setAskGuardEventRepair, arg.ID, arg.WorkspaceID, arg.RepairReason)
 	return err
+}
+
+const taskRequestedMember = `-- name: TaskRequestedMember :one
+SELECT EXISTS (
+  SELECT 1 FROM decision_request request
+  JOIN decision_intent intent ON intent.id = request.decision_intent_id AND intent.workspace_id = request.workspace_id
+  WHERE request.workspace_id = $1 AND request.issue_id = $2 AND request.human_user_id = $3 AND intent.task_id = $4
+)::boolean AS asked
+`
+
+type TaskRequestedMemberParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	IssueID     pgtype.UUID `json:"issue_id"`
+	HumanUserID pgtype.UUID `json:"human_user_id"`
+	TaskID      pgtype.UUID `json:"task_id"`
+}
+
+// True when the run opened a decision request for the member on the issue, in
+// any state.
+func (q *Queries) TaskRequestedMember(ctx context.Context, arg TaskRequestedMemberParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskRequestedMember,
+		arg.WorkspaceID,
+		arg.IssueID,
+		arg.HumanUserID,
+		arg.TaskID,
+	)
+	var asked bool
+	err := row.Scan(&asked)
+	return asked, err
 }

@@ -59,37 +59,57 @@ WHERE request.workspace_id = $1 AND request.issue_id = $2 AND request.human_user
 UPDATE ask_guard_event SET cleared_at = clock_timestamp()
 WHERE id = $1 AND workspace_id = $2 AND cleared_at IS NULL;
 
--- name: MemberPingOpenOnIssue :one
--- One tag per ask (CHE-10352): true when the member was already pinged on the
--- issue and has not answered since. A ping is an open decision card for the
--- member, a delivered recovery notice, or a live agent comment that links the
--- member (an intent or card comment is not a ping: it waits for the card). The member answers with a comment of their own or a decision answer;
--- a notice or comment older than the answer is closed. A later ping or recovery
--- notice for the same person and issue would repeat the first.
+-- name: MemberPingStateOnIssue :one
+-- One tag per ask (CHE-10352): what pings the member still holds on the issue.
+-- open_card: an open decision card for them. open_notice: a delivered recovery
+-- notice newer than their last answer. answered_at: their last comment or
+-- decision answer on the issue (NULL when none); an agent comment that links
+-- them counts as a ping only when it is newer.
 WITH answered AS (
   SELECT GREATEST(
-    COALESCE((SELECT max(comment.created_at) FROM comment
+    (SELECT max(comment.created_at) FROM comment
       WHERE comment.workspace_id = sqlc.arg('workspace_id') AND comment.issue_id = sqlc.arg('issue_id')
-        AND comment.author_type = 'member' AND comment.author_id = sqlc.arg('member_id') AND comment.deleted_at IS NULL), '-infinity'::timestamptz),
-    COALESCE((SELECT max(answer.effective_at) FROM decision_answer answer
+        AND comment.author_type = 'member' AND comment.author_id = sqlc.arg('member_id') AND comment.deleted_at IS NULL),
+    (SELECT max(answer.effective_at) FROM decision_answer answer
       JOIN decision_request request ON request.id = answer.decision_request_id
       WHERE request.workspace_id = sqlc.arg('workspace_id') AND request.issue_id = sqlc.arg('issue_id')
-        AND request.human_user_id = sqlc.arg('member_id')), '-infinity'::timestamptz)
-  ) AS at
+        AND request.human_user_id = sqlc.arg('member_id'))
+  )::timestamptz AS at
 )
-SELECT (
+SELECT
   EXISTS (SELECT 1 FROM decision_request request
     WHERE request.workspace_id = sqlc.arg('workspace_id') AND request.issue_id = sqlc.arg('issue_id')
-      AND request.human_user_id = sqlc.arg('member_id') AND request.status = 'open')
-  OR EXISTS (SELECT 1 FROM ask_recovery_notice notice, answered
+      AND request.human_user_id = sqlc.arg('member_id') AND request.status = 'open')::boolean AS open_card,
+  EXISTS (SELECT 1 FROM ask_recovery_notice notice, answered
     WHERE notice.workspace_id = sqlc.arg('workspace_id') AND notice.issue_id = sqlc.arg('issue_id')
-      AND notice.member_id = sqlc.arg('member_id') AND notice.state = 'delivered' AND notice.delivered_at > answered.at)
-  OR EXISTS (SELECT 1 FROM comment, answered
-    WHERE comment.workspace_id = sqlc.arg('workspace_id') AND comment.issue_id = sqlc.arg('issue_id')
-      AND comment.author_type = 'agent' AND comment.deleted_at IS NULL AND comment.created_at > answered.at
-      AND comment.decision_intent_id IS NULL AND comment.decision_request_id IS NULL
-      AND comment.content ILIKE '%mention://member/' || sqlc.arg('member_id')::uuid::text || '%')
-)::boolean AS open;
+      AND notice.member_id = sqlc.arg('member_id') AND notice.state = 'delivered'
+      AND (answered.at IS NULL OR notice.delivered_at > answered.at))::boolean AS open_notice,
+  (SELECT at FROM answered)::timestamptz AS answered_at;
+
+-- name: ListAgentMemberLinkComments :many
+-- Live agent comments on the issue that may link the member (a text prefilter:
+-- the caller confirms a real link with the notification parser). since keeps
+-- newer comments only; task keeps one run's comments. An intent or card comment
+-- is not a ping: it waits for its card.
+SELECT comment.id, comment.parent_id, comment.created_at, comment.content
+FROM comment
+WHERE comment.workspace_id = sqlc.arg('workspace_id') AND comment.issue_id = sqlc.arg('issue_id')
+  AND comment.author_type = 'agent' AND comment.deleted_at IS NULL
+  AND comment.decision_intent_id IS NULL AND comment.decision_request_id IS NULL
+  AND (sqlc.narg('since')::timestamptz IS NULL OR comment.created_at > sqlc.narg('since')::timestamptz)
+  AND (sqlc.narg('task_id')::uuid IS NULL OR comment.source_task_id = sqlc.narg('task_id')::uuid)
+  AND comment.content ILIKE '%mention://member/' || sqlc.arg('member_id')::uuid::text || '%'
+ORDER BY comment.created_at DESC, comment.id DESC
+LIMIT 50;
+
+-- name: TaskRequestedMember :one
+-- True when the run opened a decision request for the member on the issue, in
+-- any state.
+SELECT EXISTS (
+  SELECT 1 FROM decision_request request
+  JOIN decision_intent intent ON intent.id = request.decision_intent_id AND intent.workspace_id = request.workspace_id
+  WHERE request.workspace_id = $1 AND request.issue_id = $2 AND request.human_user_id = $3 AND intent.task_id = $4
+)::boolean AS asked;
 
 -- name: GetLatestTaskCommentOnIssue :one
 -- The newest live comment the run posted on the issue: the thread it was in.

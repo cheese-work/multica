@@ -113,6 +113,9 @@ type Op struct {
 	// CommentID is the comment an edit operation targets; it ties the event to
 	// the ask that comment carried.
 	CommentID pgtype.UUID
+	// ParentCommentID is the comment a refused reply sat under: the thread a
+	// recovery notice joins (CHE-10352).
+	ParentCommentID pgtype.UUID
 }
 
 // Guard writes events through Queries. Queries must not be bound to the
@@ -191,7 +194,7 @@ func (g Guard) record(ctx context.Context, workspaceID pgtype.UUID, mode Mode, o
 	ev, err := g.Queries.InsertAskGuardEvent(ctx, db.InsertAskGuardEventParams{
 		ID: dbid.NewV7(), WorkspaceID: workspaceID, IssueID: op.IssueID, TaskID: op.TaskID,
 		OperationKind: op.Kind, PayloadSha256: digest, Mode: string(mode), MemberID: op.MemberID,
-		SourceText: pgtype.Text{String: op.Source, Valid: op.Source != ""}, CommentID: op.CommentID,
+		SourceText: pgtype.Text{String: op.Source, Valid: op.Source != ""}, CommentID: op.CommentID, ParentCommentID: op.ParentCommentID,
 	})
 	if err == nil {
 		return ev, "created", nil
