@@ -587,6 +587,10 @@ deleted_read_snapshot_approvals AS (
 deleted_protected_path_policies AS (
     DELETE FROM protected_path_policy WHERE workspace_id = $1
 ),
+-- CHE-13172 pending protected-path policy changes: workspace-owned leaf, no FK.
+deleted_protected_path_policy_changes AS (
+    DELETE FROM protected_path_policy_change WHERE workspace_id = $1
+),
 -- CHE-2510 elevation state and authorized operations: workspace-owned leaves, no FK.
 deleted_task_elevations AS (
     DELETE FROM task_elevation WHERE workspace_id = $1
