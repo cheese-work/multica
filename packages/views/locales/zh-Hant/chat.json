@@ -676,7 +676,8 @@
     "approve_passkey": "使用通行密鑰核准",
     "comment_toggle": "留言 / 討論",
     "comment_send": "傳送留言",
-    "issue_fallback": "此事項"
+    "issue_fallback": "此事項",
+    "comment_send_hint": "傳送後，你的訊息會記為回覆，並在不核准的情況下關閉此請求。"
   },
   "stats": {
     "title": "統計",

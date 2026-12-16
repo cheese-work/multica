@@ -739,7 +739,8 @@
     "approve_passkey": "Approuver avec passkey",
     "comment_toggle": "Commenter / Discuter",
     "comment_send": "Envoyer le commentaire",
-    "issue_fallback": "ce ticket"
+    "issue_fallback": "ce ticket",
+    "comment_send_hint": "L’envoi enregistre votre message comme réponse. Cela clôt cette demande sans l’approuver."
   },
   "wakeup": {
     "panel_title": "Réveils",

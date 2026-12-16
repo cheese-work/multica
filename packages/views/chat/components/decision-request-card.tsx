@@ -279,6 +279,7 @@ function DecisionAnswerForm({
               {t(($) => $.decision.answer_hint, { shortcut: sendShortcut })}
             </p>
           )}
+          {decide && <p className="text-caption text-muted-foreground">{t(($) => $.decision.comment_send_hint)}</p>}
         </div>
       )}
       {uploadCancelled && <p role="status" className="text-caption text-destructive">{t(($) => $.decision.answer_upload_cancelled)}</p>}
@@ -398,11 +399,23 @@ function ActionPreview({
 // heading. Show it apart, as plain text: it is the agent's claim, never a fact.
 const AGENT_NOTE_HEADING = "\n\n**Agent's note (not verified)**\n";
 
+// A proposal opened before CHE-13224 carries the action slug, a second copy of the diff and the raw parameters in its
+// stored ask. The card shows the stored preview instead, so a stored proposal ask is cut back to its plain-language lead.
+const LEGACY_ASK_BLOCKS = ["\n\n**Before → after**\n", "\n\n**Parameters**\n"];
+const LEGACY_SLUG_LINE = /`[a-z0-9_]+(?:\.[a-z0-9_]+)+` version \d+ on (\[Issue\]\(mention:\/\/issue\/[^)]+\))/;
+
+function withoutLegacyBlocks(facts: string): string {
+  if (!facts.startsWith("**Proposed action**")) return facts;
+  const cuts = LEGACY_ASK_BLOCKS.map((block) => facts.indexOf(block)).filter((at) => at >= 0);
+  const lead = cuts.length ? facts.slice(0, Math.min(...cuts)) : facts;
+  return lead.replace(LEGACY_SLUG_LINE, "Issue: $1");
+}
+
 function splitAgentNote(ask: string): { facts: string; note: string } {
   const at = ask.indexOf(AGENT_NOTE_HEADING);
-  if (at < 0) return { facts: ask, note: "" };
+  if (at < 0) return { facts: withoutLegacyBlocks(ask), note: "" };
   const note = ask.slice(at + AGENT_NOTE_HEADING.length).split("\n").map((line) => line.replace(/^> ?/, "")).join("\n");
-  return { facts: ask.slice(0, at), note };
+  return { facts: withoutLegacyBlocks(ask.slice(0, at)), note };
 }
 
 function AgentNote({ note }: { note: string }) {
@@ -608,8 +621,10 @@ export function DecisionRequestCard({ card, inIssue = false }: { card: RequestCa
     );
   }
 
-  const keptDraft = (refused || card.state !== "open") && hasDraft(draft) && !answer.isPending;
-  const formShown = card.state === "open" && !keptDraft && !coveredCardsMissing;
+  // The card still says open, but its action was decided (applied, rejected, expired...): no composer, any unsent text is kept.
+  const actionClosed = !!card.action && !undecided;
+  const keptDraft = (refused || card.state !== "open" || actionClosed) && hasDraft(draft) && !answer.isPending;
+  const formShown = card.state === "open" && !actionClosed && !keptDraft && !coveredCardsMissing;
   const decide: Decide | undefined = formShown && undecided ? { approvalRef, controls } : undefined;
   // One card for the whole batch: each item is decided on its own line, so the single-action controls stay away.
   const batched = !!card.batch_id && !!card.batch_items?.length && card.state !== "withdrawn";
@@ -757,7 +772,7 @@ export function DecisionRequestCard({ card, inIssue = false }: { card: RequestCa
         ) : keptDraft ? (
           <KeptDraft draft={draft} onDiscard={discardDraft} />
         ) : (
-          card.state === "open" && (coveredCardsMissing ? (
+          card.state === "open" && !actionClosed && (coveredCardsMissing ? (
             <p role="alert" className="text-destructive" data-testid="decision-request-covers-unavailable">{t(($) => $.decision.covers_unavailable)}</p>
           ) : (
             <DecisionAnswerForm key={formKey} card={card} draft={draft} answer={answer} onDraftChange={setDraft} onSend={sendAnswer} decide={decide} inIssue={inIssue} needsPasskey={needsPasskey} onOpenWeb={() => navigation && openExternal(navigation.getShareableUrl(issueHref))} />

@@ -1,6 +1,6 @@
 import "./env";
 
-import { devices, expect, test, type Page } from "@playwright/test";
+import { devices, expect, test, type Locator, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
@@ -19,8 +19,10 @@ import {
   type DmBudgetSeed,
 } from "./dm-budget-proposal-helpers";
 import {
+  ADDED_LINE,
   AFTER_CONTEXT,
   BEFORE_CONTEXT,
+  REMOVED_LINE,
   proposeContext,
   readContext,
   removeContextSeed,
@@ -193,7 +195,7 @@ for (const [type, params] of Object.entries(TYPES)) {
     await expect(page.getByRole("button", { name: "Approve with passkey" })).toBeEnabled();
     await expect(page.getByRole("radio")).toHaveCount(0);
     // The named old → new change is above the fold: nothing was clicked to open it.
-    await expectCardInvariants(page, card, testInfo, { name: type, aboveTheFold: [/→/] });
+    await expectCardInvariants(page, card, testInfo, { name: type, aboveTheFold: [preview.locator("dd")] });
     health.expectClean();
   });
 }
@@ -250,6 +252,12 @@ test("every config client type has a browser case or a named skip", { tag: NO_SE
   expect(Object.keys(CONFIG_TYPES).sort()).toEqual(configTypes);
 });
 
+// The named target and both the old and the new value, each found by its own role or test id inside the changed rows.
+const contextFold = (card: Locator) => {
+  const changes = card.getByRole("list", { name: /^Changes to / });
+  return [card.getByTestId("config-change-target"), changes.locator("del", { hasText: REMOVED_LINE }), changes.locator("ins", { hasText: ADDED_LINE })];
+};
+
 test.describe("workspace.context.set config card", () => {
   let contextSeed: DmContextSeed;
 
@@ -269,7 +277,7 @@ test.describe("workspace.context.set config card", () => {
     await expect(card).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId("config-change-viewer")).toBeVisible();
     await expect(page.getByRole("button", { name: "Technical details" })).toHaveAttribute("aria-expanded", "false");
-    await expectCardInvariants(page, card, testInfo, { name: "workspace.context.set", aboveTheFold: ["Workspace context", "Target:", /\+1 −1/] });
+    await expectCardInvariants(page, card, testInfo, { name: "workspace.context.set", aboveTheFold: contextFold(card) });
     health.expectClean();
   });
 
@@ -314,7 +322,7 @@ test.describe("workspace.context.set config card", () => {
     await page.goto(`${HTTPS_ORIGIN}/${contextSeed.workspaceSlug}/issues/${contextSeed.issueId}`, { waitUntil: "domcontentloaded" });
     const card = page.getByTestId("decision-request-card").first();
     await expect(card).toBeVisible({ timeout: 30_000 });
-    await expectCardInvariants(page, card, testInfo, { name: "workspace.context.set-issue", aboveTheFold: ["Workspace context"] });
+    await expectCardInvariants(page, card, testInfo, { name: "workspace.context.set-issue", aboveTheFold: contextFold(card) });
     health.expectClean();
   });
 });

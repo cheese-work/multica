@@ -719,7 +719,8 @@
     "approve_passkey": "パスキーで承認",
     "comment_toggle": "コメント / 相談",
     "comment_send": "コメントを送信",
-    "issue_fallback": "この課題"
+    "issue_fallback": "この課題",
+    "comment_send_hint": "送信するとメッセージが回答として記録されます。承認せずにこの依頼を閉じます。"
   },
   "wakeup": {
     "panel_title": "ウェイクアップ",

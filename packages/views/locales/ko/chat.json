@@ -719,7 +719,8 @@
     "approve_passkey": "패스키로 승인",
     "comment_toggle": "댓글 / 논의",
     "comment_send": "댓글 보내기",
-    "issue_fallback": "이 이슈"
+    "issue_fallback": "이 이슈",
+    "comment_send_hint": "보내면 메시지가 답변으로 기록됩니다. 승인하지 않고 이 요청을 닫습니다."
   },
   "wakeup": {
     "panel_title": "웨이크업",

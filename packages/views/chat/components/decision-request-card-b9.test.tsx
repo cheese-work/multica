@@ -22,6 +22,7 @@ vi.mock("../../navigation", async (importActual) => ({
 }));
 vi.mock("../../issues/components/issue-chip", () => ({
   IssueChip: ({ fallbackLabel, children }: { fallbackLabel?: string; children?: React.ReactNode }) => <span>{children ?? fallbackLabel}</span>,
+  useChipIssue: () => undefined,
 }));
 vi.mock("../../issues/components/comment-mention-card", () => ({
   CommentMentionCard: ({ fallback }: { fallback: React.ReactNode }) => <>{fallback}</>,
@@ -276,6 +277,17 @@ describe("DecisionRequestCard direction B v9", () => {
       expect(screen.queryByRole("button", { name: "Reject" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Comment / Discuss" })).toBeNull();
       expect(screen.queryByTestId("decision-action-approve")).toBeNull();
+      // Nor a generic answer editor or Send button for a request whose action is already decided.
+      expect(screen.queryByRole("textbox")).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Send/ })).toBeNull();
+    });
+
+    it("keeps an unsent comment as a kept draft, not an editor, once the action is decided", async () => {
+      useDecisionAnswerDraftStore.getState().setDraft("request", { option: "", text: "my unsent note" });
+      api.getDecisionActionOutcome.mockResolvedValue({ id: "action", state: "executed" });
+      view({ ...open, state: "open", action: { ...action, state: "executed" as never, config_change: undefined } });
+      expect(await screen.findByTestId("decision-request-kept-draft")).toHaveTextContent("my unsent note");
+      expect(screen.queryByRole("textbox")).toBeNull();
     });
 
     it("hides the standalone Approve and Reject when the card reports the action as applied but the outcome read lags", async () => {
@@ -285,6 +297,21 @@ describe("DecisionRequestCard direction B v9", () => {
       expect(screen.queryByTestId("decision-action-approve")).toBeNull();
       expect(screen.queryByRole("button", { name: "Reject" })).toBeNull();
     });
+  });
+
+  it("cuts a proposal stored before the rollout back to its lead: no slug, no repeated diff, no raw parameters", async () => {
+    const legacy = "**Proposed action**\n**Pause an agent**\nStops the agent taking new work.\n`agent.pause` version 1 on [Issue](mention://issue/issue)\n\n**Before → after**\n```text\nScheduling: Running → Paused\n```\n\n**Parameters**\n```json\n{\n  \"agent_id\": \"0a1b2c3d-1111-4222-8333-444455556666\"\n}\n```\n\n**Agent's note (not verified)**\n> because";
+    view({ ...open, ask: legacy, action: { ...action, config_change: undefined } });
+    const ask = await screen.findByTestId("decision-request-ask");
+    expect(ask).toHaveTextContent("Pause an agent");
+    expect(ask.textContent).not.toMatch(/agent\.pause|Before → after|Parameters|0a1b2c3d|\{/);
+    expect(screen.getByTestId("decision-request-agent-note")).toHaveTextContent("because");
+  });
+
+  it("says what Send comment does before it is pressed", async () => {
+    view(open);
+    await userEvent.setup().click(await button("Comment / Discuss"));
+    expect(screen.getByText("Sending records your message as the answer. It closes this request without approving it.")).toBeInTheDocument();
   });
 
   it("never shows a raw id or action slug on a closed card, even with no issue identifier", async () => {

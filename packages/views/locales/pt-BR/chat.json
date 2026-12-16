@@ -739,7 +739,8 @@
     "approve_passkey": "Aprovar com passkey",
     "comment_toggle": "Comentar / Discutir",
     "comment_send": "Enviar comentário",
-    "issue_fallback": "esta tarefa"
+    "issue_fallback": "esta tarefa",
+    "comment_send_hint": "Ao enviar, sua mensagem é registrada como resposta. Isso encerra esta solicitação sem aprová-la."
   },
   "wakeup": {
     "panel_title": "Retomadas",

@@ -739,7 +739,8 @@
     "approve_passkey": "Approve with passkey",
     "comment_toggle": "Comment / Discuss",
     "comment_send": "Send comment",
-    "issue_fallback": "this issue"
+    "issue_fallback": "this issue",
+    "comment_send_hint": "Sending records your message as the answer. It closes this request without approving it."
   },
   "wakeup": {
     "panel_title": "Wakeups",

@@ -719,7 +719,8 @@
     "approve_passkey": "使用通行密钥批准",
     "comment_toggle": "评论 / 讨论",
     "comment_send": "发送评论",
-    "issue_fallback": "此事项"
+    "issue_fallback": "此事项",
+    "comment_send_hint": "发送后，你的消息会记为回答，并在不批准的情况下关闭此请求。"
   },
   "wakeup": {
     "panel_title": "唤醒",

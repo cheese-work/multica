@@ -38,6 +38,21 @@ export async function expectOnePrimaryCta(card: Locator) {
   await expect(primary).toBeVisible();
   await expect(primary).toHaveAccessibleName("Approve with passkey");
   await expect(card.getByRole("button", { name: "Reject", exact: true })).toBeVisible();
+  await expect(card.getByRole("button", { name: "Comment / Discuss" })).toBeVisible();
+}
+
+/**
+ * Invariant 1b: this element is really on screen without clicking anything. It must be visible (a collapsed
+ * region is not) and start within one viewport height of the card's top, so a value pushed below a wall of
+ * text fails. Match the element by its own role or test id, never by the card's whole text.
+ */
+export async function expectAboveTheFold(page: Page, card: Locator, element: Locator) {
+  const target = element.first();
+  await expect(target).toBeVisible();
+  const [box, cardBox, viewport] = [await target.boundingBox(), await card.boundingBox(), page.viewportSize()];
+  expect(box && cardBox && viewport, "element, card and viewport are measurable").toBeTruthy();
+  expect(box!.width * box!.height, "element has a real size").toBeGreaterThan(0);
+  expect(box!.y - cardBox!.y, "element starts within the first screen of the card").toBeLessThan(viewport!.height);
 }
 
 /** Invariant 2b: a decided card (Applied, Approved, Rejected, expired) has no live Approve or Reject. */
@@ -111,8 +126,8 @@ export interface CardInvariantOptions {
   name: string;
   /** The card is open and its viewer can approve: one primary call to action. Default true. */
   pending?: boolean;
-  /** Text the person must read without opening anything (the named old → new change). */
-  aboveTheFold?: (string | RegExp)[];
+  /** Elements the person must see without opening anything: the named target and both the old and the new value. */
+  aboveTheFold?: Locator[];
 }
 
 /**
@@ -124,7 +139,7 @@ export async function expectCardInvariants(page: Page, card: Locator, testInfo: 
   for (const viewport of ["desktop", "phone"] as const) {
     await page.setViewportSize(VIEWPORTS[viewport]);
     await expect(card).toBeVisible();
-    for (const expected of options.aboveTheFold ?? []) await expect(card).toContainText(expected);
+    for (const element of options.aboveTheFold ?? []) await expectAboveTheFold(page, card, element);
     await expectNoRawInternals(card);
     if (pending) await expectOnePrimaryCta(card);
     else await expectNoActiveDecisionButtons(card);
