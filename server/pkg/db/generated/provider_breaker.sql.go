@@ -504,7 +504,7 @@ func (q *Queries) ListProviderHeldRows(ctx context.Context, arg ListProviderHeld
 }
 
 const listRecentProviderCompletions = `-- name: ListRecentProviderCompletions :many
-SELECT a.model, t.completed_at::timestamptz AS completed_at
+SELECT a.model, a.runtime_config, t.completed_at::timestamptz AS completed_at
 FROM agent_task_queue t
 JOIN agent a ON a.id = t.agent_id
 WHERE a.workspace_id = $1
@@ -519,8 +519,9 @@ type ListRecentProviderCompletionsParams struct {
 }
 
 type ListRecentProviderCompletionsRow struct {
-	Model       pgtype.Text        `json:"model"`
-	CompletedAt pgtype.Timestamptz `json:"completed_at"`
+	Model         pgtype.Text        `json:"model"`
+	RuntimeConfig []byte             `json:"runtime_config"`
+	CompletedAt   pgtype.Timestamptz `json:"completed_at"`
 }
 
 // Healthy outcomes for the breaker's failure-ratio rule (CHE-12420).
@@ -533,7 +534,7 @@ func (q *Queries) ListRecentProviderCompletions(ctx context.Context, arg ListRec
 	items := []ListRecentProviderCompletionsRow{}
 	for rows.Next() {
 		var i ListRecentProviderCompletionsRow
-		if err := rows.Scan(&i.Model, &i.CompletedAt); err != nil {
+		if err := rows.Scan(&i.Model, &i.RuntimeConfig, &i.CompletedAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -545,7 +546,7 @@ func (q *Queries) ListRecentProviderCompletions(ctx context.Context, arg ListRec
 }
 
 const listRecentProviderServerFailures = `-- name: ListRecentProviderServerFailures :many
-SELECT t.id, a.model, COALESCE(t.completed_at, t.created_at) AS failed_at
+SELECT t.id, a.model, a.runtime_config, COALESCE(t.completed_at, t.created_at) AS failed_at
 FROM agent_task_queue t
 JOIN agent a ON a.id = t.agent_id
 WHERE a.workspace_id = $1
@@ -561,9 +562,10 @@ type ListRecentProviderServerFailuresParams struct {
 }
 
 type ListRecentProviderServerFailuresRow struct {
-	ID       pgtype.UUID        `json:"id"`
-	Model    pgtype.Text        `json:"model"`
-	FailedAt pgtype.Timestamptz `json:"failed_at"`
+	ID            pgtype.UUID        `json:"id"`
+	Model         pgtype.Text        `json:"model"`
+	RuntimeConfig []byte             `json:"runtime_config"`
+	FailedAt      pgtype.Timestamptz `json:"failed_at"`
 }
 
 func (q *Queries) ListRecentProviderServerFailures(ctx context.Context, arg ListRecentProviderServerFailuresParams) ([]ListRecentProviderServerFailuresRow, error) {
@@ -575,7 +577,12 @@ func (q *Queries) ListRecentProviderServerFailures(ctx context.Context, arg List
 	items := []ListRecentProviderServerFailuresRow{}
 	for rows.Next() {
 		var i ListRecentProviderServerFailuresRow
-		if err := rows.Scan(&i.ID, &i.Model, &i.FailedAt); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Model,
+			&i.RuntimeConfig,
+			&i.FailedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

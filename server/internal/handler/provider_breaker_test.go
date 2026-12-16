@@ -253,3 +253,61 @@ func TestListProviderBreakersShowsProbeFields(t *testing.T) {
 	}
 	t.Fatalf("provider %q missing from %+v", provider, out.Breakers)
 }
+
+// CHE-12422: route-scoped breakers list with their route label, and a
+// route-scoped agent synthesizes a closed row under its own key.
+func TestListProviderBreakersRouteScoped(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	ws := dbfx.Workspace(t, "breaker route", "breaker-route-"+workflowTestSuffix())
+	dbfx.Member(t, ws, testUserID, "owner")
+	f := testutil.New(testPool, ws, testUserID)
+	f.Agent(t, "plain", "", testutil.Cols{"model": "claude-sonnet-5"})
+	f.Agent(t, "route-a", "", testutil.Cols{"model": "claude-sonnet-5", "runtime_config": testutil.Raw(`'{"provider_route":"group-7"}'::jsonb`)})
+	f.Agent(t, "route-b", "", testutil.Cols{"model": "claude-sonnet-5", "runtime_config": testutil.Raw(`'{"provider_route":"group-9"}'::jsonb`)})
+	dbfx.Exec(t, `INSERT INTO provider_breaker (workspace_id, provider, state) VALUES ($1, 'anthropic@group-7', 'open')`, ws)
+	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM provider_breaker WHERE workspace_id=$1`, ws) })
+	req := withURLParams(newRequest("GET", "/api/workspaces/"+ws+"/provider-breakers", nil), "id", ws)
+	req.Header.Set("X-Workspace-ID", ws)
+	var out struct {
+		Breakers []providerBreakerResponse `json:"breakers"`
+	}
+	testutil.Call(t, testHandler.ListProviderBreakers, req).Want(http.StatusOK).JSON(&out)
+	got := map[string]providerBreakerResponse{}
+	for _, b := range out.Breakers {
+		got[b.Provider] = b
+	}
+	if len(got) != 3 {
+		t.Fatalf("breakers=%+v, want anthropic, anthropic@group-7 and anthropic@group-9", out.Breakers)
+	}
+	if b := got["anthropic@group-7"]; b.State != "open" || b.BaseProvider != "anthropic" || b.Route != "group-7" {
+		t.Fatalf("route A breaker=%+v", b)
+	}
+	if b := got["anthropic@group-9"]; b.State != "closed" || b.BaseProvider != "anthropic" || b.Route != "group-9" {
+		t.Fatalf("route B breaker=%+v", b)
+	}
+	if b := got["anthropic"]; b.State != "closed" || b.BaseProvider != "anthropic" || b.Route != "" {
+		t.Fatalf("unscoped breaker=%+v", b)
+	}
+}
+
+func TestResetProviderBreakerRouteScopedKey(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	seedProviderBreaker(t, "anthropic@group-7", "open")
+	seedProviderBreaker(t, "anthropic", "open")
+	req := withURLParams(newRequest("POST", "/api/workspaces/"+testWorkspaceID+"/provider-breakers/anthropic@group-7/reset", nil), "id", testWorkspaceID, "provider", "anthropic@group-7")
+	testutil.Call(t, testHandler.ResetProviderBreaker, req).Want(http.StatusOK)
+	var scoped, plain string
+	if err := testPool.QueryRow(context.Background(), `SELECT state FROM provider_breaker WHERE workspace_id=$1 AND provider='anthropic@group-7'`, testWorkspaceID).Scan(&scoped); err != nil {
+		t.Fatal(err)
+	}
+	if err := testPool.QueryRow(context.Background(), `SELECT state FROM provider_breaker WHERE workspace_id=$1 AND provider='anthropic'`, testWorkspaceID).Scan(&plain); err != nil {
+		t.Fatal(err)
+	}
+	if scoped != "closed" || plain != "open" {
+		t.Fatalf("after reset: scoped=%s plain=%s; want closed and untouched open", scoped, plain)
+	}
+}
