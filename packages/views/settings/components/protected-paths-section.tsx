@@ -76,7 +76,7 @@ function PolicyCard({ wsId, policy, canWrite }: { wsId: string; policy: Protecte
   const { t } = useT("settings");
   const set = useSetProtectedPathPolicy(wsId);
   const reset = useResetProtectedPathPolicy(wsId);
-  const [draft, patchDraft, clearDraft] = usePersistedDraft(useProtectedPathDraftStore, `${wsId}:${policy.name}`, EMPTY_DRAFT);
+  const [draft, patchDraft] = usePersistedDraft(useProtectedPathDraftStore, `${wsId}:${policy.name}`, EMPTY_DRAFT);
   const [confirmReset, setConfirmReset] = useState(false);
   const pattern = draft.pattern ?? "";
   const trimmed = pattern.trim();
@@ -129,7 +129,7 @@ function PolicyCard({ wsId, policy, canWrite }: { wsId: string; policy: Protecte
         )}
       </div>
       <ul aria-label={t(($) => $.guard.protected_paths.patterns_label, { name: policy.name })} className="space-y-1">
-        {policy.patterns.map((p) => editOf(p) !== undefined ? (
+        {policy.patterns.map((p) => canWrite && editOf(p) !== undefined ? (
           <li key={p} className="space-y-1">
             <form
               className="flex flex-wrap items-start gap-2"
@@ -194,7 +194,7 @@ function PolicyCard({ wsId, policy, canWrite }: { wsId: string; policy: Protecte
         onSubmit={(e) => {
           e.preventDefault();
           if (trimmed === "" || error) return;
-          save([...policy.patterns, trimmed], clearDraft);
+          save([...policy.patterns, trimmed], () => patchDraft({ pattern: undefined }));
         }}
       >
         <div className="min-w-0 flex-1 space-y-1">

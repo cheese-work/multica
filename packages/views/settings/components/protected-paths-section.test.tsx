@@ -334,6 +334,28 @@ it("drops the unsent edit only on Cancel or after a successful Save", async () =
   await waitFor(() => expect(screen.queryByLabelText("Edit pattern b/**")).toBeNull());
 });
 
+it("keeps an unsent row edit when another pattern is added", async () => {
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: "Edit a/**" }));
+  fireEvent.change(screen.getByLabelText("Edit pattern a/**"), { target: { value: "keep/**" } });
+  fireEvent.change(screen.getByLabelText("Add a pattern to policy default"), { target: { value: "docs/**" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add" }));
+  await waitFor(() => expect(put).toHaveBeenCalledWith("ws", "default", signed(["a/**", "b/**", "docs/**"])));
+  await waitFor(() => expect((screen.getByLabelText("Add a pattern to policy default") as HTMLInputElement).value).toBe(""));
+  expect((screen.getByLabelText("Edit pattern a/**") as HTMLInputElement).value).toBe("keep/**");
+});
+
+it("shows no row editor and sends no write to an admin who has an owner's open edit in the draft", async () => {
+  useProtectedPathDraftStore.getState().setDraft("ws:default", { "edit:a/**": "changed/**", pattern: "typed/**" });
+  role = "admin";
+  mount();
+  expect(await screen.findByText("a/**")).toBeTruthy();
+  expect(screen.queryByLabelText("Edit pattern a/**")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  expect(put).not.toHaveBeenCalled();
+  expect(challenge).not.toHaveBeenCalled();
+});
+
 describe("expiry while the panel stays open", () => {
   afterEach(() => vi.useRealTimers());
 
