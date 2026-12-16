@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -132,6 +133,74 @@ func protectedPathExceptionsToResponse(rows []db.RunCapabilityGrant) []protected
 	return out
 }
 
+// protectedPathExceptionSpec is one validated exception: what the endpoint and
+// the Allow once decision action both mint (CHE-13086).
+type protectedPathExceptionSpec struct {
+	Name, RepoID, Branch, HeadSHA string
+	Paths                         []string
+	TTLSeconds                    int
+	Reason                        string
+}
+
+// validate applies every rule of an exception and returns the spec, or the
+// message a caller shows when a field is refused.
+func (req createProtectedPathExceptionRequest) validate() (protectedPathExceptionSpec, string) {
+	name := req.Name
+	if name == "" {
+		name = defaultExceptionPolicy
+	}
+	if name != defaultExceptionPolicy {
+		// The broker enforces only the policy named "default"; a grant for any
+		// other name would be active and do nothing.
+		return protectedPathExceptionSpec{}, "name must be \"" + defaultExceptionPolicy + "\": the push broker enforces only that policy"
+	}
+	if !exceptionRepoID.MatchString(req.RepoID) {
+		return protectedPathExceptionSpec{}, "repo_id must be the numeric GitHub repository ID"
+	}
+	if !validExceptionBranch(req.Branch) {
+		return protectedPathExceptionSpec{}, "branch must be a short branch name such as agent/x/task, without refs/ or '..'"
+	}
+	if !grantSHA.MatchString(req.HeadSHA) {
+		return protectedPathExceptionSpec{}, "head_sha must be 40 lowercase hex characters"
+	}
+	paths := make([]string, 0, len(req.Paths))
+	for _, p := range req.Paths {
+		if !validExceptionPattern(p) {
+			return protectedPathExceptionSpec{}, "paths must be relative, well-formed patterns without '..'"
+		}
+		if !slices.Contains(paths, p) {
+			paths = append(paths, p)
+		}
+	}
+	if len(paths) == 0 || len(paths) > maxExceptionPaths {
+		return protectedPathExceptionSpec{}, "paths must hold 1 to 16 entries"
+	}
+	ttl := maxExceptionTTLSeconds
+	if req.TTLSeconds != nil {
+		ttl = *req.TTLSeconds
+	}
+	if ttl < 1 || ttl > maxExceptionTTLSeconds {
+		return protectedPathExceptionSpec{}, "ttl_seconds must be 1 to 3600"
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" || utf8.RuneCountInString(reason) > maxGrantReasonLen {
+		return protectedPathExceptionSpec{}, "reason is required and at most 1000 characters"
+	}
+	return protectedPathExceptionSpec{Name: name, RepoID: req.RepoID, Branch: req.Branch, HeadSHA: req.HeadSHA, Paths: paths, TTLSeconds: ttl, Reason: reason}, ""
+}
+
+// mintProtectedPathException stores one exception grant. It reads no policy and
+// writes none: the workspace patterns stay as they are.
+func mintProtectedPathException(ctx context.Context, q *db.Queries, issue db.Issue, memberID pgtype.UUID, spec protectedPathExceptionSpec) (db.RunCapabilityGrant, error) {
+	return q.CreateProtectedPathExceptionGrant(ctx, db.CreateProtectedPathExceptionGrantParams{
+		WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, Scopes: []string{exceptionScopePrefix + spec.Name},
+		GrantedByMemberID: memberID, TtlSeconds: float64(spec.TTLSeconds), Reason: spec.Reason,
+		PinnedHeadSha: pgtype.Text{String: spec.HeadSHA, Valid: true},
+		PinnedBranch:  pgtype.Text{String: spec.Branch, Valid: true}, PinnedPaths: spec.Paths,
+		PinnedRepoID: pgtype.Text{String: spec.RepoID, Valid: true},
+	})
+}
+
 // CreateProtectedPathException records one exception. Human owner/admin only:
 // any agent credential gets 403 before the issue is read.
 func (h *Handler) CreateProtectedPathException(w http.ResponseWriter, r *http.Request) {
@@ -151,55 +220,12 @@ func (h *Handler) CreateProtectedPathException(w http.ResponseWriter, r *http.Re
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	name := req.Name
-	if name == "" {
-		name = defaultExceptionPolicy
-	}
-	if name != defaultExceptionPolicy {
-		// The broker enforces only the policy named "default"; a grant for any
-		// other name would be active and do nothing.
-		writeError(w, http.StatusBadRequest, "name must be \""+defaultExceptionPolicy+"\": the push broker enforces only that policy")
+	spec, msg := req.validate()
+	if msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
-	if !exceptionRepoID.MatchString(req.RepoID) {
-		writeError(w, http.StatusBadRequest, "repo_id must be the numeric GitHub repository ID")
-		return
-	}
-	if !validExceptionBranch(req.Branch) {
-		writeError(w, http.StatusBadRequest, "branch must be a short branch name such as agent/x/task, without refs/ or '..'")
-		return
-	}
-	if !grantSHA.MatchString(req.HeadSHA) {
-		writeError(w, http.StatusBadRequest, "head_sha must be 40 lowercase hex characters")
-		return
-	}
-	paths := make([]string, 0, len(req.Paths))
-	for _, p := range req.Paths {
-		if !validExceptionPattern(p) {
-			writeError(w, http.StatusBadRequest, "paths must be relative, well-formed patterns without '..'")
-			return
-		}
-		if !slices.Contains(paths, p) {
-			paths = append(paths, p)
-		}
-	}
-	if len(paths) == 0 || len(paths) > maxExceptionPaths {
-		writeError(w, http.StatusBadRequest, "paths must hold 1 to 16 entries")
-		return
-	}
-	ttl := maxExceptionTTLSeconds
-	if req.TTLSeconds != nil {
-		ttl = *req.TTLSeconds
-	}
-	if ttl < 1 || ttl > maxExceptionTTLSeconds {
-		writeError(w, http.StatusBadRequest, "ttl_seconds must be 1 to 3600")
-		return
-	}
-	reason := strings.TrimSpace(req.Reason)
-	if reason == "" || utf8.RuneCountInString(reason) > maxGrantReasonLen {
-		writeError(w, http.StatusBadRequest, "reason is required and at most 1000 characters")
-		return
-	}
+	name := spec.Name
 
 	tx, err := h.TxStarter.Begin(r.Context())
 	if err != nil {
@@ -208,13 +234,7 @@ func (h *Handler) CreateProtectedPathException(w http.ResponseWriter, r *http.Re
 	}
 	defer tx.Rollback(r.Context())
 	qtx := h.Queries.WithTx(tx)
-	grant, err := qtx.CreateProtectedPathExceptionGrant(r.Context(), db.CreateProtectedPathExceptionGrantParams{
-		WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, Scopes: []string{exceptionScopePrefix + name},
-		GrantedByMemberID: member.ID, TtlSeconds: float64(ttl), Reason: reason,
-		PinnedHeadSha: pgtype.Text{String: req.HeadSHA, Valid: true},
-		PinnedBranch:  pgtype.Text{String: req.Branch, Valid: true}, PinnedPaths: paths,
-		PinnedRepoID: pgtype.Text{String: req.RepoID, Valid: true},
-	})
+	grant, err := mintProtectedPathException(r.Context(), qtx, issue, member.ID, spec)
 	if err != nil {
 		slog.Warn("create protected-path exception failed", append(logger.RequestAttrs(r), "error", err)...)
 		writeError(w, http.StatusInternalServerError, "failed to create the exception")

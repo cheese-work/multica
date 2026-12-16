@@ -114,6 +114,10 @@ const TYPES: Record<string, Propose> = {
   "agent.pause": async (seed) => ({ agent_id: seed.agentId }),
   "agent.resume": async (seed) => ({ agent_id: seed.agentId }),
   "doop.deploy_lift": async () => ({ marker_value: "train-card-check", repo: "cheese-work/doop" }),
+  "issue.protected_path.allow_once": async (seed) => ({
+    issue_id: seed.issueId, repo_id: "129714106", branch: "agent/card-check/che-13086", head_sha: "0123456789abcdef0123456789abcdef01234567",
+    paths: ["AGENTS.md"], ttl_seconds: 1800, reason: "card render check",
+  }),
   "github.repo.create": async (seed) => ({ workspace_id: seed.workspaceId, org: "cheese-work", name: "multica", visibility: "private" }),
 };
 
@@ -191,11 +195,13 @@ for (const [type, params] of Object.entries(TYPES)) {
     if (type === "github.repo.create") {
       await expect(preview).toContainText("cheese-work/multica");
     }
-    // One click, no radio: Approve with passkey is its own button, enabled once the card knows the action is pending.
-    await expect(page.getByRole("button", { name: "Approve with passkey" })).toBeEnabled();
+    // One click, no radio: the primary button is its own button, enabled once the card knows the action is pending.
+    // issue.protected_path.allow_once names it for what it does (CHE-13086); every other action keeps "Approve with passkey".
+    const primaryLabel = type === "issue.protected_path.allow_once" ? "Allow once for this branch/commit" : "Approve with passkey";
+    await expect(page.getByRole("button", { name: primaryLabel })).toBeEnabled();
     await expect(page.getByRole("radio")).toHaveCount(0);
     // The named old → new change is above the fold: nothing was clicked to open it.
-    await expectCardInvariants(page, card, testInfo, { name: type, aboveTheFold: [preview.locator("dd")] });
+    await expectCardInvariants(page, card, testInfo, { name: type, aboveTheFold: [preview.locator("dd")], primaryName: primaryLabel });
     health.expectClean();
   });
 }

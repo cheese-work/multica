@@ -659,6 +659,7 @@
     "send_discuss": "Discuss more ({{shortcut}})",
     "send_approve": "Approve with passkey ({{shortcut}})",
     "send_reject": "Confirm Reject ({{shortcut}})",
+    "allow_once_cta": "Разрешить один раз для этой ветки и коммита",
     "choice_item": "Decision for {{issue}}",
     "batch_choose_one": "Choose {{count}} more item",
     "batch_send_mixed": "Approve {{approve}}, Reject {{reject}} with passkey ({{shortcut}})",
