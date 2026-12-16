@@ -63,6 +63,18 @@ export type PasskeyBatchOutcome = z.infer<typeof PasskeyBatchOutcomeSchema>;
 export const GuardPolicyVersionSchema = z.object({ policy: z.record(z.string(), z.unknown()).nullable(), sha256: z.string() });
 export type GuardPolicyVersion = z.infer<typeof GuardPolicyVersionSchema>;
 
+/** A protected-path policy change the command line opened and the owner signs here (CHE-13172). */
+export const ProtectedPathPolicyChangeSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  status: z.string(),
+  delete: z.boolean(),
+  patterns: z.array(z.string()).nullable().optional().catch(null),
+  expires_at: z.string().optional().catch(undefined),
+});
+export type ProtectedPathPolicyChange = z.infer<typeof ProtectedPathPolicyChangeSchema>;
+export const ProtectedPathPolicyChangeListSchema = z.object({ changes: z.array(ProtectedPathPolicyChangeSchema) });
+
 /** What the server verifies for revoke and approve: the challenge it answers plus the WebAuthn credential. */
 export type PasskeyAssertionEnvelope = { challenge_id: string; credential: unknown };
 export type PasskeyEnrollStart = z.infer<typeof PasskeyEnrollStartSchema>;

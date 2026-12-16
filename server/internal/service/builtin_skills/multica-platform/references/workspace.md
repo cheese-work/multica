@@ -272,6 +272,11 @@ One line per verb. Run `multica <command> --help` for flags. Read verbs have no 
 | `multica guard plugin list` | List the plugins of every scope in the stored policy |
 | `multica guard plugin get <name>` | Show every scope's definition of one plugin |
 | `multica guard plugin set --file <policy.json>` | Validate a policy and write the action file for `decision request --action-file`; changes nothing until approved |
+| `multica guard protected-paths list` | List every stored policy plus the effective `default` (`source` is `workspace` or the built-in `initial`). Only `default` affects pushes; the push broker reads it on every push |
+| `multica guard protected-paths set <pattern>... [--name default]` | Replace the policy with exactly these 1 to 64 patterns (workspace owner's own CLI only; agents get 403; audited). Every write waits for the owner's passkey in Settings > Guards: the command prints the link and exits non-zero on reject, stale base or `--timeout` (default 10m) |
+| `multica guard protected-paths add <pattern>... [--name default]` | Add patterns; starts from the built-in policy when none is stored (owner only; waits for the owner's passkey, like `set`) |
+| `multica guard protected-paths remove <pattern>... [--name default]` | Remove patterns; refuses an unknown pattern and an empty result (owner only; waits for the owner's passkey, like `set`) |
+| `multica guard protected-paths reset [--name default]` | Delete the stored policy so the built-in policy applies again (owner only; waits for the owner's passkey, like `set`) |
 
 ## CI failure watcher
 

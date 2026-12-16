@@ -456,7 +456,7 @@ func TestRequestDecisionRefusesDuplicateParentOpenCard(t *testing.T) {
 }
 
 func TestRequestDecisionSurfacesCardLinkInActiveDM(t *testing.T) {
-	t.Run("followed_active_dm_gets_one_tap_card_link", func(t *testing.T) {
+	t.Run("followed_dm_gets_no_mirror_of_a_card_hosted_elsewhere", func(t *testing.T) {
 		f := newSingleCallFixture(t)
 		dbfx.Exec(t, `UPDATE member SET role = 'owner' WHERE workspace_id = $1 AND user_id = $2`, testWorkspaceID, f.humanID)
 		activeDM := dbfx.ChatSession(t, f.agentID, testutil.Cols{"creator_id": f.humanID, "title": "Active working DM"})
@@ -471,25 +471,19 @@ func TestRequestDecisionSurfacesCardLinkInActiveDM(t *testing.T) {
 			dbfx.Exec(t, `DELETE FROM dm_progress_lane WHERE lineage_id = $1`, activeDM)
 		})
 
-		body := f.body()
-		body["escalation_class"] = "product_direction"
-		var created map[string]any
-		testutil.Call(t, testHandler.RequestDecision, f.call(body)).Want(http.StatusCreated).JSON(&created)
-
-		cardSessionID := created["chat_session_id"].(string)
-		pingMsgID := created["ping_message_id"].(string)
-		if cardSessionID == activeDM {
-			t.Fatalf("expected card to open in separate Decisions topic room, got activeDM %s", activeDM)
+		for _, scope := range []string{"first-scope", "second-scope", "third-scope"} {
+			body := f.body()
+			body["escalation_class"] = "product_direction"
+			body["scope_key"] = scope
+			body["ask"] = structuredDecisionAsk(f.issueID, f.sourceID, "Question for "+scope+"?")
+			var created map[string]any
+			testutil.Call(t, testHandler.RequestDecision, f.call(body)).Want(http.StatusCreated).JSON(&created)
+			if created["chat_session_id"].(string) == activeDM {
+				t.Fatalf("expected the card to live in another room, got the followed DM %s", activeDM)
+			}
 		}
-
-		var bannerContent, bannerKind string
-		err := testPool.QueryRow(context.Background(), `SELECT content, message_kind FROM chat_message WHERE chat_session_id = $1 AND message_kind = 'decision_reference'`, activeDM).Scan(&bannerContent, &bannerKind)
-		if err != nil {
-			t.Fatalf("expected 1-tap decision link banner in active DM %s: %v", activeDM, err)
-		}
-		wantLink := "session=" + cardSessionID + "&message=" + pingMsgID
-		if !strings.Contains(bannerContent, "[Open decision card](") || !strings.Contains(bannerContent, wantLink) {
-			t.Fatalf("active DM banner = %q, want 1-tap card link containing %q", bannerContent, wantLink)
+		if n := dbfx.Count(t, `SELECT count(*) FROM chat_message WHERE chat_session_id = $1 AND message_kind = 'decision_reference'`, activeDM); n != 0 {
+			t.Fatalf("followed DM received %d mirror notes for cards hosted in another room, want 0", n)
 		}
 	})
 
@@ -534,6 +528,19 @@ func TestRequestDecisionSurfacesCardLinkInActiveDM(t *testing.T) {
 		}
 		if !strings.Contains(bannerContent, "[Open decision card](") || !strings.Contains(bannerContent, created["ping_message_id"].(string)) {
 			t.Fatalf("originating DM banner = %q, missing card link", bannerContent)
+		}
+
+		// A second card gets its own one-tap link: each open card stays reachable
+		// after a sibling is answered.
+		second := f.body()
+		second["escalation_class"] = "product_direction"
+		second["scope_key"] = "second-scope"
+		second["ask"] = structuredDecisionAsk(f.issueID, f.sourceID, "A different question?")
+		var secondCard map[string]any
+		testutil.Call(t, testHandler.RequestDecision, f.call(second)).Want(http.StatusCreated).JSON(&secondCard)
+		dbfx.Exec(t, `UPDATE decision_request SET status = 'answered' WHERE id = $1`, created["id"].(string))
+		if n := dbfx.Count(t, `SELECT count(*) FROM chat_message WHERE chat_session_id = $1 AND message_kind = 'decision_reference' AND content LIKE '%' || $2 || '%'`, originDM, secondCard["ping_message_id"].(string)); n != 1 {
+			t.Fatalf("originating DM links to the still-open second card %d times, want 1", n)
 		}
 	})
 

@@ -546,7 +546,7 @@ func (q *Queries) ListDecisionReaskCandidates(ctx context.Context, batchSize int
 }
 
 const listDecisionRetractionCandidates = `-- name: ListDecisionRetractionCandidates :many
-SELECT answer.id, answer.decision_request_id, answer.answered_by_task_id, answer.source_chat_session_id, answer.chat_message_ids, answer.content_snapshot, answer.effective_at, answer.wake_at, answer.woken_at, answer.wake_outcome, answer.issue_comment_id, answer.disclaimed_at, answer.disclaim_comment_posted_at, answer.disclaimed_by_user_id, answer.disclaim_reason, answer.disclaimed_by_agent_id, answer.disclaimed_by_task_id, answer.veto_reason, answer.veto_note_posted_at, answer.retraction_delivered_at, answer.retraction_outcome, answer.withdrawal_comment_id, answer.created_at, answer.source_comment_id, answer.answered_by_user_id, answer.answer_source, answer.chosen_option_index, answer.reply_text, answer.context_message_id, answer.excerpted, answer.answered_label, answer.state_version, answer.hindsight_acked_version, answer.undo_until, request.workspace_id FROM decision_answer answer
+SELECT answer.id, answer.decision_request_id, answer.answered_by_task_id, answer.source_chat_session_id, answer.chat_message_ids, answer.content_snapshot, answer.effective_at, answer.wake_at, answer.woken_at, answer.wake_outcome, answer.issue_comment_id, answer.disclaimed_at, answer.disclaim_comment_posted_at, answer.disclaimed_by_user_id, answer.disclaim_reason, answer.disclaimed_by_agent_id, answer.disclaimed_by_task_id, answer.veto_reason, answer.veto_note_posted_at, answer.retraction_delivered_at, answer.retraction_outcome, answer.withdrawal_comment_id, answer.created_at, answer.source_comment_id, answer.answered_by_user_id, answer.answer_source, answer.chosen_option_index, answer.reply_text, answer.context_message_id, answer.excerpted, answer.answered_label, answer.state_version, answer.hindsight_acked_version, answer.undo_until, answer.jev_confidence, request.workspace_id FROM decision_answer answer
 JOIN decision_request request ON request.authority = 'human' AND request.id = answer.decision_request_id
 JOIN issue ON issue.id = request.issue_id AND issue.workspace_id = request.workspace_id
 WHERE request.kind <> 'action' AND answer.woken_at IS NOT NULL AND answer.wake_outcome <> 'skipped_ineligible'
@@ -592,6 +592,7 @@ type ListDecisionRetractionCandidatesRow struct {
 	StateVersion            int64              `json:"state_version"`
 	HindsightAckedVersion   int64              `json:"hindsight_acked_version"`
 	UndoUntil               pgtype.Timestamptz `json:"undo_until"`
+	JevConfidence           pgtype.Float8      `json:"jev_confidence"`
 	WorkspaceID             pgtype.UUID        `json:"workspace_id"`
 }
 
@@ -639,6 +640,7 @@ func (q *Queries) ListDecisionRetractionCandidates(ctx context.Context, batchSiz
 			&i.StateVersion,
 			&i.HindsightAckedVersion,
 			&i.UndoUntil,
+			&i.JevConfidence,
 			&i.WorkspaceID,
 		); err != nil {
 			return nil, err

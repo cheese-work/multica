@@ -356,27 +356,10 @@ func clearNeedDecisionAfterSupersede(ctx context.Context, queries *db.Queries, i
 	}
 	// If the issue was placed in need_decision without a park row, exit need_decision
 	// to in_progress when the workflow supports it.
-	if !hasPark && restored.Status == idleGuardNeedDecision {
-		available, err := statusAvailableToIssue(ctx, queries, restored, issuestatus.InProgress)
+	if !hasPark {
+		restored, recorded, err = exitUnparkedNeedDecision(ctx, queries, restored, recorded)
 		if err != nil {
-			return restored, nil, err
-		}
-		if available {
-			previous := restored
-			restored, err = queries.UpdateIssueStatus(ctx, db.UpdateIssueStatusParams{ID: restored.ID, Status: issuestatus.InProgress, WorkspaceID: restored.WorkspaceID})
-			if err != nil {
-				return previous, nil, err
-			}
-			if err := queries.RestampActiveTasksWorkflowStep(ctx, db.RestampActiveTasksWorkflowStepParams{
-				IssueID: restored.ID, ToStep: pgtype.Text{String: issuestatus.InProgress, Valid: true},
-				FromSteps: []string{idleGuardNeedDecision},
-			}); err != nil {
-				return previous, nil, err
-			}
-			recorded, err = recordSystemStatusChange(ctx, queries, previous, restored, service.StatusCauseDecision, nil)
-			if err != nil {
-				return previous, nil, err
-			}
+			return restored, recorded, err
 		}
 	}
 	for _, key := range decisionWaitKeys {
@@ -479,4 +462,35 @@ func formatSupersededReason(byDecisionID, byAnswerID pgtype.UUID, reason string)
 		return prefix
 	}
 	return prefix + ": " + reason
+}
+
+// exitUnparkedNeedDecision moves an issue that sits in need_decision without a
+// park row (an agent or guard put it there; the answer has nothing to restore)
+// to in_progress when its workflow lists that status. Any other issue is
+// returned as is, with the activity the caller already holds. The caller holds
+// the issue lock and has checked that no open request remains (CHE-12589).
+func exitUnparkedNeedDecision(ctx context.Context, queries *db.Queries, issue db.Issue, recorded *db.ActivityLog) (db.Issue, *db.ActivityLog, error) {
+	if issue.Status != idleGuardNeedDecision {
+		return issue, recorded, nil
+	}
+	available, err := statusAvailableToIssue(ctx, queries, issue, issuestatus.InProgress)
+	if err != nil || !available {
+		return issue, recorded, err
+	}
+	previous := issue
+	issue, err = queries.UpdateIssueStatus(ctx, db.UpdateIssueStatusParams{ID: issue.ID, Status: issuestatus.InProgress, WorkspaceID: issue.WorkspaceID})
+	if err != nil {
+		return previous, recorded, err
+	}
+	if err := queries.RestampActiveTasksWorkflowStep(ctx, db.RestampActiveTasksWorkflowStepParams{
+		IssueID: issue.ID, ToStep: pgtype.Text{String: issuestatus.InProgress, Valid: true},
+		FromSteps: []string{idleGuardNeedDecision},
+	}); err != nil {
+		return previous, recorded, err
+	}
+	recorded, err = recordSystemStatusChange(ctx, queries, previous, issue, service.StatusCauseDecision, nil)
+	if err != nil {
+		return previous, nil, err
+	}
+	return issue, recorded, nil
 }

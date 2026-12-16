@@ -660,3 +660,22 @@ func TestRemoteApps_CallbackRefusesAStarterWhoLostAccess(t *testing.T) {
 		}
 	})
 }
+
+// CHE-9518 policy B holds on remote apps too: a tainted run keeps reads, loses writes.
+func TestRemoteApps_TaintedRunCannotWrite(t *testing.T) {
+	f := newRemoteAppsFixture(t)
+	f.connect(t, testUserID)
+	if w := f.putAgentApps(t, testUserID, []map[string]string{{"toolkit_slug": "mobbin", "account_scope": "personal", "level": "write"}}); w.Code != http.StatusOK {
+		t.Fatalf("UpdateAgentApps: %d %s", w.Code, w.Body.String())
+	}
+	token := f.token(t)
+	dbfx.Exec(t, `UPDATE agent_task_queue SET taint_ids = ARRAY['t1'] WHERE id = $1`, f.taskID)
+	_, blocked := f.remote(t, token, "tools/call", map[string]any{"name": "save_screen", "arguments": map[string]any{}})
+	if !strings.Contains(string(blocked), "blocked") || !strings.Contains(string(blocked), "untrusted") {
+		t.Fatalf("tainted write = %s", blocked)
+	}
+	_, read := f.remote(t, token, "tools/call", map[string]any{"name": "search_screens", "arguments": map[string]any{"query": "x"}})
+	if !strings.Contains(string(read), `"type":"image"`) {
+		t.Fatalf("tainted read = %s", read)
+	}
+}

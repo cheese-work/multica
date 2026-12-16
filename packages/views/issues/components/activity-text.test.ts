@@ -132,3 +132,17 @@ describe("human & issue-structure activities (MUL-10886)", () => {
       .toBe('activity.task_reassigned{"from":"Reviewer","to":"Leader"}');
   });
 });
+
+describe("wip_parked activity (CHE-12944)", () => {
+  const parked = (details: Record<string, string>) =>
+    ({ type: "activity", action: "wip_parked", actor_type: "system", actor_id: null, details, created_at: "2026-12-15T02:00:00Z" }) as unknown as TimelineEntry;
+
+  it("says the sweep parked the issue and from which status", () => {
+    expect(formatActivity(parked({ from: "in_progress", to: "backlog" }), t, "en", names, (key) => `label:${key}`))
+      .toBe('activity.wip_parked_from{"from":"label:in_progress"}');
+  });
+
+  it("still reads without a recorded status", () => {
+    expect(formatActivity(parked({}), t, "en", names)).toBe("activity.wip_parked");
+  });
+});

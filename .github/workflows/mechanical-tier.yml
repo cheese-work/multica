@@ -61,6 +61,8 @@ jobs:
           set -euo pipefail
           repo="repos/$GITHUB_REPOSITORY"
           if [ "$EVENT_NAME" = pull_request_target ]; then
+            # The payload base can lag the base branch tip (CHE-10792); the classifier compares against the API base.
+            BASE_SHA="$(gh api "$repo/pulls/$PR_NUMBER" --jq .base.sha)"
             targets="[{\"pr\":$PR_NUMBER,\"base\":\"$BASE_SHA\",\"head\":\"$HEAD_SHA\"}]"
           else
             if [ "$EVENT_NAME" = workflow_dispatch ]; then

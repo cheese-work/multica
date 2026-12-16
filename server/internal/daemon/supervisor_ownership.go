@@ -75,9 +75,19 @@ func (d *Daemon) publishOwnership(ctx context.Context) {
 	d.ownershipSeq++
 	ctx, cancel := context.WithTimeout(ctx, supervisorOwnershipTimeout)
 	defer cancel()
-	facts := supervisor.OwnershipFacts{Seq: d.ownershipSeq, Complete: !d.cleanupUnconfirmed.Load()}
+	running := d.runningTasks.Load()
+	facts := supervisor.OwnershipFacts{Seq: d.ownershipSeq, Complete: !d.cleanupUnconfirmed.Load(), RunningTasks: &running}
 	if err := client.PublishOwnership(ctx, facts); err != nil {
 		d.logger.Warn("ownership: publish to supervisor failed", "error", err)
+	}
+}
+
+// noteRunningChanged republishes the running count after a provider session
+// starts or ends, so the supervisor's task totals follow it. The count is read
+// under the publish lock, so the last publication always carries the latest.
+func (d *Daemon) noteRunningChanged() {
+	if d.ownership() != nil {
+		go d.publishOwnership(context.Background())
 	}
 }
 
@@ -131,6 +141,12 @@ func (d *Daemon) receiveControlSignal(sig supervisor.ControlSignal) {
 // no other generation survives; the server's own stale-heartbeat sweep remains
 // the backstop for a task that is truly orphaned.
 func (d *Daemon) recoverOrphans(ctx context.Context, runtimeID string) error {
+	if d.recoveryDeferred.Load() {
+		// A supervised candidate registers before the supervisor can vouch for
+		// its peers. Its incumbent's live tasks share these runtime IDs.
+		d.logger.Info("recover-orphans deferred until the worker is committed", "runtime_id", runtimeID)
+		return nil
+	}
 	if d.ownership() != nil {
 		union, ok := d.ownershipUnion(ctx)
 		if !ok || !union.Complete || len(union.Generations) > 0 {
@@ -140,4 +156,21 @@ func (d *Daemon) recoverOrphans(ctx context.Context, runtimeID string) error {
 		}
 	}
 	return d.client.RecoverOrphans(ctx, runtimeID)
+}
+
+// recoverTrackedOrphans runs the startup recovery that recoverOrphans deferred,
+// now that the ownership client can say whether another generation survives.
+func (d *Daemon) recoverTrackedOrphans(ctx context.Context) {
+	d.recoveryDeferred.Store(false)
+	d.mu.Lock()
+	var runtimeIDs []string
+	for _, ws := range d.workspaces {
+		runtimeIDs = append(runtimeIDs, ws.runtimeIDs...)
+	}
+	d.mu.Unlock()
+	for _, rid := range runtimeIDs {
+		if err := d.recoverOrphans(ctx, rid); err != nil {
+			d.logger.Warn("recover-orphans failed", "runtime_id", rid, "error", err)
+		}
+	}
 }
