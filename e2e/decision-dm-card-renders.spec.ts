@@ -73,7 +73,7 @@ const TYPES: Record<string, Propose> = {
       (await db.query<{ id: string }>(
         `INSERT INTO issue_workflow (workspace_id, name, initial_status_key, steps, max_runs_per_issue, run_budget_since)
          VALUES ($1, $2, 'todo', '[]'::jsonb, 50, now() - interval '1 hour') RETURNING id::text`,
-        [seed.workspaceId, `Wider ${randomUUID()}`],
+        [seed.workspaceId, `Wider ${randomUUID().slice(0, 8)}`],
       )).rows[0]!.id,
     );
     const binding = await withDb(async (db) =>
@@ -210,7 +210,9 @@ test("agent.pause: one click approves with the passkey, then the card is Applied
   const approve = page.getByRole("button", { name: "Approve with passkey" });
   await expect(approve).toBeEnabled();
   await approve.click();
-  await expect(card).toHaveAttribute("data-state", "approved", { timeout: 30_000 });
+  // The outcome comes from the approve response. The E2E proxy serves no realtime socket, so the card itself
+  // may still report `open` here; its buttons must be gone all the same.
+  await expect(page.getByRole("status").filter({ hasText: "Applied" })).toBeVisible({ timeout: 30_000 });
   await expectClicksToOutcome(page, 2);
   // Post-apply lock (CHE-13005): no Approve, Reject or composer on an Applied card, at both viewports.
   await expectNoActiveDecisionButtons(card);
@@ -293,7 +295,7 @@ test.describe("workspace.context.set config card", () => {
     const approve = page.getByRole("button", { name: "Approve with passkey" });
     await expect(approve).toBeEnabled({ timeout: 30_000 });
     await approve.click();
-    await expect(card).toHaveAttribute("data-state", "approved", { timeout: 30_000 });
+    await expect(page.getByRole("status").filter({ hasText: "Applied" })).toBeVisible({ timeout: 30_000 });
     await expectClicksToOutcome(page, 2);
     expect(await readContext(api, contextSeed)).toBe(AFTER_CONTEXT);
     await expectCardInvariants(page, card, testInfo, { name: "workspace.context.set-applied", pending: false });

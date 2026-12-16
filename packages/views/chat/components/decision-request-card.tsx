@@ -97,7 +97,9 @@ function DecisionAnswerForm({
   // The composer of an action card stays closed until asked for, unless an unsent message is waiting in it.
   const [commenting, setCommenting] = useState(() => text.trim() !== "");
   const composerId = useId();
-  const composer = !decide || commenting;
+  // The action was decided in this view (before the card itself reports it): no buttons and no composer remain.
+  const decided = !!decide?.controls.decided;
+  const composer = (!decide || commenting) && !decided;
   const issueName = card.issue_identifier || card.issue_title || t(($) => $.decision.issue_fallback);
   const draftKey = decisionAnswerDraftKey(card.id);
   // Bound to the workspace this card mounted in, so cleanup after a workspace switch still files the notice there.
@@ -193,7 +195,7 @@ function DecisionAnswerForm({
           {t(($) => (inIssue ? $.decision.answer_helper_issue : $.decision.answer_helper), { issue: issueName })}
         </p>
       )}
-      {decide && (
+      {decide && !decided && (
         <div className="flex flex-wrap items-center gap-2" data-testid="decision-request-actions">
           {!approveHidden && (
             <Button
@@ -562,7 +564,7 @@ export function DecisionRequestCard({ card, inIssue = false }: { card: RequestCa
   const [, setUploadCancelled] = useUploadCancelledNotice(decisionAnswerDraftKey(card.id));
   const [refused, setRefused] = useState(false);
   const approvalRef = useRef<ApprovalHandle>(null);
-  const [controls, setControls] = useState<ApprovalControls>({ ready: false, mayApprove: false, approveDisabled: false });
+  const [controls, setControls] = useState<ApprovalControls>({ ready: false, mayApprove: false, approveDisabled: false, decided: false });
   const [needsPasskey, setNeedsPasskey] = useState(false);
   const navigation = useOptionalNavigation();
   // Remounting the form empties the editor after a send: the editor takes its draft once at mount.

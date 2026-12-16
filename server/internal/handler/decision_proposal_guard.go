@@ -32,7 +32,17 @@ func admitProposalOnce(ctx context.Context, queries *db.Queries, proposal Propos
 	if err := requireNoRecentRejection(ctx, queries, proposal); err != nil {
 		return err
 	}
-	return requireNoRecentReask(ctx, queries, proposal.Issue, proposal.Agent.ID, proposal.RecipientID, decisiontx.Identity(proposal.Ask))
+	return requireNoRecentReask(ctx, queries, proposal.Issue, proposal.Agent.ID, proposal.RecipientID, proposalAskIdentity(proposal.Ask, proposal.ParamsSHA256))
+}
+
+// proposalAskIdentity is the identity of a proposal's ask. The ask is a short
+// plain-language lead (the change and the raw parameters live in the stored
+// preview), so two proposals of one action with different parameters read the
+// same. The parameters digest keeps them apart: only a repeat of the same
+// action with the same parameters is a re-ask.
+func proposalAskIdentity(ask, paramsSHA256 string) string {
+	digest := sha256.Sum256([]byte(decisiontx.Identity(ask) + "|" + paramsSHA256))
+	return hex.EncodeToString(digest[:])
 }
 
 // requireNoRecentRejection refuses an action this person rejected within the

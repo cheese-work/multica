@@ -163,6 +163,11 @@ describe("DecisionRequestCard direction B v9", () => {
     expect(signPasskeyChallenge).toHaveBeenCalledOnce();
     expect(api.approveDecisionAction).toHaveBeenCalledWith("action", expect.objectContaining({ payload_sha256: "payload", preview_sha256: change.sha256 }));
     expect(api.rejectDecisionAction).not.toHaveBeenCalled();
+    // The outcome is in; the card (still open until its own refresh) offers no more buttons.
+    expect(await screen.findByRole("status")).toHaveTextContent("Applied");
+    expect(screen.queryByRole("button", { name: "Approve with passkey" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reject" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Comment / Discuss" })).toBeNull();
   });
 
   it("rejects in one click without a passkey", async () => {

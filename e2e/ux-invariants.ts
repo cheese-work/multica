@@ -62,7 +62,9 @@ export function watchHealth(page: Page) {
   const problems: string[] = [];
   page.on("console", (message) => {
     // A failed request shows as a console error too; the response listener below judges it by status.
-    if (message.type() === "error" && !message.text().includes("Failed to load resource")) problems.push(`console error: ${message.text()}`);
+    // The E2E proxy serves HTTP only: the realtime socket cannot connect there, which says nothing about the card.
+    const text = message.text();
+    if (message.type() === "error" && !text.includes("Failed to load resource") && !text.startsWith("WebSocket connection to")) problems.push(`console error: ${text}`);
   });
   page.on("pageerror", (error) => problems.push(`page error: ${error.message}`));
   page.on("response", (response) => {
@@ -94,7 +96,13 @@ export async function expectClicksToOutcome(page: Page, max = 2) {
 /** The reviewable evidence: one screenshot of the card per viewport, attached to the test report. */
 export async function captureCard(card: Locator, testInfo: TestInfo, name: string, viewport: keyof typeof VIEWPORTS) {
   const path = testInfo.outputPath(`${name}-${VIEWPORTS[viewport].width}.png`);
-  await card.screenshot({ path });
+  try {
+    await card.screenshot({ path });
+  } catch {
+    // A page that re-renders while it settles (a route rewrite after load) detaches the node once: look it up again.
+    await expect(card).toBeVisible();
+    await card.screenshot({ path });
+  }
   await testInfo.attach(`${name}-${VIEWPORTS[viewport].width}px`, { path, contentType: "image/png" });
 }
 

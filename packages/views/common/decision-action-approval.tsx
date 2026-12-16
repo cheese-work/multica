@@ -115,7 +115,8 @@ function DoneView({ outcome }: { outcome: PasskeyDecisionOutcome }) {
 
 /** What a card with its own button reads and presses: Approve or Reject, once `ready`. */
 export type ApprovalHandle = { approve: () => void; reject: () => void };
-export type ApprovalControls = { ready: boolean; mayApprove: boolean; approveDisabled: boolean };
+/** `decided`: the action reached a terminal state in this view, so the card offers no more buttons. */
+export type ApprovalControls = { ready: boolean; mayApprove: boolean; approveDisabled: boolean; decided: boolean };
 
 /**
  * Passkey approval of one executable decision action: challenge → WebAuthn
@@ -240,7 +241,8 @@ export function DecisionActionApproval({
   useEffect(() => { open.current = ready; }, [ready]);
   const onControlsRef = useRef(onControls);
   onControlsRef.current = onControls;
-  useEffect(() => { onControlsRef.current?.({ ready, mayApprove, approveDisabled: approveOff }); }, [ready, mayApprove, approveOff]);
+  const decided = view.step === "done";
+  useEffect(() => { onControlsRef.current?.({ ready, mayApprove, approveDisabled: approveOff, decided }); }, [ready, mayApprove, approveOff, decided]);
   useImperativeHandle(handle, () => ({
     approve: () => { if (open.current && mayApprove && !approveOff) { open.current = false; void approve(); } },
     reject: () => { if (open.current) { open.current = false; void reject(); } },
