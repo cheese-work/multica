@@ -56,5 +56,6 @@ func (h *Handler) enableCIWatch(client *ghsnapshot.Client) {
 		return
 	}
 	ledger := ghbudget.New(pool, ghbudget.FetcherFunc(client.RateLimit))
+	h.ghBudget = ledger
 	h.ciWatch = h.newCIWatcher(ciwatch.AppGitHub{C: client}, ciwatch.LedgerBudget{L: ledger})
 }

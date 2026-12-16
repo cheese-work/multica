@@ -1941,6 +1941,12 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		r.Post("/tasks/{taskId}/wait-local-directory", h.MarkTaskWaitingLocalDirectory)
 		r.Post("/tasks/{taskId}/progress", h.ReportTaskProgress)
 		r.Post("/tasks/{taskId}/github-rate-limit", h.ReportTaskGitHubRateLimit)
+		// Shared GitHub API budget (CHE-12696): reserve, then recheck before the
+		// call, then complete (sent) or release (never sent).
+		r.Post("/tasks/{taskId}/github-budget/reservations", h.ReserveTaskGitHubBudget)
+		r.Post("/tasks/{taskId}/github-budget/reservations/{reservationId}/recheck", h.RecheckTaskGitHubBudget)
+		r.Post("/tasks/{taskId}/github-budget/reservations/{reservationId}/complete", h.CompleteTaskGitHubBudget)
+		r.Post("/tasks/{taskId}/github-budget/reservations/{reservationId}/release", h.ReleaseTaskGitHubBudget)
 		r.Get("/tasks/{taskId}/pr-authors", h.GetDaemonTaskPRAuthors)
 		r.Post("/tasks/{taskId}/external-read", h.MarkTaskExternalRead)
 		r.Post("/tasks/{taskId}/complete", h.CompleteTask)
