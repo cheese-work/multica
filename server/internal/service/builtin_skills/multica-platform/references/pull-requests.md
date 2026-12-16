@@ -103,3 +103,9 @@ by pushing to the PR. Unlink only when the link is wrong.
   `reviewers` facts for `--head` in a comment on `--issue`. Each reviewer fact
   includes the latest verdict (`PASS`, `CHANGES`, `FAIL`, or `BLOCKED`) and
   `withdrew_pass`, which is true when a later verdict withdrew an earlier PASS.
+- `multica github gate-checks --repo <owner/name> --pr <n> --head <40-char-sha> --issue <issue-id> [--output json]`
+  reads the stored checks of `--head` for the `in_review` gate (CHE-12341):
+  `ci_green` is false when any check's newest run is red, unfinished or absent,
+  when `--head` is no longer the PR's newest head, or when the stored checks are older than two minutes or undated (`snapshot_fresh` false: refresh first); `security_gate.state` is
+  `success`, `failure`, `pending` or `missing`; `pass` is both together, with a
+  `ci_reason` when it is false. Facts only: the caller owns the rule.

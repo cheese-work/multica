@@ -58,3 +58,10 @@ WHERE issue_id = sqlc.arg('issue_id')::uuid AND agent_id = sqlc.arg('agent_id'):
 DELETE FROM review_admission_deferral
 WHERE issue_id = sqlc.arg('issue_id')::uuid AND agent_id = sqlc.arg('agent_id')::uuid
   AND head_sha = sqlc.arg('head_sha')::text AND expires_at = sqlc.arg('expires_at')::timestamptz;
+
+-- name: ListGateCheckRuns :many
+-- CHE-12341: the stored checks of one PR head with their kind, for the in_review
+-- gate facts. Rows of another head are not evidence.
+SELECT name, status, conclusion, is_status_context FROM github_pull_request_check_run
+WHERE pr_id = $1 AND head_sha = $2
+ORDER BY ordinal;
