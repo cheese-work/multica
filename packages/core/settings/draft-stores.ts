@@ -51,6 +51,13 @@ export const useGuardEditDraftStore = createKeyedDraftStore<SettingsFieldsDraft>
   hasMeaningful: anyField,
 });
 
+/** Key: `<workspace id>:<policy name>`. Field: pattern, the glob typed into the add box and not yet saved. */
+export const useProtectedPathDraftStore = createKeyedDraftStore<SettingsFieldsDraft>({
+  storageKey: "multica_protected_path_drafts",
+  emptyData: {},
+  hasMeaningful: anyField,
+});
+
 /** Key: `<owner>/<name>` of the watched repo. Field: form (JSON of the unsaved CI watcher form). */
 export const useCIWatchDraftStore = createKeyedDraftStore<SettingsFieldsDraft>({
   storageKey: "multica_ci_watch_drafts",
