@@ -240,6 +240,10 @@ func TestBuiltCLIForceStopAfterWorkerRequestedReload(t *testing.T) {
 		t.Fatal(err)
 	}
 	install(bin, 0)
+	// The real supervisor resolves the profile before starting the stand-in workers.
+	if err := os.WriteFile(filepath.Join(home, "bin", "claude"), []byte("#!/bin/sh\necho '2.1.100 (Claude Code)'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	const profile = "sup-cli-reload"
 	profileDir := filepath.Join(home, ".multica", "profiles", profile)
@@ -253,7 +257,7 @@ func TestBuiltCLIForceStopAfterWorkerRequestedReload(t *testing.T) {
 	events := filepath.Join(home, "worker-events.log")
 	c := &supervisorCLI{t: t, bin: bin, profile: profile, home: home, env: []string{
 		"HOME=" + home, "USERPROFILE=" + home,
-		"PATH=/usr/bin:/bin",
+		"PATH=" + filepath.Dir(bin) + ":/usr/bin:/bin",
 		"MULTICA_SERVER_URL=http://127.0.0.1:1",
 		"MULTICA_WORKSPACES_ROOT=" + filepath.Join(home, "workspaces"),
 		testCLIHelperEnv + "=1",
