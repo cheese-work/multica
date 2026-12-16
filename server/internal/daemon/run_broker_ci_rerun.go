@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/multica-ai/multica/server/internal/daemon/broker"
+	"github.com/multica-ai/multica/server/internal/daemon/repocache"
 )
 
 // CI rerun wiring (CHE-12698, slice C of CHE-12679). The broker's
@@ -124,20 +125,14 @@ func (d *Daemon) ciRerunConfig(taskID, repoURL string) *broker.CIRerunConfig {
 	return d.client.BrokerCIRerun(taskID, ciRerunOwner(repoURL))
 }
 
-// ciRerunOwner is the account that owns the repository of repoURL, or "".
+// ciRerunOwner is the account that owns the repository of repoURL, from the
+// same canonical identity the broker pin uses (lower case, host and .git
+// removed), or "" when repoURL is not a GitHub repository.
 func ciRerunOwner(repoURL string) string {
-	u := strings.TrimSuffix(strings.TrimSpace(repoURL), ".git")
-	switch {
-	case strings.HasPrefix(u, "git@github.com:"):
-		u = strings.TrimPrefix(u, "git@github.com:")
-	case strings.Contains(u, "github.com/"):
-		u = u[strings.Index(u, "github.com/")+len("github.com/"):]
-	default:
-		return ""
-	}
-	owner, _, ok := strings.Cut(u, "/")
+	slug, ok := strings.CutPrefix(repocache.RepoIdentity(repoURL), "github.com/")
 	if !ok {
 		return ""
 	}
+	owner, _, _ := strings.Cut(slug, "/")
 	return owner
 }

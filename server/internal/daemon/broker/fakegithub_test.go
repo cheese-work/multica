@@ -98,6 +98,8 @@ type fakeGitHub struct {
 	perms   map[string]map[string]string // token -> minted permissions
 	// rerunStatus, when non-zero, makes rerun-failed-jobs answer that status.
 	rerunStatus int
+	// rerunDrop makes rerun-failed-jobs close the connection with no answer.
+	rerunDrop bool
 	failMint,
 	failRevoke int // next N mint / DELETE calls answer 500; -1 means always
 	// revokeSeen, when set, is signalled as a DELETE arrives; the DELETE then
@@ -295,6 +297,7 @@ func (f *fakeGitHub) api(h func(http.ResponseWriter, *http.Request, []byte)) htt
 		f.mu.Lock()
 		f.calls = append(f.calls, r.Method+" "+r.URL.Path)
 		f.mu.Unlock()
+		w.Header().Set("X-RateLimit-Remaining", "4000")
 		h(w, r, body)
 	}
 }
@@ -623,6 +626,12 @@ func (f *fakeGitHub) rerunFailed(w http.ResponseWriter, r *http.Request, _ []byt
 	run := f.runs[id]
 	if run == nil {
 		http.NotFound(w, r)
+		return
+	}
+	if f.rerunDrop {
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			conn.Close()
+		}
 		return
 	}
 	if f.rerunStatus != 0 {

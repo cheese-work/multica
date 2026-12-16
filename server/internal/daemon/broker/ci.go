@@ -35,9 +35,9 @@ var ciRerunPerms = map[string]string{"actions": "write", "pull_requests": "read"
 // ciMaxRuns bounds the runs one call may rerun.
 const ciMaxRuns = 5
 
-// ciReadCalls is the GET count of one call: the PR (or PR list), the run list
-// and the head recheck.
-const ciReadCalls = 3
+// ciReadCalls is the GET count of one call without --pr: the open PR list, the
+// PR, the run list and the head recheck.
+const ciReadCalls = 4
 
 // CIRerunRequest names the PR to rerun. Zero means the open PR of the task
 // branch. There is no run, repository or head field: the broker picks the
@@ -176,9 +176,10 @@ func (b *Broker) ciRerun(parent context.Context, pin Pin, req CIRerunRequest) (r
 	call := func(method, path string, in, out any) (int, error) {
 		sent = true
 		st, h, err := b.ghHeader(ctx, g, method, path, in, out)
-		if h != nil {
-			lastHdr = h
-		}
+		// The headers of the last request only: when it got no usable answer
+		// they are nil, so Complete keeps the uncertain cost instead of
+		// settling it with a quota count from before that request.
+		lastHdr = h
 		return st, err
 	}
 

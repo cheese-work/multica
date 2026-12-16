@@ -10,6 +10,8 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/multica-ai/multica/server/internal/daemon/broker"
 	"github.com/multica-ai/multica/server/internal/daemon/gatesuite"
+	"github.com/multica-ai/multica/server/internal/daemon/repocache"
 	"github.com/multica-ai/multica/server/internal/daemon/sandbox"
 )
 
@@ -90,7 +93,7 @@ func ciRerunClient(t *testing.T, s *ciRerunServer) *Client {
 
 func TestCIRerunBudgetReservesRechecksCompletesAndReleases(t *testing.T) {
 	s := &ciRerunServer{}
-	cfg := ciRerunClient(t, s).BrokerCIRerun("task-1", "Acme")
+	cfg := ciRerunClient(t, s).BrokerCIRerun("task-1", "acme")
 	if cfg == nil || cfg.Budget == nil || cfg.Receipt == nil {
 		t.Fatalf("CIRerunConfig = %+v, want a budget and a receipt store", cfg)
 	}
@@ -119,7 +122,7 @@ func TestCIRerunBudgetReservesRechecksCompletesAndReleases(t *testing.T) {
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("paths = %v, want %v", got, want)
 	}
-	if s.calls[0].Body["account_login"] != "Acme" || s.calls[0].Body["cost"] != float64(6) {
+	if s.calls[0].Body["account_login"] != "acme" || s.calls[0].Body["cost"] != float64(6) {
 		t.Fatalf("reserve body = %v, want account_login Acme and cost 6", s.calls[0].Body)
 	}
 	if _, has := s.calls[0].Body["installation_id"]; has {
@@ -206,7 +209,8 @@ func TestCIRerunConfigNeedsAClientAndTask(t *testing.T) {
 
 func TestCIRerunOwner(t *testing.T) {
 	for in, want := range map[string]string{
-		"https://github.com/Acme/widgets.git": "Acme",
+		"https://github.com/Acme/widgets.git": "acme",
+		"https://GITHUB.COM/o/r.git":          "o",
 		"https://github.com/acme/widgets":     "acme",
 		"git@github.com:acme/widgets.git":     "acme",
 		"https://example.com/x":               "",
@@ -260,23 +264,55 @@ func ciRerunGitHub(t *testing.T, gh *gatesuite.GitHub, reran *atomic.Int32) *htt
 }
 
 // startRunBrokerForCI launches a run broker over a fake GitHub that holds one
-// failed run on PR 5, and pins it with cfg on the pin.
-func startRunBrokerForCI(t *testing.T, cfg *broker.CIRerunConfig, reran *atomic.Int32) *runBroker {
+// failed run on PR 5, then pins it through the production checkout hook
+// (Daemon.startRunBroker) on a real checkout of o/r. tokenSource is the
+// daemon's configured token source; client is its server client.
+func startRunBrokerForCI(t *testing.T, client *Client, tokenSource string, reran *atomic.Int32) *runBroker {
 	t.Helper()
+	realGit := "/usr/bin/git" // not PATH's git: a host wrapper may need credentials
+	if _, err := os.Stat(realGit); err != nil {
+		t.Skip("no /usr/bin/git")
+	}
 	gh := gatesuite.NewGitHub(t, gatesuite.GitHubOptions{Repos: map[string]int64{"o/r": 42}})
 	bc := brokerTestConfig(t, gh)
 	bc.APIBase = ciRerunGitHub(t, gh, reran).URL
 	brokerFakeTools(t)
 	multicaExe = func() (string, error) { return "/bin/true", nil }
 	t.Cleanup(func() { multicaExe = os.Executable })
+
+	root := t.TempDir()
+	run := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command(realGit, args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@x", "GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@x")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	bare, work := filepath.Join(root, "cache.git"), filepath.Join(root, "work")
+	run(root, "init", "--bare", "-b", "main", bare)
+	run(root, "clone", bare, work)
+	run(work, "commit", "--allow-empty", "-m", "base")
+	run(work, "push", "origin", "main")
+	run(work, "checkout", "-b", "agent/x/t1")
+
 	rb, err := applyRunBroker(sandbox.ModeOn, true, bc, nil, Task{ID: "t1"}, "", map[string]string{}, quietLog())
 	if err != nil || rb == nil {
 		t.Fatalf("applyRunBroker: rb=%v err=%v", rb, err)
 	}
 	t.Cleanup(rb.Close)
-	if err := rb.start(brokerCheckout{TaskID: "t1", RepoURL: "https://github.com/o/r.git", Branch: "agent/x/t1",
-		Base: strings.Repeat("a", 40), Objects: t.TempDir(), Bases: []string{"main"}, CIRerun: cfg}); err != nil {
-		t.Fatalf("start: %v", err)
+	t.Setenv("PATH", filepath.Dir(realGit)) // gitOut finds the real git
+	d := &Daemon{logger: quietLog(), client: client, repoCache: fixedBare{bare: bare},
+		cfg: Config{Broker: &BrokerConfig{TokenSource: tokenSource}}}
+	task := activeRepoCheckoutTask{TaskID: "t1", Broker: rb, IssueIdentifier: "CHE-12698"}
+	// An upper-case host: the pin's identity is lower-cased, and so must the owner be.
+	req := repoCheckoutRequest{URL: "https://GITHUB.COM/o/r.git", WorkspaceID: "w", TaskID: "t1", AgentName: "E5 Engineer"}
+	if err := d.startRunBroker(context.Background(), task, req, &repocache.WorktreeResult{Path: work, BranchName: "agent/x/t1"}); err != nil {
+		t.Fatalf("startRunBroker: %v", err)
+	}
+	if !rb.isPinned("https://github.com/o/r.git") {
+		t.Fatal("the checkout did not pin the broker")
 	}
 	return rb
 }
@@ -284,7 +320,7 @@ func startRunBrokerForCI(t *testing.T, cfg *broker.CIRerunConfig, reran *atomic.
 // Without a config the pin refuses with ci_rerun_unavailable (slice 1, inert).
 func TestRunBrokerPinWithoutCIRerunRefusesAsUnavailable(t *testing.T) {
 	var reran atomic.Int32
-	rb := startRunBrokerForCI(t, nil, &reran)
+	rb := startRunBrokerForCI(t, NewClient("http://127.0.0.1:1"), "", &reran) // a local-key run
 	code, body := ciRerunSocketCall(t, rb.Socket)
 	if code != http.StatusServiceUnavailable || !strings.Contains(body, "ci_rerun_unavailable") {
 		t.Fatalf("POST /ci-rerun = %d %q, want 503 ci_rerun_unavailable", code, body)
@@ -298,9 +334,8 @@ func TestRunBrokerPinCarriesCIRerunConfig(t *testing.T) {
 		w.WriteHeader(http.StatusTooManyRequests)
 		_, _ = w.Write([]byte(`{"code":"github_budget_deferred"}`))
 	}}
-	cfg := ciRerunClient(t, s).BrokerCIRerun("t1", "o")
 	var reran atomic.Int32
-	rb := startRunBrokerForCI(t, cfg, &reran)
+	rb := startRunBrokerForCI(t, ciRerunClient(t, s), "server", &reran)
 	code, body := ciRerunSocketCall(t, rb.Socket)
 	if strings.Contains(body, "ci_rerun_unavailable") || code != http.StatusTooManyRequests {
 		t.Fatalf("POST /ci-rerun = %d %q, want the budget refusal (429), not unavailable", code, body)
@@ -315,9 +350,8 @@ func TestRunBrokerPinCarriesCIRerunConfig(t *testing.T) {
 // as started and then completed, all by calls to the server.
 func TestRunBrokerCIRerunWritesReceiptAndSettlesBudget(t *testing.T) {
 	s := &ciRerunServer{}
-	cfg := ciRerunClient(t, s).BrokerCIRerun("t1", "o")
 	var reran atomic.Int32
-	rb := startRunBrokerForCI(t, cfg, &reran)
+	rb := startRunBrokerForCI(t, ciRerunClient(t, s), "server", &reran)
 	code, body := ciRerunSocketCall(t, rb.Socket)
 	if code != http.StatusOK {
 		t.Fatalf("POST /ci-rerun = %d %s, want 200", code, body)
@@ -353,9 +387,8 @@ func TestRunBrokerCIRerunSendsNothingWithoutAReceipt(t *testing.T) {
 	s := &ciRerunServer{receipt: func(w http.ResponseWriter, _ string) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}}
-	cfg := ciRerunClient(t, s).BrokerCIRerun("t1", "o")
 	var reran atomic.Int32
-	rb := startRunBrokerForCI(t, cfg, &reran)
+	rb := startRunBrokerForCI(t, ciRerunClient(t, s), "server", &reran)
 	code, body := ciRerunSocketCall(t, rb.Socket)
 	if code == http.StatusOK || reran.Load() != 0 {
 		t.Fatalf("POST /ci-rerun = %d %s with %d reruns, want a refusal and none", code, body, reran.Load())

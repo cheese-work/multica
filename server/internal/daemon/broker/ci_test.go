@@ -19,6 +19,8 @@ type fakeBudget struct {
 	recheck   error
 	completed int
 	released  int
+	// lastHdr is the header the latest Complete was settled with.
+	lastHdr http.Header
 }
 
 func (b *fakeBudget) Reserve(_ context.Context, cost int) (CIReservation, error) {
@@ -34,10 +36,11 @@ func (b *fakeBudget) Reserve(_ context.Context, cost int) (CIReservation, error)
 type fakeReservation struct{ b *fakeBudget }
 
 func (r *fakeReservation) Recheck(context.Context) error { return r.b.recheck }
-func (r *fakeReservation) Complete(context.Context, http.Header) error {
+func (r *fakeReservation) Complete(_ context.Context, h http.Header) error {
 	r.b.mu.Lock()
 	defer r.b.mu.Unlock()
 	r.b.completed++
+	r.b.lastHdr = h
 	return nil
 }
 func (r *fakeReservation) Release(context.Context) error {
@@ -355,5 +358,56 @@ func TestCIRerunRespectsElevationFence(t *testing.T) {
 	}
 	if run.Reran != 1 || !reflect.DeepEqual(auth.results(), []string{"completed"}) {
 		t.Fatalf("reran %d authority %v", run.Reran, auth.results())
+	}
+}
+
+// The reservation must cover every request of the default path: the PR list,
+// the PR, the run list, the head recheck, and one rerun per run.
+func TestCIRerunReservationCoversTheDefaultPath(t *testing.T) {
+	t.Parallel()
+	r, f, bud, _ := ciRig(t)
+	p := f.addPR(r.branch, 42)
+	f.addRun(f.headSHA(p), "failure", 1)
+	if code, body := r.ciRerun(t, `{}`); code != http.StatusOK {
+		t.Fatalf("status %d: %s", code, body)
+	}
+	calls := len(f.calls)
+	if len(bud.reserved) != 1 || bud.reserved[0] < calls-1+ciMaxRuns {
+		t.Fatalf("reserved %v for %d requests (1 rerun sent), want the 4 reads plus %d reruns", bud.reserved, calls, ciMaxRuns)
+	}
+}
+
+// A rerun that got no answer must settle the reservation without the headers of
+// an earlier request: the uncertain POST may have spent a call the old count
+// does not include.
+func TestCIRerunNoAnswerSettlesWithoutOldHeaders(t *testing.T) {
+	t.Parallel()
+	r, f, bud, rec := ciRig(t)
+	f.rerunDrop = true
+	p := f.addPR(r.branch, 42)
+	f.addRun(f.headSHA(p), "failure", 1)
+	code, body := r.ciRerun(t, `{}`)
+	if code != http.StatusBadGateway || !strings.Contains(body, "ci_rerun_unknown") {
+		t.Fatalf("status %d (%s)", code, body)
+	}
+	if bud.completed != 1 || bud.lastHdr != nil {
+		t.Fatalf("completed %d with header %v, want one settlement with no header", bud.completed, bud.lastHdr)
+	}
+	if got := rec.phases(); !reflect.DeepEqual(got, []string{"started", "unknown"}) {
+		t.Fatalf("receipt phases %v", got)
+	}
+}
+
+// With an answer, the settlement carries that answer's headers.
+func TestCIRerunSettlesWithTheLastAnswerHeaders(t *testing.T) {
+	t.Parallel()
+	r, f, bud, _ := ciRig(t)
+	p := f.addPR(r.branch, 42)
+	f.addRun(f.headSHA(p), "failure", 1)
+	if code, body := r.ciRerun(t, `{}`); code != http.StatusOK {
+		t.Fatalf("status %d: %s", code, body)
+	}
+	if bud.lastHdr.Get("X-RateLimit-Remaining") != "4000" {
+		t.Fatalf("settled with %v, want the last answer's headers", bud.lastHdr)
 	}
 }
