@@ -88,6 +88,14 @@ func (s *Supervisor) RequestHandover(target Target) error {
 		s.mu.Unlock()
 		return fmt.Errorf("supervisor is %s", s.state)
 	}
+	s.queueHandoverLocked(target)
+	s.mu.Unlock()
+	s.wake()
+	return nil
+}
+
+// queueHandoverLocked makes target the pending one. s.mu must be held.
+func (s *Supervisor) queueHandoverLocked(target Target) {
 	s.nextAttempt++
 	if s.pending != nil {
 		s.receipts = append(s.receipts, HandoverReceipt{
@@ -98,9 +106,52 @@ func (s *Supervisor) RequestHandover(target Target) error {
 		})
 	}
 	s.pending = &pendingTarget{attempt: s.nextAttempt, target: target}
-	s.mu.Unlock()
+}
+
+// requestReload serves a worker's request to move to the binary now on disk.
+// The target is always the supervisor's own worker binary and arguments: a
+// worker only says that it wants a reload, never what to run. Only the active
+// worker may ask, so a drainer or an unused candidate cannot move the profile.
+//
+// It hashes the binary on the caller's service channel, so it holds up that
+// one worker's other service calls for the length of the read. It runs at most
+// once per reload check.
+func (s *Supervisor) requestReload(genID string) (HandoverRequestResult, error) {
+	declined := func(reason string) (HandoverRequestResult, error) {
+		return HandoverRequestResult{Reason: reason}, nil
+	}
+	s.mu.RLock()
+	state, active := s.state, s.active
+	s.mu.RUnlock()
+	if state == StateStopping || state == StateStopped {
+		return declined("supervisor is " + string(state))
+	}
+	if active == nil || active.GenerationID != genID {
+		return declined("not the active worker")
+	}
+	id, err := VerifyBinaryFile(s.cfg.WorkerBinary, "")
+	if err != nil {
+		return HandoverRequestResult{}, fmt.Errorf("verify worker binary: %w", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.state == StateStopping || s.state == StateStopped:
+		return declined("supervisor is " + string(s.state))
+	case s.active == nil || s.active.GenerationID != genID:
+		return declined("not the active worker")
+	case s.active.BinaryDigest == id.Digest:
+		return declined("unchanged: the binary on disk is already running")
+	case s.inflightDigest == id.Digest:
+		return declined("already starting: a handover to this binary is under way")
+	case s.candidate != nil && s.candidate.BinaryDigest == id.Digest:
+		return declined("already starting: a handover to this binary is under way")
+	case s.pending != nil && s.pending.target.ExpectedHash == id.Digest:
+		return declined("already pending: a handover to this binary is queued")
+	}
+	s.queueHandoverLocked(Target{WorkerBinary: s.cfg.WorkerBinary, ExpectedHash: id.Digest})
 	s.wake()
-	return nil
+	return HandoverRequestResult{Requested: true}, nil
 }
 
 // SetMaintenance holds (true) or releases (false) the maintenance hold that
@@ -560,6 +611,7 @@ func (s *Supervisor) runLoop(ctx context.Context, active *workerProc) error {
 	apply := func(res txResult) {
 		txRunning = false
 		s.mu.Lock()
+		s.inflightDigest = ""
 		s.receipts = append(s.receipts, res.receipt)
 		if res.requeue && s.pending == nil {
 			s.nextAttempt++
@@ -608,6 +660,7 @@ func (s *Supervisor) runLoop(ctx context.Context, active *workerProc) error {
 		if !txRunning && !retiring && drainer == nil && s.pending != nil && !s.maintenance && s.state == StateActive {
 			next = s.pending
 			s.pending = nil
+			s.inflightDigest = next.target.ExpectedHash
 		}
 		s.mu.Unlock()
 		if next != nil {

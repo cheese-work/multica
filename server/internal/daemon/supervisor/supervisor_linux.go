@@ -178,16 +178,18 @@ type Supervisor struct {
 	controlCh chan controlRequest
 
 	// Handover state, guarded by mu.
-	candidate    *WorkerInfo
-	drainer      *WorkerInfo
-	pending      *pendingTarget
-	maintenance  bool
-	drainStalled bool
-	receipts     []HandoverReceipt
-	nextAttempt  uint64
-	kick         chan struct{}
-	sink         *logSink
-	stopRun      context.CancelFunc
+	candidate *WorkerInfo
+	drainer   *WorkerInfo
+	pending   *pendingTarget
+	// inflightDigest is the digest of the target whose handover is running.
+	inflightDigest string
+	maintenance    bool
+	drainStalled   bool
+	receipts       []HandoverReceipt
+	nextAttempt    uint64
+	kick           chan struct{}
+	sink           *logSink
+	stopRun        context.CancelFunc
 }
 
 func New(cfg Config) (*Supervisor, error) {
@@ -613,10 +615,29 @@ func (s *Supervisor) handleOwnershipRequest(genID string, req ServiceRequestPayl
 	return resp
 }
 
+func (s *Supervisor) handleHandoverRequest(genID string, req ServiceRequestPayload) ServiceResponsePayload {
+	resp := ServiceResponsePayload{RequestID: req.RequestID}
+	res, err := s.requestReload(genID)
+	if err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	data, err := json.Marshal(res)
+	if err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	resp.Data = data
+	resp.OK = true
+	return resp
+}
+
 func (s *Supervisor) handleServiceRequest(genID string, req ServiceRequestPayload) ServiceResponsePayload {
 	switch req.Op {
 	case ServiceOpOwnershipPublish, ServiceOpOwnershipUnion, ServiceOpRouteSignal, ServiceOpCleanupAcquire, ServiceOpCleanupRelease:
 		return s.handleOwnershipRequest(genID, req)
+	case ServiceOpRequestHandover:
+		return s.handleHandoverRequest(genID, req)
 	}
 	if (req.Op == ServiceOpEnqueueReport || req.Op == ServiceOpEnvironment) && s.cfg.ServiceHandler != nil {
 		return s.cfg.ServiceHandler(genID, req)

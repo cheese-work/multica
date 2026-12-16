@@ -110,16 +110,25 @@ func (w *SupervisedWorker) Callbacks() supervisor.WorkerCallbacks {
 	}
 }
 
-func (w *SupervisedWorker) prepare() (supervisor.PreparedInfo, error) {
-	cfg, err := w.load()
-	if err != nil {
-		return supervisor.PreparedInfo{}, err
-	}
+// supervisedWorkerConfig forces the settings a supervised worker needs. Legacy
+// auto-update stays off. Auto-reload stays off too: the handover routing in
+// trySelfReload is a dormant seam until a later step qualifies it, and a
+// default-on watcher would otherwise start reloading every supervised worker.
+func supervisedWorkerConfig(cfg Config) Config {
 	cfg.WorkerMode = true
 	cfg.StartPaused = false
 	cfg.BudgetClient = nil
 	cfg.AutoUpdateEnabled = false
 	cfg.AutoReloadEnabled = false
+	return cfg
+}
+
+func (w *SupervisedWorker) prepare() (supervisor.PreparedInfo, error) {
+	cfg, err := w.load()
+	if err != nil {
+		return supervisor.PreparedInfo{}, err
+	}
+	cfg = supervisedWorkerConfig(cfg)
 	d := New(cfg, w.logger)
 	if err := d.resolveAuth(); err != nil {
 		return supervisor.PreparedInfo{}, err
