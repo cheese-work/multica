@@ -287,13 +287,17 @@ func (handler *Handler) jevAnswerDecisionRequestTx(request *http.Request, worksp
 		return empty, err
 	}
 	note := fmt.Sprintf("Decision settled by %s for [%s-%d](mention://issue/%s).\nClass: %s.\n%s", agentDecisionDeciderJev, workspace.IssuePrefix, issue.Number, uuidToString(issue.ID), decision.EscalationClass, util.OpenIssueFooter(fmt.Sprintf("%s-%d", workspace.IssuePrefix, issue.Number), uuidToString(issue.ID)))
+	sentVia := "task_token"
+	if viaPAT {
+		sentVia = "pat"
+	}
 	message, err := queries.CreateChatMessage(ctx, db.CreateChatMessageParams{
 		ID:               dbid.NewV7(),
 		ChatSessionID:    decision.ChatSessionID,
 		Role:             "assistant",
 		Content:          note,
 		MessageKind:      pgtype.Text{String: "decision_reference", Valid: true},
-		SentVia:          pgtype.Text{String: "task_token", Valid: true},
+		SentVia:          pgtype.Text{String: sentVia, Valid: true},
 		DecisionAnswerID: answer.ID,
 	})
 	if err != nil {

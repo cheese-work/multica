@@ -56,6 +56,13 @@ func TestJevAnswerServicePATSettlesAsRegisteredAgent(t *testing.T) {
 			authorType, authorID, source, snapshot, status, userNull, taskNull)
 	}
 
+	// The chat note records how the call came in: a PAT, never a task token.
+	var sentVia string
+	dbfx.QueryRow(t, `SELECT m.sent_via FROM chat_message m JOIN decision_answer a ON a.id = m.decision_answer_id WHERE a.decision_request_id = $1`, f.decisionID()).Scan(&sentVia)
+	if sentVia != "pat" {
+		t.Fatalf("chat note sent_via = %q, want pat", sentVia)
+	}
+
 	again := f.postJevAnswerWithPAT(t, jevService, jevBody, nil)
 	if again.Code != http.StatusConflict || again.Map()["code"] != jevAnswerRefusedCode {
 		t.Fatalf("second answer = %d %s, want a permanent 409 refusal", again.Code, again.Body.String())
