@@ -471,6 +471,17 @@ func (s *Service) executeApproved(ctx context.Context, req db.AppActionRequest) 
 	if Decide(req.ToolkitSlug, app.Level, class, rule) == PolicyBlock {
 		return fail("a rule now blocks this call")
 	}
+	// Policy B (CHE-9518): approval does not lift the restriction. Read the
+	// run's state now; a restricted run's pending write fails closed.
+	if class != ClassRead && req.TaskID.Valid {
+		restricted, rerr := s.runRestricted(ctx, req.TaskID)
+		if rerr != nil || restricted {
+			if rerr != nil {
+				slog.Warn("connectedapps: run state unreadable; refusing approved write", "request_id", util.UUIDToString(req.ID), "error", rerr)
+			}
+			return failAs("blocked", "the run handled untrusted input or was downgraded, so write calls are no longer allowed")
+		}
+	}
 	// Last: it counts the call, which runs right after.
 	if s.quota != nil {
 		countedIn, exceeded := s.quota.Admit(ctx, req.WorkspaceID)
