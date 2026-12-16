@@ -10,6 +10,23 @@ vi.mock("../chat/components/lazy-content-editor", async () => ({
 vi.mock("../chat/components/deferred-content-editor", async () => ({
   DeferredContentEditor: (await import("../editor/content-editor")).ContentEditor,
 }));
+
+vi.mock("@tiptap/react", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@tiptap/react")>();
+  const { useEffect } = await import("react");
+  const { trackTiptapEditor } = await import("./tiptap-lifecycle");
+  return {
+    ...actual,
+    useEditor: (...args: Parameters<typeof actual.useEditor>) => {
+      const editor = actual.useEditor(...args);
+      useEffect(() => {
+        if (editor) trackTiptapEditor(editor);
+      }, [editor]);
+      return editor;
+    },
+  };
+});
+
 import "@multica/vitest-setup/web-storage";
 
 // Everything below patches gaps in jsdom. Pure-logic suites opt out of jsdom

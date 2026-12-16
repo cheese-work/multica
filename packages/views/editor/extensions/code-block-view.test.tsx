@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import type { JSONContent } from "@tiptap/core";
 import { NodeSelection, TextSelection } from "@tiptap/pm/state";
@@ -33,8 +33,7 @@ vi.mock("../mermaid-diagram", async (importOriginal) => ({
 }));
 
 import { createEditorExtensions } from ".";
-
-const mountedEditors = new Set<Editor>();
+import { disposeTrackedTiptapEditors } from "../../test/tiptap-lifecycle";
 
 function TestEditor({ content, onEditor }: { content: JSONContent[]; onEditor: (editor: Editor) => void }) {
   // The editor's real extension set, so other keymaps get their turn first.
@@ -43,10 +42,7 @@ function TestEditor({ content, onEditor }: { content: JSONContent[]; onEditor: (
     content: { type: "doc", content },
   });
   useEffect(() => {
-    if (editor) {
-      mountedEditors.add(editor);
-      onEditor(editor);
-    }
+    if (editor) onEditor(editor);
   }, [editor, onEditor]);
   return <EditorContent editor={editor} />;
 }
@@ -120,17 +116,8 @@ beforeEach(() => {
   window.sessionStorage.clear();
   restoreDialog = mockNativeDialog();
 });
-function disposeEditors() {
-  cleanup();
-  // useEditor defers destruction; finish it while this suite still owns the DOM.
-  act(() => {
-    for (const editor of mountedEditors) editor.destroy();
-  });
-  mountedEditors.clear();
-}
-
 afterEach(() => {
-  disposeEditors();
+  disposeTrackedTiptapEditors();
   restoreDialog();
   embedScheme.current = "light";
   document.documentElement.classList.remove("dark");
@@ -141,7 +128,7 @@ it("finishes editor disposal before the test DOM can be released", async () => {
   for (let cycle = 0; cycle < 3; cycle++) {
     const editor = await mount(codeBlock("html", "<p>teardown</p>"));
     expect(editor.isDestroyed).toBe(false);
-    disposeEditors();
+    disposeTrackedTiptapEditors();
     // The environment may disappear immediately after afterEach returns.
     expect(editor.isDestroyed).toBe(true);
     // Tiptap's deferred callback must skip this already disposed editor.
