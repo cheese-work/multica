@@ -13,9 +13,9 @@ import (
 )
 
 var workspacePresetMigrations = []string{
-	"99zzzz93_workspace_preset",
-	"99zzzz94_workspace_preset_name_uq",
-	"99zzzz95_workspace_preset_one_default_uq",
+	"99zzzza0_workspace_preset",
+	"99zzzza1_workspace_preset_name_uq",
+	"99zzzza2_workspace_preset_one_default_uq",
 }
 
 // TestWorkspacePresetMigrationRoundTrip applies the workspace_preset migrations
