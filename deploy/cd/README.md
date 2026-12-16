@@ -1334,7 +1334,8 @@ are printed before cleanup).
   `deploy/cd/fixtures/contract/` of the runner's own tree (not `--tree`), whose
   first line is the real `-- multica:contract` marker with its own down file as
   `restore`, so the controller's contract guards see it. It sorts after
-  every real migration. The web image is a stand-in (nginx on :3000): the
+  every real migration: its stem starts with a letter, which byte-sorts after
+  any digit-leading stem. The web image is a stand-in (nginx on :3000): the
   controller only needs `/` to answer.
 - **Packet.** The runner writes the release manifest directly (the repository
   script forces `ghcr.io` images) and builds the packet with the real
