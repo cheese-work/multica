@@ -173,7 +173,7 @@ var otherWriteFamilies = map[string]writeFamily{
 	"api/wakeup-definitions":       {4, byWorkspace},
 	"api/webhooks":                 {5, byPublic},
 	"api/wecom":                    {1, byPublic},
-	"api/workspaces":               {90, byWorkspace + "; the browser gateway credential issue and revoke routes and the GitHub repository ID sync are RequireHumanActor, the browser login lease routes (mint, renew, release), the guard-policy, protected-path-policy and decision-gate passkey edits, provider-breaker reset and recovery-claim reconcile are RequireHumanActor, and the scheduling pause or resume and browser-lease revoke-all routes refuse agent and machine credentials in the handler"},
+	"api/workspaces":               {93, byWorkspace + "; the browser gateway credential issue and revoke routes and the GitHub repository ID sync are RequireHumanActor, the browser login lease routes (mint, renew, release), the guard-policy, protected-path-policy and decision-gate passkey edits, provider-breaker reset, recovery-claim reconcile and workspace preset create, update and delete are RequireHumanActor, and the scheduling pause or resume and browser-lease revoke-all routes refuse agent and machine credentials in the handler"},
 	"auth/cli-login":               {1, byPublic + "; exchanges a one-time CLI login code for a token, rate limited"},
 	"auth/google":                  {1, byPublic},
 	"auth/logout":                  {1, byPublic},

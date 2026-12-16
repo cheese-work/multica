@@ -100,6 +100,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"agent_builder_draft":                workspaceDelete,
 	"agent_invocation_target":            workspaceDelete,
 	"agent_preset":                       workspaceDelete,
+	"workspace_preset":                   workspaceDelete,
 	"agent_runtime":                      workspaceDelete,
 	"agent_runtime_pool":                 workspaceDelete,     // no FK; the leaf teardown deletes it by agent.
 	"data_encryption_key":                workspaceDeleteKeep, // Global data keys, not workspace-owned.
