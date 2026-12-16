@@ -342,7 +342,9 @@ type RebindUnclaimedAssignmentTasksParams struct {
 // stands when it starts. A workflow handoff also stamps its issue revision,
 // which marks the write as covered if it is replayed. Nothing moves unless the
 // issue still sits at that step with this agent: a write that a newer one
-// overtook must not pull the runs back to the step the issue left.
+// overtook must not pull the runs back to the step the issue left. A run
+// deferred behind channel media is left on its step: it holds the pending slot,
+// so CancelStaleStepRuns replaces it with a run for the new step.
 func (q *Queries) RebindUnclaimedAssignmentTasks(ctx context.Context, arg RebindUnclaimedAssignmentTasksParams) ([]AgentTaskQueue, error) {
 	rows, err := q.db.Query(ctx, rebindUnclaimedAssignmentTasks,
 		arg.WorkflowStep,
