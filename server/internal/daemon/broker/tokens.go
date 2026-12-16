@@ -179,6 +179,16 @@ func (t *Tokens) mint(ctx context.Context, repoID int64, perms map[string]string
 	return grant{token: out.Token, expires: out.ExpiresAt}, nil
 }
 
+// authorizeWorkflowsPush has the server check and record the push that needs a
+// workflows token. It fails closed when the token source cannot do that.
+func (t *Tokens) authorizeWorkflowsPush(ctx context.Context, repoID int64, ex ExceptionRef) error {
+	src, ok := t.Source.(ExceptionTokenSource)
+	if !ok {
+		return errors.New("this run's token source cannot authorize a workflows push: an exception that changes .github/workflows needs the server token source")
+	}
+	return src.AuthorizePush(ctx, repoID, ex)
+}
+
 // mintWorkflows asks the server for a push token that also carries
 // workflows:write, bound to one exception. It fails closed when the token
 // source cannot do that.

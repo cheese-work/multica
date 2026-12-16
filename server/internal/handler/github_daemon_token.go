@@ -506,7 +506,7 @@ func (h *Handler) RequestDaemonGitHubToken(w http.ResponseWriter, r *http.Reques
 	workflowsMinted := false
 	if workflowsToken {
 		var ok bool
-		if workflowsGrant, ok = h.authorizeWorkflowsToken(w, r, task, workspace, req, refuse); !ok {
+		if workflowsGrant, ok = h.consumeWorkflowsToken(w, r, task, workspace, req, refuse); !ok {
 			return
 		}
 		defer func() {
@@ -546,7 +546,7 @@ func (h *Handler) RequestDaemonGitHubToken(w http.ResponseWriter, r *http.Reques
 		// A token exists: the exception stays claimed. The success event is
 		// written first; without it the token is revoked and never returned.
 		workflowsMinted = true
-		if err := h.writeWorkflowsTokenAudit(r, task, workspace, workflowsGrant, req, "issue.protected_path_exception.workflows_token_minted"); err != nil {
+		if err := h.writeWorkflowsTokenAudit(r, task, workspace, workflowsGrant, req.RepositoryID, req.HeadSHA, req.Paths, "issue.protected_path_exception.workflows_token_minted"); err != nil {
 			h.revokeDaemonGitHubToken(r.Context(), result.installationID, token.Value)
 			outcome = "audit_failed"
 			writeAuditFailure(w, r, err, "issue.protected_path_exception.workflows_token_minted")

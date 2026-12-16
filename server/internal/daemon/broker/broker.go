@@ -606,10 +606,10 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 		return sha, status, err
 	}
 	if workflowsEx != nil && workflowsSplit {
-		return sha, http.StatusForbidden, refuse(codeWorkflowsPermission, "the workflow files of this push are covered by more than one exception; one exception must cover them all")
+		return sha, http.StatusForbidden, refuse(codeWorkflowsInvalid, "the workflow files of this push are covered by more than one exception; one exception must cover them all")
 	}
 	if len(workflowsPaths) > MaxWorkflowPaths {
-		return sha, http.StatusRequestEntityTooLarge, refuse(codeWorkflowsPermission, "this push changes more than %d workflow files", MaxWorkflowPaths)
+		return sha, http.StatusRequestEntityTooLarge, refuse(codeWorkflowsInvalid, "this push changes more than %d workflow files", MaxWorkflowPaths)
 	}
 	commits, err := b.commitReceipts(ctx, work, sha, runSHA)
 	if errors.Is(err, errTooManyCommits) {
@@ -627,11 +627,10 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 		return sha, status, err
 	}
 	defer func() { b.finish(op, err) }()
-	if err := b.write(op); err != nil {
-		return sha, http.StatusForbidden, err
-	}
 	if workflowsEx != nil && b.active.Tokens != nil {
-		// Minted only now: the push passed every check and holds its authority.
+		// The push passed every check and holds its authority; only now does the
+		// server get asked for the extra permission, and before the write starts,
+		// so a refusal here leaves an operation that never wrote.
 		g, status, err := b.mintWorkflows(ctx, *workflowsEx, sha, workflowsPaths)
 		if err != nil {
 			return sha, status, err
@@ -639,6 +638,9 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 		// The widened token lives for this one push and is revoked with it.
 		defer b.revoke(g)
 		auth = basicAuthEnv(g.token)
+	}
+	if err := b.write(op); err != nil {
+		return sha, http.StatusForbidden, err
 	}
 	args := []string{"push", b.active.RemoteURL, sha + ":" + ref}
 	if lease != "" {
@@ -679,8 +681,10 @@ func (b *Broker) mint(ctx context.Context, pr bool) (grant, int, error) {
 	return b.mintWith(ctx, perms)
 }
 
-// mintWorkflows returns a push token that also carries workflows:write, bound
-// to the one exception that covers a workflow path of this push.
+// mintWorkflows has the server authorize this push, then returns a push token
+// that also carries workflows:write, bound to the one exception that covers its
+// workflow paths. Every refusal other than GitHub's own permission refusal
+// carries a validation code, so the permission code means one thing.
 func (b *Broker) mintWorkflows(ctx context.Context, e Exception, sha string, paths []string) (grant, int, error) {
 	if _, pinned := b.snapshotPin(); !pinned {
 		return grant{}, http.StatusForbidden, errUnpinned()
@@ -688,7 +692,11 @@ func (b *Broker) mintWorkflows(ctx context.Context, e Exception, sha string, pat
 	id, _ := b.active.repoID()
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	g, err := b.tokens.mintWorkflows(ctx, id, ExceptionRef{ID: e.ID, Branch: strings.TrimPrefix(e.Ref, "refs/heads/"), HeadSHA: sha, Paths: paths})
+	ex := ExceptionRef{ID: e.ID, Branch: strings.TrimPrefix(e.Ref, "refs/heads/"), HeadSHA: sha, Paths: paths}
+	if err := b.tokens.authorizeWorkflowsPush(ctx, id, ex); err != nil {
+		return grant{}, http.StatusForbidden, refuse(codeWorkflowsNotAuthorized, "%s", err)
+	}
+	g, err := b.tokens.mintWorkflows(ctx, id, ex)
 	if err != nil {
 		var throttled *ThrottledError
 		if errors.As(err, &throttled) {
@@ -703,7 +711,7 @@ func (b *Broker) mintWorkflows(ctx context.Context, e Exception, sha string, pat
 			status, err := up.classify()
 			return grant{}, status, err
 		}
-		return grant{}, http.StatusForbidden, err
+		return grant{}, http.StatusForbidden, refuse(codeWorkflowsNotAuthorized, "%s", err)
 	}
 	g.repoID = id
 	g.permsKey = canonicalPermsKey(workflowsPerms)

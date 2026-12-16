@@ -2,6 +2,7 @@ package broker
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"reflect"
 	"strings"
@@ -16,11 +17,24 @@ import (
 // workflowsSource is a server token source that can also mint for an exception.
 type workflowsSource struct {
 	fakeServerTokenSource
-	refs []ExceptionRef
-	err  error
+	refs     []ExceptionRef // the pushes the token was minted for
+	authed   []ExceptionRef // the pushes the server was told about
+	authErr  error          // the server refuses the push
+	err      error          // GitHub refuses the mint
+	sequence []string       // "authorize" and "mint", in order
+}
+
+func (s *workflowsSource) AuthorizePush(_ context.Context, _ int64, ex ExceptionRef) error {
+	s.sequence = append(s.sequence, "authorize")
+	if s.authErr != nil {
+		return s.authErr
+	}
+	s.authed = append(s.authed, ex)
+	return nil
 }
 
 func (s *workflowsSource) MintForException(ctx context.Context, repoID int64, perms map[string]string, ex ExceptionRef) (string, time.Time, GitIdentity, error) {
+	s.sequence = append(s.sequence, "mint")
 	s.refs = append(s.refs, ex)
 	if s.err != nil {
 		return "", time.Time{}, GitIdentity{}, s.err
@@ -55,8 +69,11 @@ func TestWorkflowsExceptionMintsBoundWorkflowsToken(t *testing.T) {
 		t.Fatalf("status %d (%s), want 200", code, body)
 	}
 	want := []ExceptionRef{{ID: "g1", Branch: strings.TrimPrefix(r.pin.Ref, "refs/heads/"), HeadSHA: r.headSHA(t), Paths: []string{".github/workflows/ci.yml"}}}
-	if !reflect.DeepEqual(src.refs, want) {
-		t.Fatalf("exception refs %+v, want %+v", src.refs, want)
+	if !reflect.DeepEqual(src.refs, want) || !reflect.DeepEqual(src.authed, want) {
+		t.Fatalf("minted for %+v, authorized %+v, want both %+v", src.refs, src.authed, want)
+	}
+	if !reflect.DeepEqual(src.sequence, []string{"authorize", "mint"}) {
+		t.Fatalf("sequence %v, want the push authorized, then the token minted", src.sequence)
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -93,8 +110,8 @@ func TestWorkflowsPushRefusedWhenSourceCannotBindException(t *testing.T) {
 	r, f := workflowsRig(t, func(i *Tokens) TokenSource { return fakeServerTokenSource{issuer: i} }, ".github/workflows/**")
 	r.write(t, ".github/workflows/ci.yml", "on: push\n")
 	code, body := r.pushStatus(t)
-	if code != http.StatusForbidden || !strings.Contains(body, "workflows token") {
-		t.Fatalf("status %d (%s), want 403 naming the workflows token", code, body)
+	if code != http.StatusForbidden || !strings.Contains(body, codeWorkflowsNotAuthorized) || strings.Contains(body, codeWorkflowsPermission) {
+		t.Fatalf("status %d (%s), want 403 %s, not the permission code", code, body, codeWorkflowsNotAuthorized)
 	}
 	if got := r.remoteRef(t, r.pin.Ref); got != "" {
 		t.Fatalf("refused push changed the remote ref to %s", got)
@@ -178,10 +195,69 @@ func TestWorkflowsPathsCoveredByTwoExceptionsAreRefused(t *testing.T) {
 	})
 	r.write(t, ".github/workflows/a.yml", "on: push\n")
 	r.write(t, ".github/workflows/b.yml", "on: push\n")
-	if code, body := r.pushStatus(t); code != http.StatusForbidden || len(src.refs) != 0 {
-		t.Fatalf("status %d (%s) refs %+v, want 403 without a workflows token", code, body, src.refs)
+	if code, body := r.pushStatus(t); code != http.StatusForbidden || len(src.refs) != 0 || len(src.authed) != 0 || !strings.Contains(body, codeWorkflowsInvalid) || strings.Contains(body, codeWorkflowsPermission) {
+		t.Fatalf("status %d (%s) refs %+v authorized %+v, want 403 %s without a server call", code, body, src.refs, src.authed, codeWorkflowsInvalid)
 	}
 	if got := r.remoteRef(t, r.pin.Ref); got != "" {
 		t.Fatalf("refused push changed the remote ref to %s", got)
+	}
+}
+
+func TestServerRefusalOfTheWorkflowsPushMintsNothing(t *testing.T) {
+	t.Parallel()
+	var src *workflowsSource
+	r, f := workflowsRig(t, func(i *Tokens) TokenSource {
+		src = &workflowsSource{fakeServerTokenSource: fakeServerTokenSource{issuer: i}, authErr: errors.New("server refused the workflows push: the protected-path exception covers another commit")}
+		return src
+	}, ".github/workflows/**")
+	r.write(t, ".github/workflows/ci.yml", "on: push\n")
+	code, body := r.pushStatus(t)
+	if code != http.StatusForbidden || !strings.Contains(body, codeWorkflowsNotAuthorized) || strings.Contains(body, codeWorkflowsPermission) {
+		t.Fatalf("status %d (%s), want 403 %s and not the permission code", code, body, codeWorkflowsNotAuthorized)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(src.refs) != 0 || len(f.mints) != 1 {
+		t.Fatalf("minted for %+v, mint requests %+v: a refused authorization must mint no workflows token", src.refs, f.mints)
+	}
+	if got := r.remoteRef(t, r.pin.Ref); got != "" {
+		t.Fatalf("refused push changed the remote ref to %s", got)
+	}
+}
+
+// A refused authorization or mint comes before the write: the elevated
+// operation reports aborted, never an unknown remote write.
+func TestWorkflowsRefusalAbortsTheOperationBeforeTheWrite(t *testing.T) {
+	t.Parallel()
+	for name, src := range map[string]func(*Tokens) *workflowsSource{
+		"server refuses the push": func(i *Tokens) *workflowsSource {
+			return &workflowsSource{fakeServerTokenSource: fakeServerTokenSource{issuer: i}, authErr: errors.New("refused")}
+		},
+		"github refuses the mint": func(i *Tokens) *workflowsSource {
+			return &workflowsSource{fakeServerTokenSource: fakeServerTokenSource{issuer: i}, err: &UpstreamError{Status: http.StatusUnprocessableEntity, Reason: reasonPermissions}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := &fakeAuthority{}
+			var r *rig
+			r, _, _ = tokenRig(t, func(p *Pin) {
+				issuer := p.Tokens
+				p.Tokens = &Tokens{APIBase: issuer.APIBase, Source: src(issuer)}
+				p.Elevation = &Elevation{Authority: a, Scope: "repo_write:42", ReportFor: 100 * time.Millisecond}
+				p.Exceptions = func(context.Context) ([]Exception, error) {
+					return []Exception{{ID: "g1", Repo: p.Repo, Ref: p.Ref, SHA: r.headSHA(t), Paths: []string{".github/workflows/**"}, ExpiresAt: time.Now().Add(time.Hour)}}, nil
+				}
+			})
+			r.write(t, ".github/workflows/ci.yml", "on: push\n")
+			if code, body := r.pushStatus(t); code != http.StatusForbidden {
+				t.Fatalf("status %d (%s), want 403", code, body)
+			}
+			if res := a.results(); len(res) != 1 || res[0] != "aborted" {
+				t.Fatalf("reported %v, want one aborted: the write never started", res)
+			}
+			if got := r.remoteRef(t, r.pin.Ref); got != "" {
+				t.Fatalf("refused push changed the remote ref to %s", got)
+			}
+		})
 	}
 }

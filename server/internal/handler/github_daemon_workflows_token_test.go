@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -80,6 +81,12 @@ func TestWorkflowsTokenGrantRefusal(t *testing.T) {
 		return g
 	}
 	ci := []string{".github/workflows/ci.yml"}
+	stale := live(func(g *db.RunCapabilityGrant) {
+		g.WorkflowsTokenClaimedAt = pgtype.Timestamptz{Time: now.Add(-10 * time.Minute), Valid: true}
+	})
+	if msg := workflowsTokenGrantRefusal(stale, 42, "agent/x/task-1", sha, ci, now); msg != "" {
+		t.Fatalf("a stale authorization blocks a new push: %s", msg)
+	}
 	if msg := workflowsTokenGrantRefusal(live(nil), 42, "agent/x/task-1", sha, ci, now); msg != "" {
 		t.Fatalf("live matching grant refused: %s", msg)
 	}
@@ -93,10 +100,13 @@ func TestWorkflowsTokenGrantRefusal(t *testing.T) {
 		sha    string
 		paths  []string
 	}{
-		"expired":           {live(func(g *db.RunCapabilityGrant) { g.ExpiresAt.Time = now.Add(-time.Second) }), 42, "agent/x/task-1", sha, ci},
-		"expires now":       {live(func(g *db.RunCapabilityGrant) { g.ExpiresAt.Time = now }), 42, "agent/x/task-1", sha, ci},
-		"revoked":           {live(func(g *db.RunCapabilityGrant) { g.RevokedAt = pgtype.Timestamptz{Time: now, Valid: true} }), 42, "agent/x/task-1", sha, ci},
-		"already claimed":   {live(func(g *db.RunCapabilityGrant) { g.WorkflowsTokenClaimedAt = pgtype.Timestamptz{Time: now, Valid: true} }), 42, "agent/x/task-1", sha, ci},
+		"expired":        {live(func(g *db.RunCapabilityGrant) { g.ExpiresAt.Time = now.Add(-time.Second) }), 42, "agent/x/task-1", sha, ci},
+		"expires now":    {live(func(g *db.RunCapabilityGrant) { g.ExpiresAt.Time = now }), 42, "agent/x/task-1", sha, ci},
+		"revoked":        {live(func(g *db.RunCapabilityGrant) { g.RevokedAt = pgtype.Timestamptz{Time: now, Valid: true} }), 42, "agent/x/task-1", sha, ci},
+		"already minted": {live(func(g *db.RunCapabilityGrant) { g.WorkflowsTokenMintedAt = pgtype.Timestamptz{Time: now, Valid: true} }), 42, "agent/x/task-1", sha, ci},
+		"held by a push": {live(func(g *db.RunCapabilityGrant) {
+			g.WorkflowsTokenClaimedAt = pgtype.Timestamptz{Time: now.Add(-time.Minute), Valid: true}
+		}), 42, "agent/x/task-1", sha, ci},
 		"wrong repository":  {live(nil), 43, "agent/x/task-1", sha, ci},
 		"wrong branch":      {live(nil), 42, "agent/x/other", sha, ci},
 		"empty branch":      {live(func(g *db.RunCapabilityGrant) { g.PinnedBranch.String = "" }), 42, "", sha, ci},
@@ -236,8 +246,39 @@ func TestRequestDaemonGitHubTokenWorkflowsBoundToException(t *testing.T) {
 	}
 	const authorized = "issue.protected_path_exception.workflows_token_authorized"
 	const minted = "issue.protected_path_exception.workflows_token_minted"
+	// authorize is the first step: the broker tells the server which push it makes.
+	authorize := func(id, br, sha string, paths []string) *httptest.ResponseRecorder {
+		body := map[string]any{"exception_id": id, "repo_id": repoID, "branch": br, "head_sha": sha, "paths": paths}
+		req := newDaemonTokenRequest(http.MethodPost, "/api/daemon/tasks/"+taskID+"/protected-path-exceptions/workflows-push", body, testWorkspaceID, daemonID)
+		req = withURLParam(req, "taskId", taskID)
+		w := httptest.NewRecorder()
+		testHandler.AuthorizeDaemonWorkflowsPush(w, req)
+		return w
+	}
+	fresh := func() string { return grant(repo, branch, workflows, time.Minute, 30*time.Minute, false) }
 
-	good := grant(repo, branch, workflows, time.Minute, 30*time.Minute, false)
+	good := fresh()
+	// A matching exception without an authorized push cannot mint.
+	if w, minter := call(good, branch, wfSHA, ci, wide, nil); w.Code != http.StatusForbidden || minter.calls != 0 {
+		t.Fatalf("mint without an authorized push: status=%d calls=%d body=%s; want 403 without mint", w.Code, minter.calls, w.Body.String())
+	}
+	if w := authorize(good, branch, wfSHA, ci); w.Code != http.StatusOK {
+		t.Fatalf("authorize: status=%d body=%s", w.Code, w.Body.String())
+	}
+	// The token request must repeat the authorized push.
+	for name, c := range map[string]struct {
+		branch, sha string
+		paths       []string
+	}{
+		"other commit": {branch, "ffffffffffffffffffffffffffffffffffffffff", ci},
+		"other branch": {"agent/x/other", wfSHA, ci},
+		"other paths":  {branch, wfSHA, []string{".github/workflows/other.yml"}},
+		"extra paths":  {branch, wfSHA, []string{".github/workflows/ci.yml", ".github/workflows/b.yml"}},
+	} {
+		if w, minter := call(good, c.branch, c.sha, c.paths, wide, nil); w.Code != http.StatusForbidden || minter.calls != 0 {
+			t.Errorf("%s: status=%d calls=%d body=%s; want 403 without mint", name, w.Code, minter.calls, w.Body.String())
+		}
+	}
 	w, minter := call(good, branch, wfSHA, ci, wide, nil)
 	if w.Code != http.StatusOK || minter.calls != 1 || minter.repositoryID != repoID ||
 		minter.permissions["workflows"] != "write" || minter.permissions["contents"] != "write" || len(minter.permissions) != 2 {
@@ -246,7 +287,10 @@ func TestRequestDaemonGitHubTokenWorkflowsBoundToException(t *testing.T) {
 	if a, m := auditRows(authorized, good), auditRows(minted, good); a != 1 || m != 1 {
 		t.Fatalf("audit rows authorized=%d minted=%d, want 1 and 1 naming grant, issue, repo and branch", a, m)
 	}
-	// The exception backed one token: a second request for the same push is refused.
+	// The exception backed one token: neither a second authorization nor a second mint.
+	if w := authorize(good, branch, wfSHA, ci); w.Code != http.StatusForbidden {
+		t.Errorf("second authorize: status=%d body=%s; want 403", w.Code, w.Body.String())
+	}
 	if w, minter := call(good, branch, wfSHA, ci, wide, nil); w.Code != http.StatusForbidden || minter.calls != 0 {
 		t.Errorf("second mint: status=%d calls=%d body=%s; want 403 without mint", w.Code, minter.calls, w.Body.String())
 	}
@@ -261,17 +305,19 @@ func TestRequestDaemonGitHubTokenWorkflowsBoundToException(t *testing.T) {
 		"wrong branch":      {grant(repo, "agent/x/other", workflows, time.Minute, 30*time.Minute, false), branch, wfSHA, ci},
 		"non-workflow path": {grant(repo, branch, []string{"AGENTS.md"}, time.Minute, 30*time.Minute, false), branch, wfSHA, ci},
 		"unknown grant":     {uuid.NewString(), branch, wfSHA, ci},
-		"request branch":    {grant(repo, branch, workflows, time.Minute, 30*time.Minute, false), "agent/x/other", wfSHA, ci},
-		"wrong commit":      {grant(repo, branch, workflows, time.Minute, 30*time.Minute, false), branch, "ffffffffffffffffffffffffffffffffffffffff", ci},
+		"request branch":    {fresh(), "agent/x/other", wfSHA, ci},
+		"wrong commit":      {fresh(), branch, "ffffffffffffffffffffffffffffffffffffffff", ci},
 		"path not covered":  {grant(repo, branch, []string{".github/workflows/deploy.yml"}, time.Minute, 30*time.Minute, false), branch, wfSHA, ci},
-		"path not workflow": {grant(repo, branch, workflows, time.Minute, 30*time.Minute, false), branch, wfSHA, []string{"src/a.go"}},
+		"path not workflow": {fresh(), branch, wfSHA, []string{"src/a.go"}},
 	} {
-		w, minter := call(tc.id, tc.branch, tc.sha, tc.paths, wide, nil)
-		if w.Code != http.StatusForbidden || minter.calls != 0 {
-			t.Errorf("%s: status=%d calls=%d body=%s; want 403 without mint", name, w.Code, minter.calls, w.Body.String())
+		if w := authorize(tc.id, tc.branch, tc.sha, tc.paths); w.Code != http.StatusForbidden {
+			t.Errorf("%s: authorize status=%d body=%s; want 403", name, w.Code, w.Body.String())
 		}
-		if auditRows(minted, tc.id) != 0 {
-			t.Errorf("%s: a refused request wrote a minted event", name)
+		if w, minter := call(tc.id, tc.branch, tc.sha, tc.paths, wide, nil); w.Code != http.StatusForbidden || minter.calls != 0 {
+			t.Errorf("%s: mint status=%d calls=%d body=%s; want 403 without mint", name, w.Code, minter.calls, w.Body.String())
+		}
+		if auditRows(authorized, tc.id) != 0 || auditRows(minted, tc.id) != 0 {
+			t.Errorf("%s: a refused request wrote an audit event", name)
 		}
 	}
 	if w, minter := call(good, branch, wfSHA, ci, map[string]string{"contents": "read", "workflows": "write"}, nil); w.Code != http.StatusForbidden || minter.calls != 0 {
@@ -280,15 +326,45 @@ func TestRequestDaemonGitHubTokenWorkflowsBoundToException(t *testing.T) {
 
 	// GitHub refuses the mint: the attempt is on record, no success event exists,
 	// and the exception is given back for the next push.
-	refused := grant(repo, branch, workflows, time.Minute, 30*time.Minute, false)
+	refused := fresh()
 	upstream := &mint.UpstreamError{Op: "mint", Status: http.StatusUnprocessableEntity, Reason: "permissions"}
+	if w := authorize(refused, branch, wfSHA, ci); w.Code != http.StatusOK {
+		t.Fatalf("authorize: status=%d body=%s", w.Code, w.Body.String())
+	}
 	if w, minter := call(refused, branch, wfSHA, ci, wide, upstream); w.Code != http.StatusForbidden || minter.calls != 1 {
 		t.Fatalf("refused mint: status=%d calls=%d body=%s; want 403 after one attempt", w.Code, minter.calls, w.Body.String())
 	}
 	if a, m := auditRows(authorized, refused), auditRows(minted, refused); a != 1 || m != 0 {
 		t.Fatalf("after an upstream refusal audit rows authorized=%d minted=%d, want 1 and 0", a, m)
 	}
+	if w := authorize(refused, branch, wfSHA, ci); w.Code != http.StatusOK {
+		t.Fatalf("authorize after a refused mint: status=%d body=%s; want the released exception to authorize again", w.Code, w.Body.String())
+	}
 	if w, minter := call(refused, branch, wfSHA, ci, wide, nil); w.Code != http.StatusOK || minter.calls != 1 {
-		t.Fatalf("retry after refusal: status=%d calls=%d body=%s; want the released exception to mint once", w.Code, minter.calls, w.Body.String())
+		t.Fatalf("retry after refusal: status=%d calls=%d body=%s; want one mint", w.Code, minter.calls, w.Body.String())
+	}
+
+	// The minted event cannot be written: the token is revoked, never returned,
+	// and the exception stays used.
+	exec(`CREATE OR REPLACE FUNCTION wf_token_audit_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'forced audit failure'; END $$`)
+	exec(`CREATE TRIGGER wf_token_audit_fail BEFORE INSERT ON workspace_audit_event FOR EACH ROW WHEN (NEW.kind = 'issue.protected_path_exception.workflows_token_minted' AND NEW.target_id = '` + issueID + `') EXECUTE FUNCTION wf_token_audit_fail()`)
+	t.Cleanup(func() {
+		_, _ = testPool.Exec(context.Background(), `DROP TRIGGER IF EXISTS wf_token_audit_fail ON workspace_audit_event`)
+		_, _ = testPool.Exec(context.Background(), `DROP FUNCTION IF EXISTS wf_token_audit_fail()`)
+	})
+	unrecorded := fresh()
+	if w := authorize(unrecorded, branch, wfSHA, ci); w.Code != http.StatusOK {
+		t.Fatalf("authorize: status=%d body=%s", w.Code, w.Body.String())
+	}
+	w, minter = call(unrecorded, branch, wfSHA, ci, wide, nil)
+	if w.Code != http.StatusInternalServerError || minter.calls != 1 || len(minter.revoked) != 1 || minter.revoked[0] != minter.token.Value ||
+		strings.Contains(w.Body.String(), minter.token.Value.Reveal()) {
+		t.Fatalf("unrecorded mint: status=%d calls=%d revoked=%d body=%s; want 500, one revoke and no token in the answer", w.Code, minter.calls, len(minter.revoked), w.Body.String())
+	}
+	if auditRows(minted, unrecorded) != 0 {
+		t.Fatal("a minted event exists although its write was forced to fail")
+	}
+	if w := authorize(unrecorded, branch, wfSHA, ci); w.Code != http.StatusForbidden {
+		t.Errorf("authorize after an unrecorded mint: status=%d body=%s; want 403 (the exception is used)", w.Code, w.Body.String())
 	}
 }

@@ -121,6 +121,10 @@ type ExceptionRef struct {
 // implements it: only the server can verify the grant, so without a server
 // source the broker refuses to widen a token.
 type ExceptionTokenSource interface {
+	// AuthorizePush tells the server which push the broker is about to make
+	// under the exception; the server records it or refuses. MintForException
+	// then honors a request that repeats that push, once.
+	AuthorizePush(ctx context.Context, repoID int64, ex ExceptionRef) error
 	MintForException(ctx context.Context, repoID int64, perms map[string]string, ex ExceptionRef) (string, time.Time, GitIdentity, error)
 }
 

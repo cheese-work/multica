@@ -45,17 +45,33 @@ WHERE id = $1 AND workspace_id = $2 AND issue_id = $3 AND pinned_branch IS NOT N
   AND revoked_at IS NULL AND expires_at > clock_timestamp()
   AND sqlc.arg('scope')::text = ANY(scopes);
 
--- One use of an exception for a workflows:write token (CHE-13226): the claim
--- succeeds once per exception, and only while the exception is live.
+-- A workflows:write token for one exception takes three steps (CHE-13226).
+-- Authorize records the push the server approved: only while the exception is
+-- live, unused, and no other push holds it (a record older than five minutes
+-- is stale and may be replaced).
 -- name: ClaimProtectedPathWorkflowsToken :one
-UPDATE run_capability_grant SET workflows_token_claimed_at = clock_timestamp()
+UPDATE run_capability_grant SET workflows_token_claimed_at = clock_timestamp(), workflows_token_push_sha256 = sqlc.arg('push_sha256')::text
 WHERE id = $1 AND workspace_id = $2 AND issue_id = $3 AND pinned_branch IS NOT NULL
   AND revoked_at IS NULL AND expires_at > clock_timestamp()
-  AND workflows_token_claimed_at IS NULL
+  AND workflows_token_minted_at IS NULL
+  AND (workflows_token_claimed_at IS NULL OR workflows_token_claimed_at < clock_timestamp() - interval '5 minutes')
   AND sqlc.arg('scope')::text = ANY(scopes)
 RETURNING *;
 
--- Gives the claim back when no token was minted.
+-- Consume turns the approved push into the one token: it matches only the
+-- recorded digest, once.
+-- name: ConsumeProtectedPathWorkflowsToken :one
+UPDATE run_capability_grant SET workflows_token_minted_at = clock_timestamp()
+WHERE id = $1 AND workspace_id = $2 AND issue_id = $3 AND pinned_branch IS NOT NULL
+  AND revoked_at IS NULL AND expires_at > clock_timestamp()
+  AND workflows_token_minted_at IS NULL
+  AND workflows_token_claimed_at > clock_timestamp() - interval '5 minutes'
+  AND workflows_token_push_sha256 = sqlc.arg('push_sha256')::text
+  AND sqlc.arg('scope')::text = ANY(scopes)
+RETURNING *;
+
+-- Gives the exception back when no token was minted.
 -- name: ReleaseProtectedPathWorkflowsToken :exec
-UPDATE run_capability_grant SET workflows_token_claimed_at = NULL
+UPDATE run_capability_grant
+SET workflows_token_claimed_at = NULL, workflows_token_push_sha256 = NULL, workflows_token_minted_at = NULL
 WHERE id = $1 AND workspace_id = $2 AND pinned_branch IS NOT NULL;

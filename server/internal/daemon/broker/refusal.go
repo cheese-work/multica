@@ -21,7 +21,11 @@ const (
 	codeNotReady    = "pr_not_ready"          // the PR is CONFLICTING or a required check already failed
 	codeUpstream    = "github_upstream_error" // GitHub failed the token request another way
 
-	codeWorkflowsPermission = "workflows_permission_missing" // GitHub refused a workflows:write token
+	// workflows:write refusals. Only the first means GitHub refused the permission;
+	// the others are the broker's or the server's own checks.
+	codeWorkflowsPermission    = "workflows_permission_missing"  // GitHub refused a workflows:write token over permissions
+	codeWorkflowsInvalid       = "workflows_push_invalid"        // the push's workflow files cannot be covered by one exception
+	codeWorkflowsNotAuthorized = "workflows_push_not_authorized" // the server did not authorize this push for a workflows token
 )
 
 // refusal is an error whose text is "<code>: <message>".

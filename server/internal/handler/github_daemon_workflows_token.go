@@ -2,17 +2,24 @@ package handler
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/multica-ai/multica/server/internal/cibroker/mint"
 	"github.com/multica-ai/multica/server/internal/daemon/broker"
+	"github.com/multica-ai/multica/server/internal/middleware"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -50,6 +57,10 @@ func exceptionNamesWorkflows(pattern string) bool {
 	return ok && rest != "" && !strings.HasPrefix(rest, "/")
 }
 
+// workflowsPushTTL is how long an authorized push waits for its token request
+// before another push may replace it. The SQL uses the same five minutes.
+const workflowsPushTTL = 5 * time.Minute
+
 // maxWorkflowTokenPathLen bounds one workflow path in a token request.
 const maxWorkflowTokenPathLen = 512
 
@@ -61,8 +72,10 @@ func workflowsTokenGrantRefusal(g db.RunCapabilityGrant, repoID int64, branch, h
 	switch {
 	case g.RevokedAt.Valid || !g.ExpiresAt.Time.After(now):
 		return "the protected-path exception is expired or revoked; ask the owner for a new one"
-	case g.WorkflowsTokenClaimedAt.Valid:
+	case g.WorkflowsTokenMintedAt.Valid:
 		return "the protected-path exception already backed a workflows token; it allows one"
+	case g.WorkflowsTokenClaimedAt.Valid && g.WorkflowsTokenClaimedAt.Time.After(now.Add(-workflowsPushTTL)):
+		return "another push holds the protected-path exception; retry once it ends"
 	case g.PinnedRepoID.String != strconv.FormatInt(repoID, 10):
 		return "the protected-path exception covers another repository"
 	case !validExceptionBranch(branch) || g.PinnedBranch.String != branch:
@@ -100,19 +113,68 @@ func workflowPathCovered(patterns []string, p string) bool {
 	return false
 }
 
-// authorizeWorkflowsToken checks the exception a workflows token request names
-// against this one push, claims it (one token per exception) and audits the
-// authorization. It writes the refusal itself and returns false when the token
-// must not be minted. The caller releases the claim when no token results.
-func (h *Handler) authorizeWorkflowsToken(w http.ResponseWriter, r *http.Request, task db.AgentTaskQueue, workspace db.Workspace, req daemonGitHubTokenRequest, refuse func(string)) (db.RunCapabilityGrant, bool) {
-	if !task.IssueID.Valid {
-		refuse("a workflows token needs a task on an issue")
-		return db.RunCapabilityGrant{}, false
+// workflowsPushRequest is the broker's account of one push that changes
+// workflow files: the exception it relies on and what the push is.
+type workflowsPushRequest struct {
+	ExceptionID  string   `json:"exception_id"`
+	RepositoryID int64    `json:"repo_id"`
+	Branch       string   `json:"branch"`
+	HeadSHA      string   `json:"head_sha"`
+	Paths        []string `json:"paths"`
+}
+
+// workflowsPushDigest names one push: the task that runs it, the repository,
+// the branch, the commit and the workflow files. The token request must repeat
+// the same five values to consume the authorization.
+func workflowsPushDigest(taskID string, repoID int64, branch, headSHA string, paths []string) string {
+	sorted := append([]string{}, paths...)
+	slices.Sort(sorted)
+	raw, _ := json.Marshal(struct {
+		Task   string   `json:"task"`
+		Repo   int64    `json:"repo"`
+		Branch string   `json:"branch"`
+		SHA    string   `json:"sha"`
+		Paths  []string `json:"paths"`
+	}{taskID, repoID, branch, strings.ToLower(headSHA), sorted})
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// AuthorizeDaemonWorkflowsPush is the first step of a workflows:write token:
+// the broker, with every protected-path check passed and its push authorized,
+// says which push it is about to make. The server checks the exception against
+// that push, records the authorization and audits the attempt. No token exists
+// yet; the token request that follows must match this record.
+func (h *Handler) AuthorizeDaemonWorkflowsPush(w http.ResponseWriter, r *http.Request) {
+	if middleware.DaemonAuthPathFromContext(r.Context()) != middleware.DaemonAuthPathDaemonToken {
+		writeError(w, http.StatusForbidden, "daemon token authentication is required; retry with the runtime daemon credential")
+		return
+	}
+	task, workspaceID, ok := h.requireDaemonTaskAccessWithWorkspace(w, r, chi.URLParam(r, "taskId"))
+	if !ok {
+		return
+	}
+	refuse := func(msg string) { writeError(w, http.StatusForbidden, msg) }
+	if task.Status != "running" || !task.IssueID.Valid {
+		refuse("a workflows push is authorized only for a running task on an issue")
+		return
+	}
+	var req workflowsPushRequest
+	dec := json.NewDecoder(io.LimitReader(r.Body, 128<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body; send exception_id, repo_id, branch, head_sha and paths")
+		return
+	}
+	workspace, err := h.Queries.GetWorkspace(r.Context(), parseUUID(workspaceID))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to read the workspace")
+		return
 	}
 	exceptionID, err := parseUUIDStrict(req.ExceptionID)
 	if err != nil {
-		refuse("a workflows token request must name the protected-path exception (exception_id)")
-		return db.RunCapabilityGrant{}, false
+		refuse("a workflows push must name the protected-path exception (exception_id)")
+		return
 	}
 	scope := exceptionScopePrefix + defaultExceptionPolicy
 	grant, err := h.Queries.GetLiveProtectedPathExceptionForIssue(r.Context(), db.GetLiveProtectedPathExceptionForIssueParams{
@@ -120,43 +182,68 @@ func (h *Handler) authorizeWorkflowsToken(w http.ResponseWriter, r *http.Request
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		refuse("no live protected-path exception of this issue matches; workflows:write is minted only for an owner-approved exception")
-		return db.RunCapabilityGrant{}, false
+		return
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to read the protected-path exception")
-		return db.RunCapabilityGrant{}, false
+		return
 	}
 	if msg := workflowsTokenGrantRefusal(grant, req.RepositoryID, req.Branch, req.HeadSHA, req.Paths, time.Now()); msg != "" {
 		refuse(msg)
-		return db.RunCapabilityGrant{}, false
+		return
 	}
 	claimed, err := h.Queries.ClaimProtectedPathWorkflowsToken(r.Context(), db.ClaimProtectedPathWorkflowsTokenParams{
 		ID: exceptionID, WorkspaceID: workspace.ID, IssueID: task.IssueID, Scope: scope,
+		PushSha256: workflowsPushDigest(uuidToString(task.ID), req.RepositoryID, req.Branch, req.HeadSHA, req.Paths),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		refuse("the protected-path exception is no longer live or already backed a workflows token")
+		refuse("the protected-path exception is no longer live, or another push holds it, or it already backed a workflows token")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to record the authorized push")
+		return
+	}
+	if err := h.writeWorkflowsTokenAudit(r, task, workspace, claimed, req.RepositoryID, req.HeadSHA, req.Paths, "issue.protected_path_exception.workflows_token_authorized"); err != nil {
+		h.releaseWorkflowsClaim(r.Context(), claimed)
+		writeAuditFailure(w, r, err, "issue.protected_path_exception.workflows_token_authorized")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"authorized": true, "valid_for_seconds": int(workflowsPushTTL.Seconds())})
+}
+
+// consumeWorkflowsToken is the second step: a token request is honored only
+// when it repeats a push the server authorized, and only once. It writes the
+// refusal itself. The caller releases the record when no token results.
+func (h *Handler) consumeWorkflowsToken(w http.ResponseWriter, r *http.Request, task db.AgentTaskQueue, workspace db.Workspace, req daemonGitHubTokenRequest, refuse func(string)) (db.RunCapabilityGrant, bool) {
+	exceptionID, err := parseUUIDStrict(req.ExceptionID)
+	if err != nil || !task.IssueID.Valid {
+		refuse("a workflows token request must name the protected-path exception (exception_id) of a task on an issue")
+		return db.RunCapabilityGrant{}, false
+	}
+	grant, err := h.Queries.ConsumeProtectedPathWorkflowsToken(r.Context(), db.ConsumeProtectedPathWorkflowsTokenParams{
+		ID: exceptionID, WorkspaceID: workspace.ID, IssueID: task.IssueID, Scope: exceptionScopePrefix + defaultExceptionPolicy,
+		PushSha256: workflowsPushDigest(uuidToString(task.ID), req.RepositoryID, req.Branch, req.HeadSHA, req.Paths),
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		refuse("no server-authorized push matches this request, or it was already used or expired; authorize the push first")
 		return db.RunCapabilityGrant{}, false
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to claim the protected-path exception")
+		writeError(w, http.StatusInternalServerError, "failed to consume the authorized push")
 		return db.RunCapabilityGrant{}, false
 	}
-	if err := h.writeWorkflowsTokenAudit(r, task, workspace, claimed, req, "issue.protected_path_exception.workflows_token_authorized"); err != nil {
-		h.releaseWorkflowsClaim(r.Context(), claimed)
-		writeAuditFailure(w, r, err, "issue.protected_path_exception.workflows_token_authorized")
-		return db.RunCapabilityGrant{}, false
-	}
-	return claimed, true
+	return grant, true
 }
 
 // writeWorkflowsTokenAudit records one step of a workflows token request:
 // "authorized" before GitHub is asked, "minted" only after a token exists.
-func (h *Handler) writeWorkflowsTokenAudit(r *http.Request, task db.AgentTaskQueue, workspace db.Workspace, grant db.RunCapabilityGrant, req daemonGitHubTokenRequest, kind string) error {
+func (h *Handler) writeWorkflowsTokenAudit(r *http.Request, task db.AgentTaskQueue, workspace db.Workspace, grant db.RunCapabilityGrant, repoID int64, headSHA string, paths []string, kind string) error {
 	fields := protectedPathExceptionAuditFields(grant, exceptionPolicyName(grant))
 	fields["issue_id"] = uuidToString(task.IssueID)
 	fields["permissions"] = "contents:write,workflows:write"
-	fields["pushed_sha"] = req.HeadSHA
-	fields["workflow_paths"] = strings.Join(req.Paths, ",")
+	fields["pushed_sha"] = headSHA
+	fields["workflow_paths"] = strings.Join(paths, ",")
 	actor := auditActor{Type: "agent", ID: task.AgentID, TaskID: task.ID, Source: "daemon"}
 	return h.writeAudit(r.Context(), h.Queries, r, auditInput{
 		Kind: kind, WorkspaceID: workspace.ID, TargetID: task.IssueID, After: fields, Actor: &actor,
