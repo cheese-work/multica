@@ -4483,6 +4483,7 @@ type RunCapabilityGrant struct {
 	WorkflowsTokenClaimedAt  pgtype.Timestamptz `json:"workflows_token_claimed_at"`
 	WorkflowsTokenPushSha256 pgtype.Text        `json:"workflows_token_push_sha256"`
 	WorkflowsTokenMintedAt   pgtype.Timestamptz `json:"workflows_token_minted_at"`
+	PinnedEntries            []byte             `json:"pinned_entries"`
 }
 
 type RunGateEvent struct {

@@ -54,6 +54,11 @@ type Pin struct {
 	// read on a push that changes a protected path. An error covers nothing. Nil
 	// means the run has none.
 	Exceptions func(context.Context) ([]Exception, error) `json:"-"`
+	// RecordPins stores, once, the content an exception approved: for each
+	// protected path its commit changed, the path's entry (CHE-13227). A push
+	// under an exact exception that has no pins yet calls it before it writes; an
+	// error refuses the push. Nil means pins are not recorded.
+	RecordPins func(ctx context.Context, exceptionID, headSHA string, entries map[string]PathPin) error `json:"-"`
 	// ReceiptLog, when set, is a JSON-lines file each receipt is appended to.
 	ReceiptLog string `json:"-"`
 	// MaxCommits caps the commits one push may add; zero means the default.
@@ -589,7 +594,20 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 	var workflowsEx *Exception
 	var workflowsPaths []string
 	var workflowsSplit bool
-	noteUse := func(e Exception, p string) {
+	type pinNote struct {
+		sha     string
+		entries map[string]PathPin
+	}
+	pinNotes := map[string]*pinNote{}
+	noteUse := func(e Exception, p string, cur PathPin) {
+		if e.Pins == nil && b.active.RecordPins != nil {
+			n := pinNotes[e.ID]
+			if n == nil {
+				n = &pinNote{sha: e.SHA, entries: map[string]PathPin{}}
+				pinNotes[e.ID] = n
+			}
+			n.entries[p] = cur
+		}
 		if !ChangesWorkflows(p) {
 			return
 		}
@@ -631,6 +649,17 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 		return sha, status, err
 	}
 	defer func() { b.finish(op, err) }()
+	for id, n := range pinNotes {
+		// The approved content is stored before the write, so a follow-up push can
+		// rely on it; with no record, no push goes out under this exception.
+		rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		err := b.active.RecordPins(rctx, id, n.sha, n.entries)
+		cancel()
+		if err != nil {
+			b.log.Error("broker could not record the approved content of an exception", "task", b.active.Task, "exception", id, "error", err)
+			return sha, http.StatusServiceUnavailable, fmt.Errorf("could not record the approved content of the protected-path exception: %w", err)
+		}
+	}
 	if workflowsEx != nil && b.active.Tokens != nil {
 		// The push passed every check and holds its authority; only now does the
 		// server get asked for the extra permission, and before the write starts,

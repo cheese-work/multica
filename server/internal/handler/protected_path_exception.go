@@ -11,6 +11,7 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -19,7 +20,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/multica-ai/multica/server/internal/daemon/broker"
 	"github.com/multica-ai/multica/server/internal/logger"
+	"github.com/multica-ai/multica/server/internal/middleware"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -83,20 +86,23 @@ type createProtectedPathExceptionRequest struct {
 }
 
 type protectedPathExceptionResponse struct {
-	ID                string   `json:"id"`
-	WorkspaceID       string   `json:"workspace_id"`
-	IssueID           string   `json:"issue_id"`
-	Name              string   `json:"name"`
-	RepoID            string   `json:"repo_id"`
-	Branch            string   `json:"branch"`
-	HeadSHA           string   `json:"head_sha"`
-	Paths             []string `json:"paths"`
-	Reason            string   `json:"reason"`
-	GrantedByMemberID string   `json:"granted_by_member_id"`
-	CreatedAt         string   `json:"created_at"`
-	ExpiresAt         string   `json:"expires_at"`
-	RevokedAt         *string  `json:"revoked_at"`
-	Active            bool     `json:"active"`
+	ID          string   `json:"id"`
+	WorkspaceID string   `json:"workspace_id"`
+	IssueID     string   `json:"issue_id"`
+	Name        string   `json:"name"`
+	RepoID      string   `json:"repo_id"`
+	Branch      string   `json:"branch"`
+	HeadSHA     string   `json:"head_sha"`
+	Paths       []string `json:"paths"`
+	// Pins is the approved content of each protected path the exception's
+	// commit changed (CHE-13227); absent until the broker records it.
+	Pins              map[string]broker.PathPin `json:"pins,omitempty"`
+	Reason            string                    `json:"reason"`
+	GrantedByMemberID string                    `json:"granted_by_member_id"`
+	CreatedAt         string                    `json:"created_at"`
+	ExpiresAt         string                    `json:"expires_at"`
+	RevokedAt         *string                   `json:"revoked_at"`
+	Active            bool                      `json:"active"`
 }
 
 // exceptionPolicyName reads the policy a grant names back out of its scope.
@@ -116,6 +122,12 @@ func protectedPathExceptionToResponse(g db.RunCapabilityGrant, now time.Time) pr
 		Paths: append([]string{}, g.PinnedPaths...), Reason: g.Reason, GrantedByMemberID: uuidToString(g.GrantedByMemberID),
 		CreatedAt: g.CreatedAt.Time.UTC().Format(time.RFC3339), ExpiresAt: g.ExpiresAt.Time.UTC().Format(time.RFC3339),
 		Active: !g.RevokedAt.Valid && g.ExpiresAt.Time.After(now),
+	}
+	if len(g.PinnedEntries) > 0 {
+		var pins map[string]broker.PathPin
+		if json.Unmarshal(g.PinnedEntries, &pins) == nil {
+			resp.Pins = pins
+		}
 	}
 	if g.RevokedAt.Valid {
 		s := g.RevokedAt.Time.UTC().Format(time.RFC3339)
@@ -358,4 +370,140 @@ func (h *Handler) GetDaemonTaskProtectedPathExceptions(w http.ResponseWriter, r 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"exceptions": protectedPathExceptionsToResponse(rows)})
+}
+
+// maxRecordedPins bounds the approved paths one exception records.
+const maxRecordedPins = broker.MaxWorkflowPaths
+
+type recordPinsRequest struct {
+	HeadSHA string                    `json:"head_sha"`
+	Entries map[string]broker.PathPin `json:"entries"`
+}
+
+// validPinnedPath reports whether p is a clean repository-relative file path.
+func validPinnedPath(p string) bool {
+	if p == "" || len(p) > maxWorkflowTokenPathLen || strings.HasPrefix(p, "/") || strings.ContainsAny(p, "\x00\\") || !utf8.ValidString(p) {
+		return false
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// pinRefusal says why a recorded entry set cannot be stored for this grant, or
+// returns "". Every path must be one the exception names, and every entry must
+// be a well-formed blob entry or an explicit deletion.
+func pinRefusal(g db.RunCapabilityGrant, req recordPinsRequest) string {
+	if !g.PinnedHeadSha.Valid || !strings.EqualFold(g.PinnedHeadSha.String, req.HeadSHA) {
+		return "pins can be recorded only for the commit the exception approved"
+	}
+	if len(req.Entries) == 0 || len(req.Entries) > maxRecordedPins {
+		return "pins must hold 1 to " + strconv.Itoa(maxRecordedPins) + " entries"
+	}
+	for p, e := range req.Entries {
+		if !validPinnedPath(p) {
+			return "pins hold a malformed path"
+		}
+		covered := false
+		for _, pat := range g.PinnedPaths {
+			if broker.MatchExceptionPath(pat, p) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			return "the exception does not name " + p
+		}
+		if !e.Valid() {
+			return "pins hold a malformed entry for " + p
+		}
+	}
+	return ""
+}
+
+// RecordDaemonTaskProtectedPathPins stores, once, the content the push broker
+// saw in the approved commit: for each protected path it changed, the entry
+// mode and blob OID, or a deletion marker. A later push on the branch is
+// covered only for a path in this map with the same entry. Daemon credential
+// only, for a running task on the exception's issue. A repeat is a no-op.
+func (h *Handler) RecordDaemonTaskProtectedPathPins(w http.ResponseWriter, r *http.Request) {
+	if middleware.DaemonAuthPathFromContext(r.Context()) != middleware.DaemonAuthPathDaemonToken {
+		writeError(w, http.StatusForbidden, "daemon token authentication is required; retry with the runtime daemon credential")
+		return
+	}
+	task, workspaceID, ok := h.requireDaemonTaskAccessWithWorkspace(w, r, chi.URLParam(r, "taskId"))
+	if !ok {
+		return
+	}
+	if task.Status != "running" || !task.IssueID.Valid {
+		writeError(w, http.StatusForbidden, "pins are recorded only for a running task on an issue")
+		return
+	}
+	grantID, ok := parseUUIDOrBadRequest(w, chi.URLParam(r, "grantId"), "grant id")
+	if !ok {
+		return
+	}
+	var req recordPinsRequest
+	dec := json.NewDecoder(io.LimitReader(r.Body, 256<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body; send head_sha and entries")
+		return
+	}
+	scope := exceptionScopePrefix + defaultExceptionPolicy
+	grant, err := h.Queries.GetLiveProtectedPathExceptionForIssue(r.Context(), db.GetLiveProtectedPathExceptionForIssueParams{
+		ID: grantID, WorkspaceID: parseUUID(workspaceID), IssueID: task.IssueID, Scope: scope,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "no live protected-path exception of this issue matches")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to read the protected-path exception")
+		return
+	}
+	if msg := pinRefusal(grant, req); msg != "" {
+		writeError(w, http.StatusForbidden, msg)
+		return
+	}
+	if len(grant.PinnedEntries) > 0 {
+		writeJSON(w, http.StatusOK, map[string]any{"recorded": false})
+		return
+	}
+	raw, err := json.Marshal(req.Entries)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to encode the pins")
+		return
+	}
+	recorded, err := h.Queries.RecordProtectedPathExceptionPins(r.Context(), db.RecordProtectedPathExceptionPinsParams{
+		ID: grantID, WorkspaceID: grant.WorkspaceID, IssueID: task.IssueID, Scope: scope, Entries: raw,
+	})
+	if errors.Is(err, pgx.ErrNoRows) { // recorded by a concurrent push, or no longer live
+		writeJSON(w, http.StatusOK, map[string]any{"recorded": false})
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to record the pins")
+		return
+	}
+	fields := protectedPathExceptionAuditFields(recorded, exceptionPolicyName(recorded))
+	fields["issue_id"] = uuidToString(task.IssueID)
+	fields["pinned_sha"] = req.HeadSHA
+	paths := make([]string, 0, len(req.Entries))
+	for p := range req.Entries {
+		paths = append(paths, p)
+	}
+	slices.Sort(paths)
+	fields["pinned_paths"] = strings.Join(paths, ",")
+	actor := auditActor{Type: "agent", ID: task.AgentID, TaskID: task.ID, Source: "daemon"}
+	if err := h.writeAudit(r.Context(), h.Queries, r, auditInput{
+		Kind: "issue.protected_path_exception.pins_recorded", WorkspaceID: grant.WorkspaceID, TargetID: task.IssueID, After: fields, Actor: &actor,
+	}); err != nil {
+		writeAuditFailure(w, r, err, "issue.protected_path_exception.pins_recorded")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"recorded": true})
 }

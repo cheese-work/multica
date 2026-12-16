@@ -85,6 +85,24 @@ func (s *serverTokenSource) AuthorizePush(ctx context.Context, repoID int64, ex 
 	return nil
 }
 
+// RecordPins stores the content a protected-path exception approved (CHE-13227):
+// the entries of the protected paths its commit changed. The server keeps the
+// first record only, and refuses a path the exception does not name.
+func (s *serverTokenSource) RecordPins(ctx context.Context, exceptionID, headSHA string, entries map[string]broker.PathPin) error {
+	if s.client == nil || s.daemonToken == "" || s.taskID == "" {
+		return errors.New("server token source is missing task credentials")
+	}
+	path := fmt.Sprintf("/api/daemon/tasks/%s/protected-path-exceptions/%s/pins", url.PathEscape(s.taskID), url.PathEscape(exceptionID))
+	if err := s.client.postJSONWithToken(ctx, path, s.daemonToken, map[string]any{"head_sha": headSHA, "entries": entries}, nil); err != nil {
+		var reqErr *requestError
+		if errors.As(err, &reqErr) {
+			return fmt.Errorf("server refused the pins: %s", strings.TrimSpace(reqErr.Body))
+		}
+		return fmt.Errorf("server pin record: %w", err)
+	}
+	return nil
+}
+
 func (s *serverTokenSource) mint(ctx context.Context, repoID int64, perms map[string]string, ex *broker.ExceptionRef) (string, time.Time, broker.GitIdentity, error) {
 	launchPath, daemonSandbox, err := s.resolveLaunch(repoID)
 	if err != nil {
@@ -660,10 +678,14 @@ func (rb *runBroker) start(c brokerCheckout) error {
 	if !ok || !known {
 		return fmt.Errorf("broker: no GitHub repository ID configured for %s", c.RepoURL)
 	}
+	var recordPins func(context.Context, string, string, map[string]broker.PathPin) error
+	if src, ok := rb.tokens.Source.(*serverTokenSource); ok {
+		recordPins = src.RecordPins
+	}
 	if err := rb.b.Pin(broker.Pin{
 		Repo: strconv.FormatInt(id, 10), Ref: "refs/heads/" + c.Branch, Base: c.Base,
 		RemoteURL: c.RepoURL, Objects: c.Objects, Tokens: rb.tokens, Slug: slug, Bases: c.Bases,
-		Task: c.TaskID, Policy: c.Policy, Exceptions: c.Exceptions, Elevation: c.Elevation, OnRateLimited: c.OnRateLimited, CIRerun: c.CIRerun,
+		Task: c.TaskID, Policy: c.Policy, Exceptions: c.Exceptions, RecordPins: recordPins, Elevation: c.Elevation, OnRateLimited: c.OnRateLimited, CIRerun: c.CIRerun,
 	}); err != nil {
 		return err
 	}

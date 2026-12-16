@@ -133,7 +133,7 @@ func (b *Broker) checkProtected(ctx context.Context, work, defRef, sha string, p
 	if err != nil {
 		return http.StatusInternalServerError, fmt.Errorf("tip tree: %s", firstLine(tipTree))
 	}
-	probe := &pinProbe{b: b, ctx: ctx, work: work, o: o, tip: tipTree, trees: map[string]string{}}
+	probe := &pinProbe{ctx: ctx, o: o, tip: tipTree}
 	var changed []string
 	w := &walker{o: o, max: limit, sink: func(p string) error { changed = append(changed, p); return nil }}
 	for _, base := range strings.Fields(bases) {

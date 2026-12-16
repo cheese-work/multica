@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/multica-ai/multica/server/internal/daemon/broker"
 	"github.com/multica-ai/multica/server/internal/testutil"
 )
 
@@ -17,18 +18,19 @@ import (
 const exceptionBranch = "agent/e5-engineer/che-13084-7f2e8c31fe34"
 
 type exceptionJSON struct {
-	ID        string   `json:"id"`
-	RepoID    string   `json:"repo_id"`
-	IssueID   string   `json:"issue_id"`
-	Name      string   `json:"name"`
-	Branch    string   `json:"branch"`
-	HeadSHA   string   `json:"head_sha"`
-	Paths     []string `json:"paths"`
-	Reason    string   `json:"reason"`
-	CreatedAt string   `json:"created_at"`
-	ExpiresAt string   `json:"expires_at"`
-	RevokedAt *string  `json:"revoked_at"`
-	Active    bool     `json:"active"`
+	ID        string                    `json:"id"`
+	RepoID    string                    `json:"repo_id"`
+	IssueID   string                    `json:"issue_id"`
+	Name      string                    `json:"name"`
+	Branch    string                    `json:"branch"`
+	HeadSHA   string                    `json:"head_sha"`
+	Paths     []string                  `json:"paths"`
+	Pins      map[string]broker.PathPin `json:"pins"`
+	Reason    string                    `json:"reason"`
+	CreatedAt string                    `json:"created_at"`
+	ExpiresAt string                    `json:"expires_at"`
+	RevokedAt *string                   `json:"revoked_at"`
+	Active    bool                      `json:"active"`
 }
 
 func validExceptionBody() map[string]any {
