@@ -187,6 +187,8 @@ func validateSettingsPatchValue(key string, raw json.RawMessage) error {
 		err = issueworkflow.ValidateWorkflowByType(raw)
 	case key == capabilityrouting.SettingsKey:
 		err = capabilityrouting.Validate(raw)
+	case key == capabilityrouting.RulesKey:
+		err = capabilityrouting.ValidateRules(raw)
 	case key == workflowfailover.SettingsKey:
 		err = workflowfailover.Validate(raw)
 	case key == reviewindependence.SettingsKey:
@@ -324,6 +326,9 @@ func readSettingsPatch(ctx context.Context, queries *db.Queries, workspaceID pgt
 	if err := checkCapabilityRoutingAgents(ctx, queries, workspaceID, params.Settings); err != nil {
 		return read, err
 	}
+	if err := checkRoutingRulesAgents(ctx, queries, workspaceID, params.Settings); err != nil {
+		return read, err
+	}
 	if err := checkWorkflowFailoverBindings(ctx, queries, workspaceID, params.Settings); err != nil {
 		return read, err
 	}
@@ -362,6 +367,11 @@ func applySettingsPatch(ctx context.Context, execution decisionActionExecution, 
 	}
 	if err := refuseNewCannotDoGapRaw(stored, after); err != nil {
 		return settingsInvalid("%v", err)
+	}
+	// An agent may have turned private or been archived, or a project or label
+	// removed, since the card was read: check the rules again at apply.
+	if err := checkRoutingRulesValue(ctx, execution.Queries, workspace.ID, after[routingRulesKey]); err != nil {
+		return err
 	}
 	for key, value := range after {
 		if value == nil {

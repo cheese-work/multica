@@ -148,8 +148,25 @@ func (h *Handler) capabilityRoutingVisibilityConflict(ctx context.Context, agent
 			slots = append(slots, slot.field)
 		}
 	}
+	for _, slot := range routingRulesSlots(capabilityrouting.RulesFromSettings(settings)) {
+		if slot.id == id {
+			slots = append(slots, slot.field)
+		}
+	}
 	if len(slots) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("agent %s is routed by %s; visibility must be workspace. Remove it from %s first (workspace.settings.patch)", id, strings.Join(slots, ", "), capabilityRoutingKey)
+	return fmt.Sprintf("agent %s is routed by %s; visibility must be workspace. Remove it from %s first (workspace.settings.patch)", id, strings.Join(slots, ", "), routingSettingsNames(slots))
+}
+
+// routingSettingsNames names the routing settings that hold the given slots,
+// capability_routing first.
+func routingSettingsNames(slots []string) string {
+	var names []string
+	for _, key := range []string{capabilityRoutingKey, routingRulesKey} {
+		if slices.ContainsFunc(slots, func(slot string) bool { return strings.HasPrefix(slot, key) }) {
+			names = append(names, key)
+		}
+	}
+	return strings.Join(names, " and ")
 }

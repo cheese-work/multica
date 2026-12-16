@@ -165,6 +165,9 @@ func (h *Handler) saveWorkspaceIn(r *http.Request, params db.UpdateWorkspacePara
 			reconcileAgentDecisionJev(stored, incoming)
 			reconcileRoutingAgent(stored, incoming)
 			reconcileCapabilityRouting(stored, incoming)
+			if err := reconcileRoutingRules(stored, incoming); err != nil {
+				return db.Workspace{}, "", activity, err
+			}
 			reconcileWorkflowFailover(stored, incoming)
 			reconcileAgentRoleScope(stored, incoming)
 			reconcileReviewIndependence(stored, incoming)
@@ -192,10 +195,10 @@ func (h *Handler) saveWorkspaceIn(r *http.Request, params db.UpdateWorkspacePara
 		} else if machine && stored[backgroundAgentsKey] != nil {
 			// A non-object body would clear the key: a key-omitting replacement.
 			return db.Workspace{}, "", activity, errBackgroundAgentsHumanOnly
-		} else if stored[wakeupsPausedKey] == true || stored[backgroundAgentsKey] != nil || stored[delegatedWritesKey] != nil || stored[agentDecisionJevKey] != nil || stored[routingAgentKey] != nil || stored[capabilityRoutingKey] != nil || stored[reviewIndependenceKey] != nil || stored[system1LabellersKey] != nil {
+		} else if stored[wakeupsPausedKey] == true || stored[backgroundAgentsKey] != nil || stored[delegatedWritesKey] != nil || stored[agentDecisionJevKey] != nil || stored[routingAgentKey] != nil || stored[capabilityRoutingKey] != nil || stored[routingRulesKey] != nil || stored[reviewIndependenceKey] != nil || stored[system1LabellersKey] != nil {
 			// A non-object body would replace the whole blob and clear the pause, the
 			// delegated-writes setting or the Jev registration with no record. Other callers may still store one.
-			return db.Workspace{}, "", activity, settingsRejectedError{"settings must be an object while wakeups are paused, delegated writes are set, a Jev agent is registered, a routing agent, capability routing or review independence is set or background agents are set"}
+			return db.Workspace{}, "", activity, settingsRejectedError{"settings must be an object while wakeups are paused, delegated writes are set, a Jev agent is registered, a routing agent, capability routing, routing rules or review independence is set or background agents are set"}
 		}
 		params.Settings, _ = json.Marshal(settings)
 	}
