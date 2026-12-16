@@ -2340,6 +2340,18 @@
       "quota_exceeded": "已达月度上限"
     }
   },
+  "ci_rerun": {
+    "section_title": "CI 重新运行",
+    "state": {
+      "started": "已开始重新运行",
+      "completed": "重新运行已完成",
+      "refused": "重新运行被拒绝",
+      "unknown": "结果未知"
+    },
+    "detail": "运行 {{runId}} · 第 {{attempt}} 次尝试",
+    "reason": "原因：{{reason}}",
+    "unknown_hint": "重新运行可能已开始。请在 GitHub 上查看该运行。"
+  },
   "environments": {
     "section_title": "环境",
     "running_count_other": "{{count}} 个运行中",

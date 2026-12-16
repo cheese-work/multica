@@ -602,6 +602,7 @@
     "send_discuss": "더 논의 ({{shortcut}})",
     "send_approve": "패스키로 승인 ({{shortcut}})",
     "send_reject": "거절 확정 ({{shortcut}})",
+    "allow_once_cta": "이 브랜치/커밋에 한 번만 허용",
     "choice_item": "{{issue}} 결정",
     "batch_choose_other": "{{count}}건 더 선택",
     "batch_send_mixed": "{{approve}}건 승인, {{reject}}건 거절 (패스키, {{shortcut}})",

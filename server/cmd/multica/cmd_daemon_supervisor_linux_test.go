@@ -206,3 +206,155 @@ func TestBuiltCLISupervisorStartStatusStop(t *testing.T) {
 		}
 	}
 }
+
+// Desktop's quit and update paths run `daemon stop --force`. After a worker
+// asked for a reload, with a task on each generation, that command must still
+// stop everything, confirm cleanup and leave no worker behind.
+//
+// The binary under test is this test binary run as the CLI (see
+// runTestCLIHelper): the supervisor, `daemon start`, `daemon status` and
+// `daemon stop` are the real commands; only the workers are stand-ins, because
+// a real worker's own reload is off by default.
+func TestBuiltCLIForceStopAfterWorkerRequestedReload(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	install := func(path string, extra int) {
+		t.Helper()
+		tmp := path + ".new"
+		if err := os.WriteFile(tmp, append(append([]byte(nil), data...), make([]byte, extra)...), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	home := t.TempDir()
+	bin := filepath.Join(home, "bin", "multica")
+	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	install(bin, 0)
+
+	const profile = "sup-cli-reload"
+	profileDir := filepath.Join(home, ".multica", "profiles", profile)
+	if err := os.MkdirAll(profileDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(profileDir, "config.json"), []byte(`{"token":"pat_sup_reload"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	trigger := filepath.Join(home, "reload-now")
+	events := filepath.Join(home, "worker-events.log")
+	c := &supervisorCLI{t: t, bin: bin, profile: profile, home: home, env: []string{
+		"HOME=" + home, "USERPROFILE=" + home,
+		"PATH=/usr/bin:/bin",
+		"MULTICA_SERVER_URL=http://127.0.0.1:1",
+		"MULTICA_WORKSPACES_ROOT=" + filepath.Join(home, "workspaces"),
+		testCLIHelperEnv + "=1",
+		testReloadTriggerEnv + "=" + trigger,
+		testWorkerEventsEnv + "=" + events,
+	}}
+	t.Cleanup(func() {
+		if data, err := os.ReadFile(filepath.Join(profileDir, "daemon.pid")); err == nil {
+			if pid, _ := strconv.Atoi(strings.TrimSpace(string(data))); pid > 1 {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+		if t.Failed() {
+			log, _ := os.ReadFile(filepath.Join(profileDir, "daemon.log"))
+			ev, _ := os.ReadFile(events)
+			t.Logf("daemon.log:\n%s\nworker events:\n%s", log, ev)
+		}
+	})
+
+	if out, err := c.run("daemon", "start", "--supervisor"); err != nil {
+		t.Fatalf("daemon start --supervisor: %v\n%s", err, out)
+	}
+	generations := func(want int) (health map[string]any, gens []map[string]any) {
+		t.Helper()
+		deadline := time.Now().Add(30 * time.Second)
+		for {
+			health = c.status()
+			gens = nil
+			raw, _ := health["generations"].([]any)
+			for _, g := range raw {
+				gens = append(gens, g.(map[string]any))
+			}
+			if len(gens) == want && health["task_totals_complete"] == true {
+				return health, gens
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("status = %v, want %d generations with complete totals", health, want)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	workerPID := func(g map[string]any) int { return int(g["process"].(map[string]any)["pid"].(float64)) }
+
+	health, gens := generations(1)
+	supPID := int(health["pid"].(float64))
+	oldWorker := workerPID(gens[0])
+	if health["cli_version"] != version {
+		t.Fatalf("status cli_version = %v, want the supervisor's %q", health["cli_version"], version)
+	}
+
+	// The binary on disk changes, and the worker asks for a reload.
+	install(bin, 23)
+	if err := os.WriteFile(trigger, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	health, gens = generations(2)
+	roles := map[string]int{}
+	for _, g := range gens {
+		roles[g["role"].(string)] = workerPID(g)
+	}
+	if roles["drainer"] != oldWorker || roles["active"] == 0 || roles["active"] == oldWorker {
+		t.Fatalf("generations after the reload = %v, want the old worker draining beside a new active one", gens)
+	}
+	if int(health["pid"].(float64)) != supPID {
+		t.Fatalf("supervisor pid changed across the reload: %d -> %v", supPID, health["pid"])
+	}
+	if health["cli_version"] != version {
+		t.Fatalf("status cli_version after the reload = %v, want %q", health["cli_version"], version)
+	}
+	if n, _ := health["active_task_count"].(float64); n != 2 {
+		t.Fatalf("active_task_count = %v, want the tasks of both generations (2)", health["active_task_count"])
+	}
+	newWorker := roles["active"]
+	if !pidAlive(oldWorker) || !pidAlive(newWorker) {
+		t.Fatalf("a worker is not alive before the stop: old=%v new=%v", pidAlive(oldWorker), pidAlive(newWorker))
+	}
+
+	if out, err := c.run("daemon", "stop", "--force"); err != nil {
+		t.Fatalf("daemon stop --force after a reload: %v\n%s", err, out)
+	}
+	waitGone(t, "supervisor", supPID)
+	waitGone(t, "old worker", oldWorker)
+	waitGone(t, "new worker", newWorker)
+	if st := c.status(); st["status"] != "stopped" {
+		t.Fatalf("status after stop = %v", st)
+	}
+	raw, err := os.ReadFile(filepath.Join(profileDir, "daemon.shutdown.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result daemonShutdownResult
+	if err := json.Unmarshal(raw, &result); err != nil || result.PID != supPID || !result.CleanupConfirmed {
+		t.Fatalf("shutdown result = %s (%v), want cleanup confirmed for pid %d", raw, err, supPID)
+	}
+	evs, _ := os.ReadFile(events)
+	if got := strings.Count(string(evs), " shutdown\n"); got != 2 {
+		t.Fatalf("worker cleanups = %d, want one per generation:\n%s", got, evs)
+	}
+	for _, name := range []string{"daemon.pid", "daemon.port"} {
+		if _, err := os.Stat(filepath.Join(profileDir, name)); err == nil {
+			t.Errorf("%s left behind after stop", name)
+		}
+	}
+}

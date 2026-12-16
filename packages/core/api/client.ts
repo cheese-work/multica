@@ -274,6 +274,7 @@ import type {
   PluginInstallRequest,
   PluginConfigRequest,
   IssuePullRequestsResponse,
+  CIRerunReceiptsResponse,
   IssueEnvironmentsResponse,
   IssueEnvironmentAction,
   IssueEnvironmentCommand,
@@ -700,6 +701,8 @@ import {
   EMPTY_ISSUE_PROPERTIES_RESPONSE,
   EMPTY_ISSUE_PULL_REQUESTS_RESPONSE,
   IssuePullRequestsResponseSchema,
+  EMPTY_CI_RERUN_RECEIPTS_RESPONSE,
+  CIRerunReceiptsResponseSchema,
   EMPTY_ISSUE_ENVIRONMENTS_RESPONSE,
   IssueEnvironmentsResponseSchema,
   IssueEnvironmentCommandSchema,
@@ -7375,6 +7378,17 @@ export class ApiClient {
       IssuePullRequestsResponseSchema,
       EMPTY_ISSUE_PULL_REQUESTS_RESPONSE,
       { endpoint: "GET /api/issues/:id/pull-requests" },
+    );
+  }
+
+  /** CI reruns an agent asked for on this issue, newest first (CHE-12697). */
+  async listIssueCIRerunReceipts(issueId: string): Promise<CIRerunReceiptsResponse> {
+    const raw = await this.fetch<unknown>(`/api/issues/${issueId}/ci-rerun-receipts`);
+    return parseWithFallback(
+      raw,
+      CIRerunReceiptsResponseSchema,
+      EMPTY_CI_RERUN_RECEIPTS_RESPONSE,
+      { endpoint: "GET /api/issues/:id/ci-rerun-receipts" },
     );
   }
 

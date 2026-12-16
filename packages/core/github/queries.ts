@@ -13,6 +13,7 @@ export const githubKeys = {
   pullRequests: (issueId: string) => [...githubKeys.pullRequestsAll(), issueId] as const,
   /** Under the same prefix as `pullRequests`, so every `pull_request` realtime
    *  event and link/unlink refreshes the issue views' PR chips too. */
+  ciRerunReceipts: (issueId: string) => [...githubKeys.pullRequestsAll(), "ci-rerun-receipts", issueId] as const,
   pullRequestSummaries: (wsId: string) => ["github", "pull-requests", "summaries", wsId] as const,
 };
 
@@ -85,4 +86,16 @@ export const issuePullRequestsOptions = (issueId: string) =>
     queryKey: githubKeys.pullRequests(issueId),
     queryFn: () => api.listIssuePullRequests(issueId),
     enabled: !!issueId,
+  });
+
+/** The CI reruns agents asked for on an issue. Under the pull-request key
+ *  prefix, so a PR realtime event refreshes it with the PR list. */
+export const issueCIRerunReceiptsOptions = (issueId: string) =>
+  queryOptions({
+    queryKey: githubKeys.ciRerunReceipts(issueId),
+    queryFn: () => api.listIssueCIRerunReceipts(issueId),
+    enabled: !!issueId,
+    // The daemon closes a receipt without a realtime event; follow an open one.
+    refetchInterval: (query) =>
+      query.state.data?.receipts.some((r) => r.state === "started") ? 15_000 : false,
   });

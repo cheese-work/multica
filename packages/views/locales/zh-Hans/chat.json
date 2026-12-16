@@ -602,6 +602,7 @@
     "send_discuss": "继续讨论（{{shortcut}}）",
     "send_approve": "用通行密钥批准（{{shortcut}}）",
     "send_reject": "确认拒绝（{{shortcut}}）",
+    "allow_once_cta": "仅为此分支/提交允许一次",
     "choice_item": "{{issue}} 的决定",
     "batch_choose_other": "还需选择 {{count}} 项",
     "batch_send_mixed": "批准 {{approve}} 项，拒绝 {{reject}} 项，使用通行密钥（{{shortcut}}）",

@@ -67,6 +67,9 @@ type Pin struct {
 	// base (plan 3.5): Base is then Synthetic.Root, and a push is translated
 	// onto the real history before any check or write.
 	Synthetic *Synthetic `json:"-"`
+	// CIRerun switches on `multica git ci rerun`. Without it POST /ci-rerun
+	// refuses: a rerun needs the shared API budget and a durable receipt.
+	CIRerun *CIRerunConfig `json:"-"`
 	// OnRateLimited is told when a refused operation hit a GitHub rate limit and
 	// when it resets. It must return at once; the daemon reports it to the server.
 	OnRateLimited func(resetAt time.Time) `json:"-"`
@@ -202,6 +205,7 @@ func newBroker(cfg UnpinnedConfig, initialPin *Pin, socket string, log *slog.Log
 	mux.HandleFunc("POST /push", b.track(b.handlePush))
 	mux.HandleFunc("POST /pr", b.track(b.handlePR))
 	mux.HandleFunc("POST /pr/merge", b.track(b.handleMerge))
+	mux.HandleFunc("POST /ci-rerun", b.track(b.handleCIRerun))
 	mux.HandleFunc("POST /readtoken", b.track(b.handleReadToken))
 	mux.HandleFunc("POST /readtoken/refresh", b.track(b.handleReadRefresh))
 	mux.HandleFunc("POST /readtoken/current", b.track(b.handleReadCurrent))

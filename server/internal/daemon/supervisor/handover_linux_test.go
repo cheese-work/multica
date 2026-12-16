@@ -39,6 +39,13 @@ const (
 	hoFloodEnv     = "H_FLOOD"
 	hoSyncCallEnv  = "H_SYNC_CALL"
 	hoSlowForEnv   = "H_SLOW_FOR"
+	// hoReloadEnv names a file; once it exists the worker asks its supervisor
+	// for a handover to the binary on disk, hoReloadRepeatEnv times (default 1).
+	hoReloadEnv       = "H_RELOAD_FILE"
+	hoReloadRepeatEnv = "H_RELOAD_REPEAT"
+	// hoHoldUniqueEnv makes every worker process hold its own task, named
+	// <value>-<pid>, so an incumbent and its reload successor never share one.
+	hoHoldUniqueEnv = "H_HOLD_UNIQUE"
 )
 
 func hoAppend(path, label, event string) {
@@ -110,7 +117,7 @@ func runHandoverHelperWorker() int {
 				cctx, cancel := context.WithTimeout(context.Background(), time.Second)
 				// A worker that holds a task reports it as a provider session.
 				var running int64
-				if os.Getenv(hoHoldTaskEnv) != "" {
+				if os.Getenv(hoHoldTaskEnv) != "" || os.Getenv(hoHoldUniqueEnv) != "" {
 					running = 1
 				}
 				err := client.PublishOwnership(cctx, OwnershipFacts{Seq: 1, Complete: true, RunningTasks: &running})
@@ -122,7 +129,13 @@ func runHandoverHelperWorker() int {
 			if os.Getenv(hoFloodEnv) != "" {
 				go hoFlood(label)
 			}
+			if trigger := os.Getenv(hoReloadEnv); trigger != "" {
+				go hoRequestReload(client, trigger, label, ev)
+			}
 			task := os.Getenv(hoHoldTaskEnv)
+			if u := os.Getenv(hoHoldUniqueEnv); u != "" {
+				task = u + "-" + strconv.Itoa(os.Getpid())
+			}
 			if task == "" {
 				return
 			}
@@ -189,6 +202,34 @@ func runHandoverHelperWorker() int {
 	return 0
 }
 
+// hoRequestReload waits for the trigger file, then asks the supervisor for a
+// handover and records each answer.
+func hoRequestReload(client *ServiceClient, trigger, label string, ev func(string)) {
+	for {
+		if _, err := os.Stat(trigger); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	repeat, _ := strconv.Atoi(os.Getenv(hoReloadRepeatEnv))
+	if repeat < 1 {
+		repeat = 1
+	}
+	for i := 0; i < repeat; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		res, err := client.RequestHandover(ctx)
+		cancel()
+		switch {
+		case err != nil:
+			ev("reload-error " + err.Error())
+		case res.Requested:
+			ev("reload-requested")
+		default:
+			ev("reload-declined " + res.Reason)
+		}
+	}
+}
+
 // hoFlood writes far more than the log can retain, plus one oversized line.
 func hoFlood(label string) {
 	line := strings.Repeat("x", 1000)
@@ -253,7 +294,7 @@ func (e *hoEnvT) workerEnv(label string, extra ...string) []string {
 // target resets every behaviour knob the incumbent was given, so a candidate
 // only misbehaves when the test says so.
 func (e *hoEnvT) target(label string, extra ...string) Target {
-	reset := []string{hoParkTaskEnv + "=", hoPublishEnv + "=", hoPrepareEnv + "=", hoQuiesceEnv + "=", hoActivateEnv + "=", hoHoldTaskEnv + "=", hoFloodEnv + "=", hoSyncCallEnv + "="}
+	reset := []string{hoParkTaskEnv + "=", hoPublishEnv + "=", hoPrepareEnv + "=", hoQuiesceEnv + "=", hoActivateEnv + "=", hoHoldTaskEnv + "=", hoFloodEnv + "=", hoSyncCallEnv + "=", hoReloadEnv + "=", hoReloadRepeatEnv + "=", hoHoldUniqueEnv + "="}
 	return Target{WorkerBinary: e.exe, ExpectedHash: e.digest, WorkerEnv: e.workerEnv(label, append(reset, extra...)...)}
 }
 

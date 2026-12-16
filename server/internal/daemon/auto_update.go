@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/multica-ai/multica/server/internal/cli"
+	"github.com/multica-ai/multica/server/internal/daemon/supervisor"
 )
 
 // Indirections over the real release / version helpers so tests can run the
@@ -413,6 +414,14 @@ func (d *Daemon) trySelfReload(ctx context.Context) {
 	reason := fmt.Sprintf("multica binary on disk reports %s, running %s", onDisk, d.cfg.CLIVersion)
 	d.setReloadPending(reason)
 
+	if d.cfg.WorkerMode {
+		// A supervised worker cannot restart itself: cancelling it makes the
+		// supervisor see a lost worker. It asks for a handover instead, which
+		// quiesces it, starts the new binary beside it and lets its tasks finish.
+		d.requestWorkerHandover(ctx, reason)
+		return
+	}
+
 	if !d.trySetClaimBarrier() {
 		d.logger.Info("auto-reload: deferring — task or claim in flight at barrier check", "reason", reason)
 		return
@@ -434,6 +443,39 @@ func (d *Daemon) trySelfReload(ctx context.Context) {
 	}
 	released = true
 	barrierReleased = true
+}
+
+// handoverRequester is the supervisor service client of a supervised worker,
+// as far as a reload is concerned.
+type handoverRequester interface {
+	RequestHandover(context.Context) (supervisor.HandoverRequestResult, error)
+}
+
+// supervisorHandoverTimeout bounds one handover request. The supervisor hashes
+// the binary on disk before it answers.
+const supervisorHandoverTimeout = 30 * time.Second
+
+// requestWorkerHandover is the reload of a supervised worker. It never
+// restarts or pauses the worker: on any failure the worker keeps serving and
+// the next tick asks again. The supervisor decides the target and whether a
+// handover is needed at all.
+func (d *Daemon) requestWorkerHandover(ctx context.Context, reason string) {
+	client, ok := d.cfg.BudgetClient.(handoverRequester)
+	if !ok {
+		d.logger.Warn("auto-reload: supervised worker has no handover client — will retry", "reason", reason)
+		return
+	}
+	callCtx, cancel := context.WithTimeout(ctx, supervisorHandoverTimeout)
+	defer cancel()
+	res, err := client.RequestHandover(callCtx)
+	switch {
+	case err != nil:
+		d.logger.Warn("auto-reload: handover request failed — will retry", "reason", reason, "error", err)
+	case !res.Requested:
+		d.logger.Info("auto-reload: supervisor declined the handover", "reason", reason, "declined", res.Reason)
+	default:
+		d.logger.Info("auto-reload: asked the supervisor to hand over to the binary on disk", "reason", reason)
+	}
 }
 
 // setReloadPending records that a multica version change is confirmed but the

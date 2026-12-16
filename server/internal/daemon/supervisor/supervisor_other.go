@@ -21,6 +21,7 @@ type Config struct {
 	Profile               string
 	StateDir              string
 	WorkerBinary          string
+	ResolveWorkerBinary   func() (string, error)
 	ExpectedHash          string
 	WorkerArgs            []string
 	WorkerEnv             []string

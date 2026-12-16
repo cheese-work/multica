@@ -413,6 +413,7 @@ type AskGuardEvent struct {
 	RepairHandledAt    pgtype.Timestamptz `json:"repair_handled_at"`
 	ClearedByCommentID pgtype.UUID        `json:"cleared_by_comment_id"`
 	CommentID          pgtype.UUID        `json:"comment_id"`
+	ParentCommentID    pgtype.UUID        `json:"parent_comment_id"`
 }
 
 type AskRecoveryNotice struct {
