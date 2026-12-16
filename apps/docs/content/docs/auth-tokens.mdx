@@ -82,6 +82,7 @@ A PAT can be created with a `scopes` list. A scoped PAT opens only the routes of
 | `decisions:feed` | `GET /api/decisions/feed` and its acknowledgement |
 | `decisions:ci_request` | `POST /api/decisions/ci` |
 | `decisions:read` | `GET /api/decisions/{id}/state` |
+| `decisions:jev_answer` | `POST /api/decisions/{id}/jev-answer` |
 
 `decisions:ci_request` lets a CI job, which has no running agent task, open one decision card. The card is always class `deploy`, for the named issue and the named member (`for`). The body carries a structured `ask`, a `candidate_sha` (7 to 64 hex digits) and a `candidate_at` (RFC 3339 commit time). It carries no `action` and no covered cards.
 
@@ -104,6 +105,8 @@ curl -X POST https://api.multica.ai/api/decisions/ci \
 - A newer SHA (by `candidate_at`) withdraws the older open card on that issue.
 - An older SHA after a newer one returns `409` and creates nothing.
 - Any other credential, a PAT without the scope, or a PAT whose user does not own the workspace returns `403`.
+
+`decisions:jev_answer` lets the recurring decider job, which has no running agent task, settle one open reversible decision card as the registered decider agent. The route never reads an agent from the request: the answer is recorded as the agent the workspace owner registered in `agent_decisions_jev`, with no user and no task. Every decider gate still applies: live mode, agent decisions enabled and not stopped, class `reversible`, an asked decision that is still open, an option that is on the card, and one answer per card. A refusal returns `403`, `409` or `400` with the code `jev_answer_refused`. Each accepted call is logged with the token's user and the agent. Answers are undoable inside the workspace undo grace.
 
 `decisions:read` lets a CI job read what became of one action decision, such as `doop.deploy_lift` (version 1, params `marker_value` and `repo`). Only the workspace owner's passkey approval answers that action. The route is read-only and keyed by the decision (request) id.
 

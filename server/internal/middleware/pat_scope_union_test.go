@@ -37,6 +37,16 @@ func TestPATScopeUnion_RESTAndMCPSurfaces(t *testing.T) {
 		{"decisions:feed cannot reach issues", []string{"decisions:feed"}, "GET", "/api/issues", false, false, false, false},
 		{"decisions:read reads one state", []string{"decisions:read"}, "GET", "/api/decisions/abc/state", true, false, false, false},
 		{"decisions:ci_request creates CI card", []string{"decisions:ci_request"}, "POST", "/api/decisions/ci", true, false, false, false},
+		{"decisions:jev_answer settles one card", []string{"decisions:jev_answer"}, "POST", "/api/decisions/0b4f7c1e-1111-4222-8333-444455556666/jev-answer", true, false, false, false},
+		{"decisions:jev_answer cannot answer without an id", []string{"decisions:jev_answer"}, "POST", "/api/decisions//jev-answer", false, false, false, false},
+		{"decisions:jev_answer cannot nest the path", []string{"decisions:jev_answer"}, "POST", "/api/decisions/a/b/jev-answer", false, false, false, false},
+		{"decisions:jev_answer is POST only", []string{"decisions:jev_answer"}, "GET", "/api/decisions/abc/jev-answer", false, false, false, false},
+		{"decisions:jev_answer cannot withdraw", []string{"decisions:jev_answer"}, "POST", "/api/decisions/abc/withdraw", false, false, false, false},
+		{"decisions:jev_answer cannot open a CI card", []string{"decisions:jev_answer"}, "POST", "/api/decisions/ci", false, false, false, false},
+		{"decisions:jev_answer cannot read the feed", []string{"decisions:jev_answer"}, "GET", "/api/decisions/feed", false, false, false, false},
+		{"decisions:jev_answer cannot reach issues", []string{"decisions:jev_answer"}, "GET", "/api/issues", false, false, false, false},
+		{"decisions:feed cannot settle a card", []string{"decisions:feed"}, "POST", "/api/decisions/abc/jev-answer", false, false, false, false},
+		{"decisions:ci_request cannot settle a card", []string{"decisions:ci_request"}, "POST", "/api/decisions/abc/jev-answer", false, false, false, false},
 		{"decisions:ci_request cannot read feed", []string{"decisions:ci_request"}, "GET", "/api/decisions/feed", false, false, false, false},
 	}
 	for _, tc := range cases {

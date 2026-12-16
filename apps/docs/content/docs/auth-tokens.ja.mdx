@@ -82,6 +82,7 @@ PAT は `scopes` リスト付きで作成できます。スコープ付き PAT �
 | `decisions:feed` | `GET /api/decisions/feed` とその確認応答 |
 | `decisions:ci_request` | `POST /api/decisions/ci` |
 | `decisions:read` | `GET /api/decisions/{id}/state` |
+| `decisions:jev_answer` | `POST /api/decisions/{id}/jev-answer` |
 
 `decisions:ci_request` により、実行中のエージェントタスクを持たない CI ジョブが、決定カードを 1 枚作成できます。カードのクラスは常に `deploy` で、指定した issue と指定したメンバー（`for`）宛てです。本文には、構造化された `ask`、`candidate_sha`（16 進数 7〜64 桁）、`candidate_at`（RFC 3339 のコミット時刻）を含めます。`action` と対象カードは含められません。
 
@@ -104,6 +105,8 @@ curl -X POST https://api.multica.ai/api/decisions/ci \
 - より新しい SHA（`candidate_at` 基準）は、その issue の古い未決カードを取り下げます。
 - 新しい SHA の後に古い SHA を送ると `409` を返し、何も作成しません。
 - それ以外の認証情報、スコープのない PAT、ユーザーがワークスペースのオーナーでない PAT は `403` を返します。
+
+`decisions:jev_answer` により、実行中のエージェントタスクを持たない定期的な決定ジョブが、登録済みの決定エージェントとして、未回答の可逆な決定カードを 1 枚確定できます。このルートはリクエストからエージェントを読み取りません。回答は、ワークスペースのオーナーが `agent_decisions_jev` に登録したエージェントとして、ユーザーもタスクも付けずに記録されます。決定側のゲートはすべて有効です：live モード、エージェント決定が有効かつ停止していないこと、クラスが `reversible`、質問された決定でまだ未回答、選択肢がカード上にあること、カード 1 枚につき回答は 1 件。拒否時は `403`、`409`、`400` とコード `jev_answer_refused` を返します。受理した呼び出しはすべて、トークンのユーザーとエージェントとともにログに残ります。回答はワークスペースの取り消し猶予内であれば取り消せます。
 
 `decisions:read` により、CI ジョブは `doop.deploy_lift`（バージョン 1、params は `marker_value` と `repo`）のようなアクション決定がどうなったかを読み取れます。このアクションに答えられるのは、ワークスペースオーナーのパスキー承認だけです。このルートは読み取り専用で、決定（リクエスト）ID をキーにします。
 

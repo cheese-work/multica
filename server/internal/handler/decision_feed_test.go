@@ -245,6 +245,12 @@ func TestCreatePersonalAccessTokenScopes(test *testing.T) {
 	if response := create(`{"name":"sweep","scopes":["decisions:read"]}`); response.Code != http.StatusCreated || !bytes.Contains(response.Body.Bytes(), []byte(`"scopes":["decisions:read"]`)) {
 		test.Fatalf("decisions:read create: %d %s", response.Code, response.Body.String())
 	}
+	if response := create(`{"name":"sweep","scopes":["decisions:jev_answer"]}`); response.Code != http.StatusCreated || !bytes.Contains(response.Body.Bytes(), []byte(`"scopes":["decisions:jev_answer"]`)) {
+		test.Fatalf("decisions:jev_answer create: %d %s", response.Code, response.Body.String())
+	}
+	if response := create(`{"name":"bad","scopes":["decisions:jev_answer","mcp:read"]}`); response.Code != http.StatusBadRequest {
+		test.Fatalf("decisions:jev_answer mixed with another family accepted: %d %s", response.Code, response.Body.String())
+	}
 	if response := create(`{"name":"bad","scopes":["admin"]}`); response.Code != http.StatusBadRequest {
 		test.Fatalf("unknown scope accepted: %d %s", response.Code, response.Body.String())
 	}

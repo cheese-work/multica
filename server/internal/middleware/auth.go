@@ -369,7 +369,7 @@ func issuesReadMayCall(method, path string) bool {
 // scopedPATMayCall reports whether a scoped PAT may call this route. Each scope
 // opens only its own routes: decisions:feed the answer feed and its ack,
 // decisions:ci_request the CI decision-card create, decisions:read the state
-// read of one decision, issues:read the five issue GET routes. Nothing else.
+// read of one decision, decisions:jev_answer the Jev answer of one decision, issues:read the five issue GET routes. Nothing else.
 func scopedPATMayCall(r *http.Request, scopes []string) bool {
 	path := r.URL.Path
 	if slices.Contains(scopes, "issues:read") && issuesReadMayCall(r.Method, path) {
@@ -386,6 +386,11 @@ func scopedPATMayCall(r *http.Request, scopes []string) bool {
 	case http.MethodPost:
 		if path == "/api/decisions/ci" {
 			return slices.Contains(scopes, "decisions:ci_request")
+		}
+		if rest, found := strings.CutPrefix(path, "/api/decisions/"); found {
+			if id, answer := strings.CutSuffix(rest, "/jev-answer"); answer && id != "" && !strings.Contains(id, "/") && id != "feed" {
+				return slices.Contains(scopes, "decisions:jev_answer")
+			}
 		}
 		rest, found := strings.CutPrefix(path, "/api/decisions/feed/")
 		id, ack := strings.CutSuffix(rest, "/ack")

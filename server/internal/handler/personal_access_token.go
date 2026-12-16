@@ -86,7 +86,7 @@ type CreatePATRequest struct {
 	ExpiresInDays *int   `json:"expires_in_days"`
 	// Scopes narrows the token to named capabilities: the fork decision scopes
 	// (DecisionFeedScope, DecisionCIRequestScope, DecisionReadScope,
-	// IssuesReadScope) or the
+	// DecisionJevAnswerScope, IssuesReadScope) or the
 	// upstream "full" / "mcp:read" / "mcp:write" scopes. The two families
 	// cannot be mixed in one token.
 	Scopes      []string `json:"scopes,omitempty"`
@@ -397,7 +397,7 @@ func normalizeRequestedPATScopes(raw []string) ([]string, error) {
 	for _, item := range raw {
 		scope := strings.TrimSpace(item)
 		switch scope {
-		case DecisionFeedScope, DecisionCIRequestScope, DecisionReadScope, IssuesReadScope:
+		case DecisionFeedScope, DecisionCIRequestScope, DecisionReadScope, DecisionJevAnswerScope, IssuesReadScope:
 			if !seen[scope] {
 				seen[scope] = true
 				decisionScopes = append(decisionScopes, scope)

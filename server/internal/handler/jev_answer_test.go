@@ -90,6 +90,12 @@ func TestJevAnswerRecordsOnceAndWakesIssueOnce(t *testing.T) {
 			status, answerSource, snapshot, userNull, taskID, wakeValid, chosenIdx, conf)
 	}
 
+	var sentVia string
+	dbfx.QueryRow(t, `SELECT m.sent_via FROM chat_message m JOIN decision_answer a ON a.id = m.decision_answer_id WHERE a.decision_request_id = $1`, f.decisionID()).Scan(&sentVia)
+	if sentVia != "task_token" {
+		t.Fatalf("chat note sent_via = %q, want task_token", sentVia)
+	}
+
 	// Verify GET /api/decisions/{id} exposes Jev answer fields.
 	getReq := withURLParam(newRequest(http.MethodGet, "/api/decisions/"+f.decisionID(), nil), "id", f.decisionID())
 	getResp := testutil.Call(t, testHandler.GetDecision, getReq).Want(http.StatusOK)
