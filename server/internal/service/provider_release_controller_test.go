@@ -483,6 +483,32 @@ func TestReleaseControllerHumanHoldBlocksRelease(t *testing.T) {
 	r.wantReleased(t, "hold removed", ids, 2)
 }
 
+// A manual hold names the vendor. A row held under a route-scoped key
+// ("anthropic@group-7") stays held while the "anthropic" hold lasts, and is
+// released once it lifts (CHE-12422).
+func TestReleaseControllerVendorHoldBlocksRouteScopedRow(t *testing.T) {
+	r := newReleaseRig(t)
+	const key = "anthropic@group-7"
+	r.x(t, `UPDATE agent SET model='claude-sonnet-5', runtime_config='{"provider_route":"group-7"}'::jsonb WHERE id=$1`, r.agentID)
+	r.x(t, `INSERT INTO provider_breaker (workspace_id, provider, state, cool_off_s, last_success_at) VALUES ($1, $2, 'closed', 300, $3)`,
+		r.workspaceID, key, r.base.Add(-time.Minute))
+	var ids []pgtype.UUID
+	for i := 0; i < 2; i++ {
+		id := r.task(t, "queued", "", 0)
+		hold := fmt.Sprintf(`{"provider_hold":{"provider":%q,"since":%q,"max_hold_until":"2099-01-01T00:00:00Z"}}`, key, r.base.Add(-time.Hour).Format(time.RFC3339))
+		r.x(t, `UPDATE agent_task_queue SET status='deferred', fire_at=$2, created_at=$3, context=$4::jsonb WHERE id=$1`,
+			id, r.base.Add(-time.Hour), r.base.Add(-time.Hour+time.Duration(i)*time.Second), hold)
+		ids = append(ids, id)
+	}
+	r.x(t, `UPDATE workspace SET settings = jsonb_build_object('provider_holds', jsonb_build_array(jsonb_build_object('provider', 'Anthropic', 'text', 'paused by hand'))) WHERE id=$1`, r.workspaceID)
+	r.tick(t, 0)
+	r.tick(t, time.Hour)
+	r.wantReleased(t, "vendor hold on a scoped row", ids, 0)
+	r.x(t, `UPDATE workspace SET settings = '{}'::jsonb WHERE id=$1`, r.workspaceID)
+	r.tick(t, 2*time.Hour)
+	r.wantReleased(t, "hold removed", ids, 2)
+}
+
 // A wakeup-bound row is cancelled as wakeup_superseded when its wakeup is
 // disabled, changed or the workspace is paused; an unchanged wakeup releases it.
 func TestReleaseControllerWakeupBoundRow(t *testing.T) {

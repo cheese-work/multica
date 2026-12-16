@@ -6288,6 +6288,9 @@ export type DelegatedWrites = z.infer<typeof DelegatedWritesSchema>;
 // panel must not tell an admin a breaker is closed when it cannot tell.
 export const ProviderBreakerSchema = z.lazy(() => z.object({
   provider: z.string(),
+  // CHE-12422. An older server sends neither: derive both from the key.
+  base_provider: z.string().nullish().transform((v) => v ?? ""),
+  route: z.string().nullish().transform((v) => v ?? ""),
   state: z.enum(["closed", "open", "half_open", "draining"]).catch("open"),
   open_reason: z.string().nullish().transform((v) => v ?? ""),
   failure_count: z.number().int().nonnegative().catch(0),
@@ -6297,6 +6300,13 @@ export const ProviderBreakerSchema = z.lazy(() => z.object({
   last_probe_at: z.string().nullish().transform((v) => v ?? null),
   probe_mode: z.enum(["probe", "canary", ""]).catch("").nullish().transform((v) => v ?? ""),
   trip_evidence: z.array(z.string()).nullish().transform((v) => v ?? []),
+}).transform((b) => {
+  const at = b.provider.indexOf("@");
+  return {
+    ...b,
+    base_provider: b.base_provider || (at < 0 ? b.provider : b.provider.slice(0, at)),
+    route: b.route || (at < 0 ? "" : b.provider.slice(at + 1)),
+  };
 }));
 // Tool-guard decision counts and rows (CHE-5207). Counts default to zero and
 // the list shapes are strict: a malformed body must not read as "no hits".

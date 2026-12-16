@@ -37,7 +37,7 @@ func issueProviderHoldConfig(ctx context.Context, q *db.Queries, agentID pgtype.
 	if err != nil {
 		return pgtype.Text{}, pgtype.Int4{}, err
 	}
-	provider, known := ResolveBreakerProvider(agent.Model.String)
+	provider, known := agentBreakerKey(agent)
 	if !known {
 		return pgtype.Text{}, pgtype.Int4{}, nil
 	}

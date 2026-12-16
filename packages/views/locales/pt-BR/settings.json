@@ -2943,6 +2943,7 @@
     "retry": "Retry",
     "columns": {
       "provider": "Provider",
+      "route": "Route",
       "state": "State",
       "reason": "Reason",
       "failures": "Failures",
@@ -2963,6 +2964,7 @@
       "canary": "Tarefa canário"
     },
     "none": "—",
+    "default_route": "Default route",
     "reset": "Reset",
     "reset_label": "Reset {{provider}} breaker",
     "reset_title": "Reset the {{provider}} breaker?",
