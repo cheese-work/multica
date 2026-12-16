@@ -61,6 +61,7 @@ import type { ImageSequenceBlock } from "@multica/core/attachments/image-sequenc
 import { DescriptionDisclosure } from "./description-disclosure";
 import { StatusSummary, statusSummaryOf } from "./status-summary";
 import { IssueDecisionBanner } from "./issue-decision-banner";
+import { IssueWipNotice } from "./wip-state";
 import { FileUploadButton } from "@multica/ui/components/common/file-upload-button";
 import {
   Tooltip,
@@ -5522,6 +5523,9 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
               </IssueContextMenuProvider>
             );
           })()}
+
+          {/* CHE-12945: why the cap holds this issue, or why the sweep parked it, and the resume. */}
+          {!guest && <IssueWipNotice issue={issue} canResume={!guest} />}
 
           {/* A guest (MUL-9420) is refused the decision endpoints behind this banner. */}
           {!guest && <IssueDecisionBanner issueId={id} status={issue.status} ownerAgentId={issue.assignee_type === "agent" ? issue.assignee_id : null} />}
