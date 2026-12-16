@@ -9,7 +9,7 @@ import { decideVersionAction, type VersionCheckHealth } from "./version-decision
 // old one drains its task. The Go test TestShutdownAfterWorkerReloadDrainsBothGenerations
 // fails when a live payload no longer has these fields and types.
 const afterReload = JSON.parse(
-  readFileSync(join(__dirname, "__fixtures__", "supervisor-health-after-reload.json"), "utf8"),
+  readFileSync(join(__dirname, "../../../../server/internal/daemon/supervisor/testdata/supervisor-health-after-reload.json"), "utf8"),
 ) as VersionCheckHealth & { generations: { role: string }[]; pid: number; supervisor_mode: boolean };
 
 describe("supervised daemon /health after a worker reload", () => {

@@ -317,7 +317,7 @@ func TestWorkerReloadResolveFailureStartsNothing(t *testing.T) {
 
 // healthFixturePath is the post-reload /health payload Desktop's TypeScript
 // tests read. The test below keeps it honest: same keys, same JSON types.
-const healthFixturePath = "../../../../apps/desktop/src/main/__fixtures__/supervisor-health-after-reload.json"
+const healthFixturePath = "testdata/supervisor-health-after-reload.json"
 
 func jsonKinds(m map[string]any) map[string]string {
 	out := make(map[string]string, len(m))
