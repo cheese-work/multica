@@ -247,8 +247,13 @@ func TestCardLintKeepsGenuineProductChoicesAndOtherClasses(test *testing.T) {
 			lifecycleCard("Should saved searches remain available after the trial?", "Keep", "Drop")(a, b, ask)
 			a["what_happens"], b["what_happens"] = "Saved searches stay available after the trial.", "Saved searches are removed when the trial ends."
 		}},
-		"bare keep and drop, no agent-owned subject": {"product_direction", lifecycleCard("Keep or drop it?", "Keep", "Drop")},
-		"genuine choice with bare keep and park":     {"product_direction", lifecycleCard("Which layout should the new dashboard use?", "Keep", "Park")},
+		"customer saved searches with an incidental task": {"product_direction", func(a, b map[string]any, ask map[string]any) {
+			lifecycleCard("Should customers keep saved searches after they close a task?", "Keep", "Drop")(a, b, ask)
+			a["what_happens"], b["what_happens"] = "Saved searches stay available.", "Saved searches are removed."
+		}},
+		"customer saved searches, one-sentence task mention": {"product_direction", lifecycleCard("Should customers keep saved searches?", "Keep", "Drop")},
+		"bare keep and drop, no agent-owned subject":         {"product_direction", lifecycleCard("Keep or drop it?", "Keep", "Drop")},
+		"genuine choice with bare keep and park":             {"product_direction", lifecycleCard("Which layout should the new dashboard use?", "Keep", "Park")},
 	} {
 		test.Run(name, func(test *testing.T) {
 			ask := lintAsk(test, tc.edit)

@@ -389,33 +389,32 @@ func (handler *Handler) checkDecidedAsk(ctx context.Context, queries *db.Queries
 	}
 	outcome, hit := judgeDecided(rows, subject, match)
 	scopeKey := effectiveDecisionScopeKey(input.ScopeKey, kind, nil)
-	explicit := strings.HasPrefix(scopeKey, "scope:")
-	if explicit {
-		// The asker's scope picks the candidates before the latest typed answer is
-		// chosen: a later answer on another scope must not hide the answer on this one.
+	if strings.HasPrefix(scopeKey, "scope:") {
+		// The asker's scope picks the candidates for the typed match and the scope
+		// receipt alike: an answer on another scope neither hides this scope's answer
+		// nor turns a reworded ask on this scope into a changed-scope ask.
 		inScope := make([]db.ListDecidedAskCandidatesRow, 0, len(rows))
 		for _, row := range rows {
 			if row.ScopeKey == scopeKey {
 				inScope = append(inScope, row)
 			}
 		}
-		if scopedOutcome, scopedHit := judgeDecided(inScope, subject, match); scopedOutcome == "match" {
-			outcome, hit = scopedOutcome, scopedHit
+		scopedOutcome, scopedHit := judgeDecided(inScope, subject, match)
+		if scopedOutcome == "match" {
+			return scopedOutcome, scopedHit, chain, nil
 		}
+		if scoped, ok := judgeDecidedScope(inScope, scopeKey, input.EscalationClass); ok {
+			return "scope_match", scoped, chain, nil
+		}
+		if outcome == "match" {
+			// The same text was answered on another scope: a changed-scope ask, never refused.
+			return "key_differs", none, chain, nil
+		}
+		return outcome, hit, chain, nil
 	}
-	if outcome == "match" && explicit && hit.ScopeKey != scopeKey {
-		// The asker named another scope for the same text: a changed-scope ask, never refused.
-		return "key_differs", none, chain, nil
-	}
-	if outcome != "match" {
-		if explicit {
-			if scoped, ok := judgeDecidedScope(rows, scopeKey, input.EscalationClass); ok {
-				return "scope_match", scoped, chain, nil
-			}
-		} else if kind == decisiontx.KindDecision && input.Action == nil {
-			if similar, ok := judgeDecidedSimilar(rows, ask, input.EscalationClass); ok {
-				return "similar_match", similar, chain, nil
-			}
+	if outcome != "match" && kind == decisiontx.KindDecision && input.Action == nil {
+		if similar, ok := judgeDecidedSimilar(rows, ask, input.EscalationClass); ok {
+			return "similar_match", similar, chain, nil
 		}
 	}
 	return outcome, hit, chain, nil

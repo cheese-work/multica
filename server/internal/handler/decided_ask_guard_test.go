@@ -2,6 +2,8 @@ package handler
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"testing"
 	"time"
@@ -490,5 +492,33 @@ func TestDecidedAskExplicitScopePicksItsOwnAnswerBeforeTheLatest(t *testing.T) {
 	other.send(t, other.details, http.StatusCreated, withScope("scope-c"))
 	if n := decidedEvents(t, f.issueID, "block") + decidedEvents(t, f.issueID, "warn"); n != 1 {
 		t.Fatalf("events = %d after a new scope, want still 1", n)
+	}
+}
+
+// CHE-13156 review: scope A holds one answered card and scope B another with
+// different text. A re-ask on A that reuses B's exact wording is still a
+// repeat of A's scope: it is sent and leaves a receipt linked to A, never the
+// changed-scope early exit.
+func TestDecidedAskExplicitScopeReceiptWinsOverAnotherScopesWording(t *testing.T) {
+	f := newSingleCallFixture(t)
+	withScope := func(scope string) func(map[string]any) {
+		return func(body map[string]any) { body["scope_key"] = scope }
+	}
+	askOnA := f.agentAsk(func(a *decisiontx.Ask) { a.Decision = "Rotate the signing key tonight?" })
+	scopeA := f.send(t, askOnA, http.StatusCreated, withScope("scope-a"))["id"].(string)
+	answer(t, scopeA, f.humanID, 0, time.Now().Add(-2*time.Hour))
+	second := f.otherAgent(t)
+	scopeB := second.send(t, second.details, http.StatusCreated, withScope("scope-b"))["id"].(string)
+	answer(t, scopeB, f.humanID, 0, time.Now().Add(-time.Hour))
+	setDecidedMode(t, "block")
+	other := f.otherAgent(t)
+
+	other.send(t, other.details, http.StatusCreated, withScope("scope-a"))
+	if n := decidedEvents(t, f.issueID, "block"); n != 0 {
+		t.Fatalf("block events = %d, want 0: a reworded ask on A never refuses", n)
+	}
+	sum := sha256.Sum256([]byte("scope:" + scopeA))
+	if n := askGuardEventCount(t, `operation_kind = 'decided_ask' AND issue_id = $1 AND mode = 'warn' AND payload_sha256 = $2`, f.issueID, hex.EncodeToString(sum[:])); n != 1 {
+		t.Fatalf("warn receipts linked to scope A = %d, want 1", n)
 	}
 }

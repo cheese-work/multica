@@ -148,11 +148,39 @@ var lifecycleLabel = regexp.MustCompile(`(?i)^(?:(?:do not|don't|not|no|please|k
 // productChoice marks text that names a real product decision or a class a person keeps.
 var productChoice = regexp.MustCompile(`(?i)\b(?:pricing|price|plan tiers?|tier|ux|ui|layout|copy|brand\w*|feature|roadmap|positioning|naming|onboarding|user[- ]facing|product|direction|strategy|mobile|web)\b`)
 
-// agentOwnedSubject is the positive evidence a bare lifecycle label ("Keep",
-// "Drop") needs: the decision or a label names the agent-owned work or gate the
-// verb acts on. Without it the verb may act on a product capability ("Keep /
-// Drop" for saved searches), and the card stays a person's choice.
-var agentOwnedSubject = regexp.MustCompile(`(?i)\b(?:issues?|sub-?issues?|prs?|pull[- ]requests?|briefs?|tickets?|tasks?|work|steps?|branch(?:es)?|gates?|waiv(?:e|es|ed|er|ers|ing)|red runs?|runs?|reviews?|checks?|stages?|workflows?|autopilots?|wakeups?|follow-?ups?|(?:CHE|MUL)-\d+)\b|(?:^|[^\p{L}])(?:việc|bước)(?:$|[^\p{L}])`)
+// agentNoun names agent-owned work or a gate.
+const agentNoun = `(?:issues?|sub-?issues?|prs?|pull[- ]requests?|briefs?|tickets?|tasks?|work|steps?|branch(?:es)?|gates?|waiv(?:e|es|ed|er|ers|ing)|red runs?|runs?|reviews?|checks?|stages?|workflows?|autopilots?|wakeups?|follow-?ups?|(?:CHE|MUL)-\d+)`
+
+// agentOwnedLabel is the positive evidence a label can give: the label names
+// agent-owned work or a gate. A bare "Keep" / "Drop" gives none.
+var agentOwnedLabel = regexp.MustCompile(`(?i)\b` + agentNoun + `\b|(?:^|[^\p{L}])(?:việc|bước)(?:$|[^\p{L}])`)
+
+// lifecycleVerb is a lifecycle or gate verb an agent owns.
+const lifecycleVerb = `(?:keep|close|finish|park|waive|refuse|split|cancel|abandon|drop|defer|archive|leave|hold|pause|finali[sz]e|complete|giữ|đóng|hoàn tất|tạm dừng|hoãn|hủy|bỏ qua|chia)`
+
+// firstLifecycleVerb finds the first lifecycle verb in the decision text.
+var firstLifecycleVerb = regexp.MustCompile(`(?i)(?:^|[^\p{L}])` + lifecycleVerb + `(?:$|[^\p{L}])`)
+
+// verbActsOnAgentWork matches text that starts at the first lifecycle verb and
+// shows the verb (or a chain such as "keep or cancel") acting on agent-owned
+// work: an optional determiner and up to two modifiers, then an agent noun.
+// "keep saved searches after they close a task" does not match: the first verb
+// acts on a product capability, and the task is only mentioned.
+var verbActsOnAgentWork = regexp.MustCompile(`(?i)^[^\p{L}]?` + lifecycleVerb + `(?:\s+(?:or|and|hay|hoặc)\s+` + lifecycleVerb + `)*(?:\s+(?:the|this|that|current|our|my|a|an))?(?:\s+[\p{L}-]+){0,2}?\s+` + agentNoun + `\b`)
+
+// actsOnAgentWork reports a decision whose first lifecycle verb acts on agent-owned work.
+func actsOnAgentWork(decision string) bool {
+	at := firstLifecycleVerb.FindStringIndex(decision)
+	if at == nil {
+		return false
+	}
+	rest := decision[at[0]:]
+	// Stop at the first sentence end: a later sentence is not the verb's object.
+	if end := strings.IndexAny(rest, "?.!\n"); end >= 0 {
+		rest = rest[:end]
+	}
+	return verbActsOnAgentWork.MatchString(rest)
+}
 
 // onlyAgentOwnableLifecycle reports a card whose every option label is a
 // lifecycle or gate step, whose decision or labels name an agent-owned subject,
@@ -163,16 +191,16 @@ func (ask Ask) onlyAgentOwnableLifecycle() bool {
 		return false
 	}
 	text := []string{ask.Decision}
-	subject := []string{ask.Decision}
+	var labels []string
 	for _, option := range ask.Options {
 		label := strings.TrimSpace(strings.Trim(norm.NFC.String(option.Label), "*_` "))
 		if !lifecycleLabel.MatchString(label) {
 			return false
 		}
 		text = append(text, option.Label, option.WhatHappens)
-		subject = append(subject, option.Label)
+		labels = append(labels, option.Label)
 	}
-	if !agentOwnedSubject.MatchString(strings.Join(subject, "\n")) {
+	if !actsOnAgentWork(ask.Decision) && !agentOwnedLabel.MatchString(strings.Join(labels, "\n")) {
 		return false
 	}
 	joined := notIrreversible.ReplaceAllString(strings.Join(text, "\n"), " ")
