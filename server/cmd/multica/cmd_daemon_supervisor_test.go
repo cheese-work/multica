@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"net"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -199,5 +200,67 @@ func TestPrintDaemonStatusReportShowsSupervisorGenerations(t *testing.T) {
 	printDaemonStatusReport(&out, "Daemon", map[string]any{"status": "running", "pid": float64(10), "uptime": "5s"})
 	if strings.Contains(out.String(), "Mode:") || strings.Contains(out.String(), "Generations:") {
 		t.Errorf("single-process report gained supervisor rows:\n%s", out.String())
+	}
+}
+
+// The reload target is the stable install path, followed per request. After an
+// upgrade the captured path is gone and the stable path names the new version.
+func TestDaemonSupervisorReloadBinaryFollowsTheStableInstallPath(t *testing.T) {
+	dir := t.TempDir()
+	oldKeg := filepath.Join(dir, "keg-1", "multica")
+	newKeg := filepath.Join(dir, "keg-2", "multica")
+	stable := filepath.Join(dir, "bin", "multica")
+	for _, p := range []string{oldKeg, newKeg} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(stable), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(oldKeg, stable); err != nil {
+		t.Fatal(err)
+	}
+	orig := daemonStableExecutable
+	daemonStableExecutable = func(captured string) string {
+		if captured != oldKeg {
+			t.Errorf("stable path derived from %q, want the captured executable %q", captured, oldKeg)
+		}
+		return stable
+	}
+	t.Cleanup(func() { daemonStableExecutable = orig })
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	cfg, err := daemonSupervisorConfig("reload", daemonSupervisorOptions{Executable: oldKeg, ServerURL: "http://localhost", Version: "v"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.WorkerBinary != oldKeg {
+		t.Fatalf("start binary = %q, want the captured executable", cfg.WorkerBinary)
+	}
+	if cfg.ResolveWorkerBinary == nil {
+		t.Fatal("supervisor config has no reload resolver")
+	}
+	if got, err := cfg.ResolveWorkerBinary(); err != nil || got != oldKeg {
+		t.Fatalf("before the upgrade resolved %q, %v; want %q", got, err, oldKeg)
+	}
+
+	// Upgrade: retarget the stable path and remove the previous install.
+	if err := os.Remove(stable); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(newKeg, stable); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Dir(oldKeg)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := cfg.ResolveWorkerBinary(); err != nil || got != newKeg {
+		t.Fatalf("after the upgrade resolved %q, %v; want %q", got, err, newKeg)
 	}
 }

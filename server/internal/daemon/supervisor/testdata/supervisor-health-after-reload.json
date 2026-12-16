@@ -1,0 +1,42 @@
+{
+  "active_generation": "gen-570305f8ee42f4f2797473f0656087a4",
+  "active_task_count": 2,
+  "cli_commit": "0123456789abcdef0123456789abcdef01234567",
+  "cli_version": "0.3.7",
+  "control_epoch": 2,
+  "drain_stalled": false,
+  "drainer_generation": "gen-a14f34da974a772dfa361b799134e942",
+  "generation_count": 2,
+  "generations": [
+    {
+      "binary_digest": "c490f674c57662fc5bfa8cc1b961240876fa9775da7caa8dd803a0bd64167234",
+      "cli_commit": "dddddddddddddddddddddddddddddddddddddddd",
+      "cli_version": "0.3.8",
+      "epoch": 2,
+      "generation_id": "gen-570305f8ee42f4f2797473f0656087a4",
+      "process": { "pgid": 3925, "pid": 3925, "start_token": "170350702" },
+      "role": "active"
+    },
+    {
+      "binary_digest": "db186581df4172d4fec4e979866ecc60183ac5207a157f1e943239ca8cb4e5ed",
+      "cli_commit": "dddddddddddddddddddddddddddddddddddddddd",
+      "cli_version": "0.3.7",
+      "epoch": 1,
+      "generation_id": "gen-a14f34da974a772dfa361b799134e942",
+      "process": { "pgid": 3915, "pid": 3915, "start_token": "170350688" },
+      "role": "drainer"
+    }
+  ],
+  "os": "linux",
+  "pid": 3887,
+  "profile": "default",
+  "reserved_chat_slots": 0,
+  "reserved_chat_slots_free": 0,
+  "resource_wait_task_count": 0,
+  "running_task_count": 2,
+  "status": "running",
+  "supervisor_mode": true,
+  "task_totals_complete": true,
+  "uptime": "12s",
+  "worker_pid": 3925
+}

@@ -34,22 +34,28 @@ const (
 )
 
 type Config struct {
-	Profile            string
-	StateDir           string
-	WorkerBinary       string
-	ExpectedHash       string
-	WorkerArgs         []string
-	WorkerEnv          []string
-	HealthPort         int
-	CLIVersion         string
-	CLICommit          string
-	PrepareTimeout     time.Duration
-	ShutdownTimeout    time.Duration
-	MaxConcurrentTasks int
-	ReservedChatSlots  int
-	MemoryBudget       int64
-	RDefault           int64
-	ServiceHandler     func(string, ServiceRequestPayload) ServiceResponsePayload
+	Profile      string
+	StateDir     string
+	WorkerBinary string
+	// ResolveWorkerBinary returns the verifiable, non-symlink file a worker
+	// reload should start, resolved at the time of the request. A reload runs
+	// after the install changed, so a path captured at start may be gone or may
+	// name the previous version; a stable install path (a symlink) is followed
+	// here instead. Nil means WorkerBinary is the file to start.
+	ResolveWorkerBinary func() (string, error)
+	ExpectedHash        string
+	WorkerArgs          []string
+	WorkerEnv           []string
+	HealthPort          int
+	CLIVersion          string
+	CLICommit           string
+	PrepareTimeout      time.Duration
+	ShutdownTimeout     time.Duration
+	MaxConcurrentTasks  int
+	ReservedChatSlots   int
+	MemoryBudget        int64
+	RDefault            int64
+	ServiceHandler      func(string, ServiceRequestPayload) ServiceResponsePayload
 	// StartServices starts profile-owned services while the profile lock is held.
 	// Its stop function must wait for the services to finish.
 	StartServices func(context.Context) (func(), error)
@@ -178,16 +184,18 @@ type Supervisor struct {
 	controlCh chan controlRequest
 
 	// Handover state, guarded by mu.
-	candidate    *WorkerInfo
-	drainer      *WorkerInfo
-	pending      *pendingTarget
-	maintenance  bool
-	drainStalled bool
-	receipts     []HandoverReceipt
-	nextAttempt  uint64
-	kick         chan struct{}
-	sink         *logSink
-	stopRun      context.CancelFunc
+	candidate *WorkerInfo
+	drainer   *WorkerInfo
+	pending   *pendingTarget
+	// inflightDigest is the digest of the target whose handover is running.
+	inflightDigest string
+	maintenance    bool
+	drainStalled   bool
+	receipts       []HandoverReceipt
+	nextAttempt    uint64
+	kick           chan struct{}
+	sink           *logSink
+	stopRun        context.CancelFunc
 }
 
 func New(cfg Config) (*Supervisor, error) {
@@ -613,10 +621,29 @@ func (s *Supervisor) handleOwnershipRequest(genID string, req ServiceRequestPayl
 	return resp
 }
 
+func (s *Supervisor) handleHandoverRequest(genID string, req ServiceRequestPayload) ServiceResponsePayload {
+	resp := ServiceResponsePayload{RequestID: req.RequestID}
+	res, err := s.requestReload(genID)
+	if err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	data, err := json.Marshal(res)
+	if err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	resp.Data = data
+	resp.OK = true
+	return resp
+}
+
 func (s *Supervisor) handleServiceRequest(genID string, req ServiceRequestPayload) ServiceResponsePayload {
 	switch req.Op {
 	case ServiceOpOwnershipPublish, ServiceOpOwnershipUnion, ServiceOpRouteSignal, ServiceOpCleanupAcquire, ServiceOpCleanupRelease:
 		return s.handleOwnershipRequest(genID, req)
+	case ServiceOpRequestHandover:
+		return s.handleHandoverRequest(genID, req)
 	}
 	if (req.Op == ServiceOpEnqueueReport || req.Op == ServiceOpEnvironment) && s.cfg.ServiceHandler != nil {
 		return s.cfg.ServiceHandler(genID, req)
