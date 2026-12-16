@@ -42,20 +42,25 @@ export async function expectOnePrimaryCta(card: Locator) {
 }
 
 /**
- * Invariant 1b: this element is really on screen without clicking anything. It must be visible (a collapsed
- * region is not) and start within one viewport height of the card's top, so a value pushed below a wall of
- * text fails. Match the element by its own role or test id, never by the card's whole text.
+ * Invariant 1b: this element is really on screen without clicking anything. The card is put at the top of the
+ * scroll area, as when a person opens the chat to it; the element must then be visible (a collapsed region is not)
+ * and lie wholly inside the viewport at the current width, so a value pushed below a wall of text or wrapped past
+ * the bottom edge fails. Match the element by its own role or test id, never by the card's whole text.
  */
 export async function expectAboveTheFold(page: Page, card: Locator, element: Locator) {
   const target = element.first();
   await expect(target).toBeVisible();
   // A page that re-renders while it settles (the issue page rewrites its route after load) detaches a node for a
-  // moment: measure again until both boxes exist, then judge them.
+  // moment: scroll and measure again until the boxes exist, then judge them.
   await expect(async () => {
-    const [box, cardBox, viewport] = [await target.boundingBox(), await card.boundingBox(), page.viewportSize()];
-    expect(box && cardBox && viewport, "element, card and viewport are measurable").toBeTruthy();
+    await card.evaluate((node) => node.scrollIntoView({ block: "start", inline: "nearest" }));
+    const [box, viewport] = [await target.boundingBox(), page.viewportSize()];
+    expect(box && viewport, "element and viewport are measurable").toBeTruthy();
     expect(box!.width * box!.height, "element has a real size").toBeGreaterThan(0);
-    expect(box!.y - cardBox!.y, "element starts within the first screen of the card").toBeLessThan(viewport!.height);
+    expect(box!.y, "element starts inside the viewport").toBeGreaterThanOrEqual(0);
+    expect(box!.y + box!.height, "element ends inside the viewport").toBeLessThanOrEqual(viewport!.height);
+    expect(box!.x, "element starts inside the viewport width").toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width, "element ends inside the viewport width").toBeLessThanOrEqual(viewport!.width);
   }).toPass({ timeout: 10_000 });
 }
 
