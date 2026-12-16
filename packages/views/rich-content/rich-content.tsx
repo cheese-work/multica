@@ -62,6 +62,7 @@ import { CommentMentionCard } from "../issues/components/comment-mention-card";
 import { IssueMentionCard } from "../issues/components/issue-mention-card";
 import { useResolveIssueIdentifier } from "../issues/hooks";
 import { IssueChipLoading } from "../issues/components/issue-chip-loading";
+import { ISSUE_MENTION_WRAPPER_CLASS } from "../issues/components/issue-chip-shell";
 import { ProjectMentionCard } from "../projects/components/project-mention-card";
 import { DocMentionCard } from "../docs/components/doc-mention-card";
 import { useLinkHover, LinkHoverCard } from "../editor/link-hover-card";
@@ -142,7 +143,7 @@ function IssueMentionLink({
   return (
     // Plain inline wrapper (CHE-13327): an inline-flex/w-fit box ignores the chip's percentage cap
     // while sizing itself, so the link outgrows the chip and leaves a clickable blank gap.
-    <span className="inline align-middle" onClick={(e) => e.stopPropagation()}>
+    <span className={ISSUE_MENTION_WRAPPER_CLASS} onClick={(e) => e.stopPropagation()}>
       <IssueMentionCard issueId={issueId} fallbackLabel={label} />
     </span>
   );
