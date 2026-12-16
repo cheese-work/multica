@@ -25,6 +25,13 @@ func parseDaemonWorkerArgs(args []string) (profile string, ok bool) {
 	return "", false
 }
 
+// daemonWorkerConcurrency is the task cap and chat reservation `daemon start`
+// takes from the persisted profile config when no flag or environment variable
+// overrides them. A worker and its supervisor must resolve them identically.
+func daemonWorkerConcurrency(fileCfg cli.CLIConfig) (maxTasks, reservedChatSlots int) {
+	return resolveDaemonIntOverride(0, "MULTICA_DAEMON_MAX_CONCURRENT_TASKS", fileCfg.MaxConcurrentTasks), fileCfg.ReservedChatSlots
+}
+
 // daemonWorkerConfig resolves the configuration of a supervised worker from the
 // profile, the environment and the persisted CLI config, with the same
 // precedence `daemon start` uses for the server URL and the workspaces root.
@@ -40,11 +47,14 @@ func daemonWorkerConfig(profile string) (daemon.Config, error) {
 	if err != nil {
 		return daemon.Config{}, err
 	}
+	maxTasks, reservedChatSlots := daemonWorkerConcurrency(fileCfg)
 	cfg, err := daemon.LoadConfig(daemon.Overrides{
-		ServerURL:      serverURL,
-		WorkspacesRoot: workspacesRoot,
-		Profile:        profile,
-		HealthPort:     healthPortForProfile(profile),
+		ServerURL:          serverURL,
+		WorkspacesRoot:     workspacesRoot,
+		Profile:            profile,
+		HealthPort:         healthPortForProfile(profile),
+		MaxConcurrentTasks: maxTasks,
+		ReservedChatSlots:  reservedChatSlots,
 	})
 	if err != nil {
 		return daemon.Config{}, err

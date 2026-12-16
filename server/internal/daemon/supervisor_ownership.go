@@ -75,9 +75,19 @@ func (d *Daemon) publishOwnership(ctx context.Context) {
 	d.ownershipSeq++
 	ctx, cancel := context.WithTimeout(ctx, supervisorOwnershipTimeout)
 	defer cancel()
-	facts := supervisor.OwnershipFacts{Seq: d.ownershipSeq, Complete: !d.cleanupUnconfirmed.Load()}
+	running := d.runningTasks.Load()
+	facts := supervisor.OwnershipFacts{Seq: d.ownershipSeq, Complete: !d.cleanupUnconfirmed.Load(), RunningTasks: &running}
 	if err := client.PublishOwnership(ctx, facts); err != nil {
 		d.logger.Warn("ownership: publish to supervisor failed", "error", err)
+	}
+}
+
+// noteRunningChanged republishes the running count after a provider session
+// starts or ends, so the supervisor's task totals follow it. The count is read
+// under the publish lock, so the last publication always carries the latest.
+func (d *Daemon) noteRunningChanged() {
+	if d.ownership() != nil {
+		go d.publishOwnership(context.Background())
 	}
 }
 
