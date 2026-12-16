@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/multica-ai/multica/server/internal/events"
+	"github.com/multica-ai/multica/server/internal/issuestatus"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/protocol"
@@ -22,6 +23,7 @@ type OrphanedAtRunEndFacts struct {
 	ProjectArchived  bool
 	StepHandler      string
 	IssueStatus      string
+	TerminalStatus   bool
 	TaskStatus       string
 	RetryPending     bool
 	HasActiveRun     bool
@@ -38,8 +40,8 @@ func OrphanedAtRunEndEligible(f OrphanedAtRunEndFacts) bool {
 func orphanedAtRunEndEligibleFor(f OrphanedAtRunEndFacts, projectName string) bool {
 	activeProject := f.ProjectStatus == "planned" || f.ProjectStatus == "in_progress"
 	return projectName != "" && f.ProjectName == projectName && activeProject && !f.ProjectArchived &&
-		(f.StepHandler == HandlerAgent || f.StepHandler == HandlerSquad) &&
-		f.IssueStatus != "in_review" && f.IssueStatus != "need_decision" &&
+		(f.StepHandler == HandlerAgent || f.StepHandler == HandlerSquad || f.StepHandler == HandlerAuthor || f.StepHandler == HandlerReviewer || f.StepHandler == HandlerSameAs) &&
+		f.IssueStatus != "in_review" && f.IssueStatus != "need_decision" && !f.TerminalStatus &&
 		(f.TaskStatus == "completed" || f.TaskStatus == "failed") && !f.RetryPending &&
 		!f.HasActiveRun && !f.HasEnabledWakeup && !f.HasOpenDecision
 }
@@ -118,6 +120,20 @@ func ObserveOrphanedAtRunEnd(ctx context.Context, queries *db.Queries, projectNa
 		ProjectName: project.Title, ProjectStatus: project.Status,
 		ProjectArchived: project.ArchivedAt.Valid, IssueStatus: issue.Status,
 		TaskStatus: taskStatus, RetryPending: retryPending,
+	}
+	terminalStatusKeys, err := queries.ListIssueStatusKeysByCategories(ctx, db.ListIssueStatusKeysByCategoriesParams{
+		WorkspaceID: issue.WorkspaceID,
+		Categories:  []string{issuestatus.CategoryDone, issuestatus.CategoryClosed},
+	})
+	if err != nil {
+		slog.Warn("orphaned_at_run_end observation skipped", "issue_id", issueID, "task_id", taskID, "error", err)
+		return
+	}
+	for _, key := range terminalStatusKeys {
+		if issue.Status == key {
+			facts.TerminalStatus = true
+			break
+		}
 	}
 	for _, step := range def.Steps {
 		if step.StatusKey == issue.Status {

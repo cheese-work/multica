@@ -1,7 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/multica-ai/multica/server/internal/events"
@@ -20,7 +24,7 @@ func TestObserveOrphanedAtRunEndDoesNotMutate(t *testing.T) {
 		"workspace_id":       testWorkspaceID,
 		"name":               "orphan shadow test workflow",
 		"initial_status_key": "todo",
-		"steps":              testutil.Raw(`'[{"status_key":"todo","handler":{"type":"agent","id":"` + agentID + `"}}]'::jsonb`),
+		"steps":              testutil.Raw(`'[{"status_key":"todo","handler":{"type":"author"}},{"status_key":"in_review","handler":{"type":"agent","id":"` + agentID + `"}}]'::jsonb`),
 	})
 	projectID := fx.Project(t, issueworkflow.OrphanedAtRunEndPilotProject, testutil.Cols{"status": "in_progress"})
 	issueID := fx.Issue(t, "orphan shadow test issue", testutil.Cols{
@@ -28,6 +32,12 @@ func TestObserveOrphanedAtRunEndDoesNotMutate(t *testing.T) {
 	})
 	taskID := fx.Task(t, agentID, testutil.Cols{
 		"runtime_id": runtimeID, "issue_id": issueID, "status": "completed",
+	})
+	reviewIssueID := fx.Issue(t, "orphan shadow review issue", testutil.Cols{
+		"status": "in_review", "project_id": projectID, "workflow_id": workflowID,
+	})
+	reviewTaskID := fx.Task(t, agentID, testutil.Cols{
+		"runtime_id": runtimeID, "issue_id": reviewIssueID, "status": "completed",
 	})
 
 	type snapshot struct {
@@ -54,6 +64,10 @@ func TestObserveOrphanedAtRunEndDoesNotMutate(t *testing.T) {
 		}
 		return got
 	}
+	var logs bytes.Buffer
+	previousLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previousLogger) })
 	before := snapshotState()
 	issueworkflow.ObserveOrphanedAtRunEnd(ctx, db.New(testPool), issueworkflow.OrphanedAtRunEndPilotProject, events.Event{
 		Type: protocol.EventTaskCompleted, WorkspaceID: testWorkspaceID,
@@ -61,5 +75,24 @@ func TestObserveOrphanedAtRunEndDoesNotMutate(t *testing.T) {
 	})
 	if after := snapshotState(); after != before {
 		t.Fatalf("observer mutated state: before=%+v after=%+v", before, after)
+	}
+	issueworkflow.ObserveOrphanedAtRunEnd(ctx, db.New(testPool), issueworkflow.OrphanedAtRunEndPilotProject, events.Event{
+		Type: protocol.EventTaskCompleted, WorkspaceID: testWorkspaceID,
+		Payload: map[string]any{"issue_id": reviewIssueID, "task_id": reviewTaskID, "status": "completed"},
+	})
+	decoder := json.NewDecoder(strings.NewReader(logs.String()))
+	var records []map[string]any
+	for decoder.More() {
+		var record map[string]any
+		if err := decoder.Decode(&record); err != nil {
+			t.Fatal(err)
+		}
+		records = append(records, record)
+	}
+	if len(records) != 1 {
+		t.Fatalf("got %d log records, want exactly one: %s", len(records), logs.String())
+	}
+	if records[0]["event"] != "orphaned_at_run_end" || records[0]["issue_id"] != issueID || records[0]["status"] != "todo" || records[0]["task_id"] != taskID || records[0]["task_status"] != "completed" {
+		t.Fatalf("unexpected orphan observation record: %v", records[0])
 	}
 }
