@@ -108,12 +108,17 @@ func allowAllAgents(db.Agent) bool { return true }
 // The decision must equal the real enqueue conditions so preview never claims
 // a net-new run that the write path then drops. The write enqueues through
 // CreateAgentTask, guarded by the (issue_id, agent_id) partial unique index
-// over pending (queued/dispatched) tasks; the pending check below mirrors that
-// guard, and only the status source needs it:
-//   - status source (backlog → active) can re-fire against an assignee that
-//     already holds a pending task (e.g. one a @mention raised while the issue
-//     sat in backlog); the check keeps preview from promising a run the unique
-//     index would coalesce away.
+// over pending (queued/dispatched) tasks:
+//   - status source (backlog → active) reuses any run that has not started
+//     executing, including one parked in waiting_local_directory (#12644): it is
+//     already claimed for this pair and will still run, so queueing a second one
+//     would make it start as soon as the first finishes, without a new trigger.
+//     Both dedup checks are head_sha-keyed (TEN-356).
+//   - a step entered under an agent's own run queues behind it. Its admission
+//     reuses an unclaimed run of the agent only by moving it to the step in
+//     the same transaction; a claimed run has its brief built and a comment
+//     or squad run keeps its own binding, so none of them absorbs the step
+//     (MUL-10597).
 //   - assign source (create / assignee change) skips the check: a create
 //     targets a fresh issue with no prior task, and a reassignment no longer
 //     cancels existing tasks (#4963 / MUL-4113) — in the rare case the new
@@ -220,15 +225,22 @@ func (s *IssueService) WillEnqueueRun(ctx context.Context, in IssueTriggerInput,
 			if s.headAlreadyReviewed(ctx, issue) || s.waitingOnOpenDecision(ctx, issue) {
 				return declineRun(dispatch.ReasonDeferred)
 			}
-		} else if source == RunSourceStatus && s.hasPendingRun(ctx, issue.ID, issue.AssigneeID) {
+		} else if source == RunSourceStatus && s.hasUnstartedRun(ctx, issue.ID, issue.AssigneeID) {
+			// A status promotion reuses any run that has not started executing,
+			// including one parked in waiting_local_directory (#12644).
 			return declineRun(dispatch.ReasonCoalesced)
 		}
+		// Beyond those guards a handoff step is not decided here: its admission moves the agent's
+		// unclaimed run to the step and counts it as the handoff's run only
+		// when that succeeds, in one transaction, and queues a run otherwise
+		// (MUL-10597).
 		return IssueRunTrigger{
-			IssueID:      issue.ID,
-			AgentID:      issue.AssigneeID,
-			AssigneeType: "agent",
-			Source:       source,
-			BlockedEntry: in.EnteredHandoffStep && in.StatusChanged && currentStatus == "blocked",
+			IssueID:         issue.ID,
+			AgentID:         issue.AssigneeID,
+			AssigneeType:    "agent",
+			Source:          source,
+			BlockedEntry:    in.EnteredHandoffStep && in.StatusChanged && currentStatus == "blocked",
+			WorkflowHandoff: in.EnteredHandoffStep,
 		}, true
 
 	case "squad":
@@ -268,7 +280,7 @@ func (s *IssueService) WillEnqueueRun(ctx context.Context, in IssueTriggerInput,
 		if source == RunSourceStatus && !blockedResume && probe.IsSelfLoop != nil && probe.IsSelfLoop(squad.LeaderID) {
 			return declineRun(dispatch.ReasonAlreadyActive)
 		}
-		if source == RunSourceStatus && s.hasPendingRun(ctx, issue.ID, squad.LeaderID) {
+		if source == RunSourceStatus && s.hasUnstartedRun(ctx, issue.ID, squad.LeaderID) {
 			return declineRun(dispatch.ReasonCoalesced)
 		}
 		return IssueRunTrigger{
@@ -284,8 +296,9 @@ func (s *IssueService) WillEnqueueRun(ctx context.Context, in IssueTriggerInput,
 }
 
 // hasPendingRun reports whether the agent already holds a queued or dispatched
-// task for the issue (the (issue_id, agent_id) unique-index slot). Errors fail
-// closed to "pending" so preview never over-promises a run.
+// task for the issue (the (issue_id, agent_id) unique-index slot). A handoff
+// step uses it because only a pre-claim task can still absorb the step. Errors
+// fail closed to "pending" so preview never over-promises a run.
 func (s *IssueService) hasPendingRun(ctx context.Context, issueID, agentID pgtype.UUID) bool {
 	pending, err := s.Queries.HasPendingTaskForIssueAndAgent(ctx, db.HasPendingTaskForIssueAndAgentParams{
 		IssueID: issueID,
@@ -388,4 +401,23 @@ func (s *IssueService) waitingOnOpenDecision(ctx context.Context, issue db.Issue
 		IssueID:     issue.ID,
 	})
 	return err == nil && open
+}
+
+// hasUnstartedRun reports whether the agent already holds a run for the issue
+// that has not started executing: queued, dispatched, or parked in
+// waiting_local_directory. A status promotion is satisfied by any of them, so it
+// must not queue a second run that waits behind the first and then starts
+// without a new trigger (#12644). Keyed on the reviewed head like hasPendingRun
+// (TEN-356). Errors fail closed to "unstarted" so preview never over-promises a
+// run.
+func (s *IssueService) hasUnstartedRun(ctx context.Context, issueID, agentID pgtype.UUID) bool {
+	unstarted, err := s.Queries.HasUnstartedTaskForIssueAndAgent(ctx, db.HasUnstartedTaskForIssueAndAgentParams{
+		IssueID: issueID,
+		AgentID: agentID,
+		HeadSha: headShaText(s.TaskService.ResolveIssueReviewSHA(ctx, issueID)),
+	})
+	if err != nil {
+		return true
+	}
+	return unstarted
 }

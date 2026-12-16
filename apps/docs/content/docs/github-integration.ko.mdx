@@ -9,7 +9,7 @@ import { PrLinkDemo } from "@/components/demos/pr-link-demo";
 
 GitHub를 연결하면 Multica가 태스크 번호를 기준으로 pull request를 자동 연결합니다. 태스크 상세 화면에서 PR 상태, 변경 규모, CI 결과, merge conflict를 바로 확인할 수 있습니다.
 
-**런타임 호스트 Git 신원**(호환) 모드에서는 GitHub 연동이 설치 시 승인한 저장소만 읽으며 코드, 댓글, status check를 제출하지 않습니다. **관리형 Bot 신원**을 활성화하면 GitHub App이 단일 저장소 단기 토큰을 발급해 Multica Bot 명의로 브랜치를 푸시하고 pull request를 생성합니다. 푸시를 자격 증명 브로커로 처리하는 데몬에서는 관리형 Bot 모드가 런타임 호스트 신원으로 대체되며, 데몬은 에이전트에게 GitHub App 원본 토큰을 넘기지 않습니다. 두 모드 모두에서 쓰기가 하나 더 있으며 선택 사항입니다. [스택 자동 연결](#stack-auto-linking)을 `link`로 설정하면 서로 의존하는 PR을 GitHub 스택으로 묶습니다.
+**런타임 호스트 Git 신원**(호환) 모드에서는 GitHub 연동이 설치 시 승인한 저장소만 읽습니다. **관리형 Bot 신원**을 활성화하면 GitHub App이 저장소 범위의 단기 토큰을 발급해 Multica Bot 명의로 브랜치를 푸시하고 pull request를 생성하며, 설치에 **Issues: Read and write** 권한이 부여된 경우 GitHub 이슈에 댓글을 달거나 닫을 수도 있습니다. 푸시를 자격 증명 브로커로 처리하는 데몬에서는 관리형 Bot 모드가 런타임 호스트 신원으로 대체되며, 데몬은 에이전트에게 GitHub App 원본 토큰을 넘기지 않습니다. 두 모드 모두에서 쓰기가 하나 더 있으며 선택 사항입니다. [스택 자동 연결](#stack-auto-linking)을 `link`로 설정하면 서로 의존하는 PR을 GitHub 스택으로 묶습니다.
 
 자체 배포한 Multica에서는 자체 호스팅 Forgejo, Gitea, GitLab 인스턴스도 동시에 연결해 동일한 PR 자동 연결, merge 시 상태 변경, CI 표시 기능을 사용할 수 있습니다. **설정 → 코드**에서 연결하며 자세한 내용은 [자체 호스팅 Git 코드 호스팅](/vcs-integration)을 참고하세요. Multica Cloud에는 이 메뉴가 없습니다.
 
@@ -335,12 +335,14 @@ Repository permissions:
 | 권한 | 수준 |
 |---|---|
 | Metadata | Read-only |
-| Pull requests | 읽기 및 쓰기. 쓰기는 [스택 자동 연결](#stack-auto-linking)에 필요합니다 |
+| Contents | Read and write(**관리형 Bot 신원**에 필수. 읽기 전용 PR 연결과 CI snapshot만 사용할 때는 필요하지 않음) |
+| Pull requests | Read and write(**관리형 Bot 신원**에 필수. PR 연결과 CI snapshot만 사용할 때는 Read-only로 충분). 쓰기는 [스택 자동 연결](#stack-auto-linking)에도 필요합니다. |
+| Issues | 선택 사항. Read and write를 허용하면 **관리형 Bot 신원**을 사용하는 에이전트가 GitHub 이슈에 댓글을 달거나 이슈를 닫을 수 있습니다. 설치에서 이 권한을 허용한 경우에만 에이전트 토큰에 포함됩니다. |
 | Actions | Read-only. `--until-gh-run` wakeup에 필요 |
-| Checks | Read-only. CI 상태 표시에 사용 |
-| Commit statuses | Read-only. legacy status 형식의 CI 집계에 사용 |
+| Checks | Read-only. CI 상태 표시에 사용. **관리형 Bot 신원** 에이전트 토큰에도 전달되어 에이전트가 check run을 읽을 수 있습니다 |
+| Commit statuses | Read-only. legacy status 형식의 CI 집계에 사용. **관리형 Bot 신원** 에이전트 토큰에도 전달됩니다 |
 | Variables | Read-only. 병합 일시 중지 확인을 위해 저장소 변수 `AGENT_MERGE_PAUSED`와 `MAIN_RED_PAUSED`를 읽는 데 필요 |
-| Actions | 선택 사항. Read-only. 같은 커밋에서 같은 워크플로의 새 실행으로 대체된, 취소된 실행을 CI 상태에서 제외하는 데 사용 |
+| Actions | 선택 사항. Read-only 또는 Read and write. 같은 커밋에서 같은 워크플로의 새 실행으로 대체된, 취소된 실행을 CI 상태에서 제외하는 데 사용. **관리형 Bot 신원** 에이전트가 워크플로 실행과 로그를 읽을 수도 있습니다. Read and write를 허용하면 에이전트가 워크플로 실행을 다시 실행하거나 취소할 수도 있습니다 |
 
 Organization permissions:
 
@@ -355,7 +357,7 @@ Organization permissions:
 - `--until-gh-run` wakeup에 필요한 **Workflow run**, **Workflow job**
 - CI와 merge 가능 여부 새로 고침을 트리거할 **Check suite**, **Check run**, **Status**
 
-PR snapshot은 Pull requests, Checks 및 Commit statuses REST API로 가져옵니다. Contents 권한은 필요하지 않습니다. 선택 사항인 Actions 권한을 부여하면 해당 커밋의 워크플로 실행도 읽습니다. 부여하지 않으면 같은 워크플로의 새 실행이 통과해도 취소된 이전 실행은 실패로 계산됩니다. webhook·CI 이벤트·주기적 스캔에 의한 갱신은 Multica 태스크에 연결된 PR과 대화 웨이크업이 검사 완료를 기다리는 PR만 읽으므로, 그 밖의 PR이 많은 설치일수록 API 레이트 리밋 소모가 그만큼 줄어듭니다.
+PR snapshot 조회만으로는 Pull requests, Checks 및 Commit statuses REST API를 사용하며 Contents 권한이 필요하지 않습니다. **관리형 Bot 신원**을 사용하려면 Contents와 Pull requests 쓰기 권한이 필요합니다(Issues 쓰기 권한은 선택 사항). 선택 사항인 Actions 권한을 부여하면 해당 커밋의 워크플로 실행도 읽습니다. 부여하지 않으면 같은 워크플로의 새 실행이 통과해도 취소된 이전 실행은 실패로 계산됩니다. webhook·CI 이벤트·주기적 스캔에 의한 갱신은 Multica 태스크에 연결된 PR과 대화 웨이크업이 검사 완료를 기다리는 PR만 읽으므로, 그 밖의 PR이 많은 설치일수록 API 레이트 리밋 소모가 그만큼 줄어듭니다.
 
 비공개 저장소에서 스킬을 가져오거나 새로고침할 때는 저장소 소유자 계정에 대한 워크스페이스 installation의 단기 token을 사용하고, 없으면 서버의 `GITHUB_TOKEN`으로 대체합니다. 이 token에는 선택 사항인 **Contents: read** 권한이 필요하며, 권한이나 해당 소유자의 installation이 없으면 `GITHUB_TOKEN` 또는 인증 없이 가져옵니다. token은 GitHub 호스트로만 전송됩니다.
 

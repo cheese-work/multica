@@ -1285,6 +1285,14 @@ type ClaimPollStat struct {
 	BucketCounts []int64            `json:"bucket_counts"`
 }
 
+type CliLoginCode struct {
+	CodeHash      string             `json:"code_hash"`
+	UserID        pgtype.UUID        `json:"user_id"`
+	CodeChallenge string             `json:"code_challenge"`
+	ExpiresAt     pgtype.Timestamptz `json:"expires_at"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+}
+
 type ClientUsageDaily struct {
 	UserID          pgtype.UUID        `json:"user_id"`
 	ClientType      string             `json:"client_type"`
@@ -3446,6 +3454,31 @@ type IssueWorkflowSwitchPending struct {
 	WorkflowID  pgtype.UUID        `json:"workflow_id"`
 	Reason      string             `json:"reason"`
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+}
+
+type LarkAppConnection struct {
+	ID               pgtype.UUID        `json:"id"`
+	AppSlug          string             `json:"app_slug"`
+	Scope            string             `json:"scope"`
+	OwnerID          pgtype.UUID        `json:"owner_id"`
+	WorkspaceID      pgtype.UUID        `json:"workspace_id"`
+	ConnectedBy      pgtype.UUID        `json:"connected_by"`
+	Brand            string             `json:"brand"`
+	AppID            string             `json:"app_id"`
+	AppSecret        []byte             `json:"app_secret"`
+	AccessToken      []byte             `json:"access_token"`
+	RefreshToken     []byte             `json:"refresh_token"`
+	ExpiresAt        pgtype.Timestamptz `json:"expires_at"`
+	RefreshExpiresAt pgtype.Timestamptz `json:"refresh_expires_at"`
+	GrantedScopes    string             `json:"granted_scopes"`
+	AccountName      string             `json:"account_name"`
+	OpenID           string             `json:"open_id"`
+	Status           string             `json:"status"`
+	ConnectedAt      pgtype.Timestamptz `json:"connected_at"`
+	LastUsedAt       pgtype.Timestamptz `json:"last_used_at"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	AuthVersion      int64              `json:"auth_version"`
 }
 
 type LarkBindingToken struct {

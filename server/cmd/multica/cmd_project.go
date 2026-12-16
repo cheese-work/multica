@@ -277,6 +277,7 @@ func init() {
 	projectCreateCmd.Flags().String("priority", "", "Project priority: "+strings.Join(validProjectPriorities, ", ")+" (stored only until the claim path reads it; queue_order project_rank does not use it yet)")
 	projectCreateCmd.Flags().String("icon", "", "Project icon (emoji)")
 	projectCreateCmd.Flags().String("lead", "", "Lead name (member or agent)")
+	projectCreateCmd.Flags().String("workflow", "", "Initial workflow (ID, ID prefix, exact name, or default)")
 	projectCreateCmd.Flags().String("start-date", "", "Start date (calendar day, YYYY-MM-DD)")
 	projectCreateCmd.Flags().String("due-date", "", "Due date (calendar day, YYYY-MM-DD)")
 	projectCreateCmd.Flags().StringArray("repo", nil, "Attach a github_repo resource by URL (may be repeated)")
@@ -574,6 +575,16 @@ func runProjectCreate(cmd *cobra.Command, _ []string) error {
 	defer cancel()
 
 	body := map[string]any{"title": title}
+	if cmd.Flags().Changed("workflow") {
+		ref, _ := cmd.Flags().GetString("workflow")
+		if !strings.EqualFold(strings.TrimSpace(ref), "default") {
+			workflow, err := resolveWorkflow(ctx, client, ref)
+			if err != nil {
+				return fmt.Errorf("resolve workflow: %w", err)
+			}
+			body["workflow_id"] = strVal(workflow, "id")
+		}
+	}
 	if v, _ := cmd.Flags().GetString("description"); v != "" {
 		body["description"] = v
 	}

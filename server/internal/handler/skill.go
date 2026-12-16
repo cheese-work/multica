@@ -597,7 +597,7 @@ func (h *Handler) CreateSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actorType, actorID := h.resolveActor(r, creatorID, workspaceID)
-	h.publish(protocol.EventSkillCreated, workspaceID, actorType, actorID, map[string]any{"skill": resp})
+	h.publish(protocol.EventSkillCreated, workspaceID, actorType, actorID, skillRealtimePayload(resp.SkillResponse))
 	writeJSON(w, http.StatusCreated, resp)
 }
 
@@ -818,7 +818,7 @@ func (h *Handler) UpdateSkill(w http.ResponseWriter, r *http.Request) {
 	}
 	wsID := h.resolveWorkspaceID(r)
 	actorType, actorID := h.resolveActor(r, requestUserID(r), wsID)
-	h.publish(protocol.EventSkillUpdated, wsID, actorType, actorID, map[string]any{"skill": resp})
+	h.publish(protocol.EventSkillUpdated, wsID, actorType, actorID, skillRealtimePayload(resp.SkillResponse))
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -2488,7 +2488,7 @@ func (h *Handler) resolveImportSkillConflict(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		actorType, actorID := h.resolveActor(r, creatorID, workspaceID)
-		h.publish(protocol.EventSkillUpdated, workspaceID, actorType, actorID, map[string]any{"skill": resp})
+		h.publish(protocol.EventSkillUpdated, workspaceID, actorType, actorID, skillRealtimePayload(resp.SkillResponse))
 		writeJSON(w, http.StatusOK, SkillImportResult{Status: "updated", Skill: &resp})
 	case importOnConflictRename:
 		resp, err := h.createRenamedImportedSkill(r.Context(), r, workspaceUUID, creatorUUID, name, imported, config, files)
@@ -2505,7 +2505,7 @@ func (h *Handler) resolveImportSkillConflict(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		actorType, actorID := h.resolveActor(r, creatorID, workspaceID)
-		h.publish(protocol.EventSkillCreated, workspaceID, actorType, actorID, map[string]any{"skill": resp})
+		h.publish(protocol.EventSkillCreated, workspaceID, actorType, actorID, skillRealtimePayload(resp.SkillResponse))
 		writeJSON(w, http.StatusCreated, SkillImportResult{
 			Status:        "created",
 			Reason:        "renamed to avoid an existing skill",
@@ -2706,7 +2706,7 @@ func (h *Handler) finishSkillImport(w http.ResponseWriter, r *http.Request, work
 		return
 	}
 	actorType, actorID := h.resolveActor(r, creatorID, workspaceID)
-	h.publish(protocol.EventSkillCreated, workspaceID, actorType, actorID, map[string]any{"skill": resp})
+	h.publish(protocol.EventSkillCreated, workspaceID, actorType, actorID, skillRealtimePayload(resp.SkillResponse))
 	if structuredResult {
 		writeJSON(w, http.StatusCreated, SkillImportResult{Status: "created", Skill: &resp})
 		return
@@ -2834,7 +2834,7 @@ func (h *Handler) UpsertSkillFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.publishSkillFilesChanged(r, resp)
+	h.publishSkillFilesChanged(r, resp.SkillResponse)
 	writeJSON(w, http.StatusOK, skillFileToResponse(sf))
 }
 
@@ -2928,7 +2928,7 @@ func (h *Handler) DeleteSkillFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.publishSkillFilesChanged(r, resp)
+	h.publishSkillFilesChanged(r, skillToResponse(skill))
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -2948,8 +2948,10 @@ func (h *Handler) auditSkillFileChange(w http.ResponseWriter, r *http.Request, q
 	return true
 }
 
-// skillWithFilesInTx builds the skill:updated payload from reads inside the
-// writing transaction, so the event carries exactly the state it committed.
+// skillWithFilesInTx reads the skill and all supporting files inside the
+// writing transaction so callers such as UpsertSkillFile can enforce the
+// aggregate size budget before committing, and so the skill:updated payload
+// carries exactly the state it committed.
 func skillWithFilesInTx(ctx context.Context, qtx *db.Queries, skill db.Skill) (SkillWithFilesResponse, error) {
 	files, err := qtx.ListSkillFiles(ctx, skill.ID)
 	if err != nil {
@@ -2965,13 +2967,38 @@ func skillWithFilesInTx(ctx context.Context, qtx *db.Queries, skill db.Skill) (S
 	}, nil
 }
 
+func skillSummaryFromResponse(resp SkillResponse) SkillSummaryResponse {
+	return SkillSummaryResponse{
+		ID:          resp.ID,
+		WorkspaceID: resp.WorkspaceID,
+		Name:        resp.Name,
+		Description: resp.Description,
+		Config:      resp.Config,
+		CreatedBy:   resp.CreatedBy,
+		CreatedAt:   resp.CreatedAt,
+		UpdatedAt:   resp.UpdatedAt,
+	}
+}
+
+// skillRealtimePayload builds the slim payload for skill:created and
+// skill:updated broadcasts. Clients treat these events as invalidation triggers
+// and fetch full skill content and supporting files on demand, so omitting
+// SKILL.md bodies and file contents avoids inflating Redis Stream relay frames
+// and workspace WebSocket fan-out.
+func skillRealtimePayload(resp SkillResponse) map[string]any {
+	return map[string]any{
+		"skill_id": resp.ID,
+		"skill":    skillSummaryFromResponse(resp),
+	}
+}
+
 // publishSkillFilesChanged announces a supporting-file write the same way
 // UpdateSkill announces an edit: a file change is a change to the skill, and
 // clients holding the skill (detail page, agent skill lists) must refetch it.
-func (h *Handler) publishSkillFilesChanged(r *http.Request, resp SkillWithFilesResponse) {
+func (h *Handler) publishSkillFilesChanged(r *http.Request, resp SkillResponse) {
 	wsID := h.resolveWorkspaceID(r)
 	actorType, actorID := h.resolveActor(r, requestUserID(r), wsID)
-	h.publish(protocol.EventSkillUpdated, wsID, actorType, actorID, map[string]any{"skill": resp})
+	h.publish(protocol.EventSkillUpdated, wsID, actorType, actorID, skillRealtimePayload(resp))
 }
 
 // beginSkillFileWrite opens the transaction of a single skill-file write and
