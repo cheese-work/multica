@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import type { JSONContent } from "@tiptap/core";
 import { NodeSelection, TextSelection } from "@tiptap/pm/state";
@@ -33,6 +33,7 @@ vi.mock("../mermaid-diagram", async (importOriginal) => ({
 }));
 
 import { createEditorExtensions } from ".";
+import { disposeTrackedTiptapEditors } from "../../test/tiptap-lifecycle";
 
 function TestEditor({ content, onEditor }: { content: JSONContent[]; onEditor: (editor: Editor) => void }) {
   // The editor's real extension set, so other keymaps get their turn first.
@@ -116,11 +117,25 @@ beforeEach(() => {
   restoreDialog = mockNativeDialog();
 });
 afterEach(() => {
-  cleanup();
+  disposeTrackedTiptapEditors();
   restoreDialog();
   embedScheme.current = "light";
   document.documentElement.classList.remove("dark");
   vi.restoreAllMocks();
+});
+
+it("finishes editor disposal before the test DOM can be released", async () => {
+  for (let cycle = 0; cycle < 3; cycle++) {
+    const editor = await mount(codeBlock("html", "<p>teardown</p>"));
+    expect(editor.isDestroyed).toBe(false);
+    disposeTrackedTiptapEditors();
+    // The environment may disappear immediately after afterEach returns.
+    expect(editor.isDestroyed).toBe(true);
+    // Tiptap's deferred callback must skip this already disposed editor.
+    const destroy = vi.spyOn(editor, "destroy");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(destroy).not.toHaveBeenCalled();
+  }
 });
 
 describe("CodeBlockView — ```html in the editor", () => {

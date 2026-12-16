@@ -1,8 +1,10 @@
-import { render } from "@testing-library/react"
-import { describe, expect, it } from "vitest"
+import { cleanup, render } from "@testing-library/react"
+import { afterEach, describe, expect, it } from "vitest"
 
 import { ReducedMotionProvider } from "../../../lib/reduced-motion"
 import { InputOTP, InputOTPGroup, InputOTPSlot } from "../input-otp"
+
+afterEach(cleanup)
 
 describe("InputOTP motion & invalid feedback", () => {
   it("renders animated digit slots and propagates aria-invalid to every slot", () => {
