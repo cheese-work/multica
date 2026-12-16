@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { checkMigrationPrefixes } from "./migration-prefix-check.mjs";
-import { checkOrder } from "./migration-order-check.mjs";
+import { checkOrder, registryKeys } from "./migration-order-check.mjs";
 
 // Tree as fork main is at the pin: the lexically last unmapped migration is 999j_.
 const unmapped = ["001_init", "99950_issue_view_preference_sidebar_projects", "9999918_skill_version_index", "999j_weekly_run_guard_refusal_action_idx"];
@@ -60,4 +60,52 @@ test("a duplicate source stem fails", () => {
 test("a missing from or to stem fails", () => {
   const map = [{ from: "618_a" }];
   assert.match(checkOrder({ map, ...tree([]) }).join("\n"), /entry 0 needs string from and to/);
+});
+
+// CHE-12621: the registry regex missed every `99zzzzNN` key (the digits after the letters broke it),
+// so a stale registry key in that family passed.
+test("registryKeys reads 99zzzzNN, the last slot 99zzzz99 and the next range 99zzzza0", () => {
+  const source = [
+    'var a = map[string]string{',
+    '\t"99zzzz57_issue_pr_event_pending_index": "idx_a",',
+    '\t"99zzzz99_last_two_digit_slot":           "idx_b",',
+    '\t"99zzzza0_first_slot_after_the_range":    "idx_c",',
+    '\t"999j_weekly_run_guard_refusal_action_idx": "idx_d",',
+    '}',
+    'var b = []string{',
+    '\t"99zzzzz9_last_slot",',
+    '}',
+  ].join("\n");
+  assert.deepEqual(registryKeys(source), [
+    "99zzzz57_issue_pr_event_pending_index",
+    "99zzzz99_last_two_digit_slot",
+    "99zzzza0_first_slot_after_the_range",
+    "999j_weekly_run_guard_refusal_action_idx",
+    "99zzzzz9_last_slot",
+  ]);
+});
+
+test("a registry key in the 99zzzz family that names no migration fails", () => {
+  const keys = registryKeys('\t"99zzzz99_gone": "idx",\n\t"99zzzza0_gone_too": "idx",\n');
+  const errors = checkOrder({ map: [], upFiles: ["001_init.up.sql"], downFiles: [], registryKeys: keys });
+  assert.match(errors.join("\n"), /99zzzz99_gone.*no existing migration/);
+  assert.match(errors.join("\n"), /99zzzza0_gone_too.*no existing migration/);
+});
+
+test("a mapped stem on the slot after the two-digit range sorts after 99zzzz99 and passes", () => {
+  const t = { upFiles: ["999j_x.up.sql", "99zzzz99_last.up.sql", "99zzzza0_first.up.sql"], downFiles: ["99zzzza0_first.down.sql"], registryKeys: [] };
+  assert.deepEqual(checkOrder({ map: [{ from: "700_a", to: "99zzzza0_first" }], ...t }), []);
+});
+
+test("a mapped stem on 99zzzz99 does not sort after a taken 99zzzza0", () => {
+  const t = { upFiles: ["99zzzza0_taken.up.sql", "99zzzz99_late.up.sql"], downFiles: ["99zzzz99_late.down.sql"], registryKeys: [] };
+  assert.match(checkOrder({ map: [{ from: "700_a", to: "99zzzz99_late" }], ...t }).join("\n"), /99zzzz99_late does not sort after 99zzzza0_taken/);
+});
+
+test("a malformed mapped stem or registry key fails", () => {
+  for (const bad of ["99zzzz9_short", "99zzzzA1_upper", "99zzzz100_long", "x1_letter_first"]) {
+    const t = { upFiles: [`${bad}.up.sql`], downFiles: [`${bad}.down.sql`], registryKeys: [bad] };
+    const errors = checkOrder({ map: [{ from: "700_a", to: bad }], ...t }).join("\n");
+    assert.match(errors, new RegExp(`${bad}.*malformed`), bad);
+  }
 });

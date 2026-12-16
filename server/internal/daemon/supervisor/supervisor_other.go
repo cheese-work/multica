@@ -74,6 +74,7 @@ type WorkerCallbacks struct {
 	OnQuiesce       func(ctx context.Context) (QuiescedPayload, error)
 	OnResume        func(ctx context.Context, epoch uint64) error
 	OnShutdown      func(ctx context.Context) error
+	OnRetire        func()
 	OnParentDeath   func()
 }
 

@@ -401,8 +401,8 @@ import {
 } from "../recovery-claims/schema";
 import {
   DecisionActionViewSchema, PasskeyAnswerChallengeSchema, PasskeyChallengeSchema, PasskeyBatchOutcomeSchema, PasskeyDecisionOutcomeSchema, PasskeyEnrolledSchema, PasskeyEnrollStartSchema,
-  GuardPolicyVersionSchema, PasskeyListSchema, PasskeyRevokeCodeStartSchema, PasskeyRevokedSchema, parsePasskeyResponse,
-  type DecisionActionView, type GuardPolicyVersion, type PasskeyAnswerChallenge, type PasskeyAssertionEnvelope, type PasskeyBatchOutcome, type PasskeyChallenge, type PasskeyDecisionOutcome, type PasskeyEnrollStart, type PasskeySummary,
+  GuardPolicyVersionSchema, ProtectedPathPolicyChangeListSchema, ProtectedPathPolicyChangeSchema, PasskeyListSchema, PasskeyRevokeCodeStartSchema, PasskeyRevokedSchema, parsePasskeyResponse,
+  type DecisionActionView, type GuardPolicyVersion, type ProtectedPathPolicyChange, type PasskeyAnswerChallenge, type PasskeyAssertionEnvelope, type PasskeyBatchOutcome, type PasskeyChallenge, type PasskeyDecisionOutcome, type PasskeyEnrollStart, type PasskeySummary,
 } from "./passkey-schema";
 import { getApiRequestObserver } from "./request-observer";
 import {
@@ -2234,6 +2234,32 @@ export class ApiClient {
     const path = `/api/workspaces/${encodeURIComponent(workspaceId)}/guard-policy`;
     const raw: unknown = await this.fetch(path, { method: "PUT", body: JSON.stringify(input) });
     return parsePasskeyResponse(raw, GuardPolicyVersionSchema, `PUT ${path}`);
+  }
+
+  private protectedPathChangePath(workspaceId: string, changeId?: string): string {
+    const base = `/api/workspaces/${encodeURIComponent(workspaceId)}/protected-path-policy-changes`;
+    return changeId ? `${base}/${encodeURIComponent(changeId)}` : base;
+  }
+
+  /** Protected-path policy changes the command line opened and the owner has not yet signed. */
+  async listProtectedPathPolicyChanges(workspaceId: string): Promise<ProtectedPathPolicyChange[]> {
+    const path = this.protectedPathChangePath(workspaceId);
+    return parsePasskeyResponse(await this.fetch<unknown>(path), ProtectedPathPolicyChangeListSchema, `GET ${path}`).changes;
+  }
+
+  /** Opens the owner's passkey challenge over one pending change. */
+  challengeProtectedPathPolicyChange(workspaceId: string, changeId: string): Promise<PasskeyChallenge> {
+    return this.passkeyPost(`${this.protectedPathChangePath(workspaceId, changeId)}/challenge`, PasskeyChallengeSchema);
+  }
+
+  /** Applies the change the assertion signed. A stale or ended change is a 409 `ApiError`. */
+  approveProtectedPathPolicyChange(workspaceId: string, changeId: string, assertion: PasskeyAssertionEnvelope): Promise<ProtectedPathPolicyChange> {
+    return this.passkeyPost(`${this.protectedPathChangePath(workspaceId, changeId)}/approve`, ProtectedPathPolicyChangeSchema, { assertion });
+  }
+
+  /** The owner's "no": the command line sees `rejected` and the policy stays as it was. */
+  rejectProtectedPathPolicyChange(workspaceId: string, changeId: string): Promise<ProtectedPathPolicyChange> {
+    return this.passkeyPost(`${this.protectedPathChangePath(workspaceId, changeId)}/reject`, ProtectedPathPolicyChangeSchema);
   }
 
   async listGuardDecisions(filters: GuardDecisionFilters): Promise<GuardDecision[]> {
