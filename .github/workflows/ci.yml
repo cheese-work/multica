@@ -1119,6 +1119,10 @@ jobs:
   # production build keeps it off the Go test path. The required `backend`
   # aggregate waits on it, so a red or hung run still blocks merge. The memory
   # trace in e2e-mem.log is the evidence if a runner is ever lost again.
+  # CHE-13224: the spec also asserts the zero-token UX invariants (e2e/ux-invariants.ts) at 1440 px and
+  # 390 px, so an edit to the card UI (packages/views/chat/components/decision-*, the config viewer, the
+  # approval control) selects this job through the `backend` paths in .github/ci-paths.json. The
+  # screenshots land in test-results, which the logs artifact below uploads.
   decision-card-e2e:
     name: decision-card-e2e
     needs: [changes]
@@ -1212,7 +1216,7 @@ jobs:
           ready() { for _ in $(seq 1 60); do curl -sf "$1" > /dev/null && return 0; sleep 2; done; echo "::error::$1 not ready"; return 1; }
           ready http://localhost:8080/health
           ready http://localhost:3000/
-          pnpm exec playwright test --project=chromium --global-timeout=480000 e2e/decision-dm-card-renders.spec.ts
+          pnpm exec playwright test --project=chromium --global-timeout=840000 e2e/decision-dm-card-renders.spec.ts
 
       - name: Upload decision card E2E logs
         if: ${{ !cancelled() }}

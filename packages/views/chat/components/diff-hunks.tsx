@@ -74,7 +74,11 @@ function hunkRows(hunk: DiffHunkLines): DiffRow[] {
   let added: string[] = [];
   const flush = () => {
     const count = Math.max(removed.length, added.length);
-    for (let i = 0; i < count; i++) rows.push({ key: `${hunk.new_start}:${rows.length}`, old: removed[i], next: added[i] });
+    for (let i = 0; i < count; i++) {
+      // A line that is blank on both sides (a removed or added empty line) says nothing: no "Added" pill for it.
+      if (!removed[i]?.trim() && !added[i]?.trim()) continue;
+      rows.push({ key: `${hunk.new_start}:${rows.length}`, old: removed[i], next: added[i] });
+    }
     removed = [];
     added = [];
   };

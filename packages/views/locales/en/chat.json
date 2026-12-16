@@ -682,7 +682,11 @@
       "batch_item_show": "Show",
       "batch_item_hide": "Hide",
       "counts": "Characters: {{before}} → {{after}}",
-      "counts_cap": "Characters: {{before}} → {{after}} of {{cap}} allowed"
+      "counts_cap": "Characters: {{before}} → {{after}} of {{cap}} allowed",
+      "technical_details": "Technical details",
+      "target_id": "Target ID",
+      "digest": "Digest (SHA256)",
+      "field_agent_skills_trim_batch": "Agent skills trim"
     },
     "agent_note": "Agent's note (not verified)",
     "answer_send_passkey": "Send with passkey",
@@ -731,7 +735,11 @@
       "retry": "Try again",
       "file_missing": "This file was deleted after the ask was sent.",
       "list_failed": "Could not load the files this request approves."
-    }
+    },
+    "approve_passkey": "Approve with passkey",
+    "comment_toggle": "Comment / Discuss",
+    "comment_send": "Send comment",
+    "issue_fallback": "this issue"
   },
   "wakeup": {
     "panel_title": "Wakeups",

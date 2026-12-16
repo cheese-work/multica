@@ -619,7 +619,11 @@
       "batch_item_show": "展開",
       "batch_item_hide": "收合",
       "counts": "字元數：{{before}} → {{after}}",
-      "counts_cap": "字元數：{{before}} → {{after}}（上限 {{cap}}）"
+      "counts_cap": "字元數：{{before}} → {{after}}（上限 {{cap}}）",
+      "technical_details": "技術詳情",
+      "target_id": "目標 ID",
+      "digest": "摘要 (SHA256)",
+      "field_agent_skills_trim_batch": "精簡代理技能"
     },
     "agent_note": "代理備註（未驗證）",
     "answer_send_passkey": "使用通行金鑰傳送",
@@ -668,7 +672,11 @@
       "retry": "重試",
       "file_missing": "此檔案在請求送出後已被刪除。",
       "list_failed": "無法載入此請求所批准的檔案。"
-    }
+    },
+    "approve_passkey": "使用通行密鑰核准",
+    "comment_toggle": "留言 / 討論",
+    "comment_send": "傳送留言",
+    "issue_fallback": "此事項"
   },
   "stats": {
     "title": "統計",

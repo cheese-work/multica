@@ -9,8 +9,9 @@ import { renderWithI18n } from "../../test/i18n";
 import type { DecisionRequestCard as RequestCard } from "@multica/core/types";
 import { DecisionRequestCard } from "./decision-request-card";
 
-// Direction B v9 (design/decision-card/approved/direction-b.html): Approve / Reject choice, one composer
-// with three modes, one button that names the result, JSON behind Details, decided cards as one block.
+// Direction B v9 base (design/decision-card/approved/direction-b.html) with the CHE-13224 fixes: the change is above the fold,
+// Approve with passkey and Reject are one click, the composer opens from a Comment / Discuss toggle, raw ids and JSON sit
+// behind Technical details, decided cards are one block with no live buttons.
 
 vi.mock("../../platform", () => ({ openExternal: vi.fn() }));
 vi.mock("../../platform/local-directory", () => ({ isDesktopShell: () => false }));
@@ -36,9 +37,10 @@ const api = vi.hoisted(() => ({
   rejectDecisionAction: vi.fn(),
 }));
 vi.mock("@multica/core/api", async (importActual) => ({ ...(await importActual<typeof import("@multica/core/api")>()), api }));
+const memberRole = vi.hoisted(() => ({ current: "owner" as string }));
 vi.mock("@multica/core/permissions", async (importActual) => ({
   ...(await importActual<typeof import("@multica/core/permissions")>()),
-  useCurrentMember: () => ({ userId: "u1", role: "owner", member: null, isLoading: false }),
+  useCurrentMember: () => ({ userId: "u1", role: memberRole.current, member: null, isLoading: false }),
 }));
 vi.mock("@multica/core/paths", async (importActual) => ({
   ...(await importActual<typeof import("@multica/core/paths")>()),
@@ -94,12 +96,12 @@ const decided = (state: string, extra: Partial<RequestCard> = {}): RequestCard =
 const view = (card: RequestCard) => renderWithI18n(
   <QueryClientProvider client={new QueryClient()}><WorkspaceSlugProvider slug="acme"><DecisionRequestCard card={card} /></WorkspaceSlugProvider></QueryClientProvider>,
 );
-const choice = (name: string) => screen.findByRole("radio", { name });
-const primary = (name: RegExp) => screen.findByRole("button", { name });
+const button = (name: string | RegExp) => screen.findByRole("button", { name });
 
 describe("DecisionRequestCard direction B v9", () => {
   beforeEach(() => {
     sessionStorage.clear();
+    memberRole.current = "owner";
     useDecisionAnswerDraftStore.setState({ drafts: {} });
     api.listDecisionArtifacts.mockResolvedValue([]);
     api.getDecisionActionOutcome.mockReset().mockResolvedValue({ id: "action", state: "pending" });
@@ -110,142 +112,115 @@ describe("DecisionRequestCard direction B v9", () => {
     signPasskeyChallenge.mockReset().mockResolvedValue({ id: "cred" });
   });
 
-  it("puts the plain-language ask first and keeps the JSON behind a Details control", async () => {
-    view(open);
-    const details = await screen.findByRole("button", { name: /Details/ });
-    expect(details).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByTestId("config-change-viewer")).toBeNull();
+  it("shows the named change above the fold and keeps raw ids and digests behind Technical details", async () => {
+    view({ ...open, action: { ...action, config_change: { ...change, meta: { target_name: "Acme workspace" } } } });
+    const viewer = await screen.findByTestId("config-change-viewer");
     const ask = screen.getByTestId("decision-request-ask");
-    expect(ask.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    await userEvent.setup().click(details);
-    expect(details).toHaveAttribute("aria-expanded", "true");
-    expect(await screen.findByTestId("config-change-viewer")).toBeInTheDocument();
-    expect(screen.getByText(/workspace\.context\.set/)).toBeInTheDocument();
+    expect(ask.compareDocumentPosition(viewer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(viewer).toHaveTextContent("Workspace context");
+    expect(screen.getByTestId("config-change-target")).toHaveTextContent("Target: Acme workspace");
+    expect(screen.getByRole("list", { name: "Changes to Workspace context" })).toHaveTextContent("old rule");
+    expect(screen.getByRole("list", { name: "Changes to Workspace context" })).toHaveTextContent("new rule");
+    // Nothing raw above the fold: no slug, no target id, no digest, no JSON.
+    expect(viewer).not.toHaveTextContent("workspace.context.set");
+    expect(screen.getByTestId("decision-request-card").textContent).not.toMatch(/workspace\.context\.set|ws-1|e{64}|\{\s*"/);
+    const technical = screen.getByRole("button", { name: "Technical details" });
+    expect(technical).toHaveAttribute("aria-expanded", "false");
+    await userEvent.setup().click(technical);
+    expect(technical).toHaveAttribute("aria-expanded", "true");
+    expect(viewer).toHaveTextContent("ws-1");
+    expect(viewer).toHaveTextContent(change.sha256);
   });
 
-  it("offers Approve and Reject as one radiogroup with nothing chosen, arrow keys, and Space to clear", async () => {
-    const user = userEvent.setup();
+  it("shows no target line instead of a raw id when the server named no target", async () => {
     view(open);
-    const group = await screen.findByRole("radiogroup", { name: "Your decision" });
-    const approve = await choice("Approve");
-    const reject = await choice("Reject");
-    expect(group).toContainElement(approve);
-    expect(approve).toHaveAttribute("aria-checked", "false");
-    expect(reject).toHaveAttribute("aria-checked", "false");
-    expect(approve).toHaveAttribute("tabindex", "0");
-    expect(reject).toHaveAttribute("tabindex", "-1");
-    approve.focus();
-    await user.keyboard("{ArrowRight}");
-    expect(reject).toHaveFocus();
-    expect(reject).toHaveAttribute("aria-checked", "true");
-    expect(reject).toHaveAttribute("tabindex", "0");
-    expect(approve).toHaveAttribute("tabindex", "-1");
-    await user.keyboard("{ArrowLeft}");
-    expect(approve).toHaveAttribute("aria-checked", "true");
-    await user.keyboard(" ");
-    expect(approve).toHaveAttribute("aria-checked", "false");
-    await user.click(reject);
-    await user.click(reject);
-    expect(reject).toHaveAttribute("aria-checked", "false");
+    const viewer = await screen.findByTestId("config-change-viewer");
+    expect(screen.queryByTestId("config-change-target")).toBeNull();
+    expect(viewer).not.toHaveTextContent("ws-1");
   });
 
-  it("names the composer and the one button after the choice, with a passkey icon on Approve", async () => {
-    const user = userEvent.setup();
+  it("offers one primary Approve with passkey, a secondary Reject and a Comment / Discuss toggle, with no radio choice", async () => {
     view(open);
-    expect(await screen.findByRole("textbox", { name: "Message" })).toBeInTheDocument();
-    expect(await primary(/^Discuss more \(.+\)$/)).toBeEnabled();
-    await user.click(await choice("Approve"));
-    expect(screen.getByRole("textbox", { name: "Note (optional)" })).toBeInTheDocument();
-    const approveButton = await primary(/^Approve with passkey \(.+\)$/);
-    expect(approveButton.querySelector("svg.icon-key-round")).not.toBeNull();
-    await user.click(await choice("Reject"));
-    expect(screen.getByRole("textbox", { name: "Reason (optional)" })).toBeInTheDocument();
-    const rejectButton = await primary(/^Confirm Reject \(.+\)$/);
-    expect(rejectButton.querySelector("svg.icon-key-round")).toBeNull();
+    const approve = await button("Approve with passkey");
+    expect(approve.querySelector("svg.icon-key-round")).not.toBeNull();
+    expect(approve).toHaveAttribute("data-variant", "default");
+    const reject = await button("Reject");
+    expect(reject).toHaveAttribute("data-variant", "outline");
+    expect(await button("Comment / Discuss")).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(screen.queryByRole("radiogroup")).toBeNull();
+    // Exactly one primary call to action while the composer is closed.
+    expect(screen.getAllByTestId("decision-primary-cta")).toHaveLength(1);
+    expect(screen.queryByRole("textbox")).toBeNull();
   });
 
-  it("presses the button for the choice on Mod+Enter and never on plain Enter", async () => {
+  it("approves in one click with the passkey, sending the digest of the shown preview", async () => {
     const user = userEvent.setup();
     view(open);
-    await user.click(await choice("Approve"));
-    await primary(/^Approve with passkey/);
-    const box = screen.getByRole("textbox", { name: "Note (optional)" });
-    await user.type(box, "{Enter}");
-    expect(api.challengeDecisionAction).not.toHaveBeenCalled();
-    await user.type(box, "{Control>}{Enter}{/Control}");
+    await waitFor(async () => expect(await button("Approve with passkey")).toBeEnabled());
+    await user.click(await button("Approve with passkey"));
     await waitFor(() => expect(api.approveDecisionAction).toHaveBeenCalledOnce());
-    expect(api.approveDecisionAction).toHaveBeenCalledWith("action", expect.objectContaining({ payload_sha256: "payload" }));
+    expect(signPasskeyChallenge).toHaveBeenCalledOnce();
+    expect(api.approveDecisionAction).toHaveBeenCalledWith("action", expect.objectContaining({ payload_sha256: "payload", preview_sha256: change.sha256 }));
+    expect(api.rejectDecisionAction).not.toHaveBeenCalled();
   });
 
-  it("rejects from Confirm Reject without a passkey", async () => {
+  it("rejects in one click without a passkey", async () => {
     const user = userEvent.setup();
     view(open);
-    await user.click(await choice("Reject"));
-    await user.click(await primary(/^Confirm Reject/));
+    await waitFor(async () => expect(await button("Reject")).toBeEnabled());
+    await user.click(await button("Reject"));
     await waitFor(() => expect(api.rejectDecisionAction).toHaveBeenCalledWith("action"));
     expect(signPasskeyChallenge).not.toHaveBeenCalled();
+    expect(api.approveDecisionAction).not.toHaveBeenCalled();
   });
 
-  it("Discuss more on an empty box focuses the composer and sends nothing; with text it sends the message", async () => {
+  it("opens the composer from Comment / Discuss; an empty send focuses it, a written one sends the message", async () => {
     const user = userEvent.setup();
     view(open);
-    await user.click(await primary(/^Discuss more/));
-    expect(screen.getByRole("textbox", { name: "Message" })).toHaveFocus();
+    await user.click(await button("Comment / Discuss"));
+    expect(screen.getByRole("button", { name: "Comment / Discuss" })).toHaveAttribute("aria-expanded", "true");
+    const box = screen.getByRole("textbox", { name: "Message" });
+    expect(screen.getAllByTestId("decision-primary-cta")).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "Send comment" }));
+    expect(box).toHaveFocus();
     expect(api.answerDecisionRequest).not.toHaveBeenCalled();
-    await user.type(screen.getByRole("textbox", { name: "Message" }), "Is CI green yet?");
-    await user.click(screen.getByRole("button", { name: /^Discuss more/ }));
+    await user.type(box, "Is CI green yet?");
+    await user.click(screen.getByRole("button", { name: "Send comment" }));
     await waitFor(() => expect(api.answerDecisionRequest).toHaveBeenCalledOnce());
     expect(api.answerDecisionRequest).toHaveBeenCalledWith("request", expect.objectContaining({ text: "Is CI green yet?" }));
     expect(api.answerDecisionRequest.mock.calls[0]![1].option).toBeUndefined();
+    expect(api.approveDecisionAction).not.toHaveBeenCalled();
   });
 
-  it("keeps the unsent composer text across an unmount until it is sent or discarded", async () => {
+  it("sends the comment on Mod+Enter and never approves from the composer", async () => {
+    const user = userEvent.setup();
+    view(open);
+    await user.click(await button("Comment / Discuss"));
+    const box = screen.getByRole("textbox", { name: "Message" });
+    await user.type(box, "Looks fine{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(api.answerDecisionRequest).toHaveBeenCalledOnce());
+    expect(api.challengeDecisionAction).not.toHaveBeenCalled();
+    expect(api.approveDecisionAction).not.toHaveBeenCalled();
+  });
+
+  it("keeps the unsent comment across an unmount, with the composer open, until it is sent or discarded", async () => {
     const user = userEvent.setup();
     const { unmount } = view(open);
-    await user.type(await screen.findByRole("textbox", { name: "Message" }), "half a thought");
+    await user.click(await button("Comment / Discuss"));
+    await user.type(screen.getByRole("textbox", { name: "Message" }), "half a thought");
     unmount();
     view(open);
     expect(await screen.findByRole("textbox", { name: "Message" })).toHaveValue("half a thought");
+    expect(screen.getByRole("button", { name: "Comment / Discuss" })).toHaveAttribute("aria-expanded", "true");
   });
 
-  describe("the Approve / Reject choice is an unsent input (CHE-3509)", () => {
-    it.each(["Approve", "Reject"])("keeps %s across an unmount and sends nothing by itself", async (name) => {
-      const user = userEvent.setup();
-      const { unmount } = view(open);
-      await user.click(await choice(name));
-      unmount();
-      view(open);
-      expect(await choice(name)).toHaveAttribute("aria-checked", "true");
-      expect(api.approveDecisionAction).not.toHaveBeenCalled();
-      expect(api.rejectDecisionAction).not.toHaveBeenCalled();
-      expect(signPasskeyChallenge).not.toHaveBeenCalled();
-    });
-
-    it("keeps the choice after a failed reject, then clears it once the decision is recorded", async () => {
-      api.rejectDecisionAction.mockRejectedValueOnce(new Error("offline"));
-      const user = userEvent.setup();
-      const first = view(open);
-      await user.click(await choice("Reject"));
-      await user.click(await primary(/^Confirm Reject/));
-      await waitFor(() => expect(api.rejectDecisionAction).toHaveBeenCalledOnce());
-      first.unmount();
-      const second = view(open);
-      expect(await choice("Reject")).toHaveAttribute("aria-checked", "true");
-      second.unmount();
-
-      view(decided("rejected"));
-      expect(useDecisionAnswerDraftStore.getState().getDraft("request")).toBeUndefined();
-    });
-
-    it("a second tap on the kept choice clears it for good", async () => {
-      const user = userEvent.setup();
-      const { unmount } = view(open);
-      await user.click(await choice("Reject"));
-      await user.click(await choice("Reject"));
-      unmount();
-      view(open);
-      expect(await choice("Reject")).toHaveAttribute("aria-checked", "false");
-    });
+  it("offers a person who may not approve Reject and Comment / Discuss only", async () => {
+    memberRole.current = "member";
+    view(open);
+    expect(await button("Reject")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Approve with passkey" })).toBeNull();
+    expect(screen.queryByTestId("decision-primary-cta")).toBeNull();
   });
 
   describe("decided cards collapse to one block with the state as icon and word", () => {
@@ -267,6 +242,8 @@ describe("DecisionRequestCard direction B v9", () => {
       expect(screen.getByTestId("decision-request-meta")).toHaveTextContent("x99-claude-gstack");
       expect(screen.queryByRole("radiogroup")).toBeNull();
       expect(screen.queryByTestId("decision-request-answer")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Approve with passkey" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Reject" })).toBeNull();
     });
 
     it("renders the open state without a fold", async () => {
@@ -275,5 +252,41 @@ describe("DecisionRequestCard direction B v9", () => {
       expect(screen.queryByTestId("decision-request-fold-toggle")).toBeNull();
       expect(screen.queryByTestId("decision-request-effect")).toBeNull();
     });
+  });
+
+  // CHE-13005: a card whose action already left pending never shows a live Approve or Reject, whatever the card state says.
+  describe("action buttons lock once the action is not pending", () => {
+    it.each([
+      ["executed", "open"],
+      ["failed", "open"],
+      ["rejected", "open"],
+      ["expired", "open"],
+      ["executed", "answered"],
+    ])("an %s action on a %s card has no Approve, no Reject and no composer", async (state, cardState) => {
+      api.getDecisionActionOutcome.mockResolvedValue({ id: "action", state });
+      view({ ...open, state: cardState as never, action: { ...action, state: state as never, config_change: undefined } });
+      await waitFor(() => expect(api.getDecisionActionOutcome).toHaveBeenCalled());
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(screen.queryByRole("button", { name: "Approve with passkey" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Reject" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Comment / Discuss" })).toBeNull();
+      expect(screen.queryByTestId("decision-action-approve")).toBeNull();
+    });
+
+    it("hides the standalone Approve and Reject when the card reports the action as applied but the outcome read lags", async () => {
+      api.getDecisionActionOutcome.mockResolvedValue({ id: "action", state: "pending" });
+      view({ ...open, state: "open", action: { ...action, state: "executed" as never, config_change: undefined } });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(screen.queryByTestId("decision-action-approve")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Reject" })).toBeNull();
+    });
+  });
+
+  it("never shows a raw id or action slug on a closed card, even with no issue identifier", async () => {
+    view({ ...decided("executed"), issue_identifier: "", issue_title: "", issue_id: "0a1b2c3d-1111-4222-8333-444455556666" });
+    await userEvent.setup().click(screen.getByTestId("decision-request-fold-toggle"));
+    const text = screen.getByTestId("decision-request-card").textContent ?? "";
+    expect(text).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/);
+    expect(text).not.toContain("workspace.context.set");
   });
 });

@@ -227,6 +227,8 @@ export function DecisionActionApproval({
     }
   };
 
+  // The surrounding card already reports the action as decided (applied, rejected, expired...): no Approve or Reject on it.
+  const decidedElsewhere = !!state && state !== "pending";
   const previewRefused = refusedPreview !== undefined && refusedPreview === (previewSha256 ?? "");
   // A `preview_required` refusal belongs to the preview it answered; a different preview starts clean.
   const refusal = view.step === "refused" && (view.code !== "preview_required" || previewRefused) ? view.code : undefined;
@@ -283,7 +285,7 @@ export function DecisionActionApproval({
       {!canApprove && <p data-testid="decision-action-owner-note" className="text-caption text-muted-foreground">{t(($) => $.decision_action.owner_only)}</p>}
       {view.step === "retry" && <p role="alert" className="text-caption text-destructive">{t(($) => $.decision_action.error)}</p>}
       {view.step === "reject_retry" && <p role="alert" className="text-caption text-destructive">{t(($) => $.decision_action.reject_error)}</p>}
-      {!hideControls && <div className="flex flex-wrap gap-2">
+      {!hideControls && !decidedElsewhere && <div className="flex flex-wrap gap-2">
         {mayApprove && (
           <Button size="sm" data-testid="decision-action-approve" onClick={approve} disabled={approveOff || view.step === "busy" || view.step === "rejecting"}>
             {view.step === "busy" ? t(($) => $.decision_action.waiting) : t(($) => $.decision_action.approve)}
