@@ -45,7 +45,7 @@
     "host-token": 1
   },
   "server/cmd/multica/cmd_agent_decision_brief.go": {
-    "person-name": 8
+    "person-name": 7
   },
   "server/cmd/multica/cmd_decision.go": {
     "person-name": 1
