@@ -19,14 +19,42 @@ const change: DecisionConfigChange = {
 };
 
 const open = (value = change) => renderWithI18n(<ConfigChangeViewer change={value} />);
+// The raw value sits behind one collapsed Technical details toggle; Show full is inside it.
+const showFull = async (user: ReturnType<typeof userEvent.setup>) => {
+  await user.click(screen.getByRole("button", { name: "Technical details" }));
+  await user.click(screen.getByRole("button", { name: "Show full" }));
+};
 
 describe("ConfigChangeViewer", () => {
   it("names the field, the target and the size of the change", () => {
     open();
     const viewer = screen.getByTestId("config-change-viewer");
     expect(viewer).toHaveTextContent("Workflow step instructions");
-    expect(viewer).toHaveTextContent("wf-1");
+    expect(viewer).toHaveTextContent("Workflow: Production flow");
     expect(viewer).toHaveTextContent("+2 −1");
+    // The raw target id is technical: it shows only after Technical details opens.
+    expect(viewer).not.toHaveTextContent("wf-1");
+  });
+
+  it("names the target from the server's target_name and keeps its id and digest behind Technical details", async () => {
+    const user = userEvent.setup();
+    open({ ...change, field: "workspace.delegated_writes", meta: { target_name: "Acme" } });
+    expect(screen.getByTestId("config-change-target")).toHaveTextContent("Target: Acme");
+    const viewer = screen.getByTestId("config-change-viewer");
+    expect(viewer).not.toHaveTextContent("wf-1");
+    expect(viewer).not.toHaveTextContent("a".repeat(64));
+    const toggle = screen.getByRole("button", { name: "Technical details" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(toggle);
+    expect(viewer).toHaveTextContent("wf-1");
+    expect(viewer).toHaveTextContent("a".repeat(64));
+  });
+
+  it("draws no row for a line that is blank on both sides", () => {
+    open({ ...change, diff: [{ old_start: 1, new_start: 1, lines: ["+", "+   ", "-", "+real line"] }], after: "real line" });
+    const rows = within(screen.getByRole("list", { name: "Changes to Workflow step instructions" })).getAllByRole("listitem");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveTextContent("real line");
   });
 
   it("shows only the changed rows on open: old value struck through, new value in a chip, no context line", () => {
@@ -57,8 +85,10 @@ describe("ConfigChangeViewer", () => {
     expect(row.querySelector("ins")).toBeNull();
   });
 
-  it("does not show the result until Show full is pressed", () => {
+  it("does not show the result until Show full is pressed", async () => {
+    const user = userEvent.setup();
     open();
+    await user.click(screen.getByRole("button", { name: "Technical details" }));
     expect(screen.getByRole("button", { name: "Show full" })).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("region", { name: "Result after approval" })).toBeNull();
   });
@@ -66,7 +96,7 @@ describe("ConfigChangeViewer", () => {
   it("opens the full value as written, with no − or + marks, and closes it again", async () => {
     const user = userEvent.setup();
     open();
-    await user.click(screen.getByRole("button", { name: "Show full" }));
+    await showFull(user);
     const region = screen.getByRole("region", { name: "Result after approval" });
     expect(region).toHaveAttribute("tabindex", "0");
     expect(region.textContent).toBe("keep\nnew line\nadded line");
@@ -81,7 +111,7 @@ describe("ConfigChangeViewer", () => {
   ] as const)("renders a %s result in Show full", async (diff_kind, after, text) => {
     const user = userEvent.setup();
     open({ ...change, diff_kind, after });
-    await user.click(screen.getByRole("button", { name: "Show full" }));
+    await showFull(user);
     expect(screen.getByRole("region", { name: "Result after approval" }).textContent).toBe(text);
   });
 
@@ -89,7 +119,7 @@ describe("ConfigChangeViewer", () => {
     const user = userEvent.setup();
     const evil = '<img src=x onerror="alert(1)"> **bold**';
     const { container } = open({ ...change, diff: [{ old_start: 1, new_start: 1, lines: ["-a", `+${evil}`] }], after: evil });
-    await user.click(screen.getByRole("button", { name: "Show full" }));
+    await showFull(user);
     expect(container.querySelector("img")).toBeNull();
     expect(screen.getByRole("region", { name: "Result after approval" }).textContent).toBe(evil);
   });
@@ -147,7 +177,7 @@ describe("ConfigChangeViewer", () => {
     const long = "x".repeat(10_000);
     open({ ...change, diff: [{ old_start: 1, new_start: 1, lines: [`-${long}`, `+${long}y`] }], after: `${long}y` });
     expect(screen.getByRole("list", { name: "Changes to Workflow step instructions" })).toHaveClass("overflow-auto", "break-words");
-    await user.click(screen.getByRole("button", { name: "Show full" }));
+    await showFull(user);
     expect(screen.getByRole("region", { name: "Result after approval" })).toHaveClass("overflow-auto", "break-words");
   });
 
@@ -209,7 +239,7 @@ describe("ConfigChangeViewer", () => {
     const openFull = async (value: DecisionConfigChange) => {
       const user = userEvent.setup();
       open(value);
-      await user.click(screen.getByRole("button", { name: "Show full" }));
+      await showFull(user);
       return screen.getByRole("region", { name: "Result after approval" });
     };
     const text = ["intro", "# Alpha", "a1", "# Review exception", "until 14 Nov", "keep", "# Omega", "o1"];
@@ -333,7 +363,7 @@ describe("ConfigChangeViewer", () => {
       const user = userEvent.setup();
       open(batch);
       expect(screen.queryByRole("region", { name: "Result after approval" })).toBeNull();
-      await user.click(screen.getByRole("button", { name: "Show full" }));
+      await showFull(user);
       expect(screen.getByRole("region", { name: "Result after approval" })).toHaveTextContent("=== agent.instructions Planner ===");
     });
 

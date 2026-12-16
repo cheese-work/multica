@@ -343,3 +343,54 @@ func TestDelegatedWritesAuthorizeJudgesTheLiveSetting(test *testing.T) {
 		})
 	}
 }
+
+// CHE-13224: the approver reads named grants, never agent ids or dotted field keys.
+func TestDelegatedWritesLinesNameAgentsAndFields(test *testing.T) {
+	const known, gone = "6f1d8b0e-1111-4222-8333-444455556666", "7a2e9c1f-1111-4222-8333-444455556666"
+	cfg := DelegatedWritesConfig{AllowedAgents: []string{known, gone}, AllowedFields: []string{"workspace.context", "agent.instructions"}, RequiresHumanDecision: true}
+	lines := delegatedWritesLines(cfg, map[string]string{known: "Docs agent"})
+	want := []string{
+		"Agent may propose: Docs agent", "Agent may propose: Removed agent",
+		"Field may be proposed: Workspace context", "Field may be proposed: Agent instructions",
+		"A person decides every change",
+	}
+	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
+		test.Fatalf("lines = %q, want %q", lines, want)
+	}
+	for _, line := range lines {
+		if strings.Contains(line, known) || strings.Contains(line, "workspace.context") {
+			test.Fatalf("line %q shows a raw id or field key", line)
+		}
+	}
+	cfg.RequiresHumanDecision = false
+	if open := delegatedWritesLines(cfg, nil); open[len(open)-1] != "Changes apply without a person deciding" {
+		test.Fatalf("last line = %q", open[len(open)-1])
+	}
+}
+
+// CHE-13224: a pending request stored before the named lines existed shows them anyway, with the stored digest untouched.
+func TestStoredDelegatedWritesPreviewIsNamedOnTheCard(test *testing.T) {
+	fixture := newProposalFixture(test)
+	before := DelegatedWritesConfig{AllowedAgents: []string{}, AllowedFields: []string{}, RequiresHumanDecision: true}
+	after := DelegatedWritesConfig{AllowedAgents: []string{fixture.agentID}, AllowedFields: []string{"workspace.context"}, RequiresHumanDecision: true}
+	preconditions, err := json.Marshal(map[string]any{"preview": map[string]any{"before": before, "after": after}})
+	if err != nil {
+		test.Fatal(err)
+	}
+	card := ConfigChangeCard{Field: delegatedWritesField, DiffKind: "json", SHA256: strings.Repeat("a", 64)}
+	testHandler.nameStoredDelegatedWrites(context.Background(), db.DecisionAction{WorkspaceID: parseUUID(testWorkspaceID), Preconditions: preconditions}, &card)
+	if card.DiffKind != "lines" || card.SHA256 != strings.Repeat("a", 64) {
+		test.Fatalf("kind %q, digest %q; want lines and the stored digest", card.DiffKind, card.SHA256)
+	}
+	var shown []string
+	for _, hunk := range card.Diff {
+		shown = append(shown, hunk.Lines...)
+	}
+	text := strings.Join(shown, "\n")
+	if !strings.Contains(text, "+Agent may propose: "+fixture.agentName) || !strings.Contains(text, "+Field may be proposed: Workspace context") {
+		test.Fatalf("diff does not name the grants:\n%s", text)
+	}
+	if strings.Contains(text, fixture.agentID) || strings.Contains(text, "workspace.context") {
+		test.Fatalf("diff still shows a raw id or field key:\n%s", text)
+	}
+}

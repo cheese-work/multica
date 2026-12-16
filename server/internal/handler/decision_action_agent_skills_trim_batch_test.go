@@ -553,8 +553,8 @@ func TestAgentSkillsTrimBatchProposalToPasskeyFlow(test *testing.T) {
 		if view.Action == nil || view.Action.ActionType != decisionaction.AgentSkillsTrimBatch {
 			test.Fatalf("unexpected proposal view: %+v", view)
 		}
-		if !strings.Contains(view.Ask, "**Before → after**") || !strings.Contains(view.Ask, "```diff\n") {
-			test.Fatalf("proposal ask lacks diff preview:\n%s", view.Ask)
+		if strings.Contains(view.Ask, "**Before → after**") || strings.Contains(view.Ask, "**Parameters**") {
+			test.Fatalf("proposal ask repeats the card preview:\n%s", view.Ask)
 		}
 
 		card := act.cardAction(test)

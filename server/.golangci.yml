@@ -10,7 +10,10 @@
 version: "2"
 
 run:
-  timeout: 10m
+  # CHE-13224: a pull request that changes the handler package or the generated queries lints in 7 to 11 minutes on the
+  # hosted runner, so 10 minutes failed some runs with "Timeout exceeded" and 0 issues. 20 minutes leaves room; a real
+  # finding still fails the job.
+  timeout: 20m
 
 linters:
   default: standard # errcheck, govet, ineffassign, staticcheck, unused

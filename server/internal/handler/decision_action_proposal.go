@@ -328,12 +328,7 @@ func (handler *Handler) ProposeDecisionAction(writer http.ResponseWriter, reques
 		return
 	}
 	body.Reason = cleanProposalReason(body.Reason)
-	change := handler.proposalChange(request.Context(), issue, agentID, recipient, draft)
-	ask, err := composeProposalAsk(uuidToString(issue.ID), draft, change, body.Reason)
-	if err != nil {
-		writeError(writer, http.StatusInternalServerError, "failed to compose proposal")
-		return
-	}
+	ask := composeProposalAsk(uuidToString(issue.ID), draft, body.Reason)
 	if len(ask) > maxCommentContentBytes {
 		writeError(writer, http.StatusBadRequest, "reason is too long")
 		return

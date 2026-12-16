@@ -1,4 +1,6 @@
 import { useId, useState } from "react";
+import { ChevronDown } from "@multica/ui/icons";
+import { cn } from "@multica/ui/lib/utils";
 import { countDiffLines } from "@multica/core/issues/decision-artifacts";
 import { workflowStepTarget } from "@multica/core/issues/decision-action-preview";
 import type { DecisionConfigChange } from "@multica/core/types";
@@ -168,14 +170,17 @@ function BatchItemList({ items, fieldLabel }: { items: BatchItem[]; fieldLabel: 
 /**
  * The "you are approving" viewer for a config change (design direction B v9). It shows what the server
  * stored as the preview: the field, the target, the changed rows only (old struck through, new in a
- * chip; `DiffRows`, built on the same hunks as the artifact viewer) and a Show full button that opens
+ * chip; `DiffRows`, built on the same hunks as the artifact viewer). The target shows by name, never by id.
+ * One collapsed Technical details toggle holds the raw ids, the digest and a Show full button that opens
  * the value that will be written, only the changed section when the server scoped one (CHE-5703),
  * with no − or + marks. Everything is rendered as text.
  */
 export function ConfigChangeViewer({ change }: { change: DecisionConfigChange }) {
   const { t } = useT("chat");
   const fullId = useId();
+  const technicalId = useId();
   const [showFull, setShowFull] = useState(false);
+  const [showTechnical, setShowTechnical] = useState(false);
 
   const fieldLabel = (name: string): string => {
     switch (name) {
@@ -188,6 +193,7 @@ export function ConfigChangeViewer({ change }: { change: DecisionConfigChange })
       case "workspace.routing_agent": return t(($) => $.decision.config_change.field_workspace_routing_agent);
       case "workspace.delegated_writes": return t(($) => $.decision.config_change.field_workspace_delegated_writes);
       case "agent.skills": return t(($) => $.decision.config_change.field_agent_skills);
+      case "agent.skills_trim_batch": return t(($) => $.decision.config_change.field_agent_skills_trim_batch);
       case "workspace.settings": return t(($) => $.decision.config_change.field_workspace_settings);
       case "config.batch_delete": return t(($) => $.decision.config_change.field_config_batch_delete);
       case "config.batch_write": return t(($) => $.decision.config_change.field_config_batch_write);
@@ -200,6 +206,8 @@ export function ConfigChangeViewer({ change }: { change: DecisionConfigChange })
   const { added, removed } = countDiffLines(change.diff);
   const counts = serverCounts(change.meta);
   const number = new Intl.NumberFormat();
+  // The server names the single target from its live row; a change it could not name shows no target line, never the raw id.
+  const targetName = typeof change.meta?.target_name === "string" ? change.meta.target_name.trim() : "";
   return (
     <div data-testid="config-change-viewer" className="space-y-2 rounded-lg border border-surface-border p-2.5 text-label">
       <div className="space-y-0.5">
@@ -208,11 +216,11 @@ export function ConfigChangeViewer({ change }: { change: DecisionConfigChange })
           <p data-testid="config-change-batch-count" className="text-caption text-muted-foreground">
             {t(($) => $.decision.config_change.batch_count, { count: items.length })}
           </p>
-        ) : (
-          <p className="break-all text-caption text-muted-foreground">
-            {t(($) => $.decision.config_change.target)}: <code className="font-mono">{change.target_id}</code>
+        ) : targetName ? (
+          <p data-testid="config-change-target" className="break-words text-caption text-muted-foreground">
+            {t(($) => $.decision.config_change.target)}: <span className="font-semibold text-foreground">{targetName}</span>
           </p>
-        )}
+        ) : null}
         {stepTarget && (
           <>
             <p data-testid="config-change-workflow" className="break-all text-caption text-muted-foreground">
@@ -250,23 +258,52 @@ export function ConfigChangeViewer({ change }: { change: DecisionConfigChange })
       {/* ui-pattern-ref: allow inline disclosure toggle (aria-expanded) matching the card Details link; Button has no text-disclosure variant */}
       <button
         type="button"
-        aria-expanded={showFull}
-        aria-controls={fullId}
-        onClick={() => setShowFull((open) => !open)}
-        className="inline-flex min-h-9 items-center rounded-lg border border-surface-border px-3 text-label font-semibold hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
+        aria-expanded={showTechnical}
+        aria-controls={technicalId}
+        onClick={() => setShowTechnical((open) => !open)}
+        className="inline-flex min-h-9 items-center gap-1 text-label text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       >
-        {showFull ? t(($) => $.decision.config_change.hide_full) : t(($) => $.decision.config_change.show_full)}
+        <ChevronDown className={cn("size-4 transition-transform duration-200 motion-reduce:transition-none", !showTechnical && "-rotate-90")} aria-hidden />
+        <span className="font-medium">{t(($) => $.decision.config_change.technical_details)}</span>
       </button>
-      <div id={fullId} hidden={!showFull}>
-        {showFull && (
-          <div
-            role="region"
-            tabIndex={0}
-            aria-label={t(($) => $.decision.config_change.result_region)}
-            className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-surface-border bg-surface px-3 py-2.5 font-mono text-caption focus-visible:outline-2 focus-visible:outline-ring"
-          >
-            {resultText(change)}
-          </div>
+      <div id={technicalId} hidden={!showTechnical} className="space-y-2">
+        {showTechnical && (
+          <>
+            <dl className="space-y-0.5 break-all text-caption text-muted-foreground">
+              {!items && (
+                <div>
+                  <dt className="inline">{t(($) => $.decision.config_change.target_id)}: </dt>
+                  <dd className="inline"><code className="font-mono">{change.target_id}</code></dd>
+                </div>
+              )}
+              <div>
+                <dt className="inline">{t(($) => $.decision.config_change.digest)}: </dt>
+                <dd className="inline"><code className="font-mono">{change.sha256}</code></dd>
+              </div>
+            </dl>
+            {/* ui-pattern-ref: allow inline disclosure toggle (aria-expanded) matching the card Details link; Button has no text-disclosure variant */}
+            <button
+              type="button"
+              aria-expanded={showFull}
+              aria-controls={fullId}
+              onClick={() => setShowFull((open) => !open)}
+              className="inline-flex min-h-9 items-center rounded-lg border border-surface-border px-3 text-label font-semibold hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              {showFull ? t(($) => $.decision.config_change.hide_full) : t(($) => $.decision.config_change.show_full)}
+            </button>
+            <div id={fullId} hidden={!showFull}>
+              {showFull && (
+                <div
+                  role="region"
+                  tabIndex={0}
+                  aria-label={t(($) => $.decision.config_change.result_region)}
+                  className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-surface-border bg-surface px-3 py-2.5 font-mono text-caption focus-visible:outline-2 focus-visible:outline-ring"
+                >
+                  {resultText(change)}
+                </div>
+              )}
+            </div>
+          </>
         )}
       </div>
     </div>
