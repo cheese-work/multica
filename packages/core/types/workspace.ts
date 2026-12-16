@@ -10,6 +10,43 @@ export interface WorkspaceRepo {
   sparse_paths?: string[];
 }
 
+/**
+ * What the server enforces after every precedence rule (CHE-12636), so a
+ * reader never infers it from `settings`. Absent on an older server.
+ */
+export interface EffectiveRunGuards {
+  runaway_mode: string;
+  run_budget_mode: string;
+  weekly_run_guard_mode: string;
+  weekly_max_runs: number;
+  stop_loss_mode: string;
+  stop_loss_runs: number;
+  stop_loss_tokens: number;
+}
+
+/**
+ * Fields of `settings.wip_cap` a patch may name (CHE-13096). Named fields
+ * overwrite; absent fields keep the value stored now.
+ */
+export interface WorkspaceWipCapPatch {
+  /** Per-owner limit L, 0 to 50; 0 turns the cap off. */
+  limit?: number;
+  exclude_coordinators?: boolean;
+  urgent_bypass?: boolean;
+  finish_first?: boolean;
+  /** Finish-first: minutes a run waits before it outranks started work. 1 to 99999. */
+  max_wait_minutes?: number;
+}
+
+/** Fields of `settings.wip_decay` a patch may name (CHE-13096). */
+export interface WorkspaceWipDecayPatch {
+  mode?: "off" | "shadow" | "act";
+  /** Hours above 0, at most 720. */
+  in_progress_hours?: number;
+  blocked_hours?: number;
+  long_statuses?: string[];
+}
+
 export interface Workspace {
   id: string;
   name: string;
@@ -26,6 +63,7 @@ export interface Workspace {
   created_at: string;
   updated_at: string;
   pinned_at?: string | null;
+  effective_run_guards?: EffectiveRunGuards;
 }
 
 /**

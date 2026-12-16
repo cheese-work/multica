@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -206,6 +207,12 @@ func TestGitHubBotIdentity_UsesBotUserIDNotAppID(t *testing.T) {
 
 func TestCreateRepositoriesInstallationToken_MultiRepo(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			// Installation permissions are unreadable here; the mint still
+			// proceeds and asks for every optional permission.
+			http.NotFound(w, r)
+			return
+		}
 		var req struct {
 			Repositories []string `json:"repositories"`
 		}
@@ -229,9 +236,107 @@ func TestCreateRepositoriesInstallationToken_MultiRepo(t *testing.T) {
 	githubAPIBase = srv.URL
 	t.Cleanup(func() { githubAPIBase = prevBase })
 
-	tok, err := createRepositoriesInstallationToken(context.Background(), "jwt", 101, "multica-ai", []string{"multica", "multica-cloud"})
+	tok, err := createRepositoriesInstallationToken(context.Background(), "jwt", 101, "multica-ai", []string{"multica", "multica-cloud"}, managedAgentTokenOptionalPermissions)
 	if err != nil || tok != "ghs_multi_repo_token" {
 		t.Fatalf("createRepositoriesInstallationToken = (%q, %v)", tok, err)
+	}
+}
+
+// The multi-repository path passes on the optional permissions the
+// installation grants, falls back to core plus issues write when the
+// installation cannot be read, and retries with the core set when GitHub
+// still refuses the request as ungranted.
+func TestCreateRepositoriesInstallationToken_RequestsGrantedPermissions(t *testing.T) {
+	core := map[string]string{"contents": "write", "pull_requests": "write", "metadata": "read"}
+	with := func(extra map[string]string) map[string]string {
+		out := map[string]string{}
+		for k, v := range core {
+			out[k] = v
+		}
+		for k, v := range extra {
+			out[k] = v
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name         string
+		installGet   int // status for GET /app/installations/101
+		granted      map[string]string
+		refuseIssues bool
+		want         []map[string]string
+	}{
+		{
+			name:       "checks and actions granted, issues not",
+			installGet: http.StatusOK,
+			granted:    with(map[string]string{"actions": "read", "checks": "read", "statuses": "read"}),
+			want:       []map[string]string{with(map[string]string{"actions": "read", "checks": "read", "statuses": "read"})},
+		},
+		{
+			name:       "actions write passed on",
+			installGet: http.StatusOK,
+			granted:    with(map[string]string{"issues": "write", "actions": "write", "checks": "read", "statuses": "read", "workflows": "write"}),
+			want:       []map[string]string{with(map[string]string{"issues": "write", "actions": "write", "checks": "read", "statuses": "read"})},
+		},
+		{
+			name:       "everything but actions",
+			installGet: http.StatusOK,
+			granted:    with(map[string]string{"issues": "write", "checks": "read", "statuses": "read"}),
+			want:       []map[string]string{with(map[string]string{"issues": "write", "checks": "read", "statuses": "read"})},
+		},
+		{
+			name:       "installation unreadable, issues granted",
+			installGet: http.StatusInternalServerError,
+			want:       []map[string]string{with(map[string]string{"issues": "write"})},
+		},
+		{
+			name:         "installation unreadable, issues refused",
+			installGet:   http.StatusInternalServerError,
+			refuseIssues: true,
+			want:         []map[string]string{with(map[string]string{"issues": "write"}), core},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requested []map[string]string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodGet && r.URL.Path == "/app/installations/101" {
+					w.WriteHeader(tc.installGet)
+					_ = json.NewEncoder(w).Encode(map[string]any{"permissions": tc.granted})
+					return
+				}
+				var req struct {
+					Permissions map[string]string `json:"permissions"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				requested = append(requested, req.Permissions)
+				if tc.refuseIssues && req.Permissions["issues"] != "" {
+					w.WriteHeader(http.StatusUnprocessableEntity)
+					_ = json.NewEncoder(w).Encode(map[string]any{"message": "The permissions requested are not granted to this installation."})
+					return
+				}
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"token": "ghs_multi",
+					"repositories": []map[string]any{
+						{"name": "multica", "owner": map[string]any{"login": "multica-ai"}},
+						{"name": "multica-cloud", "owner": map[string]any{"login": "multica-ai"}},
+					},
+				})
+			}))
+			defer srv.Close()
+
+			prevBase := githubAPIBase
+			githubAPIBase = srv.URL
+			t.Cleanup(func() { githubAPIBase = prevBase })
+
+			tok, err := createRepositoriesInstallationToken(context.Background(), "jwt", 101, "multica-ai", []string{"multica", "multica-cloud"}, managedAgentTokenOptionalPermissions)
+			if err != nil || tok != "ghs_multi" {
+				t.Fatalf("createRepositoriesInstallationToken = (%q, %v)", tok, err)
+			}
+			if !reflect.DeepEqual(requested, tc.want) {
+				t.Fatalf("token requests: got %v want %v", requested, tc.want)
+			}
+		})
 	}
 }
 
@@ -389,4 +494,55 @@ func stubGitHubOwnership(t *testing.T, serve http.HandlerFunc) {
 	oldAPI, oldOAuth := githubAPIBase, githubOAuthBase
 	githubAPIBase, githubOAuthBase = srv.URL, srv.URL
 	t.Cleanup(func() { githubAPIBase, githubOAuthBase = oldAPI, oldOAuth })
+}
+
+func TestWorkspaceCommitAuthorAppLegacy(t *testing.T) {
+	cases := map[string]struct {
+		settings json.RawMessage
+		want     bool
+	}{
+		"nil":       {nil, false},
+		"empty":     {json.RawMessage(`{}`), false},
+		"malformed": {json.RawMessage(`{bad`), false},
+		"off":       {json.RawMessage(`{"commit_author_app":false}`), false},
+		"on":        {json.RawMessage(`{"commit_author_app":true}`), true},
+		"non-bool":  {json.RawMessage(`{"commit_author_app":"yes"}`), false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := workspaceCommitAuthorAppLegacy(tc.settings); got != tc.want {
+				t.Fatalf("workspaceCommitAuthorAppLegacy(%s) = %v, want %v", tc.settings, got, tc.want)
+			}
+			// The legacy flag never changes the claim mode itself.
+			if got := workspaceAgentGitIdentityMode(tc.settings); got != AgentGitIdentityModeHost {
+				t.Fatalf("workspaceAgentGitIdentityMode(%s) = %q, want host", tc.settings, got)
+			}
+		})
+	}
+}
+
+func TestClaimGitIdentity(t *testing.T) {
+	t.Setenv("GITHUB_APP_SLUG", "")
+	cases := []struct {
+		name       string
+		settings   json.RawMessage
+		wantMode   string
+		wantBotSet bool
+	}{
+		{"no settings", nil, AgentGitIdentityModeHost, false},
+		{"commit_author_app off", json.RawMessage(`{"commit_author_app":false}`), AgentGitIdentityModeHost, false},
+		{"legacy commit_author_app keeps host mode but carries the bot identity", json.RawMessage(`{"commit_author_app":true}`), AgentGitIdentityModeHost, true},
+		{"explicit bot", json.RawMessage(`{"agent_git_identity_mode":"bot"}`), AgentGitIdentityModeBot, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mode, name, email := claimGitIdentity(context.Background(), tc.settings)
+			if mode != tc.wantMode {
+				t.Fatalf("mode = %q, want %q", mode, tc.wantMode)
+			}
+			if (name != "" && email != "") != tc.wantBotSet || (name == "") != (email == "") {
+				t.Fatalf("bot identity = (%q, %q), want set=%v", name, email, tc.wantBotSet)
+			}
+		})
+	}
 }

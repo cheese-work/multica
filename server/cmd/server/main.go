@@ -27,6 +27,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/inbox"
 	"github.com/multica-ai/multica/server/internal/integrations/ghstack"
 	"github.com/multica-ai/multica/server/internal/integrations/wecom"
+	"github.com/multica-ai/multica/server/internal/issueworkflow"
 	"github.com/multica-ai/multica/server/internal/logger"
 	"github.com/multica-ai/multica/server/internal/maintenance"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
@@ -282,6 +283,12 @@ func holdBeforeShutdown(sig os.Signal, signals <-chan os.Signal, duration time.D
 			"configured_duration", duration.String(),
 		)
 	}
+}
+
+// mcpPublicEnabled reports whether the public MCP gateway and its OAuth 2.1
+// authorization server are mounted. Default off (CHE-12511).
+func mcpPublicEnabled() bool {
+	return envBool("MULTICA_MCP_ENABLED", false)
 }
 
 func envBool(name string, def bool) bool {
@@ -648,6 +655,7 @@ func main() {
 	// so subscribers must be written first within the same synchronous event dispatch.
 	registerSubscriberListeners(bus, pool)
 	registerActivityListeners(bus, queries)
+	issueworkflow.RegisterOrphanedAtRunEndListener(bus, queries)
 	registerMachinePauseListeners(bus, queries)
 	registerNotificationListeners(bus, pool)
 	registerChatReplyNotifications(bus, broadcaster, &membershipChecker{queries: queries})
@@ -807,6 +815,8 @@ func main() {
 	registerAutopilotListeners(bus, autopilotSvc)
 	// A pending workflow switch applies when its issue's last live task ends (CHE-7669).
 	h.RegisterDeferredWorkflowSwitch(bus)
+	// Held WIP-cap runs wake when an issue leaves in_progress (CHE-12093).
+	h.RegisterWIPCapRelease(bus)
 	// A chained run that failed gets one retry, then blocks the issue (CHE-7675). After the switch: a pending switch wins.
 	h.RegisterChainedRunRetry(bus)
 	// A task's Steel browser leases end with the task (CHE-4734).
@@ -858,6 +868,7 @@ func main() {
 	// instead of a slot in the runtime sweep tick.
 	go runSourceContextSweeper(sweepCtx, taskSvc)
 	go runWebhookNonceSweeper(sweepCtx, queries)
+	go runGateEvaluationSweeper(sweepCtx, queries)
 	go h.RunElevationFenceSweeper(sweepCtx)
 	go h.RunRunBudgetHookSweeper(sweepCtx)
 	go h.RunSteerReplaySweeper(sweepCtx)
@@ -869,6 +880,7 @@ func main() {
 	}
 	go h.RunHandoffIntentSweeper(sweepCtx)
 	go h.RunGitHubRateResumeSweeper(sweepCtx)
+	go h.RunLivenessReconciler(sweepCtx)
 	go heartbeatScheduler.Run(sweepCtx)
 	go runAutopilotFailureMonitor(autopilotCtx, queries, bus, envFailureMonitorConfig())
 	if autopilotSvc.QuotaEnabled() {

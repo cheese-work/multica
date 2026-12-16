@@ -147,16 +147,16 @@ func workflowStepsAfterWith(ctx context.Context, queries *db.Queries, workflow d
 			return nil, invalidWorkflowSteps("invalid_params", "a step may not create a status")
 		}
 	}
-	steps, _, message, err := resolveStepInputs(ctx, queries, workflow.WorkspaceID, inputs, false)
+	live, err := issueworkflow.DecodeSteps(workflow.Steps)
+	if err != nil {
+		return nil, err
+	}
+	steps, _, message, err := resolveStepInputs(ctx, queries, workflow.WorkspaceID, inputs, false, live)
 	if err != nil {
 		return nil, err
 	}
 	if message != "" {
 		return nil, invalidWorkflowSteps("invalid_workflow", message)
-	}
-	live, err := issueworkflow.DecodeSteps(workflow.Steps)
-	if err != nil {
-		return nil, err
 	}
 	keepStoredEntry(steps, live)
 	keepStoredWaits(steps, inputs, live)

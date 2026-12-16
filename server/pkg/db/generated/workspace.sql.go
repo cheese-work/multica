@@ -235,22 +235,35 @@ func (q *Queries) DeleteWorkspace(ctx context.Context, id pgtype.UUID) error {
 }
 
 const getDaemonWorkspace = `-- name: GetDaemonWorkspace :one
-SELECT id, name
-FROM workspace
-WHERE id = $1
+SELECT w.id, w.name, w.updated_at,
+       COALESCE((
+           SELECT md5(COALESCE(string_agg(p.id::text || '@' || extract(epoch FROM p.updated_at)::text, ',' ORDER BY p.id), ''))
+           FROM runtime_profile p
+           WHERE p.workspace_id = w.id
+       ), '')::text AS runtime_profiles_version
+FROM workspace w
+WHERE w.id = $1
 `
 
 type GetDaemonWorkspaceRow struct {
-	ID   pgtype.UUID `json:"id"`
-	Name string      `json:"name"`
+	ID                     pgtype.UUID        `json:"id"`
+	Name                   string             `json:"name"`
+	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
+	RuntimeProfilesVersion string             `json:"runtime_profiles_version"`
 }
 
 // Workspace-scoped daemon tokens do not carry a user ID. This narrow lookup
-// lets them use the same endpoint without widening their token scope.
+// lets them use the same endpoint without widening their token scope. Returns
+// the same versions as ListDaemonWorkspaces.
 func (q *Queries) GetDaemonWorkspace(ctx context.Context, id pgtype.UUID) (GetDaemonWorkspaceRow, error) {
 	row := q.db.QueryRow(ctx, getDaemonWorkspace, id)
 	var i GetDaemonWorkspaceRow
-	err := row.Scan(&i.ID, &i.Name)
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.UpdatedAt,
+		&i.RuntimeProfilesVersion,
+	)
 	return i, err
 }
 
@@ -467,7 +480,12 @@ func (q *Queries) IncrementIssueCounter(ctx context.Context, id pgtype.UUID) (in
 }
 
 const listDaemonWorkspaces = `-- name: ListDaemonWorkspaces :many
-SELECT w.id, w.name
+SELECT w.id, w.name, w.updated_at,
+       COALESCE((
+           SELECT md5(COALESCE(string_agg(p.id::text || '@' || extract(epoch FROM p.updated_at)::text, ',' ORDER BY p.id), ''))
+           FROM runtime_profile p
+           WHERE p.workspace_id = w.id
+       ), '')::text AS runtime_profiles_version
 FROM member m
 JOIN workspace w ON w.id = m.workspace_id
 WHERE m.user_id = $1
@@ -476,8 +494,10 @@ ORDER BY w.id ASC
 `
 
 type ListDaemonWorkspacesRow struct {
-	ID   pgtype.UUID `json:"id"`
-	Name string      `json:"name"`
+	ID                     pgtype.UUID        `json:"id"`
+	Name                   string             `json:"name"`
+	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
+	RuntimeProfilesVersion string             `json:"runtime_profiles_version"`
 }
 
 // Daemons only need the membership set and display name to discover which
@@ -485,6 +505,12 @@ type ListDaemonWorkspacesRow struct {
 // narrow so the periodic consistency check never reads UI-only JSON/text
 // columns such as settings, repos, or context. A role this build does not
 // know is no membership (see GetMemberByUserAndWorkspace).
+//
+// updated_at and runtime_profiles_version let a reconnecting daemon skip
+// re-reading repos/settings and runtime profiles that have not changed
+// (MUL-11124). Every write to settings or repos bumps updated_at, and every
+// runtime profile write bumps its own updated_at. An empty profile set still
+// has a version (the md5 of ”).
 func (q *Queries) ListDaemonWorkspaces(ctx context.Context, userID pgtype.UUID) ([]ListDaemonWorkspacesRow, error) {
 	rows, err := q.db.Query(ctx, listDaemonWorkspaces, userID)
 	if err != nil {
@@ -494,7 +520,12 @@ func (q *Queries) ListDaemonWorkspaces(ctx context.Context, userID pgtype.UUID) 
 	items := []ListDaemonWorkspacesRow{}
 	for rows.Next() {
 		var i ListDaemonWorkspacesRow
-		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.UpdatedAt,
+			&i.RuntimeProfilesVersion,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -808,85 +839,100 @@ UPDATE workspace SET
     -- handler validated; it replaces those keys and leaves every other key.
     -- CHE-10671: commit_author_app sets settings.commit_author_app alone.
     -- CHE-11904: load_smoothing_ceiling_enabled sets settings.load_smoothing_ceiling_enabled alone.
+    -- CHE-12196: liveness_reconciler merges named fields (mode, orphan_minutes) into the saved object.
+    -- CHE-13096: wip_cap and wip_decay merge named fields into their saved object,
+    -- so an unnamed field and every other settings key keep the value stored now.
     settings = (
         SELECT CASE
-            WHEN $5::jsonb IS NOT NULL THEN jsonb_set(ls.v, '{load_smoothing_ceiling_enabled}', $5::jsonb)
+            WHEN $5::jsonb IS NOT NULL THEN jsonb_set(wd.v, '{wip_decay}', (CASE WHEN jsonb_typeof(wd.v -> 'wip_decay') = 'object' THEN wd.v -> 'wip_decay' ELSE '{}'::jsonb END) || $5::jsonb)
+            ELSE wd.v
+        END
+        FROM (SELECT CASE
+            WHEN $6::jsonb IS NOT NULL THEN jsonb_set(wc.v, '{wip_cap}', (CASE WHEN jsonb_typeof(wc.v -> 'wip_cap') = 'object' THEN wc.v -> 'wip_cap' ELSE '{}'::jsonb END) || $6::jsonb)
+            ELSE wc.v
+        END AS v
+        FROM (SELECT CASE
+            WHEN $7::jsonb IS NOT NULL THEN jsonb_set(lr.v, '{liveness_reconciler}', (CASE WHEN jsonb_typeof(lr.v -> 'liveness_reconciler') = 'object' THEN lr.v -> 'liveness_reconciler' ELSE '{}'::jsonb END) || $7::jsonb)
+            ELSE lr.v
+        END AS v
+        FROM (SELECT CASE
+            WHEN $8::jsonb IS NOT NULL THEN jsonb_set(ls.v, '{load_smoothing_ceiling_enabled}', $8::jsonb)
             ELSE ls.v
         END
         FROM (SELECT CASE
-            WHEN $6::jsonb IS NOT NULL THEN jsonb_set(q.v, '{commit_author_app}', $6::jsonb)
+            WHEN $9::jsonb IS NOT NULL THEN jsonb_set(q.v, '{commit_author_app}', $9::jsonb)
             ELSE q.v
         END AS v
         FROM (SELECT CASE
-            WHEN $7::jsonb IS NOT NULL THEN w.v || $7::jsonb
+            WHEN $10::jsonb IS NOT NULL THEN w.v || $10::jsonb
             ELSE w.v
         END AS v
         FROM (SELECT CASE
-            WHEN $8::bool THEN h.v - 'harness_profile'
-            WHEN $9::text IS NOT NULL THEN jsonb_set(h.v, '{harness_profile}', to_jsonb($9::text))
+            WHEN $11::bool THEN h.v - 'harness_profile'
+            WHEN $12::text IS NOT NULL THEN jsonb_set(h.v, '{harness_profile}', to_jsonb($12::text))
             ELSE h.v
         END AS v
         FROM (SELECT CASE
-            WHEN $10::jsonb IS NOT NULL THEN jsonb_set(d.v, '{ask_guard_mode}', $10::jsonb)
+            WHEN $13::jsonb IS NOT NULL THEN jsonb_set(d.v, '{ask_guard_mode}', $13::jsonb)
             ELSE d.v
         END AS v
         FROM (SELECT CASE
-            WHEN $11::jsonb IS NOT NULL THEN jsonb_set(x.v, '{run_guard}', $11::jsonb)
+            WHEN $14::jsonb IS NOT NULL THEN jsonb_set(x.v, '{run_guard}', $14::jsonb)
             ELSE x.v
         END AS v
         FROM (SELECT CASE
-            WHEN $12::jsonb IS NOT NULL THEN jsonb_set(y.v, '{run_budget}', $12::jsonb)
+            WHEN $15::jsonb IS NOT NULL THEN jsonb_set(y.v, '{run_budget}', $15::jsonb)
             ELSE y.v
         END AS v
         FROM (SELECT CASE
-            WHEN $13::jsonb IS NOT NULL THEN jsonb_set(l.v, '{wakeup_live_join}', $13::jsonb)
+            WHEN $16::jsonb IS NOT NULL THEN jsonb_set(l.v, '{wakeup_live_join}', $16::jsonb)
             ELSE l.v
         END AS v
         FROM (SELECT CASE
-            WHEN $14::jsonb IS NOT NULL THEN jsonb_set(k.v, '{decision_ask_park}', $14::jsonb)
+            WHEN $17::jsonb IS NOT NULL THEN jsonb_set(k.v, '{decision_ask_park}', $17::jsonb)
             ELSE k.v
         END AS v
         FROM (SELECT CASE
-            WHEN $15::jsonb IS NOT NULL THEN jsonb_set(b.v, '{blocked_run_skip}', $15::jsonb)
+            WHEN $18::jsonb IS NOT NULL THEN jsonb_set(b.v, '{blocked_run_skip}', $18::jsonb)
             ELSE b.v
         END AS v
         FROM (SELECT CASE
-            WHEN $16::jsonb IS NOT NULL THEN jsonb_set(c.v, '{auto_close}', $16::jsonb)
+            WHEN $19::jsonb IS NOT NULL THEN jsonb_set(c.v, '{auto_close}', $19::jsonb)
             ELSE c.v
         END AS v
         FROM (SELECT CASE
-            WHEN $17::jsonb IS NOT NULL THEN jsonb_set(t.v, '{time_wakeup_skip}', $17::jsonb)
+            WHEN $20::jsonb IS NOT NULL THEN jsonb_set(t.v, '{time_wakeup_skip}', $20::jsonb)
             ELSE t.v
         END AS v
         FROM (SELECT CASE
-            WHEN $18::jsonb IS NOT NULL THEN jsonb_set(sw.v, '{step_watchdog}', (CASE WHEN jsonb_typeof(sw.v -> 'step_watchdog') = 'object' THEN sw.v -> 'step_watchdog' ELSE '{}'::jsonb END) || $18::jsonb)
+            WHEN $21::jsonb IS NOT NULL THEN jsonb_set(sw.v, '{step_watchdog}', (CASE WHEN jsonb_typeof(sw.v -> 'step_watchdog') = 'object' THEN sw.v -> 'step_watchdog' ELSE '{}'::jsonb END) || $21::jsonb)
             ELSE sw.v
         END AS v
         FROM (SELECT CASE
-            WHEN $19::jsonb IS NOT NULL THEN jsonb_set(g.v, '{idle_started_guard}', COALESCE(g.v -> 'idle_started_guard', '{}'::jsonb) || $19::jsonb)
+            WHEN $22::jsonb IS NOT NULL THEN jsonb_set(g.v, '{idle_started_guard}', COALESCE(g.v -> 'idle_started_guard', '{}'::jsonb) || $22::jsonb)
             ELSE g.v
         END AS v
         FROM (SELECT CASE
-            WHEN $20::jsonb IS NOT NULL THEN jsonb_set(m.v, '{github_review_authors}', $20::jsonb)
+            WHEN $23::jsonb IS NOT NULL THEN jsonb_set(m.v, '{github_review_authors}', $23::jsonb)
             ELSE m.v
         END AS v
         FROM (SELECT CASE
-            WHEN $21::jsonb IS NOT NULL THEN jsonb_set(a.v, '{github_review_members}', $21::jsonb)
+            WHEN $24::jsonb IS NOT NULL THEN jsonb_set(a.v, '{github_review_members}', $24::jsonb)
             ELSE a.v
         END AS v FROM (SELECT CASE
-            WHEN $22::bool THEN base.v - 'auto_compact'
-            WHEN $23::jsonb IS NOT NULL THEN jsonb_set(base.v, '{auto_compact}', COALESCE(base.v -> 'auto_compact', '{}'::jsonb) || $23::jsonb)
+            WHEN $25::bool THEN base.v - 'auto_compact'
+            WHEN $26::jsonb IS NOT NULL THEN jsonb_set(base.v, '{auto_compact}', COALESCE(base.v -> 'auto_compact', '{}'::jsonb) || $26::jsonb)
             ELSE base.v
         END AS v
         FROM (SELECT CASE
-            WHEN $24::bool THEN COALESCE($25::jsonb, settings) - 'compact_prompt'
-            WHEN $26::text IS NOT NULL THEN jsonb_set(COALESCE($25::jsonb, settings), '{compact_prompt}', to_jsonb($26::text))
-            ELSE COALESCE($25::jsonb, settings)
-        END AS v) AS base OFFSET 0) AS a) AS m) AS g OFFSET 0) AS sw OFFSET 0) AS t) AS c) AS b OFFSET 0) AS k) AS l) AS y) AS x OFFSET 0) AS d) AS h) AS w) AS q) AS ls
+            WHEN $27::bool THEN COALESCE($28::jsonb, settings) - 'compact_prompt'
+            WHEN $29::text IS NOT NULL THEN jsonb_set(COALESCE($28::jsonb, settings), '{compact_prompt}', to_jsonb($29::text))
+            ELSE COALESCE($28::jsonb, settings)
+        END AS v) AS base OFFSET 0) AS a) AS m) AS g OFFSET 0) AS sw OFFSET 0) AS t) AS c) AS b OFFSET 0) AS k) AS l) AS y) AS x OFFSET 0) AS d) AS h) AS w) AS q) AS ls) AS lr) AS wc) AS wd
     ),
-    repos = COALESCE($27, repos),
-    issue_prefix = COALESCE($28, issue_prefix),
-    avatar_url = COALESCE($29, avatar_url),
+    repos = COALESCE($30, repos),
+    issue_prefix = COALESCE($31, issue_prefix),
+    avatar_url = COALESCE($32, avatar_url),
     updated_at = now()
 WHERE id = $1
 RETURNING id, name, slug, description, settings, created_at, updated_at, context, repos, issue_prefix, issue_counter, avatar_url, attribution_fail_closed, export_redaction_mode, export_manifest_retention_days, decision_passkey_gate, policy_revision, scheduling_paused_at, scheduling_paused_by, deletion_pending_at
@@ -897,6 +943,9 @@ type UpdateWorkspaceParams struct {
 	Name                        pgtype.Text `json:"name"`
 	Description                 pgtype.Text `json:"description"`
 	Context                     pgtype.Text `json:"context"`
+	WipDecay                    []byte      `json:"wip_decay"`
+	WipCap                      []byte      `json:"wip_cap"`
+	LivenessReconciler          []byte      `json:"liveness_reconciler"`
 	LoadSmoothingCeilingEnabled []byte      `json:"load_smoothing_ceiling_enabled"`
 	CommitAuthorApp             []byte      `json:"commit_author_app"`
 	MergeQueue                  []byte      `json:"merge_queue"`
@@ -930,6 +979,9 @@ func (q *Queries) UpdateWorkspace(ctx context.Context, arg UpdateWorkspaceParams
 		arg.Name,
 		arg.Description,
 		arg.Context,
+		arg.WipDecay,
+		arg.WipCap,
+		arg.LivenessReconciler,
 		arg.LoadSmoothingCeilingEnabled,
 		arg.CommitAuthorApp,
 		arg.MergeQueue,

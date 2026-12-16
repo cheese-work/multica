@@ -178,6 +178,8 @@ multica issue rerun-task <run-id>
 
 Trae CLI 確認發生 `llm response empty stream` 斷流時，只有 daemon 能確認本輪從未啟動工具呼叫，才會自動重試。如果工具已經啟動，或無法核實執行歷程，請先查看執行記錄，再決定是否手動重試。
 
+Antigravity 回傳 `NOT_FOUND (code 404)` 時，只有本輪已經有工具呼叫執行完成，才按工具網路中斷處理；在此之前出現的 404 通常是模型名稱錯誤或沒有存取權限，不會自動重試。
+
 自動重試只覆蓋以下臨時故障，且僅適用於掛在任務或對話上的執行（自動化**僅執行**模式除外）：
 
 | 可自動重試的失敗原因 | 執行次數上限 |
@@ -194,6 +196,14 @@ Trae CLI 確認發生 `llm response empty stream` 斷流時，只有 daemon 能�
 ## 執行限制可見性
 
 `multica issue budget get` 也會顯示 `run_guard_mode` 和 `stop_loss_mode`；`off` 表示對應限制不會強制執行。已開始的議題逾期後，如果衍生執行或喚醒獲准執行，Multica 會按議題和 ICT 日期每天記錄一筆逾期訊號，並在代理決策簡報中顯示議題和截止日期。僅包含供應商網路安全拒絕的輸出會記錄為執行失敗，而非已完成的回覆。
+
+## 依負責人的 WIP 上限
+
+在工作區的 `settings.wip_cap` 中限制每個代理同時已開始的 Issue 數量:`{"limit": 3, "exclude_coordinators": true, "urgent_bypass": true}`。`limit` 是每位負責人的上限;0(預設)表示關閉。Issue 進入已開始狀態時被指派的代理為其負責人,Issue 在完成、取消或回到未開始狀態之前一直佔用名額;審查、`blocked`、決策與交接狀態仍佔用名額。被動協調者(開啟 `exclude_coordinators` 時,有未完成子 Issue 且沒有進行中執行的 Issue)以及等待不足 72 小時的人工決策的 Issue 不計入。達到上限時,代理把未開始的 Issue 移入已開始狀態會收到 `409 wip_full`,Issue 不會改變;成員與系統寫入從不被拒絕,並會被計數。未開始 Issue 的執行在其代理達到上限時不會被領取,而是帶著 `wip_hold` 原因(`limit`、`in_flight`、`since`)留在佇列中,名額釋放時依優先順序、再依先後順序釋放。已開始 Issue 上的執行(審查、合併、決策答覆、交接)從不被擱置。`urgent` Issue(開啟 `urgent_bypass` 時)以及阻擋負責人某個已開始 Issue 的 Issue 可超出上限被接納,並記錄為 `wip_cap_bypass`。在網頁端，「設定 → 工作區 → 進行中的工作」可依上線順序設定上限、優先完成與衰減；代理頁面與看板卡片顯示 `WIP n/L`；被上限暫緩的 `todo` 事項顯示「已暫緩」標記；被擱置的事項顯示「已被衰減擱置」標記、`wip_parked` 活動列與「恢復」按鈕；事項篩選選單提供 WIP 負責人篩選。API 已提供它們需要的資料:代理返回 `wip: {count, limit, enabled}`;Issue 返回 `wip`,含 `started_at`、`owner_id`、`hold` 和 `parked`(過期 WIP 清理留下的標記);`GET /api/issues?wip_owner=<代理 ID>` 列出佔用某負責人名額的 Issue;`POST /api/issues/{id}/wip/resume` 把被擱置的 Issue 作為新的啟動重新開始,因此已達上限的代理會收到 `409 wip_full`;工作區 PATCH 接受 `wip_cap` 和 `wip_decay` 物件,只修改所列欄位(`limit` 為 0 到 50,`finish_first`,`max_wait_minutes`;衰減的 `mode` 為 `off`、`shadow` 或 `act`,以及 `in_progress_hours`、`blocked_hours`、`long_statuses`),僅限擁有者和管理員,機器憑證不可用。
+
+## 閒置 WIP 的釋放與完成優先順序
+
+在工作區設定 `settings.wip_decay`，可釋放無人處理之議題所占的名額：`{"mode": "shadow", "in_progress_hours": 24, "blocked_hours": 72}`。`mode` 為 `off`（預設）、`shadow`（只記錄將被擱置的項目，不做任何變更）或 `act`。負責人已開始的議題，若在 `in_progress_hours`（`blocked` 與 `need_decision` 為 `blocked_hours`）內沒有人或代理的動作，且沒有排隊或執行中的 run、有效的喚醒、未完成的子議題、未滿 72 小時的未決決策請求，以及待處理的 PR 檢查，就會移到 `backlog`。這會清除開始標記並釋放負責人的名額；指派對象、分支、留言與尚未送出的輸入都會保留，再次開始時會重新通過上限檢查。每次擱置都會新增一則系統留言與一筆 `wip_parked` 活動。建議的啟用順序：先 `shadow` 一天，再 `act`，最後設定 `wip_cap` 上限。將 `wip_cap.finish_first` 設為 `true` 後，排隊中的 run 會依完成優先順序領取：緊急、真人聊天，以及等待超過 `max_wait_minutes`（預設 120）的 run 優先，其次是代理在最近 55 分鐘內結束工作階段的議題，再來是最早開始的議題，最後才是新工作。同一「進行中的工作」設定區還可設定衰減模式、時限與優先完成開關。
 
 ## 接下來
 

@@ -37,12 +37,19 @@ Nommez le workflow et choisissez ses colonnes de statut. Faites glisser les colo
 </Step>
 <Step>
 
-Sélectionnez une colonne et choisissez ce qui se passe quand une tâche y entre : **Pas de relais**, **Confier à un agent** ou **Confier à un membre**. La liste des membres propose aussi **Responsable du projet**.
+Sélectionnez une colonne et choisissez dans **À l’entrée, confier à** qui prend la tâche quand elle y entre : garder le responsable actuel, un agent ou un squad, un membre, ou le **Responsable du projet**. Le sélecteur indique ce que fait l’entrée dans l’étape, par exemple lancer une exécution immédiatement.
 
 </Step>
 <Step>
 
-Pour une étape confiée à un agent, écrivez ce qu’il doit faire, puis choisissez **Une fois terminé, passer à** (si vous ne choisissez rien, la colonne suivante, en sautant les colonnes de clôture comme Won't Fix ; une colonne Terminé ou Fermée ne mène nulle part par défaut) et **En cas de rejet, renvoyer à** (quand cette étape juge le travail reçu insuffisant et qu’il doit être repris). Si l’étape ne peut pas continuer pour une raison extérieure, utilisez **Blocked** plutôt que le renvoi ; l’étape renvoie la tâche à la place seulement si le workflow n’a pas de colonne Blocked, ou si elle est elle-même une colonne Terminé ou Fermée.
+Pour une étape confiée à un agent, écrivez dans **Ce que fait cette étape** ce qu’il doit faire. Pour nommer l’étape à laquelle passe le travail, tapez `#` ou choisissez **# Citer une étape**, par exemple « envoyer les changements d’interface à #QA ». Une référence s’affiche comme le statut de cette étape, suit ses renommages et indique à qui l’entrée dans cette étape confie la tâche.
+
+Choisissez ensuite l’**Étape suivante** :
+
+- **Selon les instructions**, le choix par défaut pour une nouvelle étape d’agent : l’agent décide où va la tâche d’après les instructions et le contexte de la tâche. Les étapes citées sont des suggestions ; l’agent peut en choisir une autre si la tâche le demande.
+- **Définir les destinations** : choisissez **Une fois terminé, passer à** (si vous ne choisissez rien, la colonne suivante, en sautant les colonnes de clôture comme Won't Fix ; une colonne Terminé ou Fermée ne mène nulle part par défaut) et **En cas de rejet, renvoyer à** (quand cette étape juge le travail reçu insuffisant et qu’il doit être repris). Si l’étape ne peut pas continuer pour une raison extérieure, utilisez **Blocked** plutôt que le renvoi ; l’étape renvoie la tâche à la place seulement si le workflow n’a pas de colonne Blocked, ou si elle est elle-même une colonne Terminé ou Fermée.
+
+Si vous supprimez une étape citée dans les instructions d’autres étapes, ces références sont signalées pour que vous puissiez corriger les phrases avant d’enregistrer.
 
 </Step>
 <Step>
@@ -54,7 +61,7 @@ Prévisualisez les consignes que l’agent recevra, puis enregistrez.
 
 Si vous avez ajouté un nouveau statut, enregistrez d’abord le workflow avant de configurer son passage de relais.
 
-Sans passage de relais, le responsable ne change pas. Confier la tâche à un membre change le responsable sans lancer d’agent. La confier à un agent lui demande de commencer cette étape. Vous devez avoir le droit de l’appeler et son ordinateur doit être en ligne pour l’exécuter.
+**Garder l’assigné** ne déclenche aucun passage de relais : le responsable ne change pas. Confier la tâche à un membre change le responsable sans lancer d’agent. La confier à un agent lui demande de commencer cette étape. Vous devez avoir le droit de l’appeler et son ordinateur doit être en ligne pour l’exécuter.
 
 Une étape avec `keep_other_assignee: true` saute le passage de relais lorsque le responsable actuel a été choisi volontairement : il n’est ni le responsable de cette étape ni celui de l’étape que la tâche quitte. Il garde la tâche, et un agent responsable lance une exécution pour cette étape. L’option est désactivée par défaut et se définit via l’API ou la CLI. Elle est temporaire : les workflows par tâche (CHE-5024) la remplaceront.
 
@@ -106,7 +113,7 @@ Si l’agent, le squad ou son chef a été archivé, ou si le membre a quitté l
 
 Si le responsable précédent est un agent dont l’exécution est encore en cours ou en attente, la confirmation propose en plus de l’arrêter ou de l’annuler, option cochée par défaut. Laissez-la cochée, sauf si vous voulez que les deux agents travaillent en même temps ; ses commentaires publiés et le travail déjà enregistré sont conservés.
 
-**Une fois terminé, passer à** et **En cas de rejet, renvoyer à** indiquent à l’agent où déplacer la tâche ensuite. La fin d’une exécution ne fait pas avancer la tâche à elle seule : c’est le membre ou l’agent responsable de l’étape qui met à jour son statut. Quand un agent fait entrer la tâche dans l’étape suivante, le passage de relais de cette étape se déclenche de la même façon.
+Les instructions de l’étape, ou ses champs **Une fois terminé, passer à** et **En cas de rejet, renvoyer à**, indiquent à l’agent où déplacer la tâche ensuite. La fin d’une exécution ne fait pas avancer la tâche à elle seule : c’est le membre ou l’agent responsable de l’étape qui met à jour son statut. Quand un agent fait entrer la tâche dans l’étape suivante, le passage de relais de cette étape se déclenche de la même façon.
 
 Le passage de relais et ses consignes restent dans l’historique de la tâche. Le menu du workflow sur le tableau du projet permet d’afficher le parcours complet.
 
@@ -156,6 +163,7 @@ Une étape peut porter des garde-fous d’entrée : des conditions qu’un chang
 
 - `intake_simple` est satisfait quand la description ou les commentaires du ticket contiennent les lignes `Estimate:`, `Repos:`, `Schema change:`, `Security change:` et `Human decision:`, et que les réponses indiquent un ticket simple. La ligne la plus récente de chaque type compte. Il échoue si une ligne manque ou est illisible, si l’estimation (par exemple `1h` ou `45m`) dépasse le `param` du garde-fou (en heures, supérieur à 0 et au plus 24), si `Repos:` cite plus d’un dépôt, si une ligne oui/non vaut `yes`, ou tant que le ticket a une demande de décision ouverte. `param` est obligatoire.
 - `qa_proof` est satisfait quand l’agent qui effectue le changement a écrit, depuis l’entrée du ticket dans l’étape courante, un commentaire avec une ligne `QA:` contenant un lien (`https://…`) ou suivie d’un bloc de code, et que cet agent a lui-même défini la métadonnée `post_close_work` du ticket (sa dernière écriture ; une valeur laissée par un autre acteur ou une exécution antérieure ne compte pas). Il n’accepte pas de `param`. Le commentaire de quelqu’un d’autre ne compte pas.
+- `intake_po` : un ticket dont le type de titre est `feat`, `plan` ou `epic` le satisfait quand sa description ou un commentaire contient des lignes `Problem:`, `GUI parity:` et `Metric:` non vides (la ligne la plus récente de chaque nom compte ; `TBD`, `n/a` et `<…>` comptent comme vides). Tout autre type, comme `bug`, `fix`, `ci` ou `chore`, passe. Il n’accepte pas de `param`. À la création, la description est lue. `outcome_measured` : il est satisfait quand un commentaire écrit depuis la dernière entrée du ticket dans `merged` (tous les commentaires s’il n’y est jamais entré) consigne `Deployed:` avec une révision en production (SHA hexadécimal de 7 à 40 caractères) ou un lien, `Applied:` avec le drapeau ou le workflow désormais actif, et `Measured:` avec une mesure et un `source:` (en ligne, ou une ligne `Source:` du même commentaire). Il s’applique à tous les types de ticket. En mode `block`, la fermeture automatique de la plateforme l’attend aussi : un ticket fusionné sans ces preuves lance l’exécution du gestionnaire de l’étape au lieu de se fermer.
 
 Les deux garde-fous échouent par défaut : une valeur illisible compte comme un échec. Aucun n’est accepté comme garde de transition. À chaque contrôle de `intake_simple`, l’activité du ticket reçoit une ligne `intake_call` avec `call` (`simple` ou `rejected`), le `estimate` brut et le `step`.
 

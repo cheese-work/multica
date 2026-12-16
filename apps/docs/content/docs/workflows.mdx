@@ -37,12 +37,19 @@ Name the workflow and choose its status columns. Drag the middle columns into th
 </Step>
 <Step>
 
-Select a column and choose what happens when an issue enters it: **No handoff**, **Hand to an agent**, or **Hand to a member**. You can also choose the **Project lead** from the member picker.
+Select a column and choose in **On entering, hand to** who takes the issue when it enters: keep the assignee, an agent or squad, a member, or the **Project lead**. The picker shows what entering the step does, such as starting a run right away.
 
 </Step>
 <Step>
 
-For an agent step, write what it should do. Then set **When done, move to** (if you leave it unset, the next column, skipping closed columns such as Won't Fix; a Done or Closed column moves nowhere by default) and **If rejected, send back to** (used when this step finds the work it received unacceptable and it needs rework). Use **Blocked**, not send-back, when the step cannot continue for an outside reason; the step sends the issue back instead only when the workflow has no Blocked column, or at a Done or Closed column.
+For an agent step, write in **What this step does** what it should do. To name a step the work goes to, type `#` or choose **# Reference a step**, for example "send UI changes to #QA". A reference shows as that step's status, follows a rename, and lists who entering it hands off to.
+
+Then choose the **Next step**:
+
+- **By instructions**, the default for a new agent step: the agent decides where the issue goes from the instructions and the issue's context. Referenced steps are suggestions; the agent can pick another step when the issue calls for it.
+- **Set routes**: set **When done, move to** (if you leave it unset, the next column, skipping closed columns such as Won't Fix; a Done or Closed column moves nowhere by default) and **If rejected, send back to** (used when this step finds the work it received unacceptable and it needs rework). Use **Blocked**, not send-back, when the step cannot continue for an outside reason; the step sends the issue back instead only when the workflow has no Blocked column, or at a Done or Closed column.
+
+Removing a step that other instructions reference marks those references, so you can fix the sentences before saving.
 
 </Step>
 <Step>
@@ -54,7 +61,7 @@ Preview the agent's brief, then save.
 
 If you added a new status, save the workflow before setting up that status's handoff.
 
-**No handoff** keeps the current assignee. Handing to a member assigns the work without starting an agent. Handing to an agent asks it to start this step; it still needs to be available to you, and its computer needs to be online to run.
+**Keep assignee** hands nothing off. Handing to a member assigns the work without starting an agent. Handing to an agent asks it to start this step; it still needs to be available to you, and its computer needs to be online to run.
 
 A step with `keep_other_assignee: true` skips the handoff when the issue's current assignee was chosen on purpose: it is neither this step's handler nor the handler of the step the issue is leaving. That assignee keeps the issue, and an agent assignee starts a run for this step. The flag is off by default and is set through the API or CLI. It is temporary: per-issue workflows (CHE-5024) will replace it.
 
@@ -106,7 +113,7 @@ If the step's agent, squad, or squad leader was archived, or its member left the
 
 When the previous assignee is an agent with a run underway or waiting to start, the confirmation adds an option to stop or cancel it, selected by default. Leave it selected unless you want both agents working at once; the comments and work it already saved are kept.
 
-**When done, move to** and **If rejected, send back to** tell the agent where to move the issue next. A run finishing does not move the issue by itself: the member or agent handling the step updates its status. When an agent moves the issue into the next step, that step's handoff runs just as it would for a member.
+The step's instructions, or its **When done, move to** and **If rejected, send back to**, tell the agent where to move the issue next. A run finishing does not move the issue by itself: the member or agent handling the step updates its status. When an agent moves the issue into the next step, that step's handoff runs just as it would for a member.
 
 You can see the handoff and its instructions in the issue's timeline. Open the workflow menu on the project board to view the full flow.
 
@@ -150,14 +157,16 @@ A person releases an issue in one of two ways. Either they move it out of Backlo
 
 In mode `block`, a held issue also starts no run that is derived from it: an agent's mention or reply, an assignment to an agent or a squad, a wakeup that an agent created, an autopilot run, a rerun or an automatic retry. Each is refused with the dispatch reason `intake_hold`, which shows in `trigger_outcomes` or in the wakeup's `last_error`. A member's mention and a wakeup that a member created still start a run. An issue that a person released, or whose escalation answer is effective, is not held, so its runs start. A guard alert run on a held issue (decision wait guard, idle started guard, ask repair) is refused the same way and the guard records the refusal.
 
-## Gate a step on intake or QA proof [#intake-qa-gates]
+## Gate a step on intake, QA or red proof [#intake-qa-gates]
 
-A step can carry entry gates: conditions a status move into the step must meet. Two gates read what an agent wrote on the issue. Add them to the step's `entry` list as `{"guard": "intake_simple", "mode": "warn", "param": "1"}`. The mode is `off`, `warn` or `block`; a gate that is not listed is off, and with every gate off an issue moves as before. In `warn` the move goes through and the issue gets one warning; in `block` the move is refused with the failed fact and a fix, and a person can pass it with a reason unless the gate sets `member_override` to `false`.
+A step can carry entry gates: conditions a status move into the step must meet. Gates read what an agent wrote on the issue. Add them to the step's `entry` list as `{"guard": "intake_simple", "mode": "warn", "param": "1"}`. The mode is `off`, `warn` or `block`; a gate that is not listed is off, and with every gate off an issue moves as before. In `warn` the move goes through and the issue gets one warning; in `block` the move is refused with the failed fact and a fix, and a person can pass it with a reason unless the gate sets `member_override` to `false`.
 
 - `intake_simple` holds when the issue's description or comments carry the lines `Estimate:`, `Repos:`, `Schema change:`, `Security change:` and `Human decision:`, and the answers read as simple. The newest line of each kind counts. It fails when a line is missing or cannot be read, when the estimate (for example `1h` or `45m`) is over the gate's `param` (hours, above 0 and at most 24), when `Repos:` names more than one repository, when a yes/no line says `yes`, or while the issue has an open decision request. `param` is required.
 - `qa_proof` holds when the agent making the move wrote a comment since the issue entered the current step with a `QA:` line that holds a link (`https://…`) or is followed by a fenced block, and the agent making the move set the issue's `post_close_work` metadata itself (its newest write; a value another actor or an earlier run left does not count). It takes no `param`. A comment by anyone else does not count.
+- `red_proof` holds once any comment on the issue (by anyone, at any time) has a `RED:` line whose value is a link (`https://…`) or that is followed by a closed fenced block with content, and, in the same comment, a separate `Base: <sha>` line (also `Base SHA:`) that names the base commit the proof ran on, 7 to 40 hex characters. Hex inside the proof (a link, the test output in the fence) does not count as the base SHA. It reads the whole comment history, not only the comments since the issue entered the step, so a review return into the step passes once proof exists. It takes no `param`. Put it on `in_progress` of a Bug workflow so a fix cannot start before a failing proof is recorded. In `block` mode it also holds for the `pr.checks_red` and `pr.closed_unmerged` edges and the other PR-fact edges into the step: the issue stays where it is until a comment brings the proof. The refusal says which part is missing: the `RED:` line, its proof, or the `Base:` line.
+- `intake_po` holds for an issue whose title type is `feat`, `plan` or `epic` once its description or a comment has non-empty `Problem:`, `GUI parity:` and `Metric:` lines (the newest line of each name counts; `TBD`, `n/a` and `<…>` count as empty). Any other title type, such as `bug`, `fix`, `ci` or `chore`, passes. It takes no `param`. On a create the description is read. `outcome_measured` holds once a comment since the issue merged (it entered `merged`, or a linked pull request merged; with no merge it never holds) records `Deployed:` with a live revision (a 7–40 character hex SHA) or a link, `Applied:` with the flag or workflow now active, and `Measured:` with a reading and a `source:` (inline, or a `Source:` line in the same comment). It applies to every issue type. In `block` mode every automatic path into the step also waits for it, with no run started: the platform's auto-close, a `pr.merged` or `agent_done` edge, and a pull request merge. The issue stays where it is, and a comment that brings the evidence closes it.
 
-Both gates fail closed: a value they cannot read counts as a failure. Neither is accepted as a transition guard. Each time `intake_simple` is checked, the issue's activity gets an `intake_call` row with `call` (`simple` or `rejected`), the raw `estimate` and the `step`.
+These gates fail closed: a value they cannot read counts as a failure. None is accepted as a transition guard. Each time `intake_simple` is checked, the issue's activity gets an `intake_call` row with `call` (`simple` or `rejected`), the raw `estimate` and the `step`.
 
 `pr.none_open` is a third entry gate that reads PRs, not what an agent wrote. It holds when no open or draft PR is linked to the issue, or to its children when the workflow includes child PRs. Merged and closed PRs do not hold it back, and an issue with no PR passes. Put it on the step an agent closes into (for example `agent_accepted`) and give the step before it an `agent_done` edge to that step, so an agent can close an `in_review` issue that has nothing left to merge. An agent can never use the shortcut while a PR is open: the refusal lists each open PR (for example `acme/widget#12 (draft)`) with the fix, which is to merge or close it. Like the other entry gates it is not accepted as a transition guard, and `multica workflow lint` accepts it in `entry`.
 

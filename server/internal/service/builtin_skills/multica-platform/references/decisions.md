@@ -13,6 +13,7 @@ multica decision list --issue <issue> --output json
 multica decision get <decision-id> --output json
 multica decision withdraw <decision-id> --reason "no longer needed"
 multica decision supersede <open-id> --by-decision <answered-id> --reason "Covered by umbrella decision"
+multica decision jev-answer --request <decision-id> --option <label> --confidence <0-1> --output json   # live registered decider only, reversible cards only
 multica decision revoke <request-id> --why "paused the wrong agent"   # the person only; applied + inverse registered (agent.pause)
 multica decision feed --output json   # sweep PAT with the decisions:feed scope only
 multica decision feed ack <answer-id> --version <n>
@@ -23,9 +24,8 @@ multica issue human-in-charge <issue> --output json   # who to address; `human` 
   `answer_source`, `chosen_option_index` (null for a text-only answer),
   `content_snapshot` (the person's words), `created_at` and `disclaimed_at`.
   `status: answered` with no `answer` means a batch card covered it: read
-  `answered_by_batch_request_id`. A text-only answer on an
-  option card is still an answer: read `content_snapshot`, do not treat the
-  card as open.
+  `answered_by_batch_request_id`. A text-only answer on an option card is
+  still an answer: read `content_snapshot`, do not treat the card as open.
 
 - `--ask-file` is UTF-8 JSON: `agent_did`, `decision`, `options`,
   `recommendation`, `recommended_option` (the exact label of the recommended
@@ -161,7 +161,11 @@ multica config propose squad.instructions <squad-id> --file ./i.md --out ./actio
 multica config propose workspace.context --file ./c.md --out ./action.json
 multica config propose agent.skills_trim_batch --file ./trim-manifest.json --out ./action.json
 multica config propose config.batch_delete --file ./manifest.json --out ./action.json
+multica config propose batch-write --file ./manifest.json --out ./action.json
 ```
+
+`batch-write` (`config.batch_write`): a JSON array of up to 25 items `{field, target_id, after|file|steps}` (step
+instructions add `status_key`; settings take `settings`, no `target_id`) is one action: one card, one passkey, all or none.
 
 Use `workflow.step.instructions` when only one step's instructions change;
 `workflow.steps` for any other step edit. Step 2 of each command is the same.

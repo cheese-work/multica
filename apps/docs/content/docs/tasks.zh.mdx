@@ -198,6 +198,8 @@ multica issue rerun-task <run-id>
 
 Trae CLI 确认发生 `llm response empty stream` 断流时，只有 daemon 能确认本轮从未启动工具调用，才会自动重试。如果工具已经启动，或无法核实执行历史，请先查看执行日志，再决定是否手动重试。
 
+Antigravity 返回 `NOT_FOUND (code 404)` 时，只有本轮已经有工具调用执行完成，才按工具网络中断处理；在此之前出现的 404 通常是模型名错误或没有访问权限，不会自动重试。
+
 自动重试只覆盖以下临时故障，且仅适用于挂在任务或对话上的运行（自动化**仅运行**模式除外）：
 
 | 可自动重试的失败原因 | 执行次数上限 |
@@ -214,6 +216,14 @@ Trae CLI 确认发生 `llm response empty stream` 断流时，只有 daemon 能�
 ## 运行限制可见性
 
 `multica issue budget get` 也会显示 `run_guard_mode` 和 `stop_loss_mode`；`off` 表示对应限制不会强制执行。已开始的议题过期后，如果派生运行或唤醒获准运行，Multica 会按议题和 ICT 日期每天记录一条逾期信号，并在代理决策简报中显示议题和截止日期。仅包含提供商网络安全拒绝的输出会记录为运行失败，而不是已完成的回复。
+
+## 按负责人的 WIP 上限
+
+在工作区的 `settings.wip_cap` 中限制每个代理同时已开始的 Issue 数量:`{"limit": 3, "exclude_coordinators": true, "urgent_bypass": true}`。`limit` 是每位负责人的上限;0(默认)表示关闭。Issue 进入已开始状态时被分配的代理为其负责人,Issue 在完成、取消或回到未开始状态之前一直占用名额;评审、`blocked`、决策和交接状态仍占用名额。被动协调者(开启 `exclude_coordinators` 时,有未完成子 Issue 且没有活动运行的 Issue)以及等待不足 72 小时的人工决策的 Issue 不计入。达到上限时,代理把未开始的 Issue 移入已开始状态会收到 `409 wip_full`,Issue 不会改变;成员和系统写入从不被拒绝,并会被计数。未开始 Issue 的运行在其代理达到上限时不会被领取,而是带着 `wip_hold` 原因(`limit`、`in_flight`、`since`)留在队列中,名额释放时按优先级、再按先后顺序释放。已开始 Issue 上的运行(评审、合并、决策答复、交接)从不被挂起。`urgent` Issue(开启 `urgent_bypass` 时)以及阻塞负责人某个已开始 Issue 的 Issue 可超出上限被接纳,并记录为 `wip_cap_bypass`。在网页端，“设置 → 工作区 → 进行中的工作”可按上线顺序设置上限、优先完成和衰减；代理页面和看板卡片显示 `WIP n/L`；被上限暂缓的 `todo` 事项显示“已暂缓”标记；被搁置的事项显示“已被衰减搁置”标记、`wip_parked` 活动行和“恢复”按钮；事项筛选菜单提供 WIP 负责人筛选。API 已提供它们需要的数据:智能体返回 `wip: {count, limit, enabled}`;Issue 返回 `wip`,含 `started_at`、`owner_id`、`hold` 和 `parked`(过期 WIP 清理留下的标记);`GET /api/issues?wip_owner=<智能体 ID>` 列出占用某负责人名额的 Issue;`POST /api/issues/{id}/wip/resume` 把被搁置的 Issue 作为新的启动重新开始,因此已达上限的智能体会收到 `409 wip_full`;工作区 PATCH 接受 `wip_cap` 和 `wip_decay` 对象,只修改所列字段(`limit` 为 0 到 50,`finish_first`,`max_wait_minutes`;衰减的 `mode` 为 `off`、`shadow` 或 `act`,以及 `in_progress_hours`、`blocked_hours`、`long_statuses`),仅限所有者和管理员,机器凭据不可用。
+
+## 闲置 WIP 的释放与完成优先顺序
+
+在工作区设置 `settings.wip_decay`，可释放无人处理的议题所占的名额：`{"mode": "shadow", "in_progress_hours": 24, "blocked_hours": 72}`。`mode` 为 `off`（默认）、`shadow`（只记录将被搁置的项目，不做任何更改）或 `act`。负责人已开始的议题，如果在 `in_progress_hours`（`blocked` 和 `need_decision` 为 `blocked_hours`）内没有人或智能体的动作，且没有排队或运行中的 run、有效的唤醒、未完成的子议题、未满 72 小时的未决决策请求，以及待处理的 PR 检查，就会移到 `backlog`。这会清除开始标记并释放负责人的名额；指派对象、分支、评论和尚未发送的输入都会保留，再次开始时会重新经过上限检查。每次搁置都会新增一条系统评论和一条 `wip_parked` 活动。建议的启用顺序：先 `shadow` 一天，再 `act`，最后设置 `wip_cap` 上限。将 `wip_cap.finish_first` 设为 `true` 后，排队中的 run 按完成优先顺序领取：紧急、真人聊天，以及等待超过 `max_wait_minutes`（默认 120）的 run 优先，其次是智能体在最近 55 分钟内结束会话的议题，再是最早开始的议题，最后才是新工作。同一“进行中的工作”设置区还可设置衰减模式、时限和优先完成开关。
 
 ## 接下来
 

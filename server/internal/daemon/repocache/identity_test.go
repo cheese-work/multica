@@ -16,7 +16,7 @@ import (
 
 func identityTestEnvironment(t *testing.T) string {
 	t.Helper()
-	for _, key := range []string{"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"} {
+	for _, key := range []string{"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "MULTICA_TASK_ENV_FILE"} {
 		t.Setenv(key, "")
 		if err := os.Unsetenv(key); err != nil {
 			t.Fatal(err)
@@ -576,5 +576,46 @@ func TestCheckoutManagedBotCredentialHelperPathWithSpaces(t *testing.T) {
 	}
 	if !strings.Contains(string(out), "password=ghs_space_ok") {
 		t.Fatalf("expected bot token from credential helper, got:\n%s", string(out))
+	}
+}
+
+// CHE-12616: broker-routed Managed Bot identity keeps attribution but writes
+// no credential helper script, no credential config and no HTTPS pushurl, so
+// the agent has no raw token path; pushes go through the push broker.
+func TestCheckoutManagedBotBrokerRoutedWritesNoCredentialPath(t *testing.T) {
+	identityTestEnvironment(t)
+	f := newExistingCheckoutFixture(t, false)
+	wt, err := f.cache.CreateWorktree(WorktreeParams{
+		WorkspaceID:         "ws-1",
+		RepoURL:             f.source,
+		WorkDir:             t.TempDir(),
+		AgentName:           "Emacs",
+		TaskID:              firstTaskID,
+		CoAuthoredByEnabled: true,
+		GitIdentity: &GitIdentityConfig{
+			AuthorName:      "Emacs (Multica)",
+			AuthorEmail:     "12345+multica[bot]@users.noreply.github.com",
+			CommitterName:   "multica[bot]",
+			CommitterEmail:  "12345+multica[bot]@users.noreply.github.com",
+			DisableSigning:  true,
+			CoAuthorTrailer: "Co-authored-by: Alice <42+alice@users.noreply.github.com>",
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateWorktree: %v", err)
+	}
+	gitDir := gitIdentityCommand(t, "-C", wt.Path, "rev-parse", "--absolute-git-dir")
+	if _, err := os.Stat(filepath.Join(gitDir, credentialHelperFileName)); !os.IsNotExist(err) {
+		t.Fatalf("credential helper script exists (err=%v)", err)
+	}
+	for _, key := range []string{"credential.https://github.com.helper", "remote.origin.pushurl"} {
+		out, err := runGitCombinedOutput("-C", wt.Path, "config", "--get-all", key)
+		if err == nil || strings.TrimSpace(string(out)) != "" {
+			t.Fatalf("git config %s = %q (err=%v), want unset", key, out, err)
+		}
+	}
+	gitIdentityCommand(t, "-C", wt.Path, "commit", "--allow-empty", "-m", "bot commit")
+	if got := gitIdentityCommand(t, "-C", wt.Path, "log", "-1", "--format=%an|%cn|%B"); !strings.Contains(got, "Emacs (Multica)|multica[bot]|") || !strings.Contains(got, "Co-authored-by: Alice") {
+		t.Fatalf("attribution lost: %q", got)
 	}
 }

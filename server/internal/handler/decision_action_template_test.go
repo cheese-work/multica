@@ -35,41 +35,29 @@ func TestEveryActionTypeHasATemplate(test *testing.T) {
 	}
 }
 
-func TestProposalAskLeadsWithTheTemplateAndShowsBeforeAfter(test *testing.T) {
+// CHE-13224: the ask is the plain-language lead only. The change and the raw parameters live in
+// the card's own preview, so the ask never repeats them.
+func TestProposalAskLeadsWithTheTemplateAndRepeatsNeitherChangeNorParameters(test *testing.T) {
 	useProposalGuard(test)
 	fixture := newProposalFixture(test)
 	body := fixture.proposal(test)
 	body["action_type"], body["params"] = "agent.pause", map[string]any{"agent_id": fixture.agentID}
 	view := fixture.propose(test, body, http.StatusCreated)
 	definition, _ := decisionaction.Lookup("agent.pause", 1)
-	for _, want := range []string{definition.Template.Title, definition.Template.Summary, "**Before → after**", "Scheduling: Running → Paused"} {
+	for _, want := range []string{definition.Template.Title, definition.Template.Summary} {
 		if want == "" || !strings.Contains(view.Ask, want) {
 			test.Fatalf("ask lacks %q:\n%s", want, view.Ask)
 		}
 	}
-	if strings.Index(view.Ask, definition.Template.Title) > strings.Index(view.Ask, "**Parameters**") {
-		test.Fatalf("template must come before the raw parameters:\n%s", view.Ask)
+	for _, banned := range []string{"**Before → after**", "**Parameters**", "```json", "Scheduling: Running → Paused", "agent.pause"} {
+		if strings.Contains(view.Ask, banned) {
+			test.Fatalf("ask repeats %q that the card preview already shows:\n%s", banned, view.Ask)
+		}
 	}
 }
 
-// The ask never names the proposing agent, and a value cannot close its fence.
-func TestProposalChangeRowsHideTheProposerAndCannotEscapeTheFence(test *testing.T) {
-	block := renderRowsBlock([]ActionPreviewField{
-		{"Agent", "Proposer Bot", "Proposer Bot"},
-		{"Name", "Proposer Bot", "new ``` name"},
-		{"Same", "x", "x"},
-	}, "Proposer Bot")
-	if strings.Contains(block, "Proposer Bot") || strings.Contains(block, "Same") {
-		test.Fatalf("block names the proposer or lists an unchanged row:\n%s", block)
-	}
-	if !strings.HasPrefix(block, "````text\n") || !strings.HasSuffix(block, "\n````") {
-		test.Fatalf("fence is not longer than the quoted backticks:\n%s", block)
-	}
-}
-
-// A config action's diff in the ask is the diff stored in its preview: one
-// source, so the ask can never show a change the approval does not sign.
-func TestProposalAskDiffIsTheStoredPreviewDiff(test *testing.T) {
+// A config action's diff lives in the stored preview the approval signs, not in the ask.
+func TestProposalAskOmitsTheDiffTheStoredPreviewCarries(test *testing.T) {
 	useProposalGuard(test)
 	fixture := newProposalFixture(test)
 	target := instructionSetTargets()[1] // workspace.context.set
@@ -86,19 +74,18 @@ func TestProposalAskDiffIsTheStoredPreviewDiff(test *testing.T) {
 	var preconditions struct {
 		Preview struct {
 			Diff []decisiontx.DiffHunk `json:"diff"`
+			Meta map[string]any        `json:"meta"`
 		} `json:"preview"`
 	}
 	if err := json.Unmarshal([]byte(stored), &preconditions); err != nil || len(preconditions.Preview.Diff) == 0 {
 		test.Fatalf("stored preview has no diff (err %v): %s", err, stored)
 	}
-	if !strings.Contains(view.Ask, "**Before → after**") || !strings.Contains(view.Ask, "```diff\n") {
-		test.Fatalf("ask has no diff block:\n%s", view.Ask)
+	if name, _ := preconditions.Preview.Meta["target_name"].(string); name == "" {
+		test.Fatalf("stored preview names no target: %s", stored)
 	}
-	for _, hunk := range preconditions.Preview.Diff {
-		for _, line := range hunk.Lines {
-			if !strings.Contains(view.Ask, "\n"+line+"\n") {
-				test.Fatalf("ask lacks preview diff line %q:\n%s", line, view.Ask)
-			}
+	for _, banned := range []string{"**Before → after**", "**Parameters**", "```diff", "```json", governedText} {
+		if strings.Contains(view.Ask, banned) {
+			test.Fatalf("ask repeats %q:\n%s", banned, view.Ask)
 		}
 	}
 }
@@ -121,6 +108,15 @@ func batchDeleteTemplateFixture() string {
 		WorkspaceID: fixtureID, Items: items,
 		BaseSHA256:  decisionaction.BatchDeleteDigest(fixtureID, items, false),
 		AfterSHA256: decisionaction.BatchDeleteDigest(fixtureID, items, true),
+	})
+	return string(raw)
+}
+
+func batchWriteTemplateFixture() string {
+	item := decisionaction.ConfigBatchWriteItem{Type: "agent.instructions.set", Params: json.RawMessage(textSetFixture("agent_id", "instructions"))}
+	raw, _ := json.Marshal(decisionaction.ConfigBatchWriteParams{
+		WorkspaceID: fixtureID, Items: []decisionaction.ConfigBatchWriteItem{item},
+		BaseSHA256: decisionaction.BatchWriteDigest(fixtureID, []decisionaction.BatchWriteDigestEntry{{Type: item.Type, TargetID: fixtureID, SHA256: decisionaction.TextDigest("")}}),
 	})
 	return string(raw)
 }
@@ -159,6 +155,7 @@ var actionFixtures = map[string]string{
 	"squad.instructions.set":         textSetFixture("squad_id", "instructions"),
 	"workspace.context.set":          textSetFixture("workspace_id", "context"),
 	"config.batch.delete":            batchDeleteTemplateFixture(),
+	"config.batch_write":             batchWriteTemplateFixture(),
 	"agent.skills.set":               `{"agent_id":"` + fixtureID + `","skill_ids":[],"base_sha256":"` + decisionaction.TextDigest("") + `","after_sha256":"` + decisionaction.TextDigest("") + `"}`,
 	"agent.skills.trim_batch":        skillTrimBatchTemplateFixture(),
 	"workflow.budget.set":            `{"workflow_id":"` + fixtureID + `","base_sha256":"` + decisionaction.TextDigest("") + `","max_runs_per_issue":5}`,

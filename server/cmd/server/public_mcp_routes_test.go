@@ -45,6 +45,7 @@ func TestPublicMCPEndToEndRoutesAndIsolation(t *testing.T) {
 	fx.Issue(t, "Public task", dbfx.Cols{"project_id": publicProject})
 	fx.Issue(t, "Secret task", dbfx.Cols{"project_id": privateProject})
 
+	t.Setenv("MULTICA_MCP_ENABLED", "true")
 	router, _ := NewRouterWithOptions(testPool, realtime.NewHub(), events.New(), analytics.NoopClient{}, nil, RouterOptions{})
 
 	ownerRWToken := mintScopedPATDirect(t, fx.UserID, []string{auth.PATScopeMCPRead, auth.PATScopeMCPWrite}, wsA)
@@ -324,6 +325,7 @@ func TestPublicMCPEndToEndRoutesAndIsolation(t *testing.T) {
 	}{
 		{"/api/tokens", `{"name":"escalated"}`},
 		{"/api/cli-token", `{}`},
+		{"/api/cli-login-code", `{"code_challenge":"E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"}`},
 	} {
 		req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
 		req.Header.Set("Authorization", "Bearer "+wsALockedFull)

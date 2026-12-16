@@ -21,6 +21,8 @@ const (
 
 // CLIConfig holds persistent CLI settings.
 type CLIConfig struct {
+	unknownFields map[string]json.RawMessage
+
 	ServerURL   string `json:"server_url,omitempty"`
 	AppURL      string `json:"app_url,omitempty"`
 	WorkspaceID string `json:"workspace_id,omitempty"`
@@ -173,6 +175,23 @@ type CLIConfig struct {
 	// already sets tlsmlkem, this field, Go's default (key share on).
 	DisableTLSMLKEM bool `json:"disable_tls_mlkem,omitempty"`
 
+	// Portable host hygiene (CHE-12901). Each key resolves env > this file >
+	// built-in default, so a host needs no systemd drop-in to be safe:
+	//   sandbox_mode          MULTICA_SANDBOX_MODE           off | audit | on
+	//   gc_max_bytes          MULTICA_GC_MAX_BYTES           byte size, e.g. "50GiB"; "0" disables
+	//   gc_completed_task_ttl MULTICA_GC_COMPLETED_TASK_TTL  duration, e.g. "14d"; "0" disables
+	//   disk_min_free_pct     MULTICA_DISK_MIN_FREE_PCT      1-40; free-space percent that trips the breaker
+	// Empty (or 0 for the percentage) means "not set". The daemon reports the
+	// effective value and its source in `multica daemon status --output json`.
+	// The fields keep their raw JSON (HygieneValue) so a wrong type in one of
+	// them is reported only when that field decides the value. Decoding them as
+	// string/float64 would fail the whole file, dropping every other setting
+	// even when env already overrides the bad one.
+	SandboxMode        *HygieneValue `json:"sandbox_mode,omitempty"`
+	GCMaxBytes         *HygieneValue `json:"gc_max_bytes,omitempty"`
+	GCCompletedTaskTTL *HygieneValue `json:"gc_completed_task_ttl,omitempty"`
+	DiskMinFreePct     *HygieneValue `json:"disk_min_free_pct,omitempty"`
+
 	// Backends contains per-backend overrides for users who want to point
 	// the daemon at non-default tool installations (e.g. an OpenClaw bundled
 	// inside another desktop app, or multiple isolated profiles on the same
@@ -200,13 +219,66 @@ type CLIConfig struct {
 	RuntimeProfileSandboxModes map[string]string `json:"runtime_profile_sandbox_modes,omitempty"`
 }
 
+// HygieneValue is one hygiene field exactly as written in config.json. It
+// accepts any JSON value on read and defers the type check to Text.
+type HygieneValue struct{ raw json.RawMessage }
+
+// UnmarshalJSON stores the raw value without validating its type.
+func (v *HygieneValue) UnmarshalJSON(b []byte) error {
+	v.raw = append(v.raw[:0], b...)
+	return nil
+}
+
+// MarshalJSON writes the stored value back unchanged.
+func (v HygieneValue) MarshalJSON() ([]byte, error) {
+	if len(v.raw) == 0 {
+		return []byte("null"), nil
+	}
+	return v.raw, nil
+}
+
+// HygieneString is a string-typed value, for `config set`.
+func HygieneString(s string) *HygieneValue {
+	b, _ := json.Marshal(s)
+	return &HygieneValue{raw: b}
+}
+
+// HygieneNumber is a number-typed value, for `config set`.
+func HygieneNumber(f float64) *HygieneValue {
+	b, _ := json.Marshal(f)
+	return &HygieneValue{raw: b}
+}
+
+// Text returns the value as text. A JSON string or number is accepted; set
+// reports whether the field holds a value at all (absent, null and "" do not).
+// Any other JSON type is an error.
+func (v *HygieneValue) Text() (text string, set bool, err error) {
+	if v == nil {
+		return "", false, nil
+	}
+	raw := strings.TrimSpace(string(v.raw))
+	switch {
+	case raw == "" || raw == "null":
+		return "", false, nil
+	case strings.HasPrefix(raw, `"`):
+		if err := json.Unmarshal(v.raw, &text); err != nil {
+			return "", false, fmt.Errorf("must be a string or number: %w", err)
+		}
+		text = strings.TrimSpace(text)
+		return text, text != "", nil
+	case raw[0] == '-' || (raw[0] >= '0' && raw[0] <= '9'):
+		return raw, true, nil
+	}
+	return "", false, fmt.Errorf("must be a string or number (got %s)", raw)
+}
+
 // BackendOverrides holds per-backend configuration overrides. Each field is
 // optional; nil means "no override for this backend". Keep new fields additive
 // and tagged with `json:",omitempty"` so empty values do not change the saved
-// config shape. Unknown-key preservation is a separate forward-compat concern:
-// Go's encoding/json drops fields that are not represented in this struct on
-// load/save round-trip (see TestCLIConfig_UnknownFieldsArePreserved).
+// config shape. Unknown fields survive a load/save round trip.
 type BackendOverrides struct {
+	unknownFields map[string]json.RawMessage
+
 	OpenClaw *OpenClawOverride `json:"openclaw,omitempty"`
 }
 
@@ -240,6 +312,8 @@ type BackendOverrides struct {
 // for GUI-launched daemons. With this field, those workarounds become
 // unnecessary.
 type OpenClawOverride struct {
+	unknownFields map[string]json.RawMessage
+
 	BinaryPath string `json:"binary_path,omitempty"`
 	StateDir   string `json:"state_dir,omitempty"`
 	// CLITimeout raises (or lowers) the per-invocation deadline the daemon

@@ -53,6 +53,7 @@ vi.mock("../voice", () => ({
 const mockCreateCommentSubIssue = vi.hoisted(() => vi.fn());
 const mockAttachLabel = vi.hoisted(() => vi.fn());
 const mockListProperties = vi.hoisted(() => vi.fn());
+const mockListProjects = vi.hoisted(() => vi.fn());
 const mockSetIssueProperty = vi.hoisted(() => vi.fn());
 const mockSetShared = vi.hoisted(() => vi.fn());
 const mockSetManual = vi.hoisted(() => vi.fn());
@@ -72,7 +73,6 @@ const mockToastError = vi.hoisted(() => vi.fn());
 const mockApiUploadFile = vi.hoisted(() => vi.fn());
 // The create form names the handler a project's workflow would give the new issue.
 const mockListIssueWorkflows = vi.hoisted(() => vi.fn());
-const mockListProjects = vi.hoisted(() => vi.fn());
 
 const sourceContextPanelData = () => ({
   anchor_comment_id: "comment-source",
@@ -378,10 +378,10 @@ vi.mock("@multica/core/api", async () => {
     api: {
       createCommentSubIssue: mockCreateCommentSubIssue,
       listProperties: mockListProperties,
+      listProjects: mockListProjects,
       setIssueProperty: mockSetIssueProperty,
       uploadFile: mockApiUploadFile,
       listIssueWorkflows: mockListIssueWorkflows,
-      listProjects: mockListProjects,
     },
     ApiError,
     parseWithFallback,
@@ -714,6 +714,7 @@ function renderModal(element: React.ReactElement) {
 describe("CreateIssueModal", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockListProjects.mockReset();
     mockParentIssue.value = null;
     mockQuickCreateStore.keepOpen = false;
     mockCreateSettingsStore.manualCreateFields = DEFAULT_MANUAL_FIELDS;
@@ -1875,6 +1876,43 @@ describe("CreateIssueModal", () => {
     expect(mockSetAgent).toHaveBeenCalledWith({ prompt: "Refactor auth" });
   });
 
+  // A project deleted or archived since it was picked (e.g. a failed Quick
+  // Create recovered from the inbox, #12639) takes no new issues. Once the
+  // project list loads it is cleared, from the draft too, so the picker and
+  // the create agree instead of the server rejecting the create.
+  it("clears a drafted project that no longer exists once the projects list loads", async () => {
+    mockDraftStore.draft.shared.projectId = "proj-gone";
+    mockListProjects.mockResolvedValue({ projects: [] });
+
+    renderModal(<CreateIssueModal onClose={vi.fn()} />);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("project-picker")).toHaveAttribute("data-project-id", "none"),
+    );
+    expect(mockSetShared).toHaveBeenCalledWith({ projectId: undefined });
+  });
+
+  it("clears an archived project passed in by the opener, and keeps a live one", async () => {
+    mockListProjects.mockResolvedValue({
+      projects: [
+        { id: "proj-archived", title: "Old", archived_at: "2026-12-01T00:00:00Z" },
+        { id: "proj-live", title: "Web", archived_at: null },
+      ],
+    });
+
+    const archived = renderModal(<CreateIssueModal onClose={vi.fn()} data={{ project_id: "proj-archived" }} />);
+    await waitFor(() =>
+      expect(screen.getByTestId("project-picker")).toHaveAttribute("data-project-id", "none"),
+    );
+    archived.unmount();
+
+    renderModal(<CreateIssueModal onClose={vi.fn()} data={{ project_id: "proj-live" }} />);
+    await waitFor(() => expect(mockListProjects).toHaveBeenCalledTimes(2));
+    // Let the list settle and the sweep run before checking it kept the project.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(screen.getByTestId("project-picker")).toHaveAttribute("data-project-id", "proj-live");
+  });
+
   it("opens without a project when asked for none, over an unfinished draft's project", async () => {
     const user = userEvent.setup();
     const firstOpen = renderModal(<CreateIssueModal onClose={vi.fn()} />);
@@ -2526,13 +2564,16 @@ describe("CreateIssueModal", () => {
         <ManualCreatePanel onClose={vi.fn()} data={{ project_id: "proj-1" }} isExpanded={false} setIsExpanded={vi.fn()} />,
       );
 
-    it("says the handoff could not be checked when the project is missing from the project list", async () => {
+    // A project the loaded list lacks (deleted or archived) is swept from the
+    // form (the upstream stale-id sweep), so no handoff hint names it afterwards.
+    it("drops a project the project list lacks instead of hinting about its handoff", async () => {
       mockListIssueWorkflows.mockResolvedValue({ workflows: [], total: 0 });
       mockListProjects.mockResolvedValue({ projects: [], total: 0 });
       renderForProject();
 
-      expect(await screen.findByText(/Couldn.t check whether this project hands issues off/)).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+      await waitFor(() => expect(mockListProjects).toHaveBeenCalled());
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(screen.queryByText(/Couldn.t check whether this project hands issues off/)).toBeNull();
     });
 
     it("says it when a successful workflow list is empty but the project names a workflow", async () => {

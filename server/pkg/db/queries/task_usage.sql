@@ -88,7 +88,8 @@ WHERE atq.issue_id = $1
 ORDER BY tu.task_id, tu.model;
 
 -- name: ListTaskUsageByIDs :many
--- Only called with task IDs selected through an authorized issue scope.
+-- Only called with task IDs the caller already selected through an authorized
+-- scope (an issue subtree, or one page of an agent's run history).
 SELECT task_id, provider, model, input_tokens, output_tokens,
        cache_read_tokens, cache_write_tokens, cache_write_1h_tokens,
        cost_usd_ticks, cost_usd_est_ticks, cost_basis, usage_final, credits_micros

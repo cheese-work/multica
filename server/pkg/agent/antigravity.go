@@ -16,6 +16,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/multica-ai/multica/server/pkg/taskfailure"
 )
 
 // antigravityBackend implements Backend by spawning Google's Antigravity CLI
@@ -328,6 +330,32 @@ func (t *antigravityTurn) hasUnansweredWakeup() bool {
 	return latestTextDoneSeq > 0 && t.lastActionDoneSeq > latestTextDoneSeq
 }
 
+// toolFinished reports whether a tool step finished after this turn's opening
+// user_input. A resumed conversation may replay earlier steps, so a step at or
+// before the turn start does not count; with no known start, or a stream the
+// turn tracker already rejected, nothing counts.
+func (t *antigravityTurn) toolFinished() bool {
+	if t.start == nil || t.invalid {
+		return false
+	}
+	for index, step := range t.steps {
+		if index > *t.start && step.kind == "tool" && step.state == "DONE" {
+			return true
+		}
+	}
+	return false
+}
+
+// toolSeen reports whether any tool step appeared in this run, finished or not.
+func (t *antigravityTurn) toolSeen() bool {
+	for _, step := range t.steps {
+		if step.kind == "tool" {
+			return true
+		}
+	}
+	return false
+}
+
 func (t *antigravityTurn) completed(response string) bool {
 	latest := t.settledResponse()
 	return !t.invalid && strings.TrimSpace(response) != "" && t.start != nil && t.steps[*t.start].state == "DONE" &&
@@ -394,6 +422,49 @@ func (u antigravityStreamUsage) tokenUsage() TokenUsage {
 	}
 }
 
+// antigravityLatestStepContext is the prompt size of the turn's last model
+// call: input plus cached input of the highest step index that carried any,
+// the same "last main call" meaning claude.go and codex.go report. Steps that
+// reported only output tokens are skipped. Zero means unknown.
+func antigravityLatestStepContext(steps map[int]TokenUsage) int64 {
+	latest, found := -1, false
+	for idx, u := range steps {
+		if u.InputTokens+u.CacheReadTokens+u.CacheWriteTokens <= 0 {
+			continue
+		}
+		if !found || idx > latest {
+			latest, found = idx, true
+		}
+	}
+	if !found {
+		return 0
+	}
+	u := steps[latest]
+	return u.InputTokens + u.CacheReadTokens + u.CacheWriteTokens
+}
+
+// antigravityContextWindow resolves the context window of a model agy runs:
+// Gemini models have a 1M window; Claude models 200k, or 1M for the `[1m]`
+// variant. When the run named no model at all ("unknown"), agy runs its default
+// model, a Gemini one, so it gets the Gemini window. Any other model is unknown
+// (zero) so the meter stays hidden rather than showing a guess.
+func antigravityContextWindow(model string) int64 {
+	m := strings.ToLower(strings.TrimSpace(model))
+	switch {
+	case m == "" || m == "unknown":
+		return 1_000_000
+	case strings.Contains(m, "gemini"):
+		return 1_000_000
+	case strings.Contains(m, "claude"):
+		if strings.Contains(m, "[1m]") {
+			return 1_000_000
+		}
+		return 200_000
+	default:
+		return 0
+	}
+}
+
 func sumAntigravityStepUsage(steps map[int]TokenUsage) (TokenUsage, bool) {
 	var total TokenUsage
 	for _, step := range steps {
@@ -429,6 +500,42 @@ func antigravityResultStatus(status string) string {
 // the connection went away. The stream-interrupted sentence also requires a
 // successful process exit, since a DONE step can precede a genuinely interrupted
 // tool call in the same turn.
+// antigravityUpstreamNotFoundError is the provider's generic 404 sentence,
+// exactly as agy reports it in #12700. A 404 that names what is missing (a
+// model, a conversation) is a real rejection and must not match.
+const antigravityUpstreamNotFoundError = "NOT_FOUND (code 404): Requested entity was not found."
+
+// antigravityUpstreamRequestFailedRe matches agy's wrapper for a provider
+// round trip that never produced a response:
+// `API error (attempt N): request failed: Post "https://<host>.googleapis.com/...": <cause>`.
+// The cause itself must still match antigravityTransportErrorRe, so an EOF
+// from a local tool or MCP server never qualifies.
+var antigravityUpstreamRequestFailedRe = regexp.MustCompile(
+	`^API error \(attempt \d+\): request failed: (?:Post|Get) "https://[A-Za-z0-9.-]+\.googleapis\.com/[^"]*": (.+)$`,
+)
+
+// antigravityTransientMidTurnError reports whether a turn agy ended in a
+// provider error failed for a reason worth resuming automatically.
+//
+// A provider round trip that never got a response qualifies on its own: agy's
+// network-issue / stream-interrupted sentences, or its request-failed wrapper
+// around a transport cause. The generic upstream 404 qualifies only after a
+// tool finished in this turn: that proves the model, the account's access and
+// the conversation were all fine moments earlier, so the 404 is the brief
+// upstream NOT_FOUND agy declines to retry (#12700). A 404 before that is far
+// more likely a wrong model or missing entitlement, which a retry cannot fix,
+// so it stays a plain failure.
+func antigravityTransientMidTurnError(providerError string, toolFinishedThisTurn bool) bool {
+	trimmed := strings.TrimSpace(providerError)
+	if strings.EqualFold(trimmed, antigravityNetworkIssueError) || strings.EqualFold(trimmed, antigravityStreamInterruptedError) {
+		return true
+	}
+	if match := antigravityUpstreamRequestFailedRe.FindStringSubmatch(trimmed); match != nil {
+		return antigravityTransportErrorRe.MatchString(match[1])
+	}
+	return toolFinishedThisTurn && trimmed == antigravityUpstreamNotFoundError
+}
+
 func antigravityCompletedDespiteTrailingNetworkError(providerError, response string, agentResponseDone, exitedSuccessfully bool) bool {
 	if strings.EqualFold(strings.TrimSpace(providerError), antigravityStreamInterruptedError) && !exitedSuccessfully {
 		return false
@@ -804,6 +911,15 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 				// non-zero; the process status alone discards the actionable cause.
 				finalStatus = status
 				finalError = streamResultError
+				// Tag it so the platform's provider-network retry resumes the
+				// conversation instead of stopping the task (#12700). Once a tool
+				// has started, a retry without a conversation to resume would
+				// start over and could repeat the tool's writes, so require one.
+				if finalStatus == "failed" && antigravityTransientMidTurnError(streamResultError, turn.toolFinished()) &&
+					(sessionID != "" || !turn.toolSeen()) &&
+					!antigravityConversationMissing(streamResultError, opts.ResumeSessionID) {
+					finalError = taskfailure.AntigravityTransientFailurePrefix + ": " + streamResultError
+				}
 				if finalError == "" {
 					finalError = fmt.Sprintf("agy returned status %s", streamResultStatus)
 				}
@@ -910,11 +1026,28 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 		// CHE-12082: agy exited, so the conversation is idle. Compact it when
 		// this turn's prompt reached the configured limit; best effort. A failed
 		// turn counts too: a context-limit failure would otherwise recur on resume.
+		//
+		// The context meter reports the prompt of the turn's last model call.
+		// A conversation that was just compacted no longer has that size, and
+		// agy exposes no post-compaction prompt size, so report it unknown
+		// (zero) until the next turn rather than a stale pre-compact value.
+		contextTokens := antigravityLatestStepContext(streamStepUsage)
+		if contextTokens == 0 {
+			contextTokens = readAntigravityTranscriptContext(logPath, sessionID)
+		}
+		contextWindow := antigravityContextWindow(readAntigravitySelectedModel(logPath, streamModel, opts.Model))
 		if finalStatus != "cancelled" {
-			compactAntigravityConversation(b.cfg, execPath, sessionID, antigravityContextTokens(streamStepUsage), antigravityCompactLimit(b.cfg.Env))
+			if compactAntigravityConversation(b.cfg, execPath, sessionID, antigravityContextTokens(streamStepUsage), antigravityCompactLimit(b.cfg.Env)) {
+				contextTokens, contextWindow = 0, 0
+			}
+		}
+		if contextTokens == 0 {
+			contextWindow = 0
 		}
 
 		resCh <- Result{
+			ContextTokens:  contextTokens,
+			ContextWindow:  contextWindow,
 			Status:         finalStatus,
 			Output:         finalOutput,
 			Error:          finalError,
@@ -1064,6 +1197,10 @@ type antigravityTranscriptRecord struct {
 	Status    string          `json:"status"`
 	Content   json.RawMessage `json:"content"`
 	ToolCalls json.RawMessage `json:"tool_calls"`
+	// Per-step prompt usage agy persists on PLANNER_RESPONSE records.
+	InputTokens      int64 `json:"input_tokens"`
+	CacheReadTokens  int64 `json:"cache_read_tokens"`
+	CacheWriteTokens int64 `json:"cache_write_tokens"`
 }
 
 type antigravityTranscriptState struct {
@@ -1243,6 +1380,54 @@ func readAntigravityTranscriptOutput(logPath, conversationID string) string {
 		}
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+// readAntigravityTranscriptContext returns the prompt size of the latest
+// completed model call recorded in the conversation transcript: input plus
+// cached tokens of the last PLANNER_RESPONSE / source=MODEL / DONE record that
+// has any since the turn's last USER_INPUT. It backs the context meter when stdout carried no step usage
+// (print-mode recovery, MUL-3726). Best-effort: zero when the app data dir,
+// conversation or usage is unavailable.
+func readAntigravityTranscriptContext(logPath, conversationID string) int64 {
+	if logPath == "" || conversationID == "" || filepath.Base(conversationID) != conversationID ||
+		conversationID == "." || conversationID == ".." || strings.ContainsAny(conversationID, `/\`) {
+		return 0
+	}
+	appDataDir := readAntigravityAppDataDir(logPath)
+	if appDataDir == "" {
+		return 0
+	}
+	f, err := os.Open(filepath.Join(appDataDir, "brain", conversationID, ".system_generated", "logs", "transcript.jsonl"))
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+
+	var latest int64
+	scanner := newAgentStreamScanner(f)
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		var rec antigravityTranscriptRecord
+		if err := json.Unmarshal(line, &rec); err != nil {
+			continue
+		}
+		if rec.Type == "USER_INPUT" {
+			// The transcript accumulates across resumed turns: usage recorded
+			// before this turn's input belongs to an earlier turn.
+			latest = 0
+			continue
+		}
+		if rec.Type != "PLANNER_RESPONSE" || rec.Source != "MODEL" || !strings.EqualFold(rec.Status, "DONE") {
+			continue
+		}
+		if n := nonNegativeTokens(rec.InputTokens) + nonNegativeTokens(rec.CacheReadTokens) + nonNegativeTokens(rec.CacheWriteTokens); n > 0 {
+			latest = n
+		}
+	}
+	return latest
 }
 
 // antigravityTranscriptLineLimit bounds the transcript line the receipt scan

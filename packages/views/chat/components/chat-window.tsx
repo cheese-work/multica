@@ -312,6 +312,10 @@ export function ChatWindow() {
   return (
     <motion.div
       data-mc="chat-window"
+      // Only an open mobile window rides the keyboard: the floating window
+      // stays mounted while closed, and typing elsewhere must keep the
+      // shell's bottom safe-area inset.
+      data-keyboard-open={isOpen && isMobile && keyboard ? "" : undefined}
       ref={windowRef}
       inert={!isOpen}
       aria-hidden={!isOpen}
@@ -482,10 +486,6 @@ export function ChatWindow() {
         <ChatAppRequests sessionId={activeSessionId} />
       </div>
 
-      <CollapsibleSlot slotKey="chat-wakeup-slot" visible={hasActiveWakeup}>
-        <ChatWakeupStrip sessionId={activeSessionId} wakeups={wakeups} visibleWakeupIds={trailingWakeupIds} />
-      </CollapsibleSlot>
-
       <ChatQueue
         tasks={queuedTasks}
         wakeups={wakeups}
@@ -550,6 +550,9 @@ export function ChatWindow() {
         pageContext={pageContext}
         focusRequest={focusRequest}
         annotationScope={annotation.input}
+        composerStrip={hasActiveWakeup ? (
+          <ChatWakeupStrip sessionId={activeSessionId} wakeups={wakeups} visibleWakeupIds={trailingWakeupIds} />
+        ) : null}
       />
       </div>
       </ChatAnnotationContext.Provider>

@@ -7,7 +7,7 @@ import { weixinKeys } from "../weixin/queries";
 
 import { useEffect, useRef } from "react";
 import { forgetLocalSearchIndex } from "../search-index/instance";
-import { focusManager, hashKey, useQueryClient, type InfiniteData, type QueryClient, type QueryFilters } from "@tanstack/react-query";
+import { focusManager, hashKey, useQueryClient, type QueryClient, type QueryFilters } from "@tanstack/react-query";
 import type { WSClient } from "../api/ws-client";
 import {
   holdSyncCauses,
@@ -109,10 +109,13 @@ import {
 import { useChatStore } from "../chat";
 import { parseWithFallback } from "../api/schema";
 import { ChatSessionUpdatedPayloadSchema } from "../api/schemas";
+import { refetchChatSessionsAfterCommit } from "../chat/session-list";
 import { connectedAppsKeys } from "../connected-apps/queries";
 import {
+  hasStoredChatMessage,
   patchChatMessageInCaches,
   removeChatMessageFromCaches,
+  storedChatMessages,
   upsertChatMessageToCaches,
   type ChatMessageIds,
 } from "../chat/message-cache";
@@ -139,6 +142,7 @@ import type {
   IssueAttachmentsChangedPayload,
   IssueLabelsChangedPayload,
   IssueUnreadChangedPayload,
+  IssueWakeupSummaryRow,
   IssueMetadataChangedPayload,
   IssuePropertiesChangedPayload,
   InboxNewPayload,
@@ -178,7 +182,6 @@ import type {
   ChatMessage,
   ChatMessageEventPayload,
   ChatPendingTask,
-  ChatMessagesPage,
   ChatSession,
   ChatSessionCreatedPayload,
   InvitationCreatedPayload,
@@ -280,18 +283,20 @@ function messageCardIssueIds(m: ChatMessage): string[] {
  * of `issueIds`. A DM with no cache has nothing stale; it fetches on first open.
  */
 export function applyIssueRunStarted(qc: QueryClient, issueIds: ReadonlySet<string>) {
-  const hit = (messages: ChatMessage[] | undefined) =>
-    messages?.some((m) => messageCardIssueIds(m).some((id) => issueIds.has(id))) ?? false;
-  const refresh = (
-    all: readonly unknown[],
-    pick: (data: never) => ChatMessage[] | undefined,
-  ) => {
-    for (const [queryKey, data] of qc.getQueriesData({ queryKey: all })) {
-      if (data && hit(pick(data as never))) qc.invalidateQueries({ queryKey, exact: true });
-    }
-  };
-  refresh(chatKeys.messagesAll(), (d: ChatMessage[]) => d);
-  refresh(chatKeys.messagesPageAll(), (d: InfiniteData<ChatMessagesPage>) => d.pages.flatMap((p) => p.messages));
+  // A2 decision (CHE-3236 B1a.2): this stays a refetch. The run-start payload
+  // (`task:running`, `issue:updated`) carries ids only, while a decision card
+  // renders the run's agent name and the budget receipt. It is scoped to the
+  // sessions whose stored rows hold a card for the issue.
+  for (const [queryKey] of qc.getQueriesData({ queryKey: chatKeys.messageIdsAll() })) {
+    const sessionId = queryKey[2];
+    if (typeof sessionId !== "string") continue;
+    const hit = storedChatMessages(qc, sessionId).some((m) =>
+      messageCardIssueIds(m).some((id) => issueIds.has(id)),
+    );
+    if (!hit) continue;
+    qc.invalidateQueries({ queryKey: chatKeys.messages(sessionId), exact: true });
+    qc.invalidateQueries({ queryKey: chatKeys.messagesPage(sessionId), exact: true });
+  }
 }
 
 /**
@@ -1208,14 +1213,10 @@ export function useRealtimeSync(
         const wsId = getCurrentWsId();
         if (wsId) qc.invalidateQueries({ queryKey: telegramKeys.installations(wsId) });
       },
-      environment: () => {
-        const wsId = getCurrentWsId();
-        if (wsId) qc.invalidateQueries({ queryKey: issueKeys.environmentsAll(wsId) });
-      },
-      // Task history and aggregates follow lifecycle changes. Activity
-      // membership, including the presence snapshot, uses the bounded
-      // refresh below so it cancels a pre-event first load without repeatedly
-      // cancelling its own slow refreshes. task:message stays in specificEvents.
+      // Task aggregates follow lifecycle changes. Activity membership,
+      // including the presence snapshot, uses the bounded refresh below so it
+      // cancels a pre-event first load without repeatedly cancelling its own
+      // slow refreshes. task:message and task:progress stay in specificEvents.
       task: () => {
         const wsId = getCurrentWsId();
         if (!wsId) return;
@@ -1229,10 +1230,7 @@ export function useRealtimeSync(
         qc.invalidateQueries({ queryKey: agentActivityKeys.last30d(wsId) });
         // 30-day run count likewise increments per task lifecycle event.
         qc.invalidateQueries({ queryKey: agentRunCountsKeys.last30d(wsId) });
-        // Per-agent task list (Activity tab "Recent work"). Prefix match
-        // catches every agent's list — the per-agent detail key sits
-        // under agentTasks/<wsId>/<agentId>.
-        qc.invalidateQueries({ queryKey: agentTasksKeys.all(wsId) });
+        // Per-agent run history is refreshed in onAny, scoped to the run's agent.
         // Squad members-status reads the same task lifecycle to flip
         // working ↔ idle for each agent member.
         invalidateSquadMemberStatusQueries(qc, wsId);
@@ -1561,13 +1559,25 @@ export function useRealtimeSync(
         schedulePullRequestRefresh();
         return;
       }
-      if (prefix === "task" && msg.type !== "task:progress") {
-        const payload = msg.payload as { task_id?: unknown; issue_id?: unknown; doc_id?: unknown; chat_session_id?: unknown; issue_revision?: unknown };
+      if (prefix === "task") {
+        const payload = msg.payload as { task_id?: unknown; agent_id?: unknown; issue_id?: unknown; doc_id?: unknown; chat_session_id?: unknown; issue_revision?: unknown };
         const taskId = typeof payload?.task_id === "string" && payload.task_id ? payload.task_id : null;
+        const agentId = typeof payload?.agent_id === "string" && payload.agent_id ? payload.agent_id : null;
         const issueId = typeof payload?.issue_id === "string" && payload.issue_id ? payload.issue_id : null;
         const docId = typeof payload?.doc_id === "string" && payload.doc_id ? payload.doc_id : null;
         const chatSessionId = typeof payload?.chat_session_id === "string" && payload.chat_session_id ? payload.chat_session_id : null;
         const wsId = getCurrentWsId();
+        // Per-agent run history (Activity tab "Recent work") follows the run's
+        // lifecycle. It shows no usage, so task:usage skips it, and a run only
+        // changes its own agent's history. An event without an agent id still
+        // refreshes every agent's.
+        if (wsId && msg.type !== "task:usage") {
+          debouncedRefresh(`agent-tasks:${agentId ?? "all"}`, () => {
+            qc.invalidateQueries({
+              queryKey: agentId ? agentTasksKeys.detail(wsId, agentId) : agentTasksKeys.all(wsId),
+            });
+          });
+        }
         // A doc discussion run only changes that doc's run status.
         if (docId) {
           if (wsId) debouncedRefresh(`doc-task:${docId}`, () => {
@@ -1623,14 +1633,11 @@ export function useRealtimeSync(
       }
       // task:usage reports a live run's token totals again on a timer for as
       // long as the run lasts. It changes usage numbers, not which tasks exist
-      // or their state, so it skips working-agent membership and the lifecycle
-      // aggregates and only refreshes per-agent run history beside the issue
-      // runs and usage above.
+      // or their state, so it skips working-agent membership, run history and
+      // the lifecycle aggregates; only the issue runs and usage above and the
+      // reporting run's transcript usage refresh.
       if (msg.type === "task:usage") {
         const wsId = getCurrentWsId();
-        if (wsId) debouncedRefresh("task-usage", () => {
-          qc.invalidateQueries({ queryKey: agentTasksKeys.all(wsId) });
-        });
         // The transcript dialog fetches usage per run; the key is per task, so
         // only a dialog open on this run refetches.
         const taskId = (msg.payload as { task_id?: unknown } | undefined)?.task_id;
@@ -1639,7 +1646,7 @@ export function useRealtimeSync(
         }
         return;
       }
-      if (prefix === "agent" || (prefix === "task" && msg.type !== "task:progress")) {
+      if (prefix === "agent" || prefix === "task") {
         const wsId = getCurrentWsId();
         if (wsId) scheduleWorkingAgentRefresh(wsId);
       }
@@ -1740,6 +1747,17 @@ export function useRealtimeSync(
           if (payload.parent_changed) refreshSystemWakeups(wsId, payload.prev_parent_issue_id);
         }
         if (payload.status_changed || payload.assignee_changed) refreshSystemWakeups(wsId, issue.id);
+        // Closing an issue disables its rules without wakeup activity, so the
+        // summary refreshes when an issue it lists changes status.
+        const summariesKey = ["issue-wakeup-summaries", wsId];
+        if (
+          payload.status_changed &&
+          qc.getQueryData<IssueWakeupSummaryRow[]>(summariesKey)?.some((row) => row.issue_id === issue.id)
+        ) {
+          debouncedRefresh(`issue-wakeup-summaries:${wsId}`, () => {
+            qc.invalidateQueries({ queryKey: summariesKey });
+          });
+        }
         onIssueUpdated(qc, wsId, issue, {
           assigneeChanged: payload.assignee_changed,
           statusChanged: payload.status_changed,
@@ -1813,6 +1831,17 @@ export function useRealtimeSync(
       qc.invalidateQueries({ queryKey: issueKeys.attachments(issue_id) });
       const wsId = getCurrentWsId();
       if (wsId) onIssueAuxiliaryRevision(qc, wsId, issue_id, issue_revision);
+    });
+
+    // The event names its issue, so only that issue's environments refetch,
+    // not every issue page open in the workspace.
+    const unsubEnvironmentChanged = ws.on("environment:changed", (p) => {
+      const issueId = (p as { issue_id?: unknown } | null)?.issue_id;
+      const wsId = getCurrentWsId();
+      if (!wsId || typeof issueId !== "string" || !issueId) return;
+      debouncedRefresh(`environment:${issueId}`, () => {
+        qc.invalidateQueries({ queryKey: issueKeys.environments(wsId, issueId) });
+      });
     });
 
     const unsubIssueMetadataChanged = ws.on("issue_metadata:changed", (p) => {
@@ -2364,9 +2393,8 @@ export function useRealtimeSync(
         if (!lastMessage?.id) continue;
 
         const pageKey = chatKeys.messagesPage(session.id);
-        const page = qc.getQueryData<InfiniteData<ChatMessagesPage>>(pageKey);
         const ids = qc.getQueryData<ChatMessageIds>(chatKeys.messageIds(session.id));
-        if (page && (ids?.unreconciledUpsert || !page.pages.some((item) => item.messages.some((message) => message.id === lastMessage.id)))) {
+        if (qc.getQueryData(pageKey) && (ids?.unreconciledUpsert || !hasStoredChatMessage(qc, session.id, lastMessage.id))) {
           qc.invalidateQueries({ queryKey: pageKey });
         }
 
@@ -2666,7 +2694,11 @@ export function useRealtimeSync(
       const payload = p as ChatSessionCreatedPayload;
       chatWsLogger.info("chat:session_created (global)", payload);
       if (payload.workspace_id !== getCurrentWsId()) return;
-      invalidateSessionLists();
+      // A bare invalidate joins a sessions-list request that is already in
+      // flight. If that request started before this session was committed,
+      // its stale response wins and staleTime: Infinity keeps the new row
+      // hidden. Cancel first so the refetch starts after the commit.
+      void refetchChatSessionsAfterCommit(qc, chatKeys.sessions(payload.workspace_id));
     });
 
     // chat:session_updated fires after the creator renames, pins, or archives
@@ -2726,6 +2758,7 @@ export function useRealtimeSync(
       unsubIssueCreated();
       unsubIssueDeleted();
       unsubIssueAttachmentsChanged();
+      unsubEnvironmentChanged();
       unsubIssueLabelsChanged();
       unsubIssueUnreadChanged();
       unsubIssueMetadataChanged();

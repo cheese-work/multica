@@ -36,6 +36,10 @@ const (
 	// A half_open breaker waits this long for its canary before another
 	// canary may replace it, so a lost canary cannot hold the breaker forever.
 	providerBreakerCanaryDeadline = 30 * time.Minute
+	// While the lightweight recovery probe runs, a half_open breaker is not due
+	// for this long. The probe itself is bounded far below it (1 s), so the
+	// window only matters when the controller dies mid-probe.
+	providerBreakerProbeDeadline = 30 * time.Second
 )
 
 // providerBreakerTripRule holds the tunables of providerBreakerShouldTrip.
@@ -149,7 +153,7 @@ func ProviderBreakerAdmit(ctx context.Context, queries *db.Queries, workspaceID 
 }
 
 func providerBreakerVerdict(ctx context.Context, lookup RuntimeLookup, agent db.Agent) (AgentVerdict, error) {
-	provider, ok := ResolveBreakerProvider(agent.Model.String)
+	provider, ok := agentBreakerKey(agent)
 	if !ok || lookup.Queries == nil {
 		return AgentVerdict{}, nil
 	}
@@ -217,7 +221,7 @@ func recordProviderServerFailure(ctx context.Context, queries *db.Queries, task 
 	if err != nil {
 		return fmt.Errorf("load agent for provider breaker: %w", err)
 	}
-	provider, ok := ResolveBreakerProvider(agent.Model.String)
+	provider, ok := agentBreakerKey(agent)
 	if !ok {
 		return nil
 	}
@@ -251,7 +255,7 @@ func recordProviderServerFailure(ctx context.Context, queries *db.Queries, task 
 	var evidence []pgtype.UUID
 	for _, row := range rows {
 		if row.Model.Valid {
-			if failedProvider, found := ResolveBreakerProvider(row.Model.String); found && failedProvider == provider {
+			if failedProvider, found := ResolveAgentBreakerKey(row.Model.String, row.RuntimeConfig); found && failedProvider == provider {
 				failedAt = append(failedAt, row.FailedAt.Time)
 				evidence = append(evidence, row.ID)
 			}
@@ -264,7 +268,7 @@ func recordProviderServerFailure(ctx context.Context, queries *db.Queries, task 
 	var succeededAt []time.Time
 	for _, completion := range completions {
 		if completion.Model.Valid {
-			if completedProvider, found := ResolveBreakerProvider(completion.Model.String); found && completedProvider == provider {
+			if completedProvider, found := ResolveAgentBreakerKey(completion.Model.String, completion.RuntimeConfig); found && completedProvider == provider {
 				succeededAt = append(succeededAt, completion.CompletedAt.Time)
 			}
 		}
@@ -295,7 +299,7 @@ func recordProviderSuccess(ctx context.Context, queries *db.Queries, task db.Age
 	if err != nil {
 		return fmt.Errorf("load agent for provider success: %w", err)
 	}
-	provider, ok := ResolveBreakerProvider(agent.Model.String)
+	provider, ok := agentBreakerKey(agent)
 	if !ok {
 		return nil
 	}
@@ -360,15 +364,20 @@ var errProviderBreakerCanaryTaken = errors.New("provider breaker canary taken")
 // providerBreakerClaimGate decides a claim for agent. held: the breaker is open
 // or half_open and not yet due, so the claim must be skipped. canary: the
 // breaker is due, so the claimed task must be bound as its canary
-// (acquireProviderBreakerCanary) in the same transaction.
-func providerBreakerClaimGate(ctx context.Context, queries *db.Queries, agent db.Agent) (provider string, held, canary bool, err error) {
-	provider, ok := ResolveBreakerProvider(agent.Model.String)
+// (acquireProviderBreakerCanary) in the same transaction. With a recovery
+// provider-scoped recovery probe, a due breaker stays held: the release
+// controller verifies it with the bounded probe instead of a canary task.
+func providerBreakerClaimGate(ctx context.Context, queries *db.Queries, agent db.Agent, probe ProviderFailureProbe) (provider string, held, canary bool, err error) {
+	provider, ok := agentBreakerKey(agent)
 	if !ok {
 		return "", false, false, nil
 	}
 	row, exists, err := providerBreakerRow(ctx, queries, agent.WorkspaceID, provider)
 	if err != nil || !exists || (row.State != "open" && row.State != "half_open") {
 		return provider, false, false, err
+	}
+	if providerScopedProbe(probe, provider) != nil {
+		return provider, true, false, nil
 	}
 	return provider, !row.ProbeDue, row.ProbeDue, nil
 }

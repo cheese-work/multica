@@ -91,7 +91,7 @@ export default function ChatSessionsRoute() {
           {t("sessions.title")}
         </Text>
       </View>
-      <ScrollView className="flex-1" showsVerticalScrollIndicator={false}>
+      <ScrollView className="flex-1">
         {active.length === 0 && archived.length === 0 ? (
           <View className="px-4 py-8">
             <Text className="text-center text-sm text-muted-foreground">

@@ -20,7 +20,18 @@ ORDER BY m.pinned_at DESC NULLS LAST, w.created_at ASC;
 -- narrow so the periodic consistency check never reads UI-only JSON/text
 -- columns such as settings, repos, or context. A role this build does not
 -- know is no membership (see GetMemberByUserAndWorkspace).
-SELECT w.id, w.name
+--
+-- updated_at and runtime_profiles_version let a reconnecting daemon skip
+-- re-reading repos/settings and runtime profiles that have not changed
+-- (MUL-11124). Every write to settings or repos bumps updated_at, and every
+-- runtime profile write bumps its own updated_at. An empty profile set still
+-- has a version (the md5 of '').
+SELECT w.id, w.name, w.updated_at,
+       COALESCE((
+           SELECT md5(COALESCE(string_agg(p.id::text || '@' || extract(epoch FROM p.updated_at)::text, ',' ORDER BY p.id), ''))
+           FROM runtime_profile p
+           WHERE p.workspace_id = w.id
+       ), '')::text AS runtime_profiles_version
 FROM member m
 JOIN workspace w ON w.id = m.workspace_id
 WHERE m.user_id = $1
@@ -29,10 +40,16 @@ ORDER BY w.id ASC;
 
 -- name: GetDaemonWorkspace :one
 -- Workspace-scoped daemon tokens do not carry a user ID. This narrow lookup
--- lets them use the same endpoint without widening their token scope.
-SELECT id, name
-FROM workspace
-WHERE id = $1;
+-- lets them use the same endpoint without widening their token scope. Returns
+-- the same versions as ListDaemonWorkspaces.
+SELECT w.id, w.name, w.updated_at,
+       COALESCE((
+           SELECT md5(COALESCE(string_agg(p.id::text || '@' || extract(epoch FROM p.updated_at)::text, ',' ORDER BY p.id), ''))
+           FROM runtime_profile p
+           WHERE p.workspace_id = w.id
+       ), '')::text AS runtime_profiles_version
+FROM workspace w
+WHERE w.id = $1;
 
 -- name: GetWorkspace :one
 SELECT * FROM workspace
@@ -113,8 +130,23 @@ UPDATE workspace SET
     -- handler validated; it replaces those keys and leaves every other key.
     -- CHE-10671: commit_author_app sets settings.commit_author_app alone.
     -- CHE-11904: load_smoothing_ceiling_enabled sets settings.load_smoothing_ceiling_enabled alone.
+    -- CHE-12196: liveness_reconciler merges named fields (mode, orphan_minutes) into the saved object.
+    -- CHE-13096: wip_cap and wip_decay merge named fields into their saved object,
+    -- so an unnamed field and every other settings key keep the value stored now.
     settings = (
         SELECT CASE
+            WHEN sqlc.narg('wip_decay')::jsonb IS NOT NULL THEN jsonb_set(wd.v, '{wip_decay}', (CASE WHEN jsonb_typeof(wd.v -> 'wip_decay') = 'object' THEN wd.v -> 'wip_decay' ELSE '{}'::jsonb END) || sqlc.narg('wip_decay')::jsonb)
+            ELSE wd.v
+        END
+        FROM (SELECT CASE
+            WHEN sqlc.narg('wip_cap')::jsonb IS NOT NULL THEN jsonb_set(wc.v, '{wip_cap}', (CASE WHEN jsonb_typeof(wc.v -> 'wip_cap') = 'object' THEN wc.v -> 'wip_cap' ELSE '{}'::jsonb END) || sqlc.narg('wip_cap')::jsonb)
+            ELSE wc.v
+        END AS v
+        FROM (SELECT CASE
+            WHEN sqlc.narg('liveness_reconciler')::jsonb IS NOT NULL THEN jsonb_set(lr.v, '{liveness_reconciler}', (CASE WHEN jsonb_typeof(lr.v -> 'liveness_reconciler') = 'object' THEN lr.v -> 'liveness_reconciler' ELSE '{}'::jsonb END) || sqlc.narg('liveness_reconciler')::jsonb)
+            ELSE lr.v
+        END AS v
+        FROM (SELECT CASE
             WHEN sqlc.narg('load_smoothing_ceiling_enabled')::jsonb IS NOT NULL THEN jsonb_set(ls.v, '{load_smoothing_ceiling_enabled}', sqlc.narg('load_smoothing_ceiling_enabled')::jsonb)
             ELSE ls.v
         END
@@ -187,7 +219,7 @@ UPDATE workspace SET
             WHEN sqlc.narg('compact_prompt_reset')::bool THEN COALESCE(sqlc.narg('settings')::jsonb, settings) - 'compact_prompt'
             WHEN sqlc.narg('compact_prompt')::text IS NOT NULL THEN jsonb_set(COALESCE(sqlc.narg('settings')::jsonb, settings), '{compact_prompt}', to_jsonb(sqlc.narg('compact_prompt')::text))
             ELSE COALESCE(sqlc.narg('settings')::jsonb, settings)
-        END AS v) AS base OFFSET 0) AS a) AS m) AS g OFFSET 0) AS sw OFFSET 0) AS t) AS c) AS b OFFSET 0) AS k) AS l) AS y) AS x OFFSET 0) AS d) AS h) AS w) AS q) AS ls
+        END AS v) AS base OFFSET 0) AS a) AS m) AS g OFFSET 0) AS sw OFFSET 0) AS t) AS c) AS b OFFSET 0) AS k) AS l) AS y) AS x OFFSET 0) AS d) AS h) AS w) AS q) AS ls) AS lr) AS wc) AS wd
     ),
     repos = COALESCE(sqlc.narg('repos'), repos),
     issue_prefix = COALESCE(sqlc.narg('issue_prefix'), issue_prefix),

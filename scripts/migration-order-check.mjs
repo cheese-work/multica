@@ -8,20 +8,34 @@
 // Map: JSON array of { from, to } in upstream order. `from` is the upstream stem, `to` the stem on this tree.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { prefixProblem } from "./migration-slots.mjs";
 
 export const MAP_PATH = "server/cmd/migrate/renumber-map.json";
 const MIGRATIONS = "server/migrations";
 const REGISTRY = "server/cmd/migrate/main.go";
 
 // Map keys and list entries in the migrate registries: `"<stem>":` or `"<stem>",`.
+// A stem starts with a digit and runs to the closing quote. The old pattern, `\d+[a-z]*_\w+`, stopped at
+// the digits of a `99zzzzNN` prefix, so no key of that family was ever checked (CHE-12621). A prefix that is
+// malformed is still returned, so checkOrder can name it.
 export function registryKeys(source) {
-  return [...source.matchAll(/^\s*"(\d+[a-z]*_\w+)"\s*[:,]/gm)].map((m) => m[1]);
+  return [...source.matchAll(/^\s*"([0-9][0-9A-Za-z]*_\w+)"\s*[:,]/gm)].map((m) => m[1]);
+}
+
+function stemProblem(stem) {
+  const prefix = stem.split("_", 1)[0];
+  const problem = prefixProblem(prefix);
+  return problem ? `${stem} is malformed: ${problem}` : null;
 }
 
 export function checkOrder({ map, upFiles, downFiles, registryKeys: keys }) {
   const errors = [];
   const bad = map.findIndex((m) => typeof m?.from !== "string" || typeof m?.to !== "string");
   if (bad !== -1) return [`entry ${bad} needs string from and to`];
+  for (const stem of [...map.map((m) => m.to), ...keys]) {
+    const problem = stemProblem(stem);
+    if (problem) errors.push(problem);
+  }
   const mapped = new Set(map.map((m) => m.to));
   const stems = new Set(upFiles.map((f) => f.replace(/\.up\.sql$/, "")));
   const last = upFiles.filter((f) => !mapped.has(f.replace(/\.up\.sql$/, ""))).sort().at(-1) ?? "";

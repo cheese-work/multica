@@ -504,20 +504,21 @@ func TestScheduleOccurrencesAcrossDaylightSavingTime(t *testing.T) {
 		return s.Next.Time
 	}
 	// Spring forward, 8 Mar 2026: 02:30 local does not exist that day, so the
-	// daily 02:30 rule has no occurrence on it and resumes the next day.
-	if got, want := next("30 2 * * *", utc("2026-03-07T08:00:00Z")), utc("2026-03-09T06:30:00Z"); !got.Equal(want) {
+	// daily 02:30 rule fires at the moment clocks jump (cron(8), see cron.go).
+	if got, want := next("30 2 * * *", utc("2026-03-07T08:00:00Z")), utc("2026-03-08T07:00:00Z"); !got.Equal(want) {
 		t.Errorf("after the spring-forward gap: %s, want %s", got, want)
 	}
 	// Before the gap the rule still fires at its local time (EST, UTC-5).
 	if got, want := next("30 2 * * *", utc("2026-03-06T08:00:00Z")), utc("2026-03-07T07:30:00Z"); !got.Equal(want) {
 		t.Errorf("before the gap: %s, want %s", got, want)
 	}
-	// Fall back, 1 Nov 2026: 01:30 happens twice; a wall-clock rule fires at each
-	// real instant and every later occurrence is strictly after the one before.
+	// Fall back, 1 Nov 2026: 01:30 happens twice; a fixed wall-clock rule fires
+	// once, the first time it occurs, and every later occurrence is strictly
+	// after the one before.
 	first := next("30 1 * * *", utc("2026-10-31T12:00:00Z"))
 	second := next("30 1 * * *", first)
 	third := next("30 1 * * *", second)
-	if !first.Equal(utc("2026-11-01T05:30:00Z")) || !second.Equal(utc("2026-11-01T06:30:00Z")) || !third.Equal(utc("2026-11-02T06:30:00Z")) {
+	if !first.Equal(utc("2026-11-01T05:30:00Z")) || !second.Equal(utc("2026-11-02T06:30:00Z")) || !third.Equal(utc("2026-11-03T06:30:00Z")) {
 		t.Errorf("fall-back overlap: %s %s %s", first, second, third)
 	}
 	// An hourly rule keeps one slot per real hour through the overlap.

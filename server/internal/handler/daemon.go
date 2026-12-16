@@ -27,6 +27,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/attribution"
 	"github.com/multica-ai/multica/server/internal/auth"
+	"github.com/multica-ai/multica/server/internal/connectedapps"
 	"github.com/multica-ai/multica/server/internal/daemon/initctx"
 	"github.com/multica-ai/multica/server/internal/daemonws"
 	"github.com/multica-ai/multica/server/internal/dbreader"
@@ -396,6 +397,10 @@ type daemonWorkspaceReposResponse struct {
 	// CACerts carries the backend's extra CA certificates (PEM) for the
 	// daemon's git. Older daemons ignore it.
 	CACerts string `json:"ca_certs,omitempty"`
+	// GitHubRepoIDs maps lower-case owner/repo to the GitHub repository ID
+	// resolved from the workspace's GitHub App installation (CHE-12428). The
+	// daemon broker uses it for repositories its local repo_ids omits.
+	GitHubRepoIDs map[string]int64 `json:"github_repo_ids,omitempty"`
 }
 
 func normalizeWorkspaceRepos(repos []RepoData) []RepoData {
@@ -1508,7 +1513,9 @@ func (h *Handler) GetDaemonWorkspaceRepos(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	writeJSON(w, http.StatusOK, workspaceReposResponse(workspaceID, ws.Repos, ws.Settings, h.cfg.GitExtraCACerts))
+	resp := workspaceReposResponse(workspaceID, ws.Repos, ws.Settings, h.cfg.GitExtraCACerts)
+	resp.GitHubRepoIDs = h.githubRepoIDsForDaemon(r.Context(), ws.ID, ws.Repos)
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // daemonCredentialSeesWorkspaceConfig reports whether a daemon request may
@@ -2430,6 +2437,11 @@ func (h *Handler) ClaimTasksByRuntime(w http.ResponseWriter, r *http.Request) {
 		// the returned tasks may be non-DM tasks (issue tasks and group channel
 		// tasks). Absent means no limit.
 		MaxNonDMTasks *int `json:"max_non_dm_tasks"`
+		// HoldNonChat is set by a daemon whose disk is critically full
+		// (CHE-12916): only chat tasks, DM and group, may be returned. Queued,
+		// redelivered and reclaimed non-chat tasks stay queued. Absent means
+		// no hold.
+		HoldNonChat bool `json:"hold_non_chat"`
 		// HeldTaskIDs is an optional, additive signal (GH #12028): a daemon
 		// that may have lost a claim response sends every task it holds, and
 		// the server redelivers the dispatched tasks it does not hold right
@@ -2611,7 +2623,7 @@ func (h *Handler) ClaimTasksByRuntime(w http.ResponseWriter, r *http.Request) {
 		recovery = undeliveredClaimRecovery(req.DaemonID, *req.HeldTaskIDs, authorized, runtimeByID)
 	}
 
-	claimed, forceRechecked, err := h.TaskService.ClaimTasksForRuntimesWithNonDMLimitAndRecovery(r.Context(), authorized, maxTasks, req.MaxNonDMTasks, recovery, forceRecheck...)
+	claimed, forceRechecked, err := h.TaskService.ClaimTasksForRuntimesHoldingNonChat(r.Context(), authorized, maxTasks, req.MaxNonDMTasks, req.HoldNonChat, recovery, forceRecheck...)
 	if err != nil {
 		slog.Warn("claim tasks failed", append(logger.RequestAttrs(r), "error", err)...)
 		writeError(w, http.StatusInternalServerError, "failed to claim tasks")
@@ -3645,6 +3657,14 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 				slog.Warn("daemon claim: authorize apps gateway overlay failed", "task_id", uuidToString(task.ID), "error", err)
 			} else {
 				overlay = authorized
+			}
+			for _, app := range resp.ConnectedApps {
+				if app.Provider == connectedapps.CLIProvider && app.AccountStatus == "connected" {
+					if tok, err := h.ConnectedApps.MintTaskToken(task.ID); err == nil {
+						resp.AppsGatewayToken = tok
+					}
+					break
+				}
 			}
 		}
 		if merged, err := mergeMCPOverlay(mcpConfig, overlay); err != nil {
@@ -5151,10 +5171,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		if ws.Context.Valid {
 			resp.WorkspaceContext = ws.Context.String
 		}
-		resp.AgentGitIdentityMode = workspaceAgentGitIdentityMode(ws.Settings)
-		if resp.AgentGitIdentityMode == AgentGitIdentityModeBot {
-			resp.GitHubBotName, resp.GitHubBotEmail = githubBotIdentity(r.Context())
-		}
+		resp.AgentGitIdentityMode, resp.GitHubBotName, resp.GitHubBotEmail = claimGitIdentity(r.Context(), ws.Settings)
 	} else {
 		slog.Warn("task claim: failed to load workspace for context injection",
 			"task_id", uuidToString(task.ID),
@@ -8221,10 +8238,15 @@ func (h *Handler) hydrateTaskUsage(ctx context.Context, issueID pgtype.UUID, res
 }
 
 // hydrateAgentTaskUsage attaches the same per-run accounting shape used by the
-// issue execution log to an agent's user-facing task history. One agent-scoped
-// query covers exactly the returned task IDs, avoiding unrelated history and an
-// N+1 query per task.
-func (h *Handler) hydrateAgentTaskUsage(ctx context.Context, agentID pgtype.UUID, taskIDs []pgtype.UUID, resp []AgentTaskResponse) error {
+// issue execution log to an agent's user-facing task history. One query covers
+// exactly the returned task IDs, avoiding unrelated history and an N+1 query
+// per task.
+//
+// taskIDs must be the IDs of the page ListAgentTasks just returned for this
+// request. That read is already filtered by agent_id after the agent access
+// check, so the IDs are trusted and the usage read does not repeat the agent
+// predicate (a join back to agent_task_queue per usage row).
+func (h *Handler) hydrateAgentTaskUsage(ctx context.Context, taskIDs []pgtype.UUID, resp []AgentTaskResponse) error {
 	if len(resp) == 0 {
 		return nil
 	}
@@ -8232,11 +8254,8 @@ func (h *Handler) hydrateAgentTaskUsage(ctx context.Context, agentID pgtype.UUID
 	// Display metadata for rows ListAgentTasks already read, so it follows
 	// them to the replica.
 	rows, err := dbreader.Read(ctx, h.ReadSelector, dbreader.BusinessAgentTaskUsage, dbreader.EventualConsistency,
-		func(ctx context.Context, q *db.Queries) ([]db.ListAgentTaskUsageRow, error) {
-			return q.ListAgentTaskUsage(ctx, db.ListAgentTaskUsageParams{
-				AgentID: agentID,
-				TaskIds: taskIDs,
-			})
+		func(ctx context.Context, q *db.Queries) ([]db.ListTaskUsageByIDsRow, error) {
+			return q.ListTaskUsageByIDs(ctx, taskIDs)
 		})
 	if err != nil {
 		return err
@@ -9065,4 +9084,163 @@ func (h *Handler) chatTaskRuntimeOverridden(ctx context.Context, q *db.Queries, 
 	}
 	cs, err := q.GetChatSession(ctx, task.ChatSessionID)
 	return err == nil && cs.RuntimeOverrideID.Valid && cs.RuntimeOverrideID == task.RuntimeID
+}
+
+const (
+	maxWorkspaceGCBatchSize      = 500 // per ID list
+	maxWorkspaceGCBatchBodyBytes = 3 * maxIssueGCBatchBodyBytes
+)
+
+type batchWorkspaceGCCheckRequest struct {
+	ChatSessionIDs  []string `json:"chat_session_ids"`
+	AutopilotRunIDs []string `json:"autopilot_run_ids"`
+	TaskIDs         []string `json:"task_ids"`
+}
+
+// batchGCCheckItem is one explicit BatchWorkspaceGCCheck result. Chat sessions
+// carry updated_at; autopilot runs and tasks carry completed_at once terminal.
+type batchGCCheckItem struct {
+	ID          string     `json:"id"`
+	Found       bool       `json:"found"`
+	Status      string     `json:"status,omitempty"`
+	UpdatedAt   *time.Time `json:"updated_at,omitempty"`
+	CompletedAt *time.Time `json:"completed_at,omitempty"`
+}
+
+// BatchWorkspaceGCCheck answers the chat session, autopilot run, and task
+// gc-check endpoints for many IDs of one workspace in a single request, so a
+// daemon GC cycle costs one request per workspace instead of one per task
+// directory (MUL-11125). Like BatchIssueGCCheck, every lookup is
+// workspace-scoped in SQL and a row that is missing, owned by another
+// workspace, or not visible to the caller is reported as found=false, so the
+// endpoint is not an enumeration oracle. Each ID list is capped because
+// installed daemons call this on a timer.
+func (h *Handler) BatchWorkspaceGCCheck(w http.ResponseWriter, r *http.Request) {
+	workspaceID := chi.URLParam(r, "workspaceId")
+	workspaceUUID, ok := parseUUIDOrBadRequest(w, workspaceID, "workspace_id")
+	if !ok {
+		return
+	}
+	if !h.requireDaemonWorkspaceAccess(w, r, workspaceID) {
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxWorkspaceGCBatchBodyBytes)
+	var req batchWorkspaceGCCheckRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	sessionIDs, ok := parseGCBatchIDs(w, req.ChatSessionIDs, "chat_session_ids")
+	if !ok {
+		return
+	}
+	runIDs, ok := parseGCBatchIDs(w, req.AutopilotRunIDs, "autopilot_run_ids")
+	if !ok {
+		return
+	}
+	taskIDs, ok := parseGCBatchIDs(w, req.TaskIDs, "task_ids")
+	if !ok {
+		return
+	}
+
+	ctx := r.Context()
+	sessions := make(map[string]batchGCCheckItem, len(sessionIDs))
+	if len(sessionIDs) > 0 {
+		rows, err := h.Queries.ListChatSessionGCStatuses(ctx, db.ListChatSessionGCStatusesParams{
+			WorkspaceID: workspaceUUID,
+			SessionIds:  sessionIDs,
+		})
+		if err != nil {
+			slog.Warn("list chat session GC statuses failed", "workspace_id", workspaceID, "count", len(sessionIDs), "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to check chat sessions")
+			return
+		}
+		for _, row := range rows {
+			sessions[uuidToString(row.ID)] = batchGCCheckItem{Status: row.Status, UpdatedAt: gcTimePtr(row.UpdatedAt)}
+		}
+	}
+	runs := make(map[string]batchGCCheckItem, len(runIDs))
+	if len(runIDs) > 0 {
+		rows, err := h.Queries.ListAutopilotRunGCStatuses(ctx, db.ListAutopilotRunGCStatusesParams{
+			WorkspaceID: workspaceUUID,
+			RunIds:      runIDs,
+		})
+		if err != nil {
+			slog.Warn("list autopilot run GC statuses failed", "workspace_id", workspaceID, "count", len(runIDs), "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to check autopilot runs")
+			return
+		}
+		for _, row := range rows {
+			runs[uuidToString(row.ID)] = batchGCCheckItem{Status: row.Status, CompletedAt: gcTimePtr(row.CompletedAt)}
+		}
+	}
+	tasks := make(map[string]batchGCCheckItem, len(taskIDs))
+	if len(taskIDs) > 0 {
+		rows, err := h.Queries.ListTaskGCStatuses(ctx, db.ListTaskGCStatusesParams{
+			WorkspaceID: workspaceUUID,
+			TaskIds:     taskIDs,
+		})
+		if err != nil {
+			slog.Warn("list task GC statuses failed", "workspace_id", workspaceID, "count", len(taskIDs), "error", err)
+			writeError(w, http.StatusInternalServerError, "failed to check tasks")
+			return
+		}
+		for _, row := range rows {
+			// Same runtime binding rule as requireDaemonTaskAccess: a task
+			// that ran on another member's runtime is not this caller's.
+			if !daemonRuntimeBindingAllowed(r, row.DaemonID, row.OwnerID) {
+				continue
+			}
+			tasks[uuidToString(row.ID)] = batchGCCheckItem{Status: row.Status, CompletedAt: gcTimePtr(row.CompletedAt)}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"chat_sessions":  gcBatchItems(req.ChatSessionIDs, sessionIDs, sessions),
+		"autopilot_runs": gcBatchItems(req.AutopilotRunIDs, runIDs, runs),
+		"tasks":          gcBatchItems(req.TaskIDs, taskIDs, tasks),
+	})
+}
+
+// parseGCBatchIDs validates one ID list of a GC batch request, writing a 400
+// for an oversized list or a malformed ID.
+func parseGCBatchIDs(w http.ResponseWriter, ids []string, field string) ([]pgtype.UUID, bool) {
+	if len(ids) > maxWorkspaceGCBatchSize {
+		writeError(w, http.StatusBadRequest, "too many "+field)
+		return nil, false
+	}
+	parsed := make([]pgtype.UUID, 0, len(ids))
+	for _, id := range ids {
+		u, err := util.ParseUUID(id)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid "+field)
+			return nil, false
+		}
+		parsed = append(parsed, u)
+	}
+	return parsed, true
+}
+
+// gcBatchItems returns one result per requested ID, in request order, echoing
+// the ID exactly as the caller sent it.
+func gcBatchItems(requested []string, parsed []pgtype.UUID, found map[string]batchGCCheckItem) []batchGCCheckItem {
+	items := make([]batchGCCheckItem, 0, len(requested))
+	for i, id := range requested {
+		item, ok := found[uuidToString(parsed[i])]
+		item.ID = id
+		item.Found = ok
+		items = append(items, item)
+	}
+	return items
+}
+
+// gcTimePtr keeps the full timestamp precision the single-ID gc-check
+// endpoints and BatchIssueGCCheck return, and omits a NULL timestamp.
+func gcTimePtr(ts pgtype.Timestamptz) *time.Time {
+	if !ts.Valid {
+		return nil
+	}
+	t := ts.Time
+	return &t
 }

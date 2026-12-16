@@ -63,12 +63,27 @@ func (s *TaskService) afterCommit() *TaskService {
 // pending-run slot in the same commit. The returned func publishes the
 // cancellations and runs after commit.
 func (s *TaskService) CancelStaleStepRunsInTx(ctx context.Context, q *db.Queries, issue db.Issue, agentID pgtype.UUID) (afterCommit func(), err error) {
+	cancelled, err := cancelStalePendingStepRunsInTx(ctx, q, issue, agentID, false)
+	if err != nil {
+		return nil, err
+	}
+	return func() { s.afterCommit().publishStaleStepCancelled(ctx, cancelled) }, nil
+}
+
+// cancelStalePendingStepRunsInTx cancels the agent's pending runs stamped for a
+// step the issue has left. deferredOnly keeps a claimed run alive: only a run
+// parked behind channel media is cancelled, since it holds the pending-run slot
+// without having started.
+func cancelStalePendingStepRunsInTx(ctx context.Context, q *db.Queries, issue db.Issue, agentID pgtype.UUID, deferredOnly bool) ([]db.AgentTaskQueue, error) {
 	stale, err := q.ListStalePendingStepTasks(ctx, db.ListStalePendingStepTasksParams{IssueID: issue.ID, AgentID: agentID, Step: issue.Status})
 	if err != nil {
 		return nil, fmt.Errorf("list stale step runs: %w", err)
 	}
 	var cancelled []db.AgentTaskQueue
 	for _, task := range stale {
+		if deferredOnly && task.Status != "deferred" {
+			continue
+		}
 		// Conditional at the statement: a run that started after the selection
 		// is in flight and stays.
 		done, err := q.CancelStalePendingStepTask(ctx, db.CancelStalePendingStepTaskParams{ID: task.ID, Step: issue.Status})
@@ -86,16 +101,18 @@ func (s *TaskService) CancelStaleStepRunsInTx(ctx context.Context, q *db.Queries
 		}
 		cancelled = append(cancelled, done)
 	}
-	after := s.afterCommit()
-	return func() {
-		for _, task := range cancelled {
-			slog.Info("task cancelled", "task_id", util.UUIDToString(task.ID), "issue_id", util.UUIDToString(task.IssueID))
-			after.captureTaskCancelled(ctx, task)
-			after.ReconcileAgentStatus(ctx, task.AgentID)
-			after.broadcastTaskEvent(ctx, protocol.EventTaskCancelled, task)
-			after.NotifyTaskFinished(task)
-		}
-	}, nil
+	return cancelled, nil
+}
+
+// publishStaleStepCancelled announces runs cancelled as stale, after commit.
+func (s *TaskService) publishStaleStepCancelled(ctx context.Context, cancelled []db.AgentTaskQueue) {
+	for _, task := range cancelled {
+		slog.Info("task cancelled", "task_id", util.UUIDToString(task.ID), "issue_id", util.UUIDToString(task.IssueID))
+		s.captureTaskCancelled(ctx, task)
+		s.ReconcileAgentStatus(ctx, task.AgentID)
+		s.broadcastTaskEvent(ctx, protocol.EventTaskCancelled, task)
+		s.NotifyTaskFinished(task)
+	}
 }
 
 // EnqueueIssueRunInTx inserts the run an assignment to the issue's agent
@@ -131,6 +148,41 @@ func (s *TaskService) EnqueueIssueRunInTx(ctx context.Context, q *db.Queries, is
 			after.BroadcastCancelledTasks(ctx, util.UUIDToString(issue.WorkspaceID), absorbedCancelled.tasks)
 		}
 		after.PublishTaskEnqueued(ctx, task)
+	}, nil
+}
+
+// EnqueueWorkflowHandoffRunInTx is EnqueueIssueRunInTx for a workflow handoff
+// into a step the agent handles (MUL-10597), in the caller's transaction. The
+// agent's runs that no daemon has claimed move to the entered step and one of
+// them covers the handoff; otherwise the step queues its own run behind a
+// claimed one instead of being refused for it. A covering run, or a run an
+// earlier attempt of the same write already made, is returned with
+// ErrDuplicatePendingTask. taskID is zero when a newer write overtook this
+// one, which decided the issue's run.
+func (s *TaskService) EnqueueWorkflowHandoffRunInTx(ctx context.Context, q *db.Queries, issue db.Issue, actorUserID pgtype.UUID, overlay *PreparedRuntimeMCPOverlay) (taskID pgtype.UUID, afterCommit func(), err error) {
+	txCtx, notifyAfterCommit := deferEnqueuedTaskHook(ctx)
+	txCtx, absorbedCancelled := withAbsorbedCancelledCollector(txCtx)
+	params, attr, err := s.prepareIssueTaskWithQueriesAndOverlay(txCtx, q, issue, pgtype.UUID{}, nil, false, "", actorUserID, pgtype.UUID{}, pgtype.Timestamptz{}, OriginDerived, overlay)
+	if err != nil {
+		return pgtype.UUID{}, nil, err
+	}
+	params.FreshRerun = pgtype.Bool{Bool: false, Valid: true}
+	task, reused, stale, err := s.createDirectWorkflowHandoffTaskInTx(txCtx, q, issue, params)
+	if err != nil {
+		return task.ID, nil, err
+	}
+	after := s.afterCommit()
+	if reused {
+		return task.ID, func() { after.publishStaleStepCancelled(ctx, stale) }, ErrDuplicatePendingTask
+	}
+	return task.ID, func() {
+		after.publishStaleStepCancelled(ctx, stale)
+		notifyAfterCommit()
+		after.RecordHumanDelegation(ctx, attr)
+		if len(absorbedCancelled.tasks) > 0 {
+			after.BroadcastCancelledTasks(ctx, util.UUIDToString(issue.WorkspaceID), absorbedCancelled.tasks)
+		}
+		after.publishDeferredWorkflowHandoff(ctx, task)
 	}, nil
 }
 
@@ -326,4 +378,89 @@ func absorbQueuedCommentSiblingsInTx(ctx context.Context, q *db.Queries, stepTas
 		stepTask = updated
 	}
 	return stepTask, cancelled, nil
+}
+
+// CancelQueuedPriorAssigneeRunsInTx cancels the still-queued assignment-level
+// runs of the agent that owned the issue before a reassignment (CHE-12369), in
+// the caller's transaction. A queued run of the previous owner is a slot nobody
+// wants any more: it would start, read an issue it no longer owns, and burn a
+// runtime slot. Only prevAssigneeType "agent" is handled.
+//
+// What it never touches: a dispatched or running run (work in flight), a run
+// for the new owner (including a squad's leader), a run that carries a wakeup
+// or a person's comment, and any run when the issue is back with the previous
+// agent by the time the statement runs. The returned func publishes the
+// cancellations and runs after commit.
+func (s *TaskService) CancelQueuedPriorAssigneeRunsInTx(ctx context.Context, q *db.Queries, issue db.Issue, prevAssigneeType string, prevAssigneeID pgtype.UUID) (afterCommit func(), err error) {
+	if prevAssigneeType != "agent" || !prevAssigneeID.Valid {
+		return nil, nil
+	}
+	if newAgent, ok := s.runOwnerAgent(ctx, q, issue); !ok || newAgent == prevAssigneeID {
+		// The new owner is the previous agent, or its agent cannot be told (a
+		// squad that no longer resolves): leave every run alone.
+		return nil, nil
+	}
+	cancelled, err := q.CancelQueuedPriorAssigneeTasks(ctx, db.CancelQueuedPriorAssigneeTasksParams{IssueID: issue.ID, AgentID: prevAssigneeID})
+	if err != nil {
+		return nil, fmt.Errorf("cancel queued prior assignee runs: %w", err)
+	}
+	for _, task := range cancelled {
+		if err := q.MarkPiTaskProcessCleanupPending(ctx, task.ID); err != nil {
+			return nil, fmt.Errorf("mark cancelled runtime cleanup pending: %w", err)
+		}
+	}
+	if err := SettleTerminalTaskState(ctx, q, cancelled...); err != nil {
+		return nil, err
+	}
+	if len(cancelled) == 0 {
+		return nil, nil
+	}
+	after := s.afterCommit()
+	return func() {
+		for _, task := range cancelled {
+			slog.Info("task cancelled: issue reassigned", "task_id", util.UUIDToString(task.ID), "issue_id", util.UUIDToString(task.IssueID))
+			after.captureTaskCancelled(ctx, task)
+			after.ReconcileAgentStatus(ctx, task.AgentID)
+			after.broadcastTaskEvent(ctx, protocol.EventTaskCancelled, task)
+			after.NotifyTaskFinished(task)
+		}
+	}, nil
+}
+
+// CancelQueuedPriorAssigneeRuns is CancelQueuedPriorAssigneeRunsInTx for a
+// writer that has already committed the reassignment: the cancellation gets its
+// own transaction. A failure is logged and never fails the reassignment.
+func (s *TaskService) CancelQueuedPriorAssigneeRuns(ctx context.Context, issue db.Issue, prevAssigneeType string, prevAssigneeID pgtype.UUID) {
+	var after func()
+	if err := s.runInTx(ctx, func(qtx *db.Queries) (err error) {
+		after, err = s.CancelQueuedPriorAssigneeRunsInTx(ctx, qtx, issue, prevAssigneeType, prevAssigneeID)
+		return err
+	}); err != nil {
+		slog.Warn("workflow: cancel queued prior assignee runs failed", "issue_id", util.UUIDToString(issue.ID), "error", err)
+		return
+	}
+	if after != nil {
+		after()
+	}
+}
+
+// runOwnerAgent is the agent whose runs belong to the issue's current owner: the
+// assignee agent, or a squad's leader. ok is false for a member, no owner, or a
+// squad that does not resolve.
+func (s *TaskService) runOwnerAgent(ctx context.Context, q *db.Queries, issue db.Issue) (pgtype.UUID, bool) {
+	if !issue.AssigneeID.Valid {
+		return pgtype.UUID{}, true
+	}
+	switch issue.AssigneeType.String {
+	case "agent":
+		return issue.AssigneeID, true
+	case "squad":
+		squad, err := q.GetSquadInWorkspace(ctx, db.GetSquadInWorkspaceParams{ID: issue.AssigneeID, WorkspaceID: issue.WorkspaceID})
+		if err != nil {
+			return pgtype.UUID{}, false
+		}
+		return squad.LeaderID, true
+	}
+	// A member or any other owner runs nothing; no run of theirs to protect.
+	return pgtype.UUID{}, true
 }

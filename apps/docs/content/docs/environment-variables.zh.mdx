@@ -50,7 +50,7 @@ MULTICA_PUBLIC_URL=https://api.multica.example.com
 | `MULTICA_RUNTIME_RECONNECT_GRACE` | `3h` | 运行时离线后可重新连接且不终止在途运行的宽限时间；低于 `150s` 时按 `150s` 处理 |
 | `MULTICA_REVIEW_GUARD_AGENT_IDS` | 空（关闭守卫） | 以逗号分隔的评审者智能体 ID。该智能体已针对 PR 的 head 发布 PASS、FAIL、BLOCKED 或 NOT-RUN，且 Issue 恰有一个打开的关联 PR 时，评审运行会以原因 `review_head_answered` 跳过；head 变化后会重新运行；重新请求评审时也会重新运行：其后又有一次移入 Issue 当前状态的评审结论不再计入。评审结论是一行 `Verdict: PASS/FAIL/CHANGES REQUESTED/BLOCKED/NOT-RUN`（或以 `BLOCKED`、`NOT-RUN` 开头的一行），并带有写明 head SHA 的 `Candidate:` 或 `Head:` 行。跳过的运行会在运行列表中显示为已取消。定时检查不受影响 |
 | `MULTICA_TASK_ASSERTION_SIGNING_KEY` | 空（关闭） | `<kid>:<base64 编码的 Ed25519 种子>`。设置后，任务 claim 响应还会返回 `doop_task_assertion`：一份带签名、有效期 24 小时的任务身份（任务、智能体、Issue、项目、运行时提供方、claim 时的模型），由 doop 用对应公钥验证。未设置：无该字段，claim 不变。格式错误的值只记录一次日志且不签发任何内容，claim 仍会成功。不会存储任何内容 |
-| `FF_LOCAL_SEARCH_INDEX` | `on` | Web 和 Desktop 为每个工作区维护本地搜索索引；设为 `off` 可切回由服务端搜索 |
+| `FF_LOCAL_SEARCH_INDEX` | `on` | Web 和 Desktop 为每个工作区维护本地搜索索引。评论总量超过 16 MiB 的任务只索引任务本身，本地搜索搜不到这些评论里的内容。设为 `off` 可切回由服务端搜索 |
 | `FF_DASHBOARD_HISTORY_365D` | `on` | 在数据统计页开启 365 天时间范围；如果整年统计查询对数据库压力过大可设为 `off` |
 
 在 Kubernetes 中设置 shutdown hold 时，`terminationGracePeriodSeconds` 要大于 hold 与实际退出所需时间之和。
@@ -234,6 +234,7 @@ collab 只能运行单个实例：每篇打开的文档状态都保存在该进�
 | GitHub | `GITHUB_APP_PRIVATE_KEY` | 与 App ID 配套的完整 PEM 私钥，用途同上 |
 | GitHub | `GITHUB_ALLOWED_ACCOUNT_IDS` | 允许连接的 GitHub 账号数字 ID（逗号分隔）；为空则允许任何账号 |
 | 飞书 | `MULTICA_LARK_SECRET_KEY` | base64 编码的 32 字节凭据加密密钥 |
+| 飞书 | `MULTICA_LARK_WS_PROXY_URL` | 可选，仅用于 Bot WebSocket 握手的固定 HTTP CONNECT 代理地址。不设置时握手使用标准的 `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` 变量；其他飞书 HTTP 请求始终使用这些标准变量 |
 | Slack | `MULTICA_SLACK_SECRET_KEY` | base64 编码的 32 字节 token 加密密钥 |
 | 钉钉 | `MULTICA_DINGTALK_SECRET_KEY` | base64 编码的 32 字节凭据加密密钥 |
 | 企业微信 | `MULTICA_WECOM_SECRET_KEY` | base64 编码的 32 字节智能机器人密钥加密密钥 |
@@ -343,6 +344,7 @@ API key 与 base URL 都为空时，这一层关闭，不会发出任何上游�
 | `MULTICA_GC_ARTIFACT_TTL` | `12h` | 从运行结束到守护进程清理可重新生成内容的时间。下一行的目录名规则仅作用于未关闭任务及托管工作目录未归档聊天的 `workdir/` 下。守护进程管理的 Codex 缓存也适用相同时长。设为 `0` 可保留这些缓存 |
 | `MULTICA_GC_ARTIFACT_PATTERNS` | `node_modules,.next,.turbo,dist,build,out,.vite,.cache,.nuxt,.svelte-kit,coverage,.parcel-cache,.pnpm-store,target,.venv,venv,__pycache__,.pytest_cache,.mypy_cache,.ruff_cache,.tox,DerivedData,Pods,.gradle,.dart_tool,.build` | 按目录名匹配 `workdir/` 下可再生成内容，逗号分隔。保留被 Git 跟踪的文件、嵌套仓库与符号链接；`dist`、`build`、`out`、`target`、`venv`、`coverage` 等通用名称还需在 Git 检出内经 `.gitignore` 确认。设置后**替换**默认列表；含 `/` 或 `\` 的项会被忽略。`.gradle`、`build`、`target`、`.venv`、`__pycache__`、`.pytest_cache` 还须通过项目、Git 忽略状态和缓存内容检查后才会删除；显式列出也不会跳过这些检查。 |
 | `MULTICA_GC_MAX_BYTES` | `50GiB` | 工作区根目录的软磁盘配额上限（支持字节数或 `KB`/`KiB`/`MB`/`MiB`/`GB`/`GiB`/`TB`/`TiB`）。超限时按安全优先级 LRU 驱逐（终态目录 → 构建产物 → 干净无改动/已合入检出 → 干净已推送检出）；`0` 表示关闭 |
+| `MULTICA_DISK_MIN_FREE_PCT` | `8` | 磁盘压力断路器停止领取新 Issue 运行的剩余空间百分比（1-40）。预警比它高 7 个百分点。也可在配置档的 `config.json` 中设置 `disk_min_free_pct`（`multica config set disk_min_free_pct 10`）；`sandbox_mode`、`gc_max_bytes`、`gc_completed_task_ttl` 同样支持。优先级：环境变量 > `config.json` > 默认值；`multica daemon status --output json` 的 `hygiene` 会显示每个生效值及其来源 |
 | `MULTICA_GC_REPO_TTL` | `30d` | 不再被引用、也没有 worktree 的裸仓库缓存，多久没有检出后删除；`0` 表示不删 |
 | `MULTICA_GC_REPO_MAINTENANCE_ENABLED` | `true` | 删掉过期的智能体分支后，是否对空闲仓库缓存运行 `git reflog expire` 和 `git gc`；设为 `false` 只关掉这一步 |
 | `MULTICA_GC_REPO_PRUNE_AGE` | `7d` | 裸仓库维护执行 `git reflog expire` 和 `git gc --prune` 时使用的过期窗口 |

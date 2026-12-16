@@ -107,6 +107,16 @@ type configChangeRead struct {
 	// Meta is stored in the preview, inside its digest (for example the unit
 	// and counts of a text). Nil is omitted.
 	Meta map[string]any
+	// TargetName is the human-readable name of the single target, read from its
+	// live row. Empty lets the preview resolve it from Field and TargetID.
+	TargetName string
+	// ReceiptItems, when set, is the per-target digests list a batch change
+	// writes into its audit row and result.
+	ReceiptItems []map[string]any
+
+	// batchItems carries a batch's per-item reads from Read to its Authorize and
+	// Apply hooks.
+	batchItems []batchWriteItemRead
 }
 
 // textConfigRead is the read of a plain text field: raw text diff, digests of
@@ -225,6 +235,13 @@ func configChangePreconditions(ctx context.Context, queries *db.Queries, workspa
 		}
 		meta["section"] = section
 	}
+	// The card names the target from the live row, so a raw UUID is never its primary view.
+	if name := configTargetName(ctx, queries, workspaceID, read); name != "" {
+		if meta == nil {
+			meta = map[string]any{}
+		}
+		meta["target_name"] = name
+	}
 	keys := read.Keys
 	if keys == nil {
 		keys = []string{}
@@ -251,6 +268,46 @@ func configChangePreconditions(ctx context.Context, queries *db.Queries, workspa
 		"before_sha256": read.LiveSHA256, "after_sha256": read.AfterSHA256,
 		"preview": json.RawMessage(canonical), "preview_sha256": hex.EncodeToString(digest[:]),
 	}, nil
+}
+
+// configTargetName is the name of a single-target change's target, from its
+// live row in this workspace. A batch names each of its items itself, and a
+// target that cannot be read stays unnamed: the card then shows no target line
+// rather than its id.
+func configTargetName(ctx context.Context, queries *db.Queries, workspaceID pgtype.UUID, read configChangeRead) string {
+	if read.TargetName != "" {
+		return read.TargetName
+	}
+	if queries == nil {
+		return ""
+	}
+	switch read.Field {
+	case decisionaction.ConfigBatchDeleteField, decisionaction.ConfigBatchWriteField, decisionaction.AgentSkillsTrimBatchField:
+		return ""
+	}
+	id, err := parseUUIDString(read.TargetID)
+	if err != nil {
+		return ""
+	}
+	switch {
+	case strings.HasPrefix(read.Field, "agent."):
+		if agent, err := queries.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: id, WorkspaceID: workspaceID}); err == nil {
+			return agent.Name
+		}
+	case strings.HasPrefix(read.Field, "squad."):
+		if squad, err := queries.GetSquadInWorkspace(ctx, db.GetSquadInWorkspaceParams{ID: id, WorkspaceID: workspaceID}); err == nil {
+			return squad.Name
+		}
+	case strings.HasPrefix(read.Field, "workflow."):
+		if workflow, err := queries.GetIssueWorkflow(ctx, db.GetIssueWorkflowParams{ID: id, WorkspaceID: workspaceID}); err == nil {
+			return workflow.Name
+		}
+	case strings.HasPrefix(read.Field, "workspace."):
+		if workspace, err := queries.GetWorkspace(ctx, workspaceID); err == nil {
+			return workspace.Name
+		}
+	}
+	return ""
 }
 
 type configApprovalKey struct{}
@@ -415,13 +472,18 @@ func executeConfigChange(ctx context.Context, change configChange, execution dec
 	if readback.LiveSHA256 != read.AfterSHA256 {
 		return nil, actionFailure{Code: "readback_mismatch", Message: "the stored value is not the approved value; the change was undone"}
 	}
-	details, err := json.Marshal(map[string]any{
+	auditDetails := map[string]any{
 		"field": read.Field, "keys": nonNilKeys(read.Keys), "target_id": read.TargetID,
 		"before_sha256": read.LiveSHA256, "after_sha256": read.AfterSHA256,
 		"decision_request_id": uuidToString(action.DecisionRequestID), "decision_action_id": uuidToString(action.ID),
 		"agent_id": uuidToString(action.RequestedByAgentID), "task_id": uuidToString(action.RequestedByTaskID),
 		"credential_id": uuidToString(execution.CredentialID),
-	})
+	}
+	result := map[string]any{"field": read.Field, "target_id": read.TargetID, "before_sha256": read.LiveSHA256, "after_sha256": read.AfterSHA256, "readback_sha256": readback.LiveSHA256}
+	if read.ReceiptItems != nil {
+		auditDetails["items"], result["items"] = read.ReceiptItems, read.ReceiptItems
+	}
+	details, err := json.Marshal(auditDetails)
 	if err != nil {
 		return nil, err
 	}
@@ -432,7 +494,7 @@ func executeConfigChange(ctx context.Context, change configChange, execution dec
 	}); err != nil {
 		return nil, err
 	}
-	return json.Marshal(map[string]any{"field": read.Field, "target_id": read.TargetID, "before_sha256": read.LiveSHA256, "after_sha256": read.AfterSHA256, "readback_sha256": readback.LiveSHA256})
+	return json.Marshal(result)
 }
 
 // staleBase turns drift at approval into the action's own failure code, when it has one.

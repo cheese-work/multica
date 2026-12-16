@@ -194,6 +194,24 @@ WHERE a.workspace_id = sqlc.arg('workspace_id')
   AND a.action_version = sqlc.arg('action_version')
   AND a.updated_at > now() - sqlc.arg('cooldown')::interval;
 
+-- name: ListOpenProposalParams :many
+-- Params of this agent's pending proposals still open for this person within
+-- the re-ask window, for one issue and action. The caller matches the params
+-- hash, which is lane-independent and does not depend on the ask's wording, so
+-- it also finds a proposal opened before the ask format changed.
+SELECT a.params, r.created_at
+FROM decision_action a
+JOIN decision_request r ON r.id = a.decision_request_id AND r.workspace_id = a.workspace_id
+WHERE a.workspace_id = sqlc.arg('workspace_id')
+  AND a.state = 'pending'
+  AND r.status = 'open'
+  AND a.requested_by_agent_id = sqlc.arg('agent_id')
+  AND r.human_user_id = sqlc.arg('recipient_user_id')
+  AND r.issue_id = sqlc.arg('issue_id')
+  AND a.action_type = sqlc.arg('action_type')
+  AND a.action_version = sqlc.arg('action_version')
+  AND r.created_at > now() - interval '24 hours';
+
 -- name: SetIssueProjectFromDecision :one
 -- Moves an issue to the project an approved issue.project.set action names,
 -- only while the issue is still in the project the card was asked from. The

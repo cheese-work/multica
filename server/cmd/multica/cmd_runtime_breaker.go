@@ -25,9 +25,9 @@ var runtimeBreakerListCmd = &cobra.Command{
 }
 
 var runtimeBreakerResetCmd = &cobra.Command{
-	Use:   "reset <provider>",
+	Use:   "reset <key>",
 	Short: "Close a provider circuit breaker (owner or admin)",
-	Long:  "Close a provider circuit breaker now instead of waiting for its probe. The reset is audited with who ran it and the previous state.",
+	Long:  "Close a provider circuit breaker now instead of waiting for its probe. <key> is the PROVIDER column of `breaker list`: a vendor such as `anthropic`, or `<vendor>@<route>` for a route-scoped breaker. The reset is audited with who ran it and the previous state.",
 	Args:  exactArgs(1),
 	RunE:  runRuntimeBreakerReset,
 }
@@ -64,12 +64,12 @@ func runRuntimeBreakerList(cmd *cobra.Command, _ []string) error {
 	rows := make([][]string, 0, len(result.Breakers))
 	for _, b := range result.Breakers {
 		rows = append(rows, []string{
-			strVal(b, "provider"), strVal(b, "state"), strVal(b, "failure_count"),
-			strVal(b, "opened_at"), strVal(b, "next_probe_at"), strVal(b, "last_success_at"),
-			strVal(b, "canary_task_id"),
+			strVal(b, "provider"), strVal(b, "route"), strVal(b, "state"), strVal(b, "failure_count"),
+			strVal(b, "opened_at"), strVal(b, "next_probe_at"), strVal(b, "last_probe_at"), strVal(b, "probe_mode"),
+			strVal(b, "last_success_at"), strVal(b, "canary_task_id"),
 		})
 	}
-	cli.PrintTable(os.Stdout, []string{"PROVIDER", "STATE", "FAILURES", "OPENED_AT", "NEXT_PROBE_AT", "LAST_SUCCESS_AT", "CANARY_TASK_ID"}, rows)
+	cli.PrintTable(os.Stdout, []string{"PROVIDER", "ROUTE", "STATE", "FAILURES", "OPENED_AT", "NEXT_PROBE_AT", "LAST_PROBE_AT", "PROBE_MODE", "LAST_SUCCESS_AT", "CANARY_TASK_ID"}, rows)
 	return nil
 }
 

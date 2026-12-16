@@ -587,6 +587,10 @@ deleted_read_snapshot_approvals AS (
 deleted_protected_path_policies AS (
     DELETE FROM protected_path_policy WHERE workspace_id = $1
 ),
+-- CHE-13172 pending protected-path policy changes: workspace-owned leaf, no FK.
+deleted_protected_path_policy_changes AS (
+    DELETE FROM protected_path_policy_change WHERE workspace_id = $1
+),
 -- CHE-2510 elevation state and authorized operations: workspace-owned leaves, no FK.
 deleted_task_elevations AS (
     DELETE FROM task_elevation WHERE workspace_id = $1
@@ -611,6 +615,14 @@ deleted_runtime_recovery_wakes AS (
 -- CHE-12263 GitHub rate-limit resume rows: workspace-owned leaf, no FK.
 deleted_github_rate_limit_resumes AS (
     DELETE FROM github_rate_limit_resume WHERE workspace_id = $1
+),
+-- CHE-12428 GitHub repository ID bindings: workspace-owned leaf, no FK.
+deleted_workspace_github_repos AS (
+    DELETE FROM workspace_github_repo WHERE workspace_id = $1
+),
+-- CHE-12196 liveness reconcile counters: workspace-owned leaf, no FK.
+deleted_liveness_reconciles AS (
+    DELETE FROM liveness_reconcile WHERE workspace_id = $1
 ),
 deleted_issue_checkpoints AS (
     DELETE FROM issue_checkpoint WHERE workspace_id = $1
@@ -752,6 +764,10 @@ deleted_agent_invocation_targets AS (
     DELETE FROM agent_invocation_target
     WHERE agent_id IN (SELECT id FROM ws_agents)
 ),
+deleted_agent_runtime_pools AS (
+    DELETE FROM agent_runtime_pool
+    WHERE agent_id IN (SELECT id FROM ws_agents)
+),
 deleted_agent_presets AS (
     DELETE FROM agent_preset WHERE workspace_id = $1
 ),
@@ -801,6 +817,14 @@ deleted_workflow_webhook_events AS (
 ),
 deleted_workflow_webhook_endpoints AS (
     DELETE FROM workflow_webhook_endpoint WHERE workspace_id = $1
+),
+-- CHE-10255 gate evaluation evidence: workspace-owned, no FK.
+deleted_workflow_gate_evaluations AS (
+    DELETE FROM workflow_gate_evaluation WHERE workspace_id = $1
+),
+-- CHE-11539 workflow failover decisions: workspace-owned, no FK.
+deleted_workflow_dispatch_decisions AS (
+    DELETE FROM workflow_dispatch_decision WHERE workspace_id = $1
 ),
 deleted_github_check_runs AS (
     DELETE FROM github_pull_request_check_run
@@ -870,6 +894,10 @@ deleted_workspace_composio_connections AS (
 ),
 deleted_remote_app_connections AS (
     DELETE FROM remote_app_connection
+    WHERE (scope = 'team' AND owner_id = $1) OR workspace_id = $1
+),
+deleted_lark_app_connections AS (
+    DELETE FROM lark_app_connection
     WHERE (scope = 'team' AND owner_id = $1) OR workspace_id = $1
 ),
 deleted_personal_composio_connections AS (

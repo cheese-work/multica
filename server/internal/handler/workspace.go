@@ -32,6 +32,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/planreview"
 	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/queueorder"
+	"github.com/multica-ai/multica/server/internal/runguard"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -126,6 +127,46 @@ type WorkspaceResponse struct {
 	SchedulingPausedAt *string `json:"scheduling_paused_at"`
 	SchedulingPausedBy *string `json:"scheduling_paused_by"`
 	PinnedAt           *string `json:"pinned_at,omitempty"`
+	// EffectiveRunGuards is what the server enforces after every precedence
+	// rule, so a reader never has to infer it from settings (CHE-12636).
+	EffectiveRunGuards EffectiveRunGuards `json:"effective_run_guards"`
+}
+
+// EffectiveRunGuards is the resolved mode and numeric thresholds of the run
+// guards that can refuse a run.
+type EffectiveRunGuards struct {
+	// RunawayMode is the run_guards.runaway umbrella. It only ever lowers the
+	// three guards below; it never switches one on.
+	RunawayMode        string `json:"runaway_mode"`
+	RunBudgetMode      string `json:"run_budget_mode"`
+	WeeklyRunGuardMode string `json:"weekly_run_guard_mode"`
+	WeeklyMaxRuns      int    `json:"weekly_max_runs"`
+	StopLossMode       string `json:"stop_loss_mode"`
+	StopLossRuns       int    `json:"stop_loss_runs"`
+	StopLossTokens     int    `json:"stop_loss_tokens"`
+}
+
+func effectiveRunGuards(settings []byte) EffectiveRunGuards {
+	runaway := string(runguard.Block)
+	if m, err := runguard.Parse(settings); err == nil {
+		runaway = string(m.Runaway)
+	}
+	// A weekly limit of zero or less disables the guard whatever the mode says
+	// (WeeklyRunGuardLimit), so report it as off instead of block.
+	weeklyMax := service.WeeklyRunGuardMaxRuns()
+	weeklyMode := service.WeeklyRunGuardModeFromSettings(settings)
+	if weeklyMax <= 0 {
+		weeklyMode = service.WeeklyRunGuardOff
+	}
+	return EffectiveRunGuards{
+		RunawayMode:        runaway,
+		RunBudgetMode:      service.RunBudgetModeFromSettings(settings),
+		WeeklyRunGuardMode: weeklyMode,
+		WeeklyMaxRuns:      weeklyMax,
+		StopLossMode:       service.StopLossModeFromSettings(settings),
+		StopLossRuns:       service.StopLossRuns,
+		StopLossTokens:     service.StopLossTokens,
+	}
 }
 
 func (h *Handler) workspaceToResponse(w db.Workspace) WorkspaceResponse {
@@ -158,6 +199,7 @@ func (h *Handler) workspaceToResponse(w db.Workspace) WorkspaceResponse {
 
 		SchedulingPausedAt: timestampToPtr(w.SchedulingPausedAt),
 		SchedulingPausedBy: uuidToPtr(w.SchedulingPausedBy),
+		EffectiveRunGuards: effectiveRunGuards(w.Settings),
 	}
 }
 
@@ -516,9 +558,19 @@ type UpdateWorkspaceRequest struct {
 	// IdleStartedGuard patches settings.idle_started_guard alone (CHE-3296):
 	// named fields overwrite, absent fields keep their saved value. Owner only.
 	IdleStartedGuard json.RawMessage `json:"idle_started_guard"`
+	// WIPCap and WIPDecay patch settings.wip_cap and settings.wip_decay alone
+	// (CHE-13096): named fields overwrite, absent fields keep the value stored
+	// now, so no client sends the whole settings blob to change a limit.
+	// Owner or admin; a machine credential never writes them.
+	WIPCap   json.RawMessage `json:"wip_cap"`
+	WIPDecay json.RawMessage `json:"wip_decay"`
 	// StepWatchdog patches settings.step_watchdog alone (CHE-11666):
 	// named fields overwrite, absent fields keep their saved value. Owner only.
 	StepWatchdog json.RawMessage `json:"step_watchdog"`
+	// LivenessReconciler patches settings.liveness_reconciler alone (CHE-12196):
+	// named fields (mode, orphan_minutes) overwrite, absent fields keep their
+	// saved value. Owner only.
+	LivenessReconciler json.RawMessage `json:"liveness_reconciler"`
 	// TimeWakeupSkip sets settings.time_wakeup_skip alone (CHE-5987): the
 	// object {"mode": off|warn|block}. Owner only.
 	TimeWakeupSkip json.RawMessage `json:"time_wakeup_skip"`
@@ -678,7 +730,7 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 	if refuseMachineCoveredWrite(w, r, actorType, req.Context != nil, workspaceContextAction) {
 		return
 	}
-	if refuseMachineCoveredWrite(w, r, actorType, req.CompactPrompt != nil || req.AutoCompact != nil || req.IdleStartedGuard != nil || req.StepWatchdog != nil || req.WakeupsPaused != nil || req.CommitAuthorApp != nil || req.LoadSmoothingCeilingEnabled != nil, settingsPatchAction) {
+	if refuseMachineCoveredWrite(w, r, actorType, req.CompactPrompt != nil || req.AutoCompact != nil || req.IdleStartedGuard != nil || req.StepWatchdog != nil || req.LivenessReconciler != nil || req.WakeupsPaused != nil || req.CommitAuthorApp != nil || req.LoadSmoothingCeilingEnabled != nil, settingsPatchAction) {
 		return
 	}
 	// Workspace configuration fields outside description and non-covered
@@ -690,7 +742,7 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 		req.RunGuard != nil || req.RunBudget != nil || req.WakeupLiveJoin != nil || req.AskGuardMode != nil ||
 		req.DecisionAskPark != nil || req.MergeQueueRouting != nil || req.MergeQueueBindings != nil ||
 		req.MergeQueueWatch != nil || req.QueueOrder != nil || req.QueueAgingMinutes != nil ||
-		req.GitHubReviewMembers != nil || req.GitHubReviewAuthors != nil) {
+		req.GitHubReviewMembers != nil || req.GitHubReviewAuthors != nil || req.WIPCap != nil || req.WIPDecay != nil) {
 		writeError(w, http.StatusForbidden, humanActorOnlyMessage)
 		return
 	}
@@ -796,7 +848,7 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 		}
 		// What depends on the stored settings (the pause guard, the PR merge
 		// switch) is decided under the workspace row lock in saveWorkspace.
-		if err := errors.Join(validateCompactConfig(req.Settings), validateAskGuardSetting(req.Settings), validateLongThreadSettings(req.Settings), validateAskLoopBackSetting(req.Settings), validateDecisionAskParkSetting(req.Settings), validateHeldSettingModeSetting(req.Settings), validateBlockedDispatchDedupSetting(req.Settings), validateAutoAdvanceAndMergedAutoCloseSettings(req.Settings), validateReviewFindingsCategorySetting(req.Settings), validateProviderHoldSetting(req.Settings), validateIncidentResponseSetting(req.Settings), validateGuardPolicySetting(req.Settings), validateAutopilotAssignGateSetting(req.Settings), validateAgentCannotDoSetting(req.Settings), h.validateCannotDoAgents(r.Context(), idUUID, req.Settings), validateCardLintSetting(req.Settings), validateCardThreadSetting(req.Settings), validateServerActionSetting(req.Settings), validateIntakeHoldSetting(req.Settings), validateQuickFirstSetting(req.Settings), validateDesignGuardSetting(req.Settings), validateCommitAuthorAppSetting(req.Settings), validateLoadSmoothingCeilingEnabledSetting(req.Settings), validateStepWatchdogSetting(req.Settings), validateProcessRouteSetting(req.Settings), planreview.ValidateSetting(req.Settings), ghstack.ValidateSetting(req.Settings), mergequeue.ValidateSetting(req.Settings), queueorder.ValidateSetting(req.Settings)); err != nil {
+		if err := errors.Join(validateCompactConfig(req.Settings), validateAskGuardSetting(req.Settings), validateLongThreadSettings(req.Settings), validateAskLoopBackSetting(req.Settings), validateDecisionAskParkSetting(req.Settings), validateHeldSettingModeSetting(req.Settings), validateBlockedDispatchDedupSetting(req.Settings), validateAutoAdvanceAndMergedAutoCloseSettings(req.Settings), validateReviewFindingsCategorySetting(req.Settings), validateProviderHoldSetting(req.Settings), validateIncidentResponseSetting(req.Settings), validateGuardPolicySetting(req.Settings), validateAutopilotAssignGateSetting(req.Settings), validateAgentCannotDoSetting(req.Settings), h.validateCannotDoAgents(r.Context(), idUUID, req.Settings), h.validateCapabilityRoutingWrite(r.Context(), idUUID, req.Settings), validateCardLintSetting(req.Settings), validateCardThreadSetting(req.Settings), validateServerActionSetting(req.Settings), validateIntakeHoldSetting(req.Settings), validateQuickFirstSetting(req.Settings), validateDesignGuardSetting(req.Settings), validateCommitAuthorAppSetting(req.Settings), validateLoadSmoothingCeilingEnabledSetting(req.Settings), validateStepWatchdogSetting(req.Settings), validateLivenessReconcilerSetting(req.Settings), validateProcessRouteSetting(req.Settings), planreview.ValidateSetting(req.Settings), ghstack.ValidateSetting(req.Settings), mergequeue.ValidateSetting(req.Settings), queueorder.ValidateSetting(req.Settings)); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -864,6 +916,20 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 		}
 		params.IdleStartedGuard = req.IdleStartedGuard
 	}
+	if req.WIPCap != nil {
+		if err := validateWIPCapPatch(req.WIPCap); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		params.WipCap = canonicalWIPPatch(req.WIPCap)
+	}
+	if req.WIPDecay != nil {
+		if err := validateWIPDecayPatch(req.WIPDecay); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		params.WipDecay = canonicalWIPPatch(req.WIPDecay)
+	}
 	if req.StepWatchdog != nil {
 		// The route admits admins; this switch is the owner's.
 		if _, ok := h.requireWorkspaceRole(w, r, id, "workspace not found", "owner"); !ok {
@@ -874,6 +940,16 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		params.StepWatchdog = req.StepWatchdog
+	}
+	if req.LivenessReconciler != nil {
+		if _, ok := h.requireWorkspaceRole(w, r, id, "workspace not found", "owner"); !ok {
+			return
+		}
+		if err := validateLivenessReconcilerPatch(req.LivenessReconciler); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		params.LivenessReconciler = req.LivenessReconciler
 	}
 	if req.TimeWakeupSkip != nil {
 		if _, ok := h.requireWorkspaceRole(w, r, id, "workspace not found", "owner"); !ok {

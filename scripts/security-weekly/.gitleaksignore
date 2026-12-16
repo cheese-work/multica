@@ -18,3 +18,7 @@ b385c8c5e12abc40bc2a6868ace6142d7e4adda7:packages/core/security/redact-secrets.t
 0f3faeaa32d6ae407e530c6083b60528810e6851:server/internal/middleware/mcp_auth_test.go:generic-api-key:195
 # Synthetic scoped-PAT token prefix "mul_rw123456" in upstream #12395 (not a secret).
 a66ffeafa9695275befb7815497d95ede12b63d6:server/internal/publicmcp/server_test.go:generic-api-key:478
+# CHE-12848: accepted false positive in the upstream v0.15.1 merge (owner decision 56bcd6b0-48b5-4434-9d8f-860173003119, 16 Dec 2026 ICT).
+# Scope: exactly this 1 finding. No change to upstream test files. New findings are not covered.
+# Synthetic Telegram bot token (base64 of "123:secret") in upstream #12618 (not a secret).
+d7444d10ec2e52d3189a429757b7da90c5f042b7:server/internal/integrations/telegram/replier_test.go:generic-api-key:138

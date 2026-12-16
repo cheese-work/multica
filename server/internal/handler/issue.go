@@ -173,6 +173,13 @@ type IssueResponse struct {
 	// RunOutcome is set only on the response to the caller's own update
 	// (#10845); see IssueRunOutcome.
 	RunOutcome *IssueRunOutcome `json:"run_outcome,omitempty"`
+	// StoppedRunIDs lists the previous assignee's runs this update cancelled
+	// (CHE-12534). Set only on the response to the caller's own update.
+	StoppedRunIDs []string `json:"stopped_run_ids,omitempty"`
+	// WIP is the issue's WIP stamp, hold and parked marker (CHE-13096). Set by
+	// the detail, the issue lists and the update response; absent elsewhere,
+	// where it means "not loaded".
+	WIP *IssueWIPResponse `json:"wip,omitempty"`
 	// duplicateOfIssueID is the raw mark, kept off the wire; see DuplicateOf.
 	duplicateOfIssueID pgtype.UUID
 }
@@ -436,7 +443,12 @@ func (h *Handler) writeIssueLocked(ctx context.Context, q *db.Queries, workspace
 	if err := wf.recordLeft(ctx, q, issue); err != nil {
 		return issue, current, cancelledWakeups, err
 	}
-	return issue, current, cancelledWakeups, wf.recordStepAssignee(ctx, q, issue)
+	if err := wf.recordStepAssignee(ctx, q, issue); err != nil {
+		return issue, current, cancelledWakeups, err
+	}
+	// Last: the decision belongs to the revision this write committed.
+	issue, err = wf.recordFailover(ctx, q, issue)
+	return issue, current, cancelledWakeups, err
 }
 
 // updateIssueStoppingWakeups writes params and, when the write moves the issue
@@ -445,6 +457,9 @@ func (h *Handler) writeIssueLocked(ctx context.Context, q *db.Queries, workspace
 // after commit.
 func updateIssueStoppingWakeups(ctx context.Context, q *db.Queries, params db.UpdateIssueParams) (db.Issue, []db.AgentTaskQueue, error) {
 	if err := guardAgentIssueStatus(ctx, q, params); err != nil {
+		return db.Issue{}, nil, err
+	}
+	if err := guardAgentWIPStart(ctx, q, params); err != nil {
 		return db.Issue{}, nil, err
 	}
 	if err := guardIssueProjectRebinding(ctx, q, params); err != nil {
@@ -1302,7 +1317,7 @@ func searchIssueSource(wsParam string, likeParams []string, hasDriving bool, num
 		}
 	}
 	return fmt.Sprintf(`(
-		SELECT i.id, i.workspace_id, i.status, i.updated_at, i.number, i.project_id,
+		SELECT i.id, i.workspace_id, i.status, i.updated_at, i.last_activity_at, i.number, i.project_id,
 			ist.title_folded AS title, ist.description_folded AS description,
 			ist.title_accents, ist.description_accents
 		FROM (
@@ -1482,7 +1497,7 @@ func buildSearchQueryDriving(phrase string, terms []string, queryNum int, hasNum
 	issueFlagColumns := []string{
 		"i.id AS issue_id",
 		"i.status",
-		"i.updated_at",
+		"COALESCE(i.last_activity_at, i.updated_at) AS activity_at",
 		fmt.Sprintf("%s = %s AS title_exact", loweredIssueTitle, phraseParam),
 		fmt.Sprintf("%s LIKE %s AS title_starts_with", loweredIssueTitle, phraseStartsWithParam),
 		fmt.Sprintf("%s AS title_phrase", titlePhrasePredicate),
@@ -1675,35 +1690,49 @@ func buildSearchQueryDriving(phrase string, terms []string, queryNum int, hasNum
 	}
 	eligibleExpr := "(" + strings.Join(eligibleParts, " OR ") + ")"
 
-	rankCases := []string{}
+	// Hard gates ahead of the blended score:
+	//   1. cancelled_rank: closed/cancelled work sinks below every live match
+	//      unless the user targeted it directly (exact identifier or exact title).
+	//   2. direct_rank: exact identifier (0) and exact title (1) always lead
+	//      non-direct matches (2).
+	// Everything else ranks by blended search_score = match + recency + status_bonus,
+	// mirroring packages/core/search-index/engine.ts (MUL-11002).
+	directCases := []string{}
 	if hasNum {
-		rankCases = append(rankCases, "WHEN im.number_exact THEN 0")
+		directCases = append(directCases, "WHEN im.number_exact THEN 0")
 	}
-	rankCases = append(rankCases,
-		"WHEN im.title_exact THEN 1",
-		"WHEN im.title_starts_with THEN 2",
-		"WHEN im.title_phrase THEN 3",
-	)
+	directCases = append(directCases, "WHEN im.title_exact THEN 1")
+	directRankExpr := "CASE " + strings.Join(directCases, " ") + " ELSE 2 END"
+
+	matchCases := []string{
+		"WHEN im.title_starts_with THEN 60.0",
+		"WHEN im.title_phrase THEN 55.0",
+	}
 	if len(termContainsParams) > 1 {
 		var titleTerms []string
 		for index := range termContainsParams {
 			titleTerms = append(titleTerms, fmt.Sprintf("im.title_term_%d", index))
 		}
-		rankCases = append(rankCases, "WHEN ("+strings.Join(titleTerms, " AND ")+") THEN 4")
+		matchCases = append(matchCases, "WHEN ("+strings.Join(titleTerms, " AND ")+") THEN 48.0")
 	}
-	rankCases = append(rankCases, "WHEN im.description_phrase THEN 5")
+	matchCases = append(matchCases, "WHEN im.description_phrase THEN 32.0")
 	if len(termContainsParams) > 1 {
 		var descriptionTerms []string
 		for index := range termContainsParams {
 			descriptionTerms = append(descriptionTerms, fmt.Sprintf("im.description_term_%d", index))
 		}
-		rankCases = append(rankCases, "WHEN ("+strings.Join(descriptionTerms, " AND ")+") THEN 6")
+		matchCases = append(matchCases, "WHEN ("+strings.Join(descriptionTerms, " AND ")+") THEN 28.0")
 	}
-	rankCases = append(rankCases, "WHEN COALESCE(cm.comment_phrase, FALSE) THEN 7")
+	matchCases = append(matchCases, "WHEN COALESCE(cm.comment_phrase, FALSE) THEN 22.0")
 	if len(termContainsParams) > 1 {
-		rankCases = append(rankCases, "WHEN COALESCE(cm.comment_all_terms, FALSE) THEN 8")
+		matchCases = append(matchCases, "WHEN COALESCE(cm.comment_all_terms, FALSE) THEN 18.0")
 	}
-	rankExpr := "CASE " + strings.Join(rankCases, " ") + " ELSE 9 END"
+	matchScoreExpr := "CASE " + strings.Join(matchCases, " ") + " ELSE 14.0 END"
+
+	// 14-day half-life recency bonus (0..30) keyed on semantic activity
+	// (last_activity_at, falling back to updated_at). Board position reorders
+	// do not touch last_activity_at, so recently worked issues surface naturally.
+	recencyScoreExpr := "(30.0 / (1.0 + GREATEST(EXTRACT(EPOCH FROM (NOW() - im.activity_at)), 0.0) / 1209600.0))"
 
 	// title_exact deliberately preserves the legacy escapeLike quirk: a title
 	// containing _, %, or \\ is still searchable, but the escaped phrase does
@@ -1717,19 +1746,33 @@ func buildSearchQueryDriving(phrase string, terms []string, queryNum int, hasNum
 	// is targeting that specific issue. The built-in key is matched on its own
 	// so the demotion holds even where the catalog has no row for it.
 	cancelledRank := fmt.Sprintf(
-		"CASE WHEN (im.status = 'cancelled' OR im.status IN (SELECT s.key FROM issue_status s WHERE s.workspace_id = %s AND s.category = '%s')) AND NOT (%s) THEN 1 ELSE 0 END",
-		wsParam, issuestatus.CategoryClosed, strings.Join(directHitParts, " OR "),
+		"CASE WHEN (im.status = 'cancelled' OR st.category = '%s') AND NOT (%s) THEN 1 ELSE 0 END",
+		issuestatus.CategoryClosed, strings.Join(directHitParts, " OR "),
 	)
-	statusRank := `CASE im.status
-		WHEN 'in_progress' THEN 0
-		WHEN 'in_review' THEN 1
-		WHEN 'todo' THEN 2
-		WHEN 'blocked' THEN 3
-		WHEN 'backlog' THEN 4
-		WHEN 'done' THEN 5
-		WHEN 'cancelled' THEN 6
-		ELSE 7
-	END`
+	// Light status bonus by lifecycle category (not hardcoded status keys),
+	// so custom started statuses (e.g. awaiting_decision, merged) are never
+	// demoted behind stale backlog items. Kept small (0..4) so recency decides
+	// across days while started still nudges ahead on same-day ties.
+	statusBonusExpr := fmt.Sprintf(`CASE COALESCE(st.category, CASE im.status
+		WHEN 'in_progress' THEN '%[1]s'
+		WHEN 'in_review' THEN '%[1]s'
+		WHEN 'blocked' THEN '%[1]s'
+		WHEN 'todo' THEN '%[2]s'
+		WHEN 'backlog' THEN '%[2]s'
+		WHEN 'done' THEN '%[3]s'
+		WHEN 'cancelled' THEN '%[4]s'
+		ELSE ''
+	END)
+		WHEN '%[1]s' THEN 4.0
+		WHEN '%[2]s' THEN 2.0
+		ELSE 0.0
+	END`,
+		issuestatus.CategoryStarted,
+		issuestatus.CategoryUnstarted,
+		issuestatus.CategoryDone,
+		issuestatus.CategoryClosed,
+	)
+	searchScoreExpr := fmt.Sprintf("((%s) + %s + (%s))", matchScoreExpr, recencyScoreExpr, statusBonusExpr)
 
 	matchSourceParts := []string{"WHEN im.title_phrase THEN 'title'"}
 	if len(termContainsParams) > 1 {
@@ -1750,21 +1793,22 @@ func buildSearchQueryDriving(phrase string, terms []string, queryNum int, hasNum
 	matchSourceExpr := "CASE " + strings.Join(matchSourceParts, " ") + " ELSE 'comment' END"
 
 	rankedCandidatesCTE := fmt.Sprintf(`ranked_candidates AS (
-		SELECT im.issue_id, im.updated_at, cm.snippet_comment_id,
+		SELECT im.issue_id, im.activity_at, cm.snippet_comment_id,
 			%s AS cancelled_rank,
-			%s AS relevance_rank,
-			%s AS status_rank,
+			%s AS direct_rank,
 			%s AS diacritic_rank,
+			%s AS search_score,
 			%s AS match_source
 		FROM issue_matches im
 		LEFT JOIN comment_matches cm ON cm.issue_id = im.issue_id
+		LEFT JOIN issue_status st ON st.workspace_id = %s AND st.key = im.status
 		WHERE %s
-	)`, cancelledRank, rankExpr, statusRank, diacriticRank, matchSourceExpr, eligibleExpr)
+	)`, cancelledRank, directRankExpr, diacriticRank, searchScoreExpr, matchSourceExpr, wsParam, eligibleExpr)
 
 	pageCandidatesCTE := fmt.Sprintf(`page_candidates AS MATERIALIZED (
-		SELECT issue_id, updated_at, snippet_comment_id, cancelled_rank, relevance_rank, status_rank, diacritic_rank, match_source
+		SELECT issue_id, activity_at, snippet_comment_id, cancelled_rank, direct_rank, diacritic_rank, search_score, match_source
 		FROM ranked_candidates
-		ORDER BY cancelled_rank, relevance_rank, status_rank, diacritic_rank, updated_at DESC, issue_id ASC
+		ORDER BY cancelled_rank, direct_rank, diacritic_rank, search_score DESC, activity_at DESC, issue_id ASC
 		LIMIT %s OFFSET %s
 	)`, limitParam, offsetParam)
 
@@ -1789,7 +1833,7 @@ func buildSearchQueryDriving(phrase string, terms []string, queryNum int, hasNum
 	FROM page_candidates pc
 	JOIN issue i ON i.id = pc.issue_id AND i.workspace_id = %s
 	LEFT JOIN comment c ON c.id = pc.snippet_comment_id AND c.workspace_id = %s
-	ORDER BY pc.cancelled_rank, pc.relevance_rank, pc.status_rank, pc.diacritic_rank, pc.updated_at DESC, pc.issue_id ASC`,
+	ORDER BY pc.cancelled_rank, pc.direct_rank, pc.diacritic_rank, pc.search_score DESC, pc.activity_at DESC, pc.issue_id ASC`,
 		drivingCTE,
 		commentMatchesCTE,
 		issueMatchesCTE,
@@ -3007,6 +3051,10 @@ func (h *Handler) ListIssues(w http.ResponseWriter, r *http.Request) {
 		involvesUserFilter = id
 	}
 
+	wipOwnerFilter, ok := parseWIPOwnerFilter(w, r)
+	if !ok {
+		return
+	}
 	metadataFilter, ok := parseMetadataFilterParam(w, r.URL.Query().Get("metadata"))
 	if !ok {
 		return
@@ -3047,6 +3095,7 @@ func (h *Handler) ListIssues(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		issues, err := h.Queries.ListOpenIssues(ctx, db.ListOpenIssuesParams{
+			WipOwner:           wipOwnerFilter,
 			BlockedOnly:        r.URL.Query().Get("blocked") == "true",
 			WorkspaceID:        wsUUID,
 			TerminalStatusKeys: terminalStatusKeys,
@@ -3081,8 +3130,10 @@ func (h *Handler) ListIssues(w http.ResponseWriter, r *http.Request) {
 		labelsMap := h.labelsByIssue(ctx, wsUUID, ids)
 		fillOpen := h.newStatusCategoryFiller(ctx, wsUUID, openHidden, originals, blockerPageIDs...)
 		resp := make([]IssueResponse, len(issues))
+		wipRefs := make([]*IssueResponse, len(issues))
 		for i, issue := range issues {
 			resp[i] = openIssueRowToResponse(issue, prefix)
+			wipRefs[i] = &resp[i]
 			rf.stubDescriptionOf(h, issue.DescriptionExternalRead, issue.Description, issue.CreatorType, issue.CreatorID, &resp[i])
 			fillOpen(&resp[i])
 			labels := labelsMap[resp[i].ID]
@@ -3091,6 +3142,7 @@ func (h *Handler) ListIssues(w http.ResponseWriter, r *http.Request) {
 			}
 			resp[i].Labels = &labels
 		}
+		h.fillIssueWIP(ctx, wsUUID, wipRefs...)
 
 		writeJSON(w, http.StatusOK, map[string]any{
 			"created_by_user_id": r.URL.Query().Get("created_by_user_id"),
@@ -3280,6 +3332,9 @@ func (h *Handler) ListIssues(w http.ResponseWriter, r *http.Request) {
 	}
 	if projectFilter.Valid {
 		where = append(where, fmt.Sprintf("i.project_id = %s::uuid", addArg(projectFilter)))
+	}
+	if wipOwnerFilter.Valid {
+		where = append(where, fmt.Sprintf("i.wip_owner_id = %s::uuid", addArg(wipOwnerFilter)))
 	}
 
 	// Table facets must be part of the server window. Applying them after
@@ -3523,6 +3578,11 @@ LIMIT %s OFFSET %s`, whereSql, orderBy, limitRef, offsetRef)
 		resp[i].Labels = &labels
 	}
 	h.fillStatusCategories(ctx, wsUUID, hidden, resp)
+	wipRefs := make([]*IssueResponse, len(resp))
+	for i := range resp {
+		wipRefs[i] = &resp[i]
+	}
+	h.fillIssueWIP(ctx, wsUUID, wipRefs...)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"created_by_user_id": r.URL.Query().Get("created_by_user_id"),
@@ -4215,6 +4275,7 @@ func (h *Handler) GetIssue(w http.ResponseWriter, r *http.Request) {
 		detailLabels = []LabelResponse{}
 	}
 	resp.Labels = &detailLabels
+	h.fillIssueWIP(r.Context(), issue.WorkspaceID, &resp)
 	if loaded, err := intakehold.Load(r.Context(), h.DB, uuidToString(issue.ID)); err != nil {
 		slog.Warn("load intake hold failed", append(logger.RequestAttrs(r), "issue_id", uuidToString(issue.ID), "error", err)...)
 	} else {
@@ -4891,6 +4952,9 @@ type CreateIssueRequest struct {
 type CreateIssueResponse struct {
 	IssueResponse
 	PRAutoCompleteDisabled bool `json:"pr_auto_complete_disabled"`
+	// Warnings names a state the create allowed but the caller should know,
+	// such as a todo issue in a paused project (CHE-12670).
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // UnmarshalJSON rejects duplicate object members before Go's ordinary map
@@ -5654,6 +5718,7 @@ func (h *Handler) CreateIssue(w http.ResponseWriter, r *http.Request) {
 		WorkspaceID:            wsUUID,
 		HandoffResolver:        handoffResolver,
 		AssigneeNamed:          req.AssigneeType != nil || req.AssigneeID != nil,
+		KeepNamedAuthor:        h.namedAuthorEligible(wsUUID),
 		MarkedWriter:           markedWriter,
 		EntryGate:              h.createEntryGate(wsUUID, creatorType, actualCreatorID),
 		FromMachine:            isMachineCredentialActor(r),
@@ -5792,7 +5857,7 @@ func (h *Handler) CreateIssue(w http.ResponseWriter, r *http.Request) {
 	if req.PRAutoCompleteDisabled {
 		h.recordPRAutoCompleteActivity(r.Context(), issue, creatorType, actualCreatorID, true)
 	}
-	writeJSON(w, http.StatusCreated, CreateIssueResponse{IssueResponse: resp, PRAutoCompleteDisabled: req.PRAutoCompleteDisabled})
+	writeJSON(w, http.StatusCreated, CreateIssueResponse{IssueResponse: resp, PRAutoCompleteDisabled: req.PRAutoCompleteDisabled, Warnings: h.pausedProjectTodoWarning(r.Context(), issue)})
 }
 
 // UpdateIssueRequest leaves out blocked_by and remove_blocked_by: they are
@@ -5870,11 +5935,11 @@ type UpdateIssueRequest struct {
 	// predate the handoff UI removal. It is consumed only when this write starts
 	// a run and is never stored on the issue itself.
 	HandoffNote string `json:"handoff_note,omitempty"`
-	// StopPreviousAssigneeRuns, when a status change hands the issue off to a
-	// project workflow step's handler, cancels the active runs of the agent or
-	// squad it was taken from. Ignored when the write does not hand off.
-	// (MUL-7420)
-	StopPreviousAssigneeRuns bool `json:"stop_previous_assignee_runs,omitempty"`
+	// StopPreviousAssigneeRuns, when the write changes the issue's assignee
+	// (a reassignment, an unassign, or a workflow handoff), cancels the active
+	// runs of the agent or squad it was taken from. Omitted means true; an
+	// explicit false keeps them. (MUL-7420, CHE-12534)
+	StopPreviousAssigneeRuns *bool `json:"stop_previous_assignee_runs,omitempty"`
 	// HandoffPreview is what the handoff confirmation showed. When the write
 	// hands off, it is refused with 409 stale_preview unless the issue's
 	// assignee and the resolved handler still match it. A binding with a null
@@ -5902,6 +5967,10 @@ type UpdateIssueRequest struct {
 	// issue_blocked_on.go. Refused on any other status. Not accepted by batch
 	// updates.
 	BlockedOn *string `json:"blocked_on,omitempty"`
+	// DecisionRequestID cites an answered human decision request whose chosen
+	// option accepts moving from a human_by_role step to approved (CHE-12434).
+	// Not accepted by batch updates.
+	DecisionRequestID *string `json:"decision_request_id,omitempty"`
 }
 
 func mergeIssueChannelMediaDescription(current, incoming string, base *string, attachments []db.Attachment) string {
@@ -6134,6 +6203,9 @@ func (h *Handler) updateIssueAtomically(ctx context.Context, workspaceID pgtype.
 	}
 	if err := wf.recordStepAssignee(ctx, qtx, issue); err != nil {
 		return db.Issue{}, current, false, fmt.Errorf("record step assignee: %w", err)
+	}
+	if issue, err = wf.recordFailover(ctx, qtx, issue); err != nil {
+		return db.Issue{}, current, false, fmt.Errorf("record failover decision: %w", err)
 	}
 	if issue.DescriptionRevision != current.DescriptionRevision {
 		if err := recordIssueDescriptionRevision(ctx, qtx, current, issue); err != nil {
@@ -6522,12 +6594,20 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		}
 		req.EntryGateOverrideReason = &reason
 	}
+	var decisionRequestID pgtype.UUID
+	if req.DecisionRequestID != nil && strings.TrimSpace(*req.DecisionRequestID) != "" {
+		parsed, ok := parseUUIDOrBadRequest(w, strings.TrimSpace(*req.DecisionRequestID), "decision_request_id")
+		if !ok {
+			return
+		}
+		decisionRequestID = parsed
+	}
 	callerRun := h.agentRunOnIssue(r, actorType, prevIssue)
 	handoffAssignee, ok := parseHandoffAssignee(w, req.HandoffAssignee)
 	if !ok {
 		return
 	}
-	handoff, workflowWrite, err := h.decideIssueWorkflow(r.Context(), prevIssue, &params, req.Status != nil, touchedType || touchedID, req.EnterWorkflowStep, workflowCaller{run: callerRun, agent: actorType == "agent", findings: req.ReviewFindings, handoffAssignee: handoffAssignee, keepForStep: req.KeepForStep})
+	handoff, workflowWrite, err := h.decideIssueWorkflow(r.Context(), prevIssue, &params, req.Status != nil, touchedType || touchedID, req.EnterWorkflowStep, workflowCaller{run: callerRun, agent: actorType == "agent", actorType: actorType, actorID: actorID, originator: h.invokeOriginatorFromRequest(r, actorType, actorID), findings: req.ReviewFindings, handoffAssignee: handoffAssignee, keepForStep: req.KeepForStep, decisionRequestID: decisionRequestID})
 	// A write that does not touch status, assignment, or workflow entry has no
 	// workflow decision to revalidate. In particular, a concurrent project move
 	// must not reject an unrelated field update after it has waited on the row.
@@ -6536,14 +6616,14 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	if workflowWrite != nil {
 		workflowWrite.preview = req.HandoffPreview
-		workflowWrite.stopPrevious = req.StopPreviousAssigneeRuns
+		workflowWrite.stopPrevious = stopPreviousRequested(req.StopPreviousAssigneeRuns)
 		workflowWrite.entry = entryWrite{actorType: actorType, actorID: actorID, human: actorType == "member" && !isMachineCredentialActor(r)}
 		if req.EntryGateOverrideReason != nil {
 			workflowWrite.entry.overrideReason = *req.EntryGateOverrideReason
 		}
 	}
 	if err != nil {
-		if writeIssueWorkflowError(r.Context(), w, err) {
+		if writeAgentIssueStatusError(w, err) || writeIssueWorkflowError(r.Context(), w, err) {
 			return
 		}
 		slog.Error("update issue: resolve project workflow", append(logger.RequestAttrs(r), "error", err)...)
@@ -6635,7 +6715,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	noStart, noStartReason := h.noStartForHandoff(r.Context(), callerRun, prevIssue, params, handoff, req.SuppressRun)
 	suppressRun := noStart || chained || (handoff != nil && handoff.suppressRun)
 	writeCtx, handed := withWakeupHandedTo(r.Context(), h.handedToAgentIfRun(r, actorType, actorID, prevIssue, params, assigneeSupplied, handoff != nil, suppressRun))
-	writeCtx = withQuickMoveCard(withBudgetActor(writeCtx, r), r)
+	writeCtx = withDecisionRequestID(withQuickMoveCard(withBudgetActor(writeCtx, r), r), decisionRequestID)
 	// The handoff comment rides to the run as context. A run that will start
 	// refuses a comment that is not a live comment of this issue; a move that
 	// starts no run keeps the lenient drop-and-mark of the status history.
@@ -6782,7 +6862,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 			writeErrorCode(w, http.StatusConflict, "handoff_comment_unsupported_move", "handoff_comment cannot ride a duplicate-mark move")
 			return
 		}
-		if writeIssueBlockerError(w, err) || writeAgentIssueStatusError(w, err) || writeIssueStatusRaceError(w, err) || writeHandoffCommentError(w, err) || h.writeHandoffOperationError(r.Context(), w, err) || writeIssueWorkflowError(r.Context(), w, err) || writeBudgetRebindingError(w, err) {
+		if writeIssueBlockerError(w, err) || writeAgentIssueStatusError(w, err) || writeWIPFullError(w, err) || writeIssueStatusRaceError(w, err) || writeHandoffCommentError(w, err) || h.writeHandoffOperationError(r.Context(), w, err) || writeIssueWorkflowError(r.Context(), w, err) || writeBudgetRebindingError(w, err) {
 			return
 		}
 		var approval quickMoveApproval
@@ -6860,8 +6940,15 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	// The previous assignee's runs stop before the enqueue decision: a pending
 	// run of theirs that is also the new handler's would otherwise suppress the
 	// handler's run and then be cancelled, leaving no run at all.
-	if handoff != nil && req.StopPreviousAssigneeRuns {
-		h.stopPreviousAssigneeRuns(r.Context(), workflowWrite, issue, actorType, actorID)
+	resp.StoppedRunIDs = h.stopPreviousAssigneeRuns(r.Context(), workflowWrite, issue, actorType, actorID)
+	// The owner's runs that no daemon has claimed yet follow the write before
+	// its own run is decided. A handoff into the owner's step moves them in
+	// its own admission instead, so one can cover it.
+	if assigneeChanged || statusChanged {
+		h.reconcileUnclaimedRuns(r.Context(), prevIssue, issue, handoff != nil, actorType, actorID)
+	}
+	if afterUnclaimedRunsReconciledHook != nil {
+		afterUnclaimedRunsReconciledHook(r.Context())
 	}
 	trigger, willRun := h.IssueService.WillEnqueueRun(r.Context(),
 		service.IssueTriggerInput{
@@ -6995,14 +7082,14 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	// WillEnqueueRun predicate, shared verbatim with the preview endpoint so
 	// the two never drift (MUL-3375).
 	//
-	// A reassignment intentionally does NOT cancel existing tasks on the issue
-	// (#4963 / MUL-4113). The previous "cancel every active task on the issue"
-	// was too coarse: it silently dropped unrelated in-flight work (a
-	// mention-triggered run for another agent, a squad task) with no requeue,
-	// and it self-cancelled a run that reassigned the issue from inside itself.
-	// Ownership handoff no longer implies interruption; the new assignee's run,
-	// if any, is enqueued by WillEnqueueRun below and runs alongside whatever
-	// was already in flight. No status change — not even → cancelled — cancels
+	// A reassignment does NOT cancel every task on the issue (#4963 /
+	// MUL-4113): that was too coarse. It silently dropped unrelated in-flight
+	// work (a mention-triggered run for another agent) with no requeue, and it
+	// self-cancelled a run that reassigned the issue from inside itself. Since
+	// CHE-12534 it cancels only the previous assignee's own unfinished runs,
+	// never the caller's, unless the request sets stop_previous_assignee_runs
+	// to false. The new assignee's run, if any, is enqueued by WillEnqueueRun
+	// below and runs alongside whatever else was already in flight. No status change — not even → cancelled — cancels
 	// active tasks: a user clicking "cancel" on an issue has no expectation that
 	// it stops in-flight agent runs, so that implicit coupling is gone
 	// (MUL-4465). Deleting an issue still cancels its tasks (see DeleteIssue),
@@ -7011,6 +7098,11 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	// A workflow handoff counts as a fresh assignment even when the step's
 	// handler already owns the issue: entering the step is the handler's cue
 	// to work on it, with the step's brief as the handoff note. (MUL-7420)
+	// The previous owner's still-queued runs go with the reassignment (CHE-12369).
+	// Only queued ones: a running writer and the new owner's run are untouched.
+	if assigneeChanged && !isOwnStepHandoff(callerRun, prevIssue, statusChanged) {
+		h.TaskService.CancelQueuedPriorAssigneeRuns(r.Context(), issue, prevIssue.AssigneeType.String, prevIssue.AssigneeID)
+	}
 	if willRun && handoff != nil && !trigger.WorkflowHandoff {
 		h.IssueService.CancelStaleStepRuns(r.Context(), issue, trigger.AgentID)
 	}
@@ -7026,6 +7118,9 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	if !willRun && statusRec != nil {
 		h.skipHandoffIntent(r.Context(), statusRec.intentID, "no_run")
+	}
+	if handoff != nil {
+		h.followHandoffStep(r.Context(), prevIssue, issue)
 	}
 	if issueRunTriggeredAgent(resp.RunOutcome) {
 		h.archiveActorInboxOnAgentTrigger(r.Context(), workspaceID, uuidToString(issue.ID), actorType, actorID)
@@ -7057,7 +7152,11 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	if statusRec != nil {
 		h.storeHandoffOperationResponse(r.Context(), statusRec.operation, resp)
 	}
-	writeJSON(w, http.StatusOK, resp)
+	out := IssueUpdateResponse{IssueResponse: resp}
+	if statusChanged || projectChanged {
+		out.Warnings = h.pausedProjectTodoWarning(r.Context(), issue)
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // validateAssigneePair verifies the (assignee_type, assignee_id) pair refers
@@ -7516,6 +7615,11 @@ func (h *Handler) publishIssueSnapshots(ctx context.Context, issues []db.Issue, 
 		h.fillStatusCategory(ctx, issue.WorkspaceID, projectaccess.Hidden{}, &response)
 		h.publish(protocol.EventIssueUpdated, uuidToString(issue.WorkspaceID), actorType, actorID, map[string]any{"issue": response})
 	}
+	// A snapshot carries no prev_status, and the workflow remap and quick move
+	// that publish it can take issues out of in_progress, so wake held WIP runs.
+	if len(issues) > 0 {
+		h.wakeWIPHeld(uuidToString(issues[0].WorkspaceID))
+	}
 }
 
 // publishClearedDuplicates broadcasts issue:updated for duplicates whose
@@ -7589,6 +7693,10 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, ok := rawUpdates["duplicate_of_issue_id"]; ok {
 		writeError(w, http.StatusBadRequest, "duplicate_of_issue_id is not supported in batch updates")
+		return
+	}
+	if req.Updates.DecisionRequestID != nil && strings.TrimSpace(*req.Updates.DecisionRequestID) != "" {
+		writeError(w, http.StatusBadRequest, "decision_request_id is not supported in batch updates")
 		return
 	}
 
@@ -7927,12 +8035,12 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 			// not list the batch status is skipped like the other per-item guards;
 			// entering a handoff step reassigns this issue to the step's handler.
 			callerRun = h.agentRunOnIssue(r, actorType, prevIssue)
-			handoff, workflowWrite, err = h.decideIssueWorkflow(r.Context(), prevIssue, &params, req.Updates.Status != nil, batchTouchedType || batchTouchedID, false, workflowCaller{run: callerRun, agent: actorType == "agent"})
+			handoff, workflowWrite, err = h.decideIssueWorkflow(r.Context(), prevIssue, &params, req.Updates.Status != nil, batchTouchedType || batchTouchedID, false, workflowCaller{run: callerRun, agent: actorType == "agent", actorType: actorType, actorID: actorID, originator: h.invokeOriginatorFromRequest(r, actorType, actorID)})
 			if err != nil {
 				skip(issueID, identifier, "workflow_rejected", err.Error())
 				continue
 			}
-			workflowWrite.stopPrevious = req.Updates.StopPreviousAssigneeRuns
+			workflowWrite.stopPrevious = stopPreviousRequested(req.Updates.StopPreviousAssigneeRuns)
 			workflowWrite.entry = entryWrite{actorType: actorType, actorID: actorID, human: actorType == "member" && !isMachineCredentialActor(r)}
 			// The client previewed no handoff for this batch. An issue that would
 			// hand off now is skipped: nobody confirmed it. verify checks again under
@@ -8060,6 +8168,7 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 			issue, labelsChanged, propertiesChanged = written.issue, written.labelsChanged, written.propertiesChanged
 			batchAddedLabels, batchRemovedLabels, batchPropertyChanges = written.addedLabels, written.removedLabels, written.propertyChanges
 		}
+		h.flushGateEvaluations(writeCtx, workflowWrite, err)
 		if err != nil {
 			releaseMove()
 			if message, ok := issueBlockerConflict(err); ok {
@@ -8079,6 +8188,11 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 			var skipErr *batchSkipError
 			if errors.As(err, &skipErr) {
 				skip(issueID, identifier, skipErr.code, skipErr.message)
+				continue
+			}
+			var wipFull *service.ErrWIPFull
+			if errors.As(err, &wipFull) {
+				skip(issueID, identifier, wipFullCode, wipFull.Error())
 				continue
 			}
 			h.flushRefusedIntakeCall(r.Context(), workflowWrite)
@@ -8147,8 +8261,10 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 			batchHandoffNote := req.Updates.HandoffNote
 			// Stop the previous assignee's runs before deciding whether to enqueue;
 			// see UpdateIssue.
-			if handoff != nil && req.Updates.StopPreviousAssigneeRuns {
-				h.stopPreviousAssigneeRuns(r.Context(), workflowWrite, issue, actorType, actorID)
+			h.stopPreviousAssigneeRuns(r.Context(), workflowWrite, issue, actorType, actorID)
+			// Mirrors UpdateIssue: unclaimed runs follow the write first.
+			if assigneeChanged || statusChanged {
+				h.reconcileUnclaimedRuns(r.Context(), prevIssue, issue, handoff != nil, actorType, actorID)
 			}
 			trigger, willRun := h.IssueService.WillEnqueueRun(r.Context(),
 				service.IssueTriggerInput{
@@ -8220,6 +8336,9 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 			// Same single predicate as UpdateIssue — batch must not grow its own
 			// copy of the enqueue rule (the historical source of four-entry-point
 			// drift, MUL-3375). suppress_run applies batch-wide.
+			if assigneeChanged && !isOwnStepHandoff(callerRun, prevIssue, statusChanged) {
+				h.TaskService.CancelQueuedPriorAssigneeRuns(r.Context(), issue, prevIssue.AssigneeType.String, prevIssue.AssigneeID)
+			}
 			if willRun && handoff != nil && !trigger.WorkflowHandoff {
 				h.IssueService.CancelStaleStepRuns(r.Context(), issue, trigger.AgentID)
 			}
@@ -8231,6 +8350,9 @@ func (h *Handler) BatchUpdateIssues(w http.ResponseWriter, r *http.Request) {
 			}
 			if !willRun && statusRec != nil {
 				h.skipHandoffIntent(r.Context(), statusRec.intentID, "no_run")
+			}
+			if handoff != nil {
+				h.followHandoffStep(r.Context(), prevIssue, issue)
 			}
 			if issueRunTriggeredAgent(runOutcome) {
 				h.archiveActorInboxOnAgentTrigger(r.Context(), workspaceID, issueID, actorType, actorID)
@@ -8424,4 +8546,16 @@ func (h *Handler) BatchDeleteIssues(w http.ResponseWriter, r *http.Request) {
 
 	slog.Info("batch delete issues", append(logger.RequestAttrs(r), "count", deleted)...)
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted, "results": results})
+}
+
+// isOwnStepHandoff reports whether the previous owner moved this issue to a new
+// step from inside its own run on this issue. Its queued duplicates are then
+// settled when that run completes (superseded_by_completed_step, CHE-11873), so
+// the prior-owner cancel leaves them alone. callerRun is the caller's run when
+// it belongs to this issue (agentRunOnIssue), so an owner running on issue A who
+// hands off issue B is not exempt: completing A settles only A. A reassignment
+// without a status change is not a step transition either: nothing settles those
+// duplicates later, so they are stale and the cancel applies (CHE-12369).
+func isOwnStepHandoff(callerRun *db.AgentTaskQueue, prev db.Issue, statusChanged bool) bool {
+	return statusChanged && callerRun != nil && prev.AssigneeType.String == "agent" && callerRun.AgentID == prev.AssigneeID
 }

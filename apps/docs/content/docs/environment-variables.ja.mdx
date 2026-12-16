@@ -50,7 +50,7 @@ MULTICA_PUBLIC_URL=https://api.multica.example.com
 | `MULTICA_RUNTIME_RECONNECT_GRACE` | `3h` | オフラインのランタイムが処理中の作業を失敗させずに再接続できる猶予時間。`150s` 未満は `150s` に補正されます |
 | `MULTICA_REVIEW_GUARD_AGENT_IDS` | 空（ガード無効） | レビュアーのエージェント ID をカンマ区切りで指定します。そのエージェントが PR の head に対して PASS・FAIL・BLOCKED・NOT-RUN をすでに投稿しており、Issue に開いたリンク済み PR がちょうど 1 件ある場合、レビュー実行は理由 `review_head_answered` でスキップされます。head が変わると再び実行されます。再依頼でも再び実行されます。Issue の現在のステータスへの移動がその後にあった評価は対象になりません。評価は `Verdict: PASS/FAIL/CHANGES REQUESTED/BLOCKED/NOT-RUN` の行（または `BLOCKED`・`NOT-RUN` で始まる行）と、head SHA を示す `Candidate:` または `Head:` の行で構成されます。スキップはキャンセル済みの実行として実行一覧に表示されます。スケジュールされたチェックインは対象外です |
 | `MULTICA_TASK_ASSERTION_SIGNING_KEY` | 空（無効） | `<kid>:<base64 の Ed25519 シード>`。設定すると、タスクの claim 応答に `doop_task_assertion` も含まれます。これは署名付きで 24 時間有効なタスク ID（タスク、エージェント、Issue、プロジェクト、ランタイムのプロバイダー、claim 時のモデル）で、doop が対応する公開鍵で検証します。未設定: フィールドなし、claim は従来どおり。不正な値は 1 回だけログに出力され、何も発行されません（claim は成功します）。何も保存されません |
-| `FF_LOCAL_SEARCH_INDEX` | `on` | Web と Desktop がワークスペースごとにローカル検索インデックスを保持します。`off` にするとクライアントはサーバー経由の検索に切り替わります |
+| `FF_LOCAL_SEARCH_INDEX` | `on` | Web と Desktop がワークスペースごとにローカル検索インデックスを保持します。コメントの合計が 16 MiB を超えるタスクはコメントなしでインデックスされるため、ローカル検索ではそれらのコメントの内容は見つかりません。`off` にするとクライアントはサーバー経由の検索に切り替わります |
 | `FF_DASHBOARD_HISTORY_365D` | `on` | 分析ページで 365 日の期間を有効にします。1 年分の集計クエリがデータベースに重い場合は `off` にしてください |
 
 Kubernetes で shutdown hold を設定する場合、`terminationGracePeriodSeconds` は hold と実際のシャットダウンにかかる時間の合計より大きくしてください。
@@ -234,6 +234,7 @@ collab インスタンスは必ず 1 つだけ動かしてください（開い�
 | GitHub | `GITHUB_APP_PRIVATE_KEY` | App ID と対になる完全な PEM 秘密鍵。用途は同上 |
 | GitHub | `GITHUB_ALLOWED_ACCOUNT_IDS` | 接続を許可する GitHub アカウントの数値 ID（カンマ区切り）。空の場合は任意のアカウント |
 | Lark | `MULTICA_LARK_SECRET_KEY` | base64 エンコードされた 32 バイトの資格情報暗号化キー |
+| Lark | `MULTICA_LARK_WS_PROXY_URL` | 任意。Bot の WebSocket ハンドシェイクにのみ使う固定の HTTP CONNECT プロキシ URL。未設定の場合、ハンドシェイクは標準の `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` 変数に従います。その他の Lark HTTP リクエストは常にこれらの標準変数を使います |
 | Slack | `MULTICA_SLACK_SECRET_KEY` | base64 エンコードされた 32 バイトの token 暗号化キー |
 | DingTalk | `MULTICA_DINGTALK_SECRET_KEY` | base64 エンコードされた 32 バイトの資格情報暗号化キー |
 | WeCom | `MULTICA_WECOM_SECRET_KEY` | base64 エンコードされた 32 バイトのスマートボットシークレット暗号化キー |
@@ -343,6 +344,7 @@ API key と base URL の両方が空の場合、このレイヤーは無効に�
 | `MULTICA_GC_ARTIFACT_TTL` | `12h` | 実行終了からデーモンが再生成できる内容を削除するまでの時間。次の行のパターンは、未完了タスクおよび管理対象の作業ディレクトリを使う未アーカイブチャットの `workdir/` 配下に適用される。デーモンが管理する Codex キャッシュにも同じ時間が適用される。`0` でこれらのキャッシュを保持する |
 | `MULTICA_GC_ARTIFACT_PATTERNS` | `node_modules,.next,.turbo,dist,build,out,.vite,.cache,.nuxt,.svelte-kit,coverage,.parcel-cache,.pnpm-store,target,.venv,venv,__pycache__,.pytest_cache,.mypy_cache,.ruff_cache,.tox,DerivedData,Pods,.gradle,.dart_tool,.build` | `workdir/` 配下で再生成できるとみなすディレクトリ名（カンマ区切り）。Git 追跡ファイル・ネストした Git リポジトリ・リンクは保護され、`dist`/`build`/`out`/`target`/`venv`/`coverage` は Git チェックアウト内で `.gitignore` の一致も必須。設定するとデフォルト一覧を**置き換える**。`/` や `\` を含む項目は無視される。`.gradle`・`build`・`target`・`.venv`・`__pycache__`・`.pytest_cache` はさらにプロジェクト、Git の ignore 状態、キャッシュ内容の検証が必要で、明示的に指定しても検証は省略されない。 |
 | `MULTICA_GC_MAX_BYTES` | `50GiB` | ワークスペースルートのソフトディスク上限（バイト数または `KB`/`KiB`/`MB`/`MiB`/`GB`/`GiB`/`TB`/`TiB`）。超過時は安全な優先順（終了済みディレクトリ → ビルド成果物 → クリーンな未変更/マージ済みチェックアウト → クリーンなプッシュ済みチェックアウト）で古い順に削除。`0` で無効 |
+| `MULTICA_DISK_MIN_FREE_PCT` | `8` | ディスク逼迫ブレーカーが新しい Issue 実行の受付を止める空き容量の割合（1〜40）。警告は 7 ポイント上から始まります。プロファイルの `config.json` の `disk_min_free_pct` でも設定できます（`multica config set disk_min_free_pct 10`）。`sandbox_mode`、`gc_max_bytes`、`gc_completed_task_ttl` も同様です。優先順位は env > `config.json` > 既定値で、`multica daemon status --output json` の `hygiene` に各有効値とその取得元が表示されます |
 | `MULTICA_GC_REPO_TTL` | `30d` | どこからも参照されず worktree も残っていないベアリポジトリキャッシュを、チェックアウトがないまま何日経ったら削除するか。`0` で削除しない |
 | `MULTICA_GC_REPO_MAINTENANCE_ENABLED` | `true` | 古いエージェントブランチを消したあと、アイドル状態のリポジトリキャッシュに `git reflog expire` と `git gc` を実行するか。`false` でこの手順だけを止める |
 | `MULTICA_GC_REPO_PRUNE_AGE` | `7d` | ベアリポジトリ保守で `git reflog expire` と `git gc --prune` に渡す期限ウィンドウ |

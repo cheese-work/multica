@@ -384,6 +384,9 @@ func runRuntimeUpdate(cmd *cobra.Command, args []string) error {
 
 	body := map[string]any{
 		"target_version": targetVersion,
+		// A busy daemon holds the update and stops claiming new tasks until it
+		// drains, instead of refusing it (CHE-12869).
+		"queue_when_busy": true,
 	}
 
 	var update map[string]any
@@ -415,7 +418,7 @@ func runRuntimeUpdate(cmd *cobra.Command, args []string) error {
 		}
 
 		status := strVal(update, "status")
-		if status == "completed" || status == "failed" || status == "timeout" {
+		if status == "completed" || status == "failed" || status == "timeout" || status == "cancelled" || status == "expired" {
 			output, _ := cmd.Flags().GetString("output")
 			if status != "completed" {
 				// main prints the returned error, so printing the same sentence here

@@ -23,7 +23,7 @@ import { getCustomPricing } from "./custom-pricing-store";
 // is just discounted on subsequent reads), so cacheWrite mirrors input there.
 // OpenAI historically did the same, but its GPT-5.6+ generation bills cache
 // writes at 1.25× input (cache reads generally get the 90% cached-input
-// discount; GPT-6.1 Sol and Terra get 95%), so those rows carry a distinct cacheWrite.
+// discount; GPT-6.3 Astra, GPT-6.2 Astra, GPT-6.2 Sol, GPT-6.1 Sol and Terra get 95%), so those rows carry a distinct cacheWrite.
 //
 // The resolver matches exact keys after stripping a trailing date snapshot
 // (see `resolvePricing` below). It deliberately does NOT do startsWith
@@ -111,8 +111,12 @@ const MODEL_PRICING: Record<string, ModelPricingEntry> = {
   //    = 1.25x input (see the header note above). Mirror
   //    server/internal/metrics/pricing.go.
   "gpt-6-astra":        { input: 10,   output: 50,   cacheRead: 1.00,  cacheWrite: 12.50 },
-  // GPT-6.2 Sol, GPT-6.1 Sol, and GPT-6.1 Terra cache reads cost 0.05x input.
-  // GPT-6 Sol cache reads cost 0.1x input.
+  // GPT-6.3 Astra and GPT-6.2 Astra share $8 / $40 with the 30-minute cache
+  // write rate. GPT-6.3 Astra, GPT-6.2 Astra, GPT-6.2 Sol, GPT-6.1 Sol, and
+  // GPT-6.1 Terra cache reads cost 0.05x input. GPT-6 Sol cache reads cost
+  // 0.1x input.
+  "gpt-6.3-astra":      { input: 8,    output: 40,   cacheRead: 0.40,  cacheWrite: 10.00 },
+  "gpt-6.2-astra":      { input: 8,    output: 40,   cacheRead: 0.40,  cacheWrite: 10.00 },
   "gpt-6.1-sol":        { input: 2,    output: 10,   cacheRead: 0.10,  cacheWrite: 2.50 },
   "gpt-6.2-sol":        { input: 2,    output: 10,   cacheRead: 0.10,  cacheWrite: 2.50 },
   "gpt-6.1-terra":      { input: 1,    output: 5,    cacheRead: 0.05,  cacheWrite: 1.25 },

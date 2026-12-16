@@ -45,9 +45,51 @@ func (ask Ask) namesEscalationClass() bool {
 	return escalationClass.MatchString(text)
 }
 
+// Draft-PR rule (CHE-12607): pushing or updating a draft PR in a registered
+// workspace project repo is routine agent work, so a card that asks to
+// authorize it is refused even when it files the ask as a publish. Only a
+// hard escalation in the same ask keeps it askable: a merge, a release, a new
+// repository, production, secrets, spend or an irreversible action.
+var (
+	questionDraftStep = regexp.MustCompile(`(?i)` + draftPRPattern + `|` + prOpenPattern)
+	optionDraftStep   = regexp.MustCompile(`(?i)\byou\b` + queueGap + `{0,60}(?:` + draftPRPattern + `|` + prOpenPattern + `)`)
+	hardEscalation    = regexp.MustCompile(`(?i)\b(?:merg\w*|releas\w*|production|prod deploy|new\s+(?:public\s+)?repo\w*|(?:create|open)\s+(?:a\s+|the\s+)?(?:public\s+)?repo\w*|irreversible|secrets?|spend|budget|invoice|usd|dollars?)\b|\$\s?\d`)
+)
+
+// namesHardEscalation reports whether the ask names a class that the draft-PR rule leaves human.
+func (ask Ask) namesHardEscalation() bool {
+	parts := []string{ask.Decision}
+	for _, option := range ask.Options {
+		parts = append(parts, option.Label, option.WhatHappens)
+	}
+	return hardEscalation.MatchString(notIrreversible.ReplaceAllString(strings.Join(parts, "\n"), " "))
+}
+
+// validateDraftPRQuestion refuses a decision ask whose question or option hands
+// a human a draft PR push, update or open (draft-PR rule).
+func (ask Ask) validateDraftPRQuestion() error {
+	if ask.namesHardEscalation() {
+		return nil
+	}
+	if questionDraftStep.MatchString(ask.Decision) {
+		return &AskError{"ask.decision", agentOwnedProblem(ask.Decision)}
+	}
+	for index, option := range ask.Options {
+		for _, field := range []struct{ name, value string }{{"label", option.Label}, {"what_happens", option.WhatHappens}} {
+			if optionDraftStep.MatchString(field.value) {
+				return &AskError{fmt.Sprintf("ask.options[%d].%s", index, field.name), agentOwnedProblem(field.value)}
+			}
+		}
+	}
+	return nil
+}
+
 // validateAgentOwnedQuestion refuses a decision ask whose question or option
 // hands a human an agent-owned merge-queue, re-queue, rebase or re-run step.
 func (ask Ask) validateAgentOwnedQuestion() error {
+	if err := ask.validateDraftPRQuestion(); err != nil {
+		return err
+	}
 	if ask.namesEscalationClass() {
 		return nil
 	}

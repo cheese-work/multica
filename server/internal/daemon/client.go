@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/multica-ai/multica/server/internal/daemon/broker"
 	"github.com/multica-ai/multica/server/internal/daemon/initctx"
 	"github.com/multica-ai/multica/server/internal/daemon/localenv"
 	"github.com/multica-ai/multica/server/pkg/agent"
@@ -31,6 +32,9 @@ type requestError struct {
 	Path       string
 	StatusCode int
 	Body       string
+	// RetryAfter is the response's Retry-After header, kept so a throttle
+	// reaches the caller that has to wait.
+	RetryAfter string
 }
 
 func (e *requestError) Error() string {
@@ -124,6 +128,8 @@ type Client struct {
 	legacyWorkspaceEndpointEnabled bool
 	issueGCBatchMu                 sync.Mutex
 	legacyIssueGCBatchEnabled      bool
+	workspaceGCBatchMu             sync.Mutex
+	legacyWorkspaceGCBatchEnabled  bool
 }
 
 // NewClient creates a new daemon API client.
@@ -1067,6 +1073,39 @@ func (c *Client) BrokerPolicy(workspaceID string) func(context.Context) ([]strin
 	}
 }
 
+// BrokerExceptions returns the push broker's Exceptions source for one task: it
+// reads the task's live one-time protected-path exceptions (CHE-13084) from the
+// server on every call, so a revoke applies to the next push. A failed read is
+// an error and the broker then covers nothing. An exception with an unreadable
+// end time, or no repository, is dropped: one without an end or a repository is no exception.
+func (c *Client) BrokerExceptions(taskID string) func(context.Context) ([]broker.Exception, error) {
+	path := fmt.Sprintf("/api/daemon/tasks/%s/protected-path-exceptions", taskID)
+	return func(ctx context.Context) ([]broker.Exception, error) {
+		var resp struct {
+			Exceptions []struct {
+				ID        string   `json:"id"`
+				RepoID    string   `json:"repo_id"`
+				Branch    string   `json:"branch"`
+				HeadSHA   string   `json:"head_sha"`
+				Paths     []string `json:"paths"`
+				ExpiresAt string   `json:"expires_at"`
+			} `json:"exceptions"`
+		}
+		if err := c.getJSON(ctx, path, &resp); err != nil {
+			return nil, err
+		}
+		out := make([]broker.Exception, 0, len(resp.Exceptions))
+		for _, e := range resp.Exceptions {
+			exp, err := time.Parse(time.RFC3339, e.ExpiresAt)
+			if err != nil || e.Branch == "" || e.RepoID == "" {
+				continue
+			}
+			out = append(out, broker.Exception{ID: e.ID, Repo: e.RepoID, Ref: "refs/heads/" + e.Branch, SHA: e.HeadSHA, Paths: e.Paths, ExpiresAt: exp})
+		}
+		return out, nil
+	}
+}
+
 // GitHubRateLimitReporter returns the broker hook that tells the server a task's
 // run hit a GitHub rate limit that resets at the given time, so the server can
 // wake the issue then (CHE-12263). It returns at once; the report is best-effort
@@ -1129,6 +1168,12 @@ func (c *Client) ReportLocalSkillImportResult(ctx context.Context, runtimeID, re
 type WorkspaceInfo struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+	// ConfigVersion and RuntimeProfilesVersion change whenever the workspace's
+	// repos endpoint or runtime-profiles endpoint may answer differently.
+	// Empty from servers that predate them (and from the legacy endpoint),
+	// which means "unknown — always re-read" (MUL-11124).
+	ConfigVersion          string `json:"config_version,omitempty"`
+	RuntimeProfilesVersion string `json:"runtime_profiles_version,omitempty"`
 }
 
 // RenewTokenResponse mirrors handler.RenewPATResponse — kept loose (string +
@@ -1255,12 +1300,12 @@ type issueGCBatchResponse struct {
 	Issues []IssueGCCheckResult `json:"issues"`
 }
 
-// isIssueGCBatchUnsupported distinguishes chi's unmatched-route response on an
+// isGCBatchUnsupported distinguishes chi's unmatched-route response on an
 // older server from the JSON 404 returned by a current server when the caller
 // cannot access the requested workspace. Only the former is a compatibility
 // signal; falling back on an authorization 404 would turn one denied request
 // into hundreds of legacy probes.
-func isIssueGCBatchUnsupported(err error) bool {
+func isGCBatchUnsupported(err error) bool {
 	var reqErr *requestError
 	return errors.As(err, &reqErr) &&
 		reqErr.StatusCode == http.StatusNotFound &&
@@ -1284,7 +1329,7 @@ func (c *Client) GetIssueGCChecks(ctx context.Context, workspaceID string, issue
 	var resp issueGCBatchResponse
 	err := c.postJSON(ctx, path, map[string]any{"issue_ids": issueIDs}, &resp)
 	if err != nil {
-		if !isIssueGCBatchUnsupported(err) {
+		if !isGCBatchUnsupported(err) {
 			return nil, err
 		}
 		c.legacyIssueGCBatchEnabled = true
@@ -1385,6 +1430,131 @@ func (c *Client) GetTaskGCCheck(ctx context.Context, taskID string) (*TaskGCStat
 	return &resp, nil
 }
 
+// WorkspaceGCCheckRequest lists the chat sessions, autopilot runs, and
+// quick-create tasks of one workspace that a GC batch reconciles. The server
+// caps each list at workspaceGCBatchSize IDs.
+type WorkspaceGCCheckRequest struct {
+	ChatSessionIDs  []string `json:"chat_session_ids,omitempty"`
+	AutopilotRunIDs []string `json:"autopilot_run_ids,omitempty"`
+	TaskIDs         []string `json:"task_ids,omitempty"`
+}
+
+// GCCheckResult is one explicit result of the workspace gc-check batch.
+// Found=false covers a deleted row and one outside the workspace alike, which
+// is what a 404 from the per-ID endpoints meant. Chat sessions carry
+// UpdatedAt; autopilot runs and tasks carry CompletedAt. Err is only
+// populated by the legacy per-ID fallback.
+type GCCheckResult struct {
+	ID          string    `json:"id"`
+	Found       bool      `json:"found"`
+	Status      string    `json:"status,omitempty"`
+	UpdatedAt   time.Time `json:"updated_at,omitempty"`
+	CompletedAt time.Time `json:"completed_at,omitempty"`
+	Err         error     `json:"-"`
+}
+
+// WorkspaceGCCheckResults holds the batch results keyed by requested ID.
+type WorkspaceGCCheckResults struct {
+	ChatSessions  map[string]GCCheckResult
+	AutopilotRuns map[string]GCCheckResult
+	Tasks         map[string]GCCheckResult
+}
+
+type workspaceGCBatchResponse struct {
+	ChatSessions  []GCCheckResult `json:"chat_sessions"`
+	AutopilotRuns []GCCheckResult `json:"autopilot_runs"`
+	Tasks         []GCCheckResult `json:"tasks"`
+}
+
+// GetWorkspaceGCChecks reconciles a workspace's chat session, autopilot run,
+// and quick-create task IDs in one request. It follows GetIssueGCChecks: only
+// an older server's unmatched-route 404 permanently switches this client
+// process to the per-ID endpoints, and any other batch failure is returned
+// without fan-out.
+func (c *Client) GetWorkspaceGCChecks(ctx context.Context, workspaceID string, req WorkspaceGCCheckRequest) (WorkspaceGCCheckResults, error) {
+	c.workspaceGCBatchMu.Lock()
+	defer c.workspaceGCBatchMu.Unlock()
+
+	if c.legacyWorkspaceGCBatchEnabled {
+		return c.getLegacyWorkspaceGCChecks(ctx, req), nil
+	}
+
+	path := fmt.Sprintf("/api/daemon/workspaces/%s/gc-check", workspaceID)
+	var resp workspaceGCBatchResponse
+	if err := c.postJSON(ctx, path, req, &resp); err != nil {
+		if !isGCBatchUnsupported(err) {
+			return WorkspaceGCCheckResults{}, err
+		}
+		c.legacyWorkspaceGCBatchEnabled = true
+		return c.getLegacyWorkspaceGCChecks(ctx, req), nil
+	}
+	return WorkspaceGCCheckResults{
+		ChatSessions:  gcCheckResultsByID(resp.ChatSessions),
+		AutopilotRuns: gcCheckResultsByID(resp.AutopilotRuns),
+		Tasks:         gcCheckResultsByID(resp.Tasks),
+	}, nil
+}
+
+func gcCheckResultsByID(results []GCCheckResult) map[string]GCCheckResult {
+	byID := make(map[string]GCCheckResult, len(results))
+	for _, result := range results {
+		byID[result.ID] = result
+	}
+	return byID
+}
+
+func (c *Client) getLegacyWorkspaceGCChecks(ctx context.Context, req WorkspaceGCCheckRequest) WorkspaceGCCheckResults {
+	results := WorkspaceGCCheckResults{
+		ChatSessions:  make(map[string]GCCheckResult, len(req.ChatSessionIDs)),
+		AutopilotRuns: make(map[string]GCCheckResult, len(req.AutopilotRunIDs)),
+		Tasks:         make(map[string]GCCheckResult, len(req.TaskIDs)),
+	}
+	for _, id := range req.ChatSessionIDs {
+		results.ChatSessions[id] = c.chatSessionGCCheckResult(ctx, id)
+	}
+	for _, id := range req.AutopilotRunIDs {
+		results.AutopilotRuns[id] = c.autopilotRunGCCheckResult(ctx, id)
+	}
+	for _, id := range req.TaskIDs {
+		results.Tasks[id] = c.taskGCCheckResult(ctx, id)
+	}
+	return results
+}
+
+// chatSessionGCCheckResult, autopilotRunGCCheckResult, and taskGCCheckResult
+// ask a per-ID endpoint and fold its 404 into Found=false, the shape the
+// batch endpoint returns.
+func (c *Client) chatSessionGCCheckResult(ctx context.Context, id string) GCCheckResult {
+	status, err := c.GetChatSessionGCCheck(ctx, id)
+	if err != nil {
+		return gcCheckErrorResult(id, err)
+	}
+	return GCCheckResult{ID: id, Found: true, Status: status.Status, UpdatedAt: status.UpdatedAt}
+}
+
+func (c *Client) autopilotRunGCCheckResult(ctx context.Context, id string) GCCheckResult {
+	status, err := c.GetAutopilotRunGCCheck(ctx, id)
+	if err != nil {
+		return gcCheckErrorResult(id, err)
+	}
+	return GCCheckResult{ID: id, Found: true, Status: status.Status, CompletedAt: status.CompletedAt}
+}
+
+func (c *Client) taskGCCheckResult(ctx context.Context, id string) GCCheckResult {
+	status, err := c.GetTaskGCCheck(ctx, id)
+	if err != nil {
+		return gcCheckErrorResult(id, err)
+	}
+	return GCCheckResult{ID: id, Found: true, Status: status.Status, CompletedAt: status.CompletedAt}
+}
+
+func gcCheckErrorResult(id string, err error) GCCheckResult {
+	if isAccessNotFound(err) {
+		return GCCheckResult{ID: id}
+	}
+	return GCCheckResult{ID: id, Err: err}
+}
+
 // RuntimeOfflineCodeNotExecutable marks a runtime taken offline because the OS
 // refuses to execute its agent CLI. It is the one deregistration cause that no
 // amount of waiting fixes, which is what the server needs to know: work for an
@@ -1459,6 +1629,10 @@ type WorkspaceReposResponse struct {
 	// CACerts is the server's extra CA certificates (PEM) for git; see
 	// applyGitCACerts.
 	CACerts string `json:"ca_certs,omitempty"`
+	// GitHubRepoIDs maps lower-case owner/repo to the numeric GitHub repository
+	// ID the server resolved from the workspace's GitHub App installation. The
+	// broker reads it for repositories the host's local repo_ids does not name.
+	GitHubRepoIDs map[string]int64 `json:"github_repo_ids,omitempty"`
 }
 
 func (c *Client) GetWorkspaceRepos(ctx context.Context, workspaceID string) (*WorkspaceReposResponse, error) {
@@ -1781,7 +1955,7 @@ func (c *Client) postJSONWithToken(ctx context.Context, path, token string, reqB
 
 	if resp.StatusCode >= 400 {
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return &requestError{Method: http.MethodPost, Path: path, StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(data))}
+		return &requestError{Method: http.MethodPost, Path: path, StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(data)), RetryAfter: resp.Header.Get("Retry-After")}
 	}
 	if respBody == nil {
 		io.Copy(io.Discard, resp.Body)

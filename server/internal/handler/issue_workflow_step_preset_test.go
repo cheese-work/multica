@@ -50,7 +50,7 @@ func TestResolveStepInputsKeepsHandlerPreset(t *testing.T) {
 		{StatusKey: "todo", Handler: &IssueWorkflowHandlerPayload{Type: "author", Preset: "pilot-triage"}},
 		{StatusKey: "in_progress", Handler: &IssueWorkflowHandlerPayload{Type: "author"}},
 	}
-	steps, _, msg, err := resolveStepInputs(context.Background(), nil, pgtype.UUID{}, inputs, false)
+	steps, _, msg, err := resolveStepInputs(context.Background(), nil, pgtype.UUID{}, inputs, false, nil)
 	if err != nil || msg != "" {
 		t.Fatalf("resolveStepInputs: msg=%q err=%v", msg, err)
 	}

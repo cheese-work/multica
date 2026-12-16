@@ -22,15 +22,28 @@ func validateProviderHoldSetting(value any) error {
 }
 
 type providerBreakerResponse struct {
-	Provider      string   `json:"provider"`
+	// Provider is the breaker key: the vendor, or "<vendor>@<route>" for a
+	// route-scoped breaker (CHE-12422). It is what reset takes.
+	Provider string `json:"provider"`
+	// BaseProvider is the vendor part of Provider; Route is the route part,
+	// "" for an unscoped breaker.
+	BaseProvider  string   `json:"base_provider"`
+	Route         string   `json:"route"`
 	State         string   `json:"state"`
 	OpenReason    string   `json:"open_reason"`
 	FailureCount  int      `json:"failure_count"`
 	OpenedAt      *string  `json:"opened_at"`
 	NextProbeAt   *string  `json:"next_probe_at"`
 	LastSuccessAt *string  `json:"last_success_at"`
+	LastProbeAt   *string  `json:"last_probe_at"`
+	ProbeMode     string   `json:"probe_mode"`
 	CanaryTaskID  *string  `json:"canary_task_id"`
 	TripEvidence  []string `json:"trip_evidence"`
+}
+
+func newProviderBreakerResponse(key, state string, evidence []string) providerBreakerResponse {
+	base, route := service.SplitBreakerKey(key)
+	return providerBreakerResponse{Provider: key, BaseProvider: base, Route: route, State: state, TripEvidence: evidence}
 }
 
 // ListProviderBreakers returns every provider breaker of the workspace.
@@ -63,7 +76,8 @@ func (h *Handler) ListProviderBreakers(w http.ResponseWriter, r *http.Request) {
 				evidence = append(evidence, uuidToString(id))
 			}
 		}
-		item := providerBreakerResponse{Provider: row.Provider, State: row.State, FailureCount: len(evidence), TripEvidence: evidence}
+		item := newProviderBreakerResponse(row.Provider, row.State, evidence)
+		item.FailureCount = len(evidence)
 		if row.State != "closed" {
 			item.OpenReason = "repeated provider 5xx failures"
 		}
@@ -79,6 +93,13 @@ func (h *Handler) ListProviderBreakers(w http.ResponseWriter, r *http.Request) {
 			s := timestampToString(row.LastSuccessAt)
 			item.LastSuccessAt = &s
 		}
+		if row.LastProbeAt.Valid {
+			s := timestampToString(row.LastProbeAt)
+			item.LastProbeAt = &s
+		}
+		if row.ProbeMode.Valid {
+			item.ProbeMode = row.ProbeMode.String
+		}
 		if row.CanaryTaskID.Valid {
 			s := uuidToString(row.CanaryTaskID)
 			item.CanaryTaskID = &s
@@ -89,12 +110,12 @@ func (h *Handler) ListProviderBreakers(w http.ResponseWriter, r *http.Request) {
 		if agent.ArchivedAt.Valid || !agent.Model.Valid {
 			continue
 		}
-		provider, ok := service.ResolveBreakerProvider(agent.Model.String)
+		provider, ok := service.AgentBreakerKey(agent)
 		if !ok || provider == "unknown" || seen[provider] {
 			continue
 		}
 		seen[provider] = true
-		out = append(out, providerBreakerResponse{Provider: provider, State: "closed", TripEvidence: []string{}})
+		out = append(out, newProviderBreakerResponse(provider, "closed", []string{}))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Provider < out[j].Provider })
 	writeJSON(w, http.StatusOK, map[string]any{"breakers": out})

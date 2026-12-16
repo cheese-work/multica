@@ -179,9 +179,61 @@ func (t *Tokens) mint(ctx context.Context, repoID int64, perms map[string]string
 	return grant{token: out.Token, expires: out.ExpiresAt}, nil
 }
 
+// authorizeWorkflowsPush has the server check and record the push that needs a
+// workflows token. It fails closed when the token source cannot do that.
+func (t *Tokens) authorizeWorkflowsPush(ctx context.Context, repoID int64, ex ExceptionRef) error {
+	src, ok := t.Source.(ExceptionTokenSource)
+	if !ok {
+		return errors.New("this run's token source cannot authorize a workflows push: an exception that changes .github/workflows needs the server token source")
+	}
+	return src.AuthorizePush(ctx, repoID, ex)
+}
+
+// mintWorkflows asks the server for a push token that also carries
+// workflows:write, bound to one exception. It fails closed when the token
+// source cannot do that.
+func (t *Tokens) mintWorkflows(ctx context.Context, repoID int64, ex ExceptionRef) (grant, error) {
+	src, ok := t.Source.(ExceptionTokenSource)
+	if !ok {
+		return grant{}, errors.New("this run's token source cannot mint a workflows token: an exception that changes .github/workflows needs the server token source")
+	}
+	perms := map[string]string{}
+	for k, v := range workflowsPerms {
+		perms[k] = v
+	}
+	token, expires, identity, err := src.MintForException(ctx, repoID, perms, ex)
+	if err != nil {
+		return grant{}, err
+	}
+	if token == "" {
+		return grant{}, errors.New("mint token: empty server response")
+	}
+	return grant{token: token, expires: expires, identity: identity}, nil
+}
+
 // identityReadPerms is the minimal read-only permission set accepted by the
 // server token endpoint when resolving the App bot identity.
 var identityReadPerms = map[string]string{"metadata": "read"}
+
+// TokenPermissionSets returns every permission set the broker requests from a
+// token source so cross-package contract tests catch server/broker drift.
+func TokenPermissionSets() map[string]map[string]string {
+	clone := func(in map[string]string) map[string]string {
+		out := make(map[string]string, len(in))
+		for k, v := range in {
+			out[k] = v
+		}
+		return out
+	}
+	return map[string]map[string]string{
+		"push":     {"contents": "write"},
+		"pr-write": PRPermissions("edit"),
+		"pr-ready": PRPermissions("ready"),
+		"merge":    PRPermissions("merge"),
+		"read":     clone(readPerms),
+		"identity": clone(identityReadPerms),
+	}
+}
 
 // GitIdentity mints and immediately revokes a least-privilege read token to
 // obtain the server-selected App identity before the agent can create commits.
@@ -402,7 +454,7 @@ func (b *Broker) handleReadToken(w http.ResponseWriter, r *http.Request) {
 		b.pending--
 		b.rdmu.Unlock()
 		b.log.Warn("broker read token", "task", b.task, "repo", repoID, "status", status, "error", err)
-		http.Error(w, err.Error(), status)
+		writeMintError(w, err, status)
 		return
 	}
 	b.rdmu.Lock()
@@ -521,7 +573,7 @@ func (b *Broker) refreshRead(w http.ResponseWriter, r *http.Request, repoID int6
 	if err != nil {
 		b.rdmu.Unlock()
 		b.log.Warn("broker read token refresh", "task", b.task, "repo", repoID, "status", status, "error", err)
-		http.Error(w, err.Error(), status)
+		writeMintError(w, err, status)
 		return
 	}
 	var old *grant

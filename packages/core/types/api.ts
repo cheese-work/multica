@@ -85,9 +85,10 @@ export interface UpdateIssueRequest {
    *  MUL-3375). The assignee/status change still applies. Control field —
    *  strip from optimistic cache patches; never written onto the Issue. */
   suppress_run?: boolean;
-  /** When a status change hands the issue off to a workflow step's handler,
-   *  also stop the active runs of the agent it was taken from (MUL-7420).
-   *  Control field — strip from optimistic cache patches. */
+  /** Whether a write that takes the issue from an agent or squad (a
+   *  reassignment, an unassign, or a workflow handoff) stops that assignee's
+   *  active runs. The server stops them when this is omitted (CHE-12534); send
+   *  `false` to keep them. Control field — strip from optimistic cache patches. */
   stop_previous_assignee_runs?: boolean;
   /** What the handoff confirmation showed: the issue's assignee and the handler
    *  the workflow resolved. The server answers 409 `stale_preview` when
@@ -271,6 +272,8 @@ export interface ListIssuesParams {
   created_by_user_id?: string;
   /** Issues an agent created on this member's behalf (`issue.requested_by_id`). */
   requested_by_id?: string;
+  /** Issues holding one of this owner's (agent id) WIP slots. Not a status filter. */
+  wip_owner?: string;
   project_id?: string;
   /** Actor-aware table facets. OR within each field. */
   assignee_filters?: IssueActorRef[];
@@ -441,6 +444,8 @@ export interface IssueTableFilters {
   project_statuses?: ProjectStatus[];
   /** Workflow ids matched against an issue's own override (`workflow_id`). */
   workflow_ids?: string[];
+  /** Agent id: only the issues holding one of this owner's WIP slots. */
+  wip_owner?: string;
   label_ids?: string[];
   /** How the requesting user relates to the issue, OR within the list:
    *  assigned to me, created by me, assigned to an agent I own. */
@@ -776,7 +781,11 @@ export interface UpdateMemberRequest {
 }
 
 // Personal Access Tokens
-export type PersonalAccessTokenScope = "full" | "mcp:read" | "mcp:write";
+export type PersonalAccessTokenScope =
+  | "full"
+  | "mcp:read"
+  | "mcp:write"
+  | "issues:read";
 
 export interface PersonalAccessToken {
   id: string;

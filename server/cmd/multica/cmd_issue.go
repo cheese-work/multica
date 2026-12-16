@@ -838,6 +838,7 @@ func init() {
 	issueUpdateCmd.Flags().Int("stage", 0, "Stage ordinal (>=1) for this sub-issue; see `issue create --stage`")
 	issueUpdateCmd.Flags().Float64("position", 0, "Ordering position within the board column (lower sorts first); prefer `issue reorder` for relative moves")
 	issueUpdateCmd.Flags().Bool("no-start", false, "Apply the update without starting an agent run, including a workflow step handler's run. A run working this issue that hands it to another agent's workflow step still starts that agent's run.")
+	issueUpdateCmd.Flags().Bool("keep-previous-runs", false, keepPreviousRunsUsage)
 	issueUpdateCmd.Flags().String("duplicate-of", "", "Mark the issue as a duplicate of this original issue (key like MUL-123, or full UUID) and cancel it; --status, if given, must be cancelled, and description/attachment changes must go in a separate update")
 	issueUpdateCmd.Flags().String("output", "json", "Output format: table or json")
 	issueUpdateCmd.Flags().Int64("expected-revision", 0, "Reject the update with a conflict error if the issue's revision on the server no longer matches this value (optimistic concurrency; re-read the issue and retry on conflict)")
@@ -852,10 +853,12 @@ func init() {
 
 	// issue status
 	issueStatusCmd.Flags().Bool("no-start", false, "Change status without starting an agent run, including a workflow step handler's run. A run working this issue that hands it to another agent's workflow step still starts that agent's run.")
+	issueStatusCmd.Flags().Bool("keep-previous-runs", false, keepPreviousRunsUsage)
 	issueStatusCmd.Flags().String("duplicate-of", "", "Mark the issue as a duplicate of this original issue (key like MUL-123, or full UUID); the status must be cancelled")
 	issueStatusCmd.Flags().StringArray("finding", nil, "Review finding as <P0-P3>@<category>[@revision]:<summary>; repeatable. A changes-requested verdict needs at least one P0 or P1; from round 2 a new P0/P1 needs @revision (the revision introduced it)")
 	issueStatusCmd.Flags().String("blocked-on", "", "With status blocked: what the issue waits for (see the forms in --help)")
 	issueStatusCmd.Flags().String("waiting-on", "", "With status in_review, blocked or need_decision: who acts next, member:<member-id> or none")
+	issueStatusCmd.Flags().String("decision-request-id", "", "ID of an answered human decision request on this issue whose chosen option accepts moving into approved")
 	issueStatusCmd.Flags().String("override-reason", "", "Reason (1-500 characters) to pass a block entry gate of the target step; honored for a person's own login only")
 	issueStatusCmd.Flags().String("output", "table", "Output format: table or json")
 
@@ -874,12 +877,14 @@ func init() {
 	issueRouteCmd.Flags().String("reason", "", "Why this route (1-500 characters, required)")
 	issueRouteCmd.Flags().Float64("confidence", 0, "Confidence in the route, 0 to 1 (required)")
 	issueRouteCmd.Flags().Bool("no-start", false, "Route without starting an agent run, including a workflow step handler's run. A run working this issue that hands it to another agent's workflow step still starts that agent's run.")
+	issueRouteCmd.Flags().Bool("keep-previous-runs", false, keepPreviousRunsUsage)
 	issueRouteCmd.Flags().Int64("expected-revision", 0, "Refuse the route if the issue's revision differs")
 	issueRouteCmd.Flags().String("output", "json", "Output format: table or json")
 	issueAssignCmd.Flags().String("to", "", "Assignee name (member, agent, or squad; fuzzy match)")
 	issueAssignCmd.Flags().String("to-id", "", "Assignee UUID — member, agent, or squad (mutually exclusive with --to)")
 	issueAssignCmd.Flags().Bool("unassign", false, "Remove current assignee")
 	issueAssignCmd.Flags().Bool("no-start", false, "Assign ownership without starting an agent run")
+	issueAssignCmd.Flags().Bool("keep-previous-runs", false, keepPreviousRunsUsage)
 	issueAssignCmd.Flags().String("output", "json", "Output format: table or json")
 
 	// issue comment list
@@ -904,6 +909,7 @@ func init() {
 	issueRunsCmd.Flags().Bool("full-id", false, "Show full run UUIDs in table output")
 	issueRunsCmd.Flags().Bool("active", false, "Only in-flight runs (queued, dispatched, running, waiting_local_directory) instead of the full execution history. Answers \"is an agent working on this right now\" without pulling every past run.")
 	issueRunsCmd.Flags().Bool("init-context", false, "Show each run's first-prompt token report (per part: est. tokens, budget, notes) in table output. Cannot be combined with --siblings.")
+	issueRunsCmd.Flags().Bool("session", false, "Add each run's session state (resumed, new, fresh_retry, not_reported; the same wording as the Web transcript receipt) and its cache-read tokens and ratio (cache read over input + cache read + cache write). JSON output gains a session object per run. Cannot be combined with --siblings or --init-context.")
 	issueRunsCmd.Flags().Bool("siblings", false, "Widen to this issue's sub-issue family — its parent (or itself, when it has no parent) plus every child of that parent — so you can see whether another run is already working alongside you before starting overlapping code or PR work. Implies --active. Returns a compact per-run row (run, issue, agent, status, started) rather than the full execution-log record. Ordered running-first, newest-first within a status, and capped at 20 rows; when the cap truncates the answer the CLI says so on stderr, so a short list is never mistaken for a complete one. Advisory only: it reports work in flight, it does not reserve or serialise anything.")
 
 	// issue usage
@@ -1295,7 +1301,7 @@ func runIssuePullRequests(cmd *cobra.Command, args []string) error {
 	ctx, cancel := cli.APIContext(context.Background())
 	defer cancel()
 
-	issueRef, err := resolveIssueRef(ctx, client, args[0])
+	issueRef, err := resolveIssuePathRef(ctx, client, args[0])
 	if err != nil {
 		return fmt.Errorf("resolve issue: %w", err)
 	}
@@ -1680,7 +1686,9 @@ func runIssueGet(cmd *cobra.Command, args []string) error {
 	ctx, cancel := cli.APIContext(context.Background())
 	defer cancel()
 
-	issueRef, err := resolveIssueRef(ctx, client, args[0])
+	// The endpoint takes the key itself, so this is the only issue GET; a key
+	// is not resolved to a UUID first (that fetched the issue twice).
+	issueRef, err := resolveIssuePathRef(ctx, client, args[0])
 	if err != nil {
 		return fmt.Errorf("resolve issue: %w", err)
 	}
@@ -1688,6 +1696,10 @@ func runIssueGet(cmd *cobra.Command, args []string) error {
 	var issue map[string]any
 	if err := client.GetJSON(ctx, "/api/issues/"+issueRef.ID, &issue); err != nil {
 		return fmt.Errorf("get issue: %w", err)
+	}
+	issueID := strVal(issue, "id")
+	if issueID == "" {
+		issueID = issueRef.ID
 	}
 
 	// observedAt is when THIS CLI read happened, not a server-recorded
@@ -1740,7 +1752,7 @@ func runIssueGet(cmd *cobra.Command, args []string) error {
 		"eta_source":  issueETASourceNone,
 		"observed_at": observedAt,
 	}
-	if pinned, ok := loadPinnedComments(ctx, client, issueRef.ID); ok {
+	if pinned, ok := loadPinnedComments(ctx, client, issueID); ok {
 		issue["pinned_comments"] = pinned
 	}
 	return cli.PrintJSON(os.Stdout, issue)
@@ -1809,7 +1821,7 @@ func runIssueChildren(cmd *cobra.Command, args []string) error {
 	ctx, cancel := cli.APIContext(context.Background())
 	defer cancel()
 
-	issueRef, err := resolveIssueRef(ctx, client, args[0])
+	issueRef, err := resolveIssuePathRef(ctx, client, args[0])
 	if err != nil {
 		return fmt.Errorf("resolve issue: %w", err)
 	}
@@ -2676,6 +2688,7 @@ func runIssueUpdate(cmd *cobra.Command, args []string) error {
 	if noStart && len(body) > 0 {
 		body["suppress_run"] = true
 	}
+	applyKeepPreviousRuns(cmd, body)
 
 	if len(body) > 0 {
 		err := client.PutJSON(ctx, "/api/issues/"+issueRef.ID, body, &result)
@@ -2898,6 +2911,8 @@ func runIssueAssign(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	applyKeepPreviousRuns(cmd, body)
+
 	var result map[string]any
 	if err := client.PutJSON(ctx, "/api/issues/"+issueRef.ID, body, &result); err != nil {
 		return fmt.Errorf("assign issue: %w", err)
@@ -3004,8 +3019,12 @@ func runIssueStatus(cmd *cobra.Command, args []string) error {
 	if noStart {
 		body["suppress_run"] = true
 	}
+	applyKeepPreviousRuns(cmd, body)
 	if reason, _ := cmd.Flags().GetString("override-reason"); strings.TrimSpace(reason) != "" {
 		body["entry_gate_override_reason"] = strings.TrimSpace(reason)
+	}
+	if decisionRequestID, _ := cmd.Flags().GetString("decision-request-id"); strings.TrimSpace(decisionRequestID) != "" {
+		body["decision_request_id"] = strings.TrimSpace(decisionRequestID)
 	}
 	if len(findings) > 0 {
 		body["review_findings"] = findings
@@ -3402,7 +3421,7 @@ func runIssueCommentList(cmd *cobra.Command, args []string) error {
 	ctx, cancel := cli.APIContext(context.Background())
 	defer cancel()
 
-	issueRef, err := resolveIssueRef(ctx, client, args[0])
+	issueRef, err := resolveIssuePathRef(ctx, client, args[0])
 	if err != nil {
 		return fmt.Errorf("resolve issue: %w", err)
 	}
@@ -3912,6 +3931,9 @@ func finishIssueCommentAdd(ctx context.Context, client *cli.APIClient, cmd *cobr
 				}
 			}
 		}
+		if result["no_agent_route"] == true {
+			fmt.Fprintln(os.Stderr, "This comment triggered no agent through mentions or squad routing. If a handoff was intended, check the link and any existing wakeup.")
+		}
 	}
 
 	if resolveThread {
@@ -4217,7 +4239,7 @@ func runIssueRuns(cmd *cobra.Command, args []string) error {
 	ctx, cancel := cli.APIContext(context.Background())
 	defer cancel()
 
-	issueRef, err := resolveIssueRef(ctx, client, args[0])
+	issueRef, err := resolveIssuePathRef(ctx, client, args[0])
 	if err != nil {
 		return fmt.Errorf("resolve issue: %w", err)
 	}
@@ -4266,12 +4288,25 @@ func runIssueRuns(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Fprintf(os.Stderr, "Observed at %s.\n", observedAt)
 
+	session, _ := cmd.Flags().GetBool("session")
+	if session && (siblings || initContext) {
+		return fmt.Errorf("--session cannot be combined with --siblings or --init-context")
+	}
+	if session {
+		attachRunSessionStates(ctx, client, runs)
+	}
+
 	output, _ := cmd.Flags().GetString("output")
 	if output == "json" {
 		return cli.PrintJSON(os.Stdout, runs)
 	}
 
 	fullID, _ := cmd.Flags().GetBool("full-id")
+	if session {
+		actors := loadActorDisplayLookup(ctx, client)
+		printRunSessionStates(os.Stdout, runs, fullID, actors)
+		return nil
+	}
 	if initContext {
 		printInitContextReports(os.Stdout, runs, fullID)
 		return nil
@@ -4336,6 +4371,109 @@ func runIssueRuns(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+// Session states of one run, worded like the Web transcript receipt
+// (context_receipt_session_*): resumed, new, fresh retry. "not_reported" is a
+// run whose daemon sent no receipt; "unavailable" is a failed read.
+const (
+	runSessionResumed     = "resumed"
+	runSessionNew         = "new"
+	runSessionFreshRetry  = "fresh_retry"
+	runSessionNotReported = "not_reported"
+	runSessionUnavailable = "unavailable"
+)
+
+// runSessionState maps a task context receipt to the state the Web shows.
+func runSessionState(receipt map[string]any) string {
+	if receipt == nil {
+		return runSessionNotReported
+	}
+	if resumed, _ := receipt["resumed_session"].(bool); resumed {
+		return runSessionResumed
+	}
+	if retry, _ := receipt["fresh_retry"].(bool); retry {
+		return runSessionFreshRetry
+	}
+	return runSessionNew
+}
+
+// runCacheTotals sums a run's usage rows and returns cache-read tokens, total
+// input-side tokens (input + cache read + cache write) and their ratio, the
+// same definition the daemon logs per run. ratio is -1 when nothing was billed.
+func runCacheTotals(usage []any) (cacheRead, totalInput int64, ratio float64) {
+	var input, write int64
+	for _, u := range usage {
+		m, _ := u.(map[string]any)
+		input += int64(jsonFloat(m["input_tokens"]))
+		cacheRead += int64(jsonFloat(m["cache_read_tokens"]))
+		write += int64(jsonFloat(m["cache_write_tokens"]))
+	}
+	totalInput = input + cacheRead + write
+	if totalInput == 0 {
+		return cacheRead, 0, -1
+	}
+	return cacheRead, totalInput, float64(cacheRead) / float64(totalInput)
+}
+
+func jsonFloat(v any) float64 {
+	f, _ := v.(float64)
+	return f
+}
+
+// attachRunSessionStates reads each run's context receipt and usage and adds a
+// "session" object to the run: state, cache_read_tokens, input_tokens (total
+// input side) and cache_read_ratio (null when unmetered). A failed read marks
+// that run unavailable rather than failing the listing.
+func attachRunSessionStates(ctx context.Context, client *cli.APIClient, runs []map[string]any) {
+	for _, r := range runs {
+		id := strVal(r, "id")
+		info := map[string]any{"state": runSessionUnavailable, "cache_read_tokens": nil, "input_tokens": nil, "cache_read_ratio": nil}
+		r["session"] = info
+		if id == "" {
+			continue
+		}
+		var receipt struct {
+			Receipt map[string]any `json:"receipt"`
+		}
+		if err := client.GetJSON(ctx, "/api/tasks/"+url.PathEscape(id)+"/context-receipt", &receipt); err != nil {
+			continue
+		}
+		info["state"] = runSessionState(receipt.Receipt)
+		var usage struct {
+			Usage []any `json:"usage"`
+		}
+		if err := client.GetJSON(ctx, "/api/tasks/"+url.PathEscape(id)+"/usage", &usage); err != nil {
+			continue
+		}
+		cacheRead, total, ratio := runCacheTotals(usage.Usage)
+		if total == 0 {
+			continue
+		}
+		info["cache_read_tokens"], info["input_tokens"], info["cache_read_ratio"] = cacheRead, total, ratio
+	}
+}
+
+func printRunSessionStates(w io.Writer, runs []map[string]any, fullID bool, actors actorDisplayLookup) {
+	headers := []string{"ID", "AGENT", "STATUS", "SESSION", "INPUT_TOKENS", "CACHE_READ", "CACHE_RATIO"}
+	rows := make([][]string, 0, len(runs))
+	for _, r := range runs {
+		info, _ := r["session"].(map[string]any)
+		input, cache, ratio := "-", "-", "-"
+		if info["input_tokens"] != nil {
+			input = formatMetadataValue(info["input_tokens"])
+			cache = formatMetadataValue(info["cache_read_tokens"])
+			ratio = fmt.Sprintf("%.1f%%", jsonFloat(info["cache_read_ratio"])*100)
+		}
+		rows = append(rows, []string{
+			displayID(strVal(r, "id"), fullID),
+			actors.agent(strVal(r, "agent_id")),
+			strVal(r, "status"),
+			strVal(info, "state"),
+			input, cache, ratio,
+		})
+	}
+	cli.PrintTable(w, headers, rows)
+}
+
 // stripControl drops C0, DEL and C1 control runes. The report comes from the
 // runtime, so unescaped ESC/OSC sequences could spoof output or reach the clipboard.
 func stripControl(s string) string {
@@ -4392,7 +4530,7 @@ func runIssueUsage(cmd *cobra.Command, args []string) error {
 	ctx, cancel := cli.APIContext(context.Background())
 	defer cancel()
 
-	issueRef, err := resolveIssueRef(ctx, client, args[0])
+	issueRef, err := resolveIssuePathRef(ctx, client, args[0])
 	if err != nil {
 		return fmt.Errorf("resolve issue: %w", err)
 	}
@@ -4792,7 +4930,7 @@ func runIssueSubscriberList(cmd *cobra.Command, args []string) error {
 	ctx, cancel := cli.APIContext(context.Background())
 	defer cancel()
 
-	issueRef, err := resolveIssueRef(ctx, client, args[0])
+	issueRef, err := resolveIssuePathRef(ctx, client, args[0])
 	if err != nil {
 		return fmt.Errorf("resolve issue: %w", err)
 	}
@@ -5367,6 +5505,7 @@ func runIssueRoute(cmd *cobra.Command, args []string) error {
 	if noStart, _ := cmd.Flags().GetBool("no-start"); noStart {
 		body["suppress_run"] = true
 	}
+	applyKeepPreviousRuns(cmd, body)
 	if cmd.Flags().Changed("expected-revision") {
 		rev, _ := cmd.Flags().GetInt64("expected-revision")
 		body["expected_revision"] = rev
@@ -5425,4 +5564,17 @@ func applyIssueBlockerFlags(ctx context.Context, client *cli.APIClient, cmd *cob
 		body[strings.ReplaceAll(flag, "-", "_")] = ids
 	}
 	return nil
+}
+
+// keepPreviousRunsUsage documents --keep-previous-runs on every command that
+// can change an issue's assignee (CHE-12534).
+const keepPreviousRunsUsage = "Keep the previous assignee's active runs when this change takes the issue from them. By default they are stopped; use this only for an intentional parallel handoff."
+
+// applyKeepPreviousRuns sends stop_previous_assignee_runs=false when the caller
+// set --keep-previous-runs. The server stops the previous assignee's runs when
+// the field is omitted.
+func applyKeepPreviousRuns(cmd *cobra.Command, body map[string]any) {
+	if keep, _ := cmd.Flags().GetBool("keep-previous-runs"); keep {
+		body["stop_previous_assignee_runs"] = false
+	}
 }

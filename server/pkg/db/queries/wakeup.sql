@@ -59,6 +59,14 @@ SELECT issue_id,id,agent_id,agent_name,kind,mode,event_types,filter_actor_type,f
 FROM ranked WHERE rank<=3 ORDER BY issue_id,rank;
 -- name: GetIssueWakeup :one
 SELECT * FROM issue_wakeup WHERE id= @id AND workspace_id= @workspace_id;
+
+-- name: HasEnabledActiveWakeupForIssue :one
+SELECT EXISTS (
+  SELECT 1 FROM issue_wakeup
+  WHERE workspace_id = @workspace_id AND issue_id = @issue_id
+    AND enabled AND paused_reason IS NULL
+);
+
 -- name: LockIssueWakeup :one
 SELECT * FROM issue_wakeup WHERE id= @id FOR UPDATE;
 -- name: LockWakeupIssue :one
@@ -573,12 +581,16 @@ RETURNING id;
 -- name: CancelUnstartedReassignedTasks :many
 -- CHE-12142: the previous assignee's not-yet-started assignment runs and runs
 -- of the wakeups that moved to the new assignee. Running work, comment and
--- mention runs are not touched.
+-- mention runs are not touched, nor is an assignment run that absorbed a
+-- mention (CHE-12369: its coalesced_comment_ids are the only copy).
+-- CHE-12527: failure_reason names the cause, so a run withdrawn this way
+-- reads as superseded, not as an unexplained cancel.
 UPDATE agent_task_queue SET status='cancelled',completed_at=now(),prepare_lease_expires_at=NULL,
-  cancelled_by_type='system',cancelled_by_id=NULL,cancelled_by_name=NULL,error='Issue reassigned'
+  cancelled_by_type='system',cancelled_by_id=NULL,cancelled_by_name=NULL,error='Issue reassigned',
+  failure_reason='superseded_by_reassignment'
 WHERE issue_id= @issue_id AND agent_id= @old_agent_id
   AND status IN ('queued','deferred') AND started_at IS NULL
-  AND (trigger_evidence_kind='issue_assignment' OR context->>'wakeup_id'=ANY(@wakeup_ids::text[]))
+  AND ((trigger_evidence_kind='issue_assignment' AND COALESCE(cardinality(coalesced_comment_ids),0)=0) OR context->>'wakeup_id'=ANY(@wakeup_ids::text[]))
 RETURNING *;
 -- name: ReopenFiringsOfTasks :exec
 -- CHE-12142: a cancelled queued run never delivered its firing. Its receipts go

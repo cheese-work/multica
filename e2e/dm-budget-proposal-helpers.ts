@@ -9,6 +9,7 @@ import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import type { BrowserContext, Page } from "@playwright/test";
 import pg from "pg";
 import type { TestApiClient } from "./fixtures";
+import { fetchUpstream, ignoreClosedTarget } from "./route-fetch";
 
 export const API_BASE = process.env.NEXT_PUBLIC_API_URL || `http://localhost:${process.env.PORT || "8080"}`;
 const DATABASE_URL = process.env.DATABASE_URL ?? "";
@@ -96,14 +97,16 @@ export async function addVirtualAuthenticator(page: Page, passkey: TestPasskey) 
  * Serves the web app on the https origin the passkey is bound to. Each request
  * is fetched from the real web server and fulfilled, so no certificate is needed.
  * `onApiRequest` sees every API call first; it may take the route (return true).
+ * `webOrigin` is where the web app really listens; only a test of the proxy itself sets it.
  */
 export async function serveOverHttps(
   context: BrowserContext,
   onApiRequest?: (route: import("@playwright/test").Route) => Promise<boolean>,
+  { webOrigin = WEB_ORIGIN }: { webOrigin?: string } = {},
 ) {
   // The dev server's HMR socket is bridged to the real server: the app does not finish loading without it.
   await context.routeWebSocket(/\/_next\/.*hmr/, (page) => {
-    const upstream = new WebSocket(page.url().replace(HTTPS_ORIGIN.replace("https:", "wss:"), WEB_ORIGIN.replace("http:", "ws:")));
+    const upstream = new WebSocket(page.url().replace(HTTPS_ORIGIN.replace("https:", "wss:"), webOrigin.replace("http:", "ws:")));
     const backlog: (string | Buffer)[] = [];
     page.onMessage((message) => (upstream.readyState === WebSocket.OPEN ? upstream.send(message) : backlog.push(message)));
     upstream.onopen = () => backlog.splice(0).forEach((message) => upstream.send(message));
@@ -114,7 +117,8 @@ export async function serveOverHttps(
   });
   // The API allows CORS only for the origins it was started with, not for the passkey origin. The
   // page's API calls go through here, and the answer is given the header the browser asks for.
-  await context.route(`${API_BASE}/**`, async (route) => {
+  // route.fetch is retried on a dropped socket and a request that outlives its page is dropped (CHE-12991).
+  await context.route(`${API_BASE}/**`, (route) => ignoreClosedTarget(async () => {
     if (await onApiRequest?.(route)) return;
     const request = route.request();
     const cors = {
@@ -125,21 +129,21 @@ export async function serveOverHttps(
       vary: "Origin",
     };
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
-    const response = await route.fetch();
+    const response = await fetchUpstream(route);
     const headers: Record<string, string> = { ...response.headers(), ...cors };
     delete headers["content-encoding"];
     delete headers["content-length"];
     await route.fulfill({ status: response.status(), headers, body: await response.body() });
-  });
-  await context.route(`${HTTPS_ORIGIN}/**`, async (route) => {
-    const url = route.request().url().replace(HTTPS_ORIGIN, WEB_ORIGIN);
-    const response = await route.fetch({ url });
+  }));
+  await context.route(`${HTTPS_ORIGIN}/**`, (route) => ignoreClosedTarget(async () => {
+    const url = route.request().url().replace(HTTPS_ORIGIN, webOrigin);
+    const response = await fetchUpstream(route, { url });
     // fetch() already inflated the body; keeping content-encoding would make the browser inflate it again.
     const headers = { ...response.headers() };
     delete headers["content-encoding"];
     delete headers["content-length"];
     await route.fulfill({ status: response.status(), headers, body: await response.body() });
-  });
+  }));
 }
 
 /** GET as the signed-in E2E user. */

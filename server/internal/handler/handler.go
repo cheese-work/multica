@@ -35,6 +35,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/doopread"
 	"github.com/multica-ai/multica/server/internal/entitlement"
 	"github.com/multica-ai/multica/server/internal/events"
+	"github.com/multica-ai/multica/server/internal/ghbudget"
 	"github.com/multica-ai/multica/server/internal/inbox"
 	"github.com/multica-ai/multica/server/internal/inboxread"
 	"github.com/multica-ai/multica/server/internal/integrations/channel/engine"
@@ -187,6 +188,10 @@ type Config struct {
 	// non-boolean never reaches this struct.
 	LLMDisableThinking      bool
 	ProviderRecoveryBaseURL string
+	// ProviderRecoveryProbeModel and ProviderRecoveryProbeToken enable the
+	// provider-scoped recovery probe (CHE-12421). Both empty keeps the canary.
+	ProviderRecoveryProbeModel string
+	ProviderRecoveryProbeToken string
 	// ServerVersion is the build version of the running API binary (the same
 	// value main.go stamps via -X main.version and reports on /metrics).
 	// Surfaced through /api/config so self-hosted operators can confirm which
@@ -275,13 +280,20 @@ type Handler struct {
 	// githubAllowlist is the GITHUB_ALLOWED_ACCOUNT_IDS policy (CHE-3418).
 	githubAllowlist         githubAllowlist
 	githubDaemonTokenMinter daemonGitHubTokenMinter
-	githubDaemonTokenNow    func() time.Time
+	githubTokenAdmitter     githubTokenAdmitter
+	// githubInstallationRepoLister overrides how the repo-ID sync lists an
+	// installation's repositories (CHE-12428); nil calls GitHub.
+	githubInstallationRepoLister githubInstallationRepoLister
+	githubDaemonTokenNow         func() time.Time
 	// workflowWriter overrides how workflow deliveries are stored; nil means the
 	// default transaction-per-workspace writer. Tests inject faults through it.
 	workflowWriter workflowWriter
 	// ciWatch records completed runs for the CI failure watcher; nil = off.
 	ciWatch ciWatcher
-	Queries *db.Queries
+	// ghBudget is the shared GitHub API budget ledger, served to runs over the
+	// daemon API (CHE-12696); nil when GitHub App access is not configured.
+	ghBudget *ghbudget.Ledger
+	Queries  *db.Queries
 	// ActionRequestsEnabled lets `kind=action` decision requests be created. It
 	// stays off until the whole CHE-2394 stack is deployed (P7 removes it).
 	ActionRequestsEnabled bool
@@ -660,7 +672,7 @@ func New(queries *db.Queries, txStarter txStarter, hub *realtime.Hub, bus *event
 	if probeErr != nil {
 		slog.Error("provider recovery probe configuration is invalid", "error", probeErr)
 	} else if probe != nil {
-		taskSvc.ProviderFailureProbe = probe
+		taskSvc.ProviderFailureProbe = probe.WithRecoveryInference(cfg.ProviderRecoveryProbeModel, cfg.ProviderRecoveryProbeToken)
 	}
 	if daemonHub != nil {
 		taskSvc.TerminalWakeup = daemonHub
@@ -756,6 +768,7 @@ func New(queries *db.Queries, txStarter txStarter, hub *realtime.Hub, bus *event
 	service.SetOnRunBudgetExhausted(h.onRunBudgetExhausted)
 	service.SetOnReviewRunSkipped(h.onReviewRunSkipped)
 	service.SetOnLoopBreakerTripped(h.onLoopBreakerTripped)
+	service.SetOnPingPongTripped(h.onPingPongTripped)
 	service.SetOnWeeklyRunGuardTripped(h.onWeeklyRunGuardTripped)
 	service.SetOnRunBudgetEvent(h.onRunBudgetEvent)
 
@@ -1457,12 +1470,12 @@ func splitIdentifier(id string) *identifierParts {
 		return nil
 	}
 	numStr := id[idx+1:]
-	num := 0
+	var num int64
 	for _, c := range numStr {
 		if c < '0' || c > '9' {
 			return nil
 		}
-		num = num*10 + int(c-'0')
+		num = num*10 + int64(c-'0')
 		// Guard the int32 conversion below: a UUID whose last group happens to
 		// be all digits ("…-421234567890") reaches here and would otherwise be
 		// truncated into a plausible-looking issue number.

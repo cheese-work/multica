@@ -14,6 +14,22 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("ApiClient agent avatar suggestion", () => {
+  it("uses the server path and lets old or malformed servers default on create", async () => {
+    const url = "/api/agent-avatars/v1/25.png";
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(Response.json({ avatar_url: url }))
+      .mockResolvedValueOnce(Response.json({ avatar_url: 123 }))
+      .mockResolvedValueOnce(Response.json({ avatar_url: "/api/agent-avatars/invalid" }))
+      .mockResolvedValueOnce(new Response("", { status: 404 })));
+    const client = new ApiClient("https://api.example.test");
+    expect(await client.suggestAgentAvatar()).toBe(url);
+    expect(await client.suggestAgentAvatar()).toBeNull();
+    expect(await client.suggestAgentAvatar()).toBeNull();
+    expect(await client.suggestAgentAvatar()).toBeNull();
+  });
+});
+
 describe("ApiClient status reorder", () => {
   it("opts into built-in ordering and tolerates malformed responses", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ statuses: "invalid" }), {
@@ -478,6 +494,24 @@ describe("ApiClient pull-request response schema", () => {
       workspace_enabled: true,
       target_status: "in_review",
     });
+  });
+
+  it("keeps the blocked reason of an all_merged decision", async () => {
+    stubPullRequests({
+      pull_requests: [validPR],
+      auto_complete: {
+        state: "all_merged",
+        pull_request_ids: ["pr-1"],
+        issue_disabled: false,
+        workspace_enabled: true,
+        target_status: "merged",
+        blocked_reason: "no_edge_to_target",
+        blocked_message: "no edge into merged",
+      },
+    });
+    const result = await new ApiClient("https://api.example.test").listIssuePullRequests("issue-1");
+    expect(result.auto_complete?.blocked_reason).toBe("no_edge_to_target");
+    expect(result.auto_complete?.blocked_message).toBe("no edge into merged");
   });
 
   it("treats a missing auto-complete block (older backend) as null", async () => {
@@ -1604,7 +1638,7 @@ describe("ApiClient", () => {
     expect(nextCursor).toBeNull();
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0]?.[0]).toBe(
-      "https://api.example.test/api/agents/agent-1/tasks?limit=200",
+      "https://api.example.test/api/agents/agent-1/tasks?limit=50",
     );
   });
 

@@ -656,8 +656,17 @@
       "field_workspace_delegated_writes": "委托的受管写入",
       "field_agent_skills": "智能体 skill",
       "field_config_batch_delete": "批量删除",
+      "field_config_batch_write": "批量写入",
+      "batch_count": "变更：{{count}} 项",
+      "batch_items": "此批次中的变更",
+      "batch_item_show": "展开",
+      "batch_item_hide": "收起",
       "counts": "字符数：{{before}} → {{after}}",
-      "counts_cap": "字符数：{{before}} → {{after}}（上限 {{cap}}）"
+      "counts_cap": "字符数：{{before}} → {{after}}（上限 {{cap}}）",
+      "technical_details": "技术详情",
+      "target_id": "目标 ID",
+      "digest": "摘要 (SHA256)",
+      "field_agent_skills_trim_batch": "精简智能体 skill"
     },
     "agent_note": "智能体备注（未验证）",
     "answer_send_passkey": "使用通行密钥发送",
@@ -706,7 +715,12 @@
       "retry": "重试",
       "file_missing": "此文件在请求发出后已被删除。",
       "list_failed": "无法加载此请求所批准的文件。"
-    }
+    },
+    "approve_passkey": "使用通行密钥批准",
+    "comment_toggle": "评论 / 讨论",
+    "comment_send": "发送评论",
+    "issue_fallback": "此事项",
+    "comment_send_hint": "发送后，你的消息会记为回答，并在不批准的情况下关闭此请求。"
   },
   "wakeup": {
     "panel_title": "唤醒",

@@ -71,7 +71,17 @@ multica auth status
 multica daemon status
 ```
 
-他の設定を上書きせずにサインインだけやり直したい場合は、`multica login` を実行します。ブラウザのない環境では、先に Web の設定で個人アクセストークンを作成しておき、次のコマンドで入力します:
+他の設定を上書きせずにサインインだけやり直したい場合は、`multica login` を実行します。
+
+SSH セッション、コンテナ、クラウド VM などブラウザのないマシンでは、`--remote` を付けます（`multica setup` でも使えます）:
+
+```bash
+multica login --remote
+```
+
+CLI が URL を表示します。任意のデバイスのブラウザでその URL を開き、サインインして承認すると、ページに 1 回限りのコードが表示されます。そのコードをターミナルに貼り付けるとサインインが完了します。コードは 1 回だけ使え、5 分で失効し、URL を表示した CLI のサインインにしか使えません。
+
+先に Web の設定で個人アクセストークンを作成しておき、次のコマンドで入力することもできます:
 
 ```bash
 multica login --token
@@ -166,6 +176,9 @@ multica issue comment add MUL-123 --content-file ask.md --from-thread <comment-i
 `--wait`（`multica decision request` と `multica decision ask`）は、リクエストが開いている間、課題を保留にするようサーバーに求めます。ほかに進められる作業がないときだけ付けてください。課題が保留になるのは、ワークスペース設定 `decision_ask_park` が `on_wait` のときだけです。既定の `always` では、すべてのリクエストが保留にし、`--wait` は何も変えません。`blocked` の課題はどちらでも保留になります。`--wait` がなければ、課題のステータスと担当者は変わらず、回答は依頼したエージェントを起こします。
 
 コメント本文の単独の `@名前` は通常のテキストです。CLI は名前を解決したり、コメントを変更したり、コマンドを失敗させたりせず、stderr に警告を表示します。エージェント、メンバー、スクワッドをメンションするには、`[@名前](mention://agent/<id>)` のように、対象の種類と ID を含む正規のリンクを使ってください。コード、リンク、メールアドレス、パッケージ名やパスはこの診断の対象外です。
+
+別のエージェントから委任されたタスクで `issue comment add` を実行すると、`no_agent_route: true` が返ることがあります。CLI はメンションやスクワッドのルールでどのエージェントも起動しなかったことを標準エラー出力にも表示します。引き継ぎが必要な場合のみ、メンションのリンクと既存のウェイクアップ設定を確認してください。人からの依頼への直接の返信や、自分で設定したウェイクアップによる実行にはこの通知は出ません。旧バージョンのサーバーはこのフィールドを返しません。
+
 `issue comment add` がタイムアウトしたり接続が切れたりした場合でも、コメントはすでに保存されている可能性があります。エージェントの実行中であれば、同じコマンドをそのまま再実行して問題ありません。CLI は実行、issue、親コメント、内容、添付ファイルから冪等キーを生成し、サーバーは保存済みのコメントを返して二重に投稿しません。それ以外の場面では、毎回同じ `--idempotency-key <key>` を渡すと同じ保護が得られます。古いサーバーはこのキーを無視します。
 
 同じプロジェクト・同じ親タスクの下に、タイトルが同じ（大文字小文字と余分な空白は区別しない）未完了のタスクがすでにあると、`issue create` は作成を拒否してそのタスクを示します。それでも作る場合は `--allow-duplicate` を付けます。あるタスクを別のタスクの重複にするには `multica issue status MUL-124 cancelled --duplicate-of MUL-123` を使います。
@@ -451,7 +464,7 @@ multica runtime profile create --display-name "社内 Claude ラッパー" \
   --command-name ccms --fixed-args '["start","q36"]' --runtime-type claude
 ```
 
-`daemon autostart` は現在のプロファイルをログイン時に起動するよう登録します。プラットフォームごとの違いは[ログイン時の自動起動](/daemon-runtimes#autostart)を参照してください。`runtime usage` は既定で 90 日分を集計し、`--days` は最大 365 です。`runtime update` はそのコンピューターのデーモンに CLI を指定のバージョンへ更新させます。**ランタイム**ページの**更新**（実行中は[アイドル時まで待機](/daemon-runtimes#updating-cli)）とは異なり、このリクエストはキューに入りません。マシンがタスクを実行中の場合、更新は待機せずに失敗します。`--wait` を付けると更新の完了を待ち、更新の失敗、更新のタイムアウト、待機自体のタイムアウトでは、終了コードが非ゼロになります。`runtime profile create` は互換ツールを `--runtime-type` で指定します（古い `--protocol-family` も使えます）。`--command-name` には実行ファイルだけを指定し、固定引数は `--fixed-args` に `--custom-args` と同じ JSON 文字列配列で指定します。`update` では各フラグが自分の項目だけを変更します。`--command-name` だけを変えても既存の固定引数は残り、`--fixed-args '[]'` で固定引数を消去できます。 `runtime profile create` は既定で現在のマシンに紐づけます。別の登録済みローカルマシンを選択するには `--daemon-id <id>` を指定します。 既存の未設定プロファイルは `multica runtime profile update <profile-id> --daemon-id <id>` でマシンに紐づけられます。
+`daemon autostart` は現在のプロファイルをログイン時に起動するよう登録します。プラットフォームごとの違いは[ログイン時の自動起動](/daemon-runtimes#autostart)を参照してください。`runtime usage` は既定で 90 日分を集計し、`--days` は最大 365 です。`runtime update` はそのコンピューターのデーモンに CLI を指定のバージョンへ更新させます。**ランタイム**ページの**更新**と同様に、このリクエストは実行中は[アイドル時まで待機](/daemon-runtimes#updating-cli)します。デーモンは新しいタスクの取得を止め、実行中のタスクが終わってから更新します。1 時間後もタスクが実行中なら取得を再開し、更新は待機したままになります。この上限は `MULTICA_DAEMON_UPDATE_DRAIN_TIMEOUT` で変更できます。`--wait` を付けると更新の完了を待ち、更新の失敗、更新のタイムアウト、待機自体のタイムアウトでは、終了コードが非ゼロになります。`runtime profile create` は互換ツールを `--runtime-type` で指定します（古い `--protocol-family` も使えます）。`--command-name` には実行ファイルだけを指定し、固定引数は `--fixed-args` に `--custom-args` と同じ JSON 文字列配列で指定します。`update` では各フラグが自分の項目だけを変更します。`--command-name` だけを変えても既存の固定引数は残り、`--fixed-args '[]'` で固定引数を消去できます。 `runtime profile create` は既定で現在のマシンに紐づけます。別の登録済みローカルマシンを選択するには `--daemon-id <id>` を指定します。 既存の未設定プロファイルは `multica runtime profile update <profile-id> --daemon-id <id>` でマシンに紐づけられます。
 
 `daemon update-schedule get|set|clear --runtime-id <id>` は、そのランタイムが動くマシンの更新スケジュールを表示・編集します（[スケジュール更新](/daemon-runtimes#update-schedule)を参照）。`set` は `--cron`（5 フィールド、必須）、`--timezone`（IANA 名、既定は `Asia/Ho_Chi_Minh`）、`--window-minutes`（10〜30、既定 30）、スケジュールを一時停止状態で保存する `--enabled=false` を受け付けます。`get` は次の 3 回の実行時刻も表示します。変更できるのはマシンのオーナーとワークスペースのオーナーだけです。
 
@@ -459,7 +472,9 @@ multica runtime profile create --display-name "社内 Claude ラッパー" \
 
 `multica runtime breaker list` は各プロバイダーのサーキットブレーカーを表示し、`multica runtime breaker reset <provider>` は強制的に閉じます（オーナーまたは管理者のみ）。[プロバイダーのサーキットブレーカー](/daemon-runtimes#provider-breaker)を参照してください。
 
-サーバー発行の GitHub トークン（`MULTICA_BROKER_CONFIG` で `"token_source": "server"`）を使うサンドボックス実行では、`multica repo checkout <url>` がパブリック・プライベートを問わずベアクローン、fetch、独立フォールバックをタスク単位で認証します。`MULTICA_BROKER_CONFIG` に `repo_ids["owner/repo"]` がないか GitHub App インストールが未接続の場合、匿名の Git 実行へフォールバックせず `no GitHub repository ID configured for ...` または `mint_stage=repo_not_configured` で明示的に失敗します。`repo_ids` に `"owner/repo": <id>` を追記し、**設定 → コード** でインストールを確認してデーモンを再起動してください。制限付き実行ではチェックアウト前も許可範囲内の読み取り専用 `gh` が利用できます（最初のチェックアウトまで変更系は `HTTP 403`、昇格実行は生の読み取りトークンルートすべて `HTTP 403` で仲介プロキシを維持）。サンドボックス実行では `gh` ラッパーが読み取り専用トークンしか持たないため、`gh pr create`、`gh pr edit`、`gh pr ready`、`gh pr comment`、`gh pr close` はブローカーの自分の PR 用経路(`multica git pr create|edit|ready|comment|close`。`--title`、`--body`、`--body-file`、`--base`、`--draft`、`--number` を使用)に振り分けられます。受け付けるのはタスクブランチ自身の PR のみです（`close` は、以前の実行のタスクブランチに残った同じ課題のオープンなドラフト PR も閉じられますが、マージはしません）。`edit`、`ready`、`comment`、`close` には PR 番号が必要です。ブローカーに対応のない `gh` フラグ(`-R`、`--add-label`、`--fill`)は、使うべき `multica git pr <op>` コマンドを示して即座に失敗します。ブローカーが拒否した呼び出しは原因を示します: `broker_unpinned`、`wrong_ref`、`wrong_repo`、`github_rate_limited`（HTTP 429、リセット時刻付き）、`github_forbidden`（GitHub のメッセージ付き）。同じ課題の以前のタスクブランチに残った保持済みチェックアウトを再利用するフォローアップ実行は、そのブランチをピン留めします。運用者は `multica daemon github-token-probe` で発行と即時失効を確認できます。
+`multica recovery-claim list` は、ペース制御されたリトライ枠を占めている開いたリカバリークレームを表示し、`multica recovery-claim reconcile [--claim-id <id>]` は実行中のタスクがない古いクレームを解放します（オーナーまたは管理者のみ）。[リカバリークレーム](/daemon-runtimes#recovery-claims)を参照してください。
+
+サーバー発行の GitHub トークン（`MULTICA_BROKER_CONFIG` で `"token_source": "server"`）を使うサンドボックス実行では、`multica repo checkout <url>` がパブリック・プライベートを問わずベアクローン、fetch、独立フォールバックをタスク単位で認証します。`MULTICA_BROKER_CONFIG` に `repo_ids["owner/repo"]` がないか GitHub App インストールが未接続の場合、匿名の Git 実行へフォールバックせず `no GitHub repository ID configured for ...` または `mint_stage=repo_not_configured` で明示的に失敗します。`repo_ids` に `"owner/repo": <id>` を追記し、**設定 → コード** でインストールを確認してデーモンを再起動してください。制限付き実行ではチェックアウト前も許可範囲内の読み取り専用 `gh` が利用できます（最初のチェックアウトまで変更系は `HTTP 403`、昇格実行は生の読み取りトークンルートすべて `HTTP 403` で仲介プロキシを維持）。サンドボックス実行では `gh` ラッパーが読み取り専用トークンしか持たないため、`gh pr create`、`gh pr edit`、`gh pr ready`、`gh pr comment`、`gh pr close` はブローカーの自分の PR 用経路(`multica git pr create|edit|ready|comment|close`。`--title`、`--body`、`--body-file`、`--base`、`--draft`、`--number` を使用)に振り分けられます。受け付けるのはタスクブランチ自身の PR か、同じ課題の別のタスクブランチ(別のエージェントや以前の実行)にあるオープンな PR です(`edit` と `comment` はオープンな PR、`ready` と `close` はオープンなドラフト PR が対象)。他の課題の PR や agent 以外のブランチは拒否され、承認は行いません。`edit`、`ready`、`comment`、`close` には PR 番号が必要です。ブローカーに対応のない `gh` フラグ(`-R`、`--add-label`、`--fill`)は、使うべき `multica git pr <op>` コマンドを示して即座に失敗します。 `ready` は、`CONFLICTING` の PR や必須チェックがすでに失敗している PR も拒否します（`pr_not_ready`、HTTP 409、失敗したチェック名を含む）。実行中のチェックや必須でないチェックはブロックしません。ブローカーが拒否した呼び出しは原因を示します: `broker_unpinned`、`wrong_ref`、`wrong_repo`、`github_rate_limited`（HTTP 429、リセット時刻付き）、`github_forbidden`（GitHub のメッセージ付き）。同じ課題の以前のタスクブランチに残った保持済みチェックアウトを再利用するフォローアップ実行は、そのブランチをピン留めします。`multica git push` は、同じ課題の別のタスクブランチ（どのエージェント・実行が作成したものでも可）で、リモートに既に存在するものも継続して push できます（fast-forward のみ）。別の課題のブランチ、`agent/` 以外のブランチ、デフォルトブランチ、まだ存在しないブランチは `wrong_ref` で拒否されます。`gh pr merge` は、他のエージェントの PR に対する唯一のブローカー操作 `multica git pr merge <number> --match-head-commit <sha> [--squash|--merge] [--repo owner/repo]` に振り分けられます。`--match-head-commit`(レビューした 40 文字の完全なヘッド)が必須で、PR はオープンかつドラフトでなく、リポジトリはワークスペースのリポジトリ許可リストを通過し、サーバーの記録でこの実行とは別のエージェントがヘッドを作成・継続したと確認できる必要があります(作成者不明は拒否)。`--squash` も `--merge` もない場合はタイトルの `[squash]`/`[merge]` タグで決まります。ベースブランチがマージキューを必須にしている場合は PR をキューに入れます。`--admin`、`--auto`、`--rebase`、`--delete-branch` は拒否され、マージには所有するチェックアウトが必要です。運用者は `multica daemon github-token-probe` で発行と即時失効を確認できます。
 
 仕組みとカスタムプロファイルについては[デーモンとランタイム](/daemon-runtimes)を参照してください。
 
@@ -492,6 +507,8 @@ multica autopilot trigger-add <autopilot-id> --cron "0 9 * * 1" --timezone Asia/
 
 `multica project create --priority <urgent|high|medium|low|none>` と `multica project update <project> --priority <値>` は、プロジェクトの優先度を設定します。この値は保存されるだけで、後のリリースで claim 経路が読み取るまで `project_rank` はまだ使用しません。
 
+`project create --workflow <id|name|default>` で作成時のワークフローを選べます。ID の接頭辞または完全一致の名前も指定できます。省略するか `default` を指定すると、ワークスペースの既定値を使います。無効または曖昧な参照ではプロジェクトを作成しません。
+
 - `--lead` にはメンバーまたはエージェントの名前を指定します。`--default-branch-hint` はリポジトリの既定ブランチをエージェントに伝えるだけで、ブランチは切り替えません。
 - ワークスペースの `--context` は、ワークスペース内のすべてのエージェントに渡されます。`--slug` は作成後に変更できません。`--issue-prefix` は大文字に変換され、変更すると既存のすべてのタスクが振り直され、外部から参照している古い番号は使えなくなります。
 - `multica workspace update --routing-agent <agent-id> [--routing-fallback-agent <agent-id>]` は、ルーティングだけを行うワークフローのステップ（既定は `todo`、`blocked`、`merged`、`need_decision`。`--routing-statuses` で変更し、`--routing-overrides todo=<agent-id>` で特定のステータスを別のエージェントに振り分け）を担当するエージェントを指定します。このエージェントがアーカイブされた場合、またはその実行がプロバイダーのエラーで失敗した場合、フォールバックのエージェントが引き継ぎます。上書きのキーを `<workflow-id>:<status>` にすると、その上書きは 1 つのワークフローに限定されます。`none` でその項目をオフにします。変更できるのは人間のオーナーまたは管理者のみで、変更はすべてアクティビティログに記録されます。設定は `background_agents` の `routing` ジョブとして保存されます。これらのフラグは `multica workspace background-agents set routing` の別名で、従来の `/routing-agent` API ルートも 1 リリースの間は別名として残ります。
@@ -523,8 +540,11 @@ multica config propose agent.instructions <agent-id> --file ./instructions.md --
 multica config propose workflow.step.instructions <workflow-id> --status-key review --file ./step.md --out ./action.json
 multica config propose workflow.budget <workflow-id> --max-runs 40 --include-child-prs=false --out ./action.json
 multica config propose workspace.settings --set compact_prompt="..." --set wakeups_paused:=false --out ./action.json
+multica config propose batch-write --file ./manifest.json --out ./action.json
 multica decision request --issue MUL-123 --for <user-id> --class reversible --ask-file ./ask.md --action-file ./action.json
 ```
+
+`multica config propose batch-write --file <manifest.json>`（フィールド `config.batch_write`）は、これらの書き込みを最大 25 件、1 枚のカードと 1 回のパスキー承認にまとめ、すべて適用するか何も適用しません。マニフェストは JSON 配列で、各項目に `field`（`agent.instructions`、`squad.instructions`、`workspace.context`、`workflow.steps`、`workflow.step.instructions`、`workspace.settings`）、`target_id`（`workspace.context` と `workspace.settings` では不要）、新しい値（`after`、`file`、`workflow.steps` では `steps`）を指定します。`workflow.step.instructions` は `status_key`、`workspace.settings` は `settings` オブジェクトも取ります。各項目は単独の書き込みと同じ許可テーブル、上限、提案者チェックに従います。無効な項目が 1 つでもあれば、何も書き込む前にマニフェスト全体を拒否します。承認時にいずれかの対象が変わっていた場合は何も書き込まず、拒否は該当項目を示します。
 
 `decision` カードの各選択肢は、選ばれた後に誰が動くかを示せます。`after_choice` に `agent_run`、`human_steps`、`record_only` のいずれかを設定します。`agent_run` の選択肢は `agent_commands` を列挙します。1 つ以上の argv 配列で、例は `["$MULTICA_CLI_PATH", "daemon", "restart"]` です。1 つの文字列で渡したコマンドは、サーバーがシェル文を解析しないため、フィールド名付きで拒否されます。コンソール専用の画面を使う選択肢は、代わりに `agent_surface` にカタログのキーを設定します。この検査は型付きフィールドだけを読み、`what_happens` は読みません。各コマンドをツール名と先頭の語に正規化し(パス、`.exe`、グローバルフラグ `--profile`、`--server-url`、`--workspace-id`、`--debug` は除去)、ワークスペース設定 `agent_cannot_do` と比較します。これはエージェントの実行ではできないことの `{key, tool, subcommand, human_step}` 一覧です。この設定がない場合、エントリは `multica` の `daemon restart` と `daemon stop` です。`env`、`sudo`、`nohup`、`timeout`、`xargs`、`bash`、`sh`、`zsh` などのラッパーは実際のコマンドを隠すため、コマンド自体を argv で渡してください。ワークスペース設定 `agent_cannot_do_mode`(`off`、`warn`、`block`。既定は `off`)が結果を決めます。`warn` ではカードを作成し、応答にヒントを付けます。`block` ではサーバーが `400` を返し、選択肢のラベル、カタログのキー、`human_steps` に書く人の手順を示し、カードは作成しません。`warn` と `block` では、`after_choice` のない選択肢はヒントが 1 件付くか、フィールド名付きで拒否されます。アクションカードと免除トピックのカードは検査しません。 `agent_cannot_do_mode` を `warn` または `block` のまま `agent_cannot_do` リストなしにするワークスペース設定の保存、またはパスキーで承認した設定パッチは `400` で拒否されます。先にリストを設定するか、モードを `off` にしてください。すでにその状態のワークスペースは引き続き書き込めます。
 
@@ -697,7 +717,7 @@ Any workspace member or agent reads the shared GitHub App quota without calling 
 multica github rate-limit [--output json]
 ```
 
-Each installation shows `remaining/limit`, the reset time and `THROTTLED` while `remaining` is below the write-headroom floor (10% of the limit, at least 500; override with `GITHUB_API_HEADROOM_FLOOR` on the server). Below the floor the server stops its background reads so agent `pr create`, `pr edit` and `push` keep quota. The caller table counts the server's GitHub requests per API family since it started: `network` requests spent quota, `304` conditional revalidations did not, `deduped` reads shared another read's request and `shed` reads were refused below the floor. Only managers see the numeric installation id.
+Each installation shows `remaining/limit`, the reset time and `THROTTLED` while `remaining` is below the write-headroom floor (10% of the limit, at least 500; override with `GITHUB_API_HEADROOM_FLOOR` on the server). Below the floor the server stops its background reads so agent `pr create`, `pr edit` and `push` keep quota. The caller table counts the server's GitHub requests per API family since it started: `network` requests spent quota, `304` conditional revalidations did not, `deduped` reads shared another read's request and `shed` reads were refused below the floor. The `GRAPHQL` column is GitHub's separate GraphQL bucket, held to the same floor: the server's own GraphQL reads are listed as `graphql <name>` callers. The shared quota also gates the installation tokens handed to agent runs: while the REST or the GraphQL bucket is below the floor, a new read token (the `gh` read shim and the read proxy) is refused with a 429 and a `Retry-After`, counted as `broker read-token` `shed`. Push and PR write tokens are never refused and appear as `broker write-token`. A token issued earlier keeps working until it expires or its run ends. Only managers see the numeric installation id.
 
 ## ID と出力形式
 
@@ -759,7 +779,7 @@ CSV 形式からの移行: 2 つのファイルを添付する場合は `--attac
 | | `batch update <id>...` | 複数のタスクに同じ変更を適用 | `--ids-stdin`, `--status`, `--priority`, `--assignee` / `--assignee-id` / `--unassign`, `--project`, `--start-date`, `--due-date`, `--parent`, `--stage`, `--add-label`, `--remove-label`, `--clear-labels`, `--property`, `--unset-property`, `--no-start`, `--dry-run` |
 | | `delete <id>...` | 1 件以上のタスクを完全に削除 | `--yes` で確認を省略。タスク番号または完全な UUID を指定; `--dry-run` |
 | | `assign <id>` | 割り当てまたは割り当て解除 | `--to`（メンバー、エージェント、スクワッドを名前であいまいマッチ）、`--to-id`、`--unassign`、`--no-start` |
-| | `status <id> <status>` | ステータスを変更 | `--no-start`、`--duplicate-of`、`--blocked-on`、`--waiting-on` |
+| | `status <id> <status>` | ステータスを変更 | `--no-start`、`--duplicate-of`、`--blocked-on`、`--waiting-on`、`--decision-request-id` |
 | | `reorder <id>` | カラム内で移動 | |
 | | `search <query>` | タスクを検索 | `--limit`、`--include-closed`、`--project` |
 | | `children <id>` | サブタスクをステージごとに一覧 | |
@@ -778,7 +798,7 @@ CSV 形式からの移行: 2 つのファイルを添付する場合は `--attac
 | | `usage <issue-id>` | 集計されたトークン使用量を表示 | |
 | | `rerun-task <run-id>` | 元のエージェントとトリガーのコンテキストで指定した実行を再試行 | `--issue`, `--fresh` |
 | | `cancel-task <task-id>` | 進行中またはキュー中の実行をキャンセル | `--issue` |
-| `project` | `get/create/update/delete` | プロジェクトを管理 | `create`: `--title`（必須）、`--lead`、`--status`、`--icon`、`--start-date`、`--due-date`、`--repo`（繰り返し可）、`--visibility`（`workspace` または `private`）、`--member`（繰り返し可、`--visibility private` と併用）；`update`: `--visibility`、`--member`（プロジェクトをプライベートにする場合も、すでにプライベートの場合もリストに追加）; `update` の A/B 分割（オーナー、管理者、プロジェクトリード）: `--split-arm-b`（ワークフロー ID）、`--split-start`、`--split-end`（RFC 3339）、`--split-exclude-assignee` / `--split-exclude-squad`（繰り返し可）、`--clear-split` |
+| `project` | `get/create/update/delete` | プロジェクトを管理 | `create`: `--title`（必須）、`--lead`、`--workflow`、`--status`、`--icon`、`--start-date`、`--due-date`、`--repo`（繰り返し可）、`--visibility`（`workspace` または `private`）、`--member`（繰り返し可、`--visibility private` と併用）；`update`: `--visibility`、`--member`（プロジェクトをプライベートにする場合も、すでにプライベートの場合もリストに追加）; `update` の A/B 分割（オーナー、管理者、プロジェクトリード）: `--split-arm-b`（ワークフロー ID）、`--split-start`、`--split-end`（RFC 3339）、`--split-exclude-assignee` / `--split-exclude-squad`（繰り返し可）、`--clear-split` |
 | | `list` | プロジェクトを一覧表示・絞り込み | `--status`, `--priority`, `--lead`, `--search`, `--archived`, `--sort` (`name`, `priority`, `status`, `progress`, `start_date`, `due_date`, `created_at`, `last_activity_at`), `--direction` (`asc` / `desc`), `--limit` (1–200), `--offset` |
 | | `overview <id>` | プロジェクト詳細、進捗、リソース、実行中エージェント、最近のアクティビティを 1 回で取得 | `--output`（既定は `json`、または `table`） |
 | | `progress <id>` | プロジェクトの進捗、週次推移、完了見込み、内訳を表示 | `--history`、`--by`（`assignee` または `label`）、`--output`（`table` または `json`） |
@@ -789,7 +809,7 @@ CSV 形式からの移行: 2 つのファイルを添付する場合は `--attac
 | | `member list/add/remove` | プライベートプロジェクトのメンバーを一覧・追加・削除。追加と削除はリストに載っている `owner`/`admin` とプロジェクトのアクセス管理者のみ。エージェントはアクセス権を変更できない | `add <project-id> <member>...`、`remove <project-id> <member>`。メンバーは名前、メールアドレス、またはユーザー ID |
 | | `workflow get/set <project-id>` | プロジェクトで有効なワークフローを表示または切り替え | `set <project-id> <workflow\|default>`: `--map old=new`（繰り返し可）、`--dry-run` でステータス移行計画を表示。切り替えはタスクの再割り当てや実行の開始を行いません。管理者とプロジェクトリードのみ |
 | `workflow` | `list/get/create/update/delete` | ワークフローを管理。`get` などは ID、ID プレフィックス、正確な名前、または `default` を受け付けます。ワークフローが宣言するステータスはワークスペースのカタログ項目で、`issue-status` で編集します | `create` / `update`: `--name`、`--description`、`--steps-file`（ステップの JSON 配列；全置換）；`update`: `--map old=new`（繰り返し可）、`--dry-run`。編集・削除はワークフロー所有者とワークスペース管理者のみ。プロジェクトで使用中のワークフローは削除不可 |
-| | `handoff set <workflow> <status-key>` | 1 つのステップの担当者、指示、次・戻し先ステータスを設定（未指定項目は維持） | `--handler`（`none`、`project_lead`、`creator`、またはメンバー／エージェント／スクワッドの名前・UUID）、`--instructions` / `--instructions-file`、`--next`、`--back`、`--copy-for-project` |
+| | `handoff set <workflow> <status-key>` | 1 つのステップの担当者、指示、次・戻し先ステータスを設定（未指定項目は維持） | `--handler`（`none`、`project_lead`、`creator`、またはメンバー／エージェント／スクワッドの名前・UUID）、`--instructions` / `--instructions-file`、`--next`、`--back`、`--route-by-instructions`（エージェントが指示に従って次のステータスを選ぶ。next/back はクリア）、`--copy-for-project` |
 | `issue-status` | `list/get/create/update/archive` | すべてのワークフローが参照するワークスペースのステータスカタログを管理。タスクの現在ステータス変更は `issue status` を使用 | `create`: `--name`、`--category`、`--color`、`--key`、`--icon`；`update`: `--name`、`--description`、`--color`、`--icon`（空文字でカテゴリ既定に戻す）、`--position`；`list`: `--include-archived`。変更はワークスペースの owner / admin のみ |
 | `label` | `list/get/create/update/delete` | ワークスペースのラベルを管理 | `list`: `--resource-type`（`issue` または `skill`）、`--full-id`；`create`: `--name`、`--color`、`--resource-type`（`issue` または `skill`）、`--description` |
 | `property` | `list/get/create/update/archive/unarchive` | ワークスペースのカスタムプロパティを管理 | `create`: `--name`、`--type`（`text`、`number`、`select`、`multi_select`、`date`、`checkbox`、`url`、`actor`、`multi_actor`、`multi_text`、`multi_url`）、`--option`（繰り返し可、select 系のみ）；`list`: `--include-archived`；タイプは作成後に変更できません |
@@ -836,8 +856,8 @@ CSV 形式からの移行: 2 つのファイルを添付する場合は `--attac
 | | `unread <id>...` | 通知を未読に戻す | |
 | | `archive [<id>...]` | 通知をアーカイブする（各通知のタスク全体に適用）。または一括で | `--all`、`--read`、`--completed`（いずれも `--yes` が必要） |
 | | `unarchive <id>...` | アーカイブした通知を復元する | |
-| | `snooze <id>...` | 通知のタスクを指定時刻までインボックスから外す | `--until`（RFC 3339、`30m`、`3h`、`1d`、`1w`、`tomorrow`） |
-| | `unsnooze <id>...` | スヌーズ中のタスクをすぐに戻す | |
+| | `snooze [<id>...]` | 通知のタスク、または `--issue` で指定したタスクを指定時刻までスヌーズ | `--until`（RFC 3339、`30m`、`3h`、`1d`、`1w`、`tomorrow`）、`--issue` |
+| | `unsnooze [<id>...]` | スヌーズ中のタスクを今すぐ戻す（`--discard` で独立リマインダーをキャンセル） | `--issue`、`--discard` |
 
 ### Runtime
 
@@ -863,8 +883,8 @@ CSV 形式からの移行: 2 つのファイルを添付する場合は `--attac
 | --- | --- | --- | --- |
 | `auth` | `status` / `logout` | 認証状態を確認。`logout` はローカルに保存されたトークンを削除するだけで、サーバー側のトークンは失効させません | |
 | `user` | `profile get/update` | 現在のユーザーのプロフィールを表示・更新 | |
-| `login` | — | ブラウザでサインインし、すべてのワークスペースを自動設定 | `--token`（値なしで渡すとターミナルで対話的に入力） |
-| `setup` | `cloud`（デフォルト）、`self-host` | サーバーアドレスを保存し、サインインを完了してデーモンを起動 | `self-host`: `--server-url`、`--app-url`、`--port`、`--frontend-port` |
+| `login` | — | ブラウザでサインインし、すべてのワークスペースを自動設定 | `--token`（値なしで渡すとターミナルで対話的に入力）、`--remote`（別のデバイスのブラウザで承認し、コードを貼り付けてサインイン） |
+| `setup` | `cloud`（デフォルト）、`self-host` | サーバーアドレスを保存し、サインインを完了してデーモンを起動 | `--remote`、`self-host`: `--server-url`、`--app-url`、`--port`、`--frontend-port` |
 | `attachment` | `download <attachment-id>`、`upload <path>`、`history <attachment-id>`、`diff <attachment-id>` | 添付ファイルのダウンロード、アップロード、リビジョン一覧、2 つのリビジョンの差分 | `download`: `--output-dir`；`upload`: `--task`、`--issue`、`--replaces <attachment-id>`（新しいファイルがその添付ファイルの次のリビジョンになります）；`diff`: `--from`、`--to`（リビジョン番号） |
 | `config` | `show`、`set <key> <value>` | 現在のプロファイルのローカル設定を表示・編集 | 優先順位: コマンドラインフラグ > 環境変数 > `config.json` > 組み込みデフォルト。空文字列を設定すると値をクリア |
 | `update` | — | CLI を最新バージョンに更新 | |

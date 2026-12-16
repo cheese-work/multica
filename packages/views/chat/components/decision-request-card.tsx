@@ -1,6 +1,6 @@
-import { type KeyboardEvent, type RefObject, Suspense, useEffect, useId, useRef, useState } from "react";
+import { type RefObject, Suspense, useEffect, useId, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Ban, Check, ChevronDown, Clock, KeyRound, Loader2, MessageSquareQuote, Undo2, X } from "@multica/ui/icons";
+import { Ban, Check, ChevronDown, Clock, KeyRound, Loader2, MessageSquare, MessageSquareQuote, Undo2, X } from "@multica/ui/icons";
 import { Button } from "@multica/ui/components/ui/button";
 import { ApiError, api } from "@multica/core/api";
 import { signPasskeyChallenge } from "@multica/core/auth/webauthn";
@@ -17,7 +17,7 @@ import { approvableConfigChange, approvablePreview, isConfigChangeActionType, is
 import { useCurrentMember } from "@multica/core/permissions";
 import { chatKeys } from "@multica/core/chat/queries";
 import { issueRouteRef, useCurrentWorkspace, useWorkspacePaths } from "@multica/core/paths";
-import { formatShortcut, isPlainShortcut, useShortcut } from "@multica/core/shortcuts";
+import { formatShortcut, useShortcut } from "@multica/core/shortcuts";
 import type { DecisionRequestCard as RequestCard } from "@multica/core/types";
 import { cn } from "@multica/ui/lib/utils";
 import type { ContentEditorRef } from "../../editor/content-editor";
@@ -25,7 +25,6 @@ import { useEditorUpload } from "../../editor/use-editor-upload";
 import { useUploadGate } from "../../editor/use-upload-gate";
 import { LazyContentEditor as ContentEditor } from "./lazy-content-editor";
 import { RichContent } from "../../rich-content";
-import { CompactIssueChipsProvider } from "../../issues/compact-issue-chips-context";
 import { useT } from "../../i18n";
 import { type ApprovalControls, type ApprovalHandle, DecisionActionApproval } from "../../common/decision-action-approval";
 import { AppLink, useOptionalNavigation } from "../../navigation";
@@ -53,14 +52,9 @@ const hasDraft = (draft: AnswerDraft) => draft.option !== "" || draft.text.trim(
 
 type AnswerMutation = ReturnType<typeof useAnswerDecisionRequest>;
 
-// Direction B v9: a card with an action offers Approve or Reject beside one composer. "" is Discuss more.
-// The selection is kept with the draft (it is unsent input), so a scroll-away or reload brings it back.
-// It only selects: Approve still needs the button press and the passkey, Reject the button press.
-type Choice = "" | "approve" | "reject";
-const CHOICES: readonly Exclude<Choice, "">[] = ["approve", "reject"];
+// A card with an action offers Approve with passkey and Reject as direct buttons, and a Comment / Discuss
+// toggle that opens one composer for an optional message. Approve still needs the passkey, Reject its press.
 type Decide = {
-  choice: Choice;
-  onChoice: (choice: Choice) => void;
   approvalRef: RefObject<ApprovalHandle | null>;
   controls: ApprovalControls;
 };
@@ -97,11 +91,16 @@ function DecisionAnswerForm({
   const sendChord = useShortcut("send");
   const sendShortcut = formatShortcut(sendChord);
   const { text } = draft;
-  const mode = decide?.choice ?? "";
   const label = decide
-    ? t(($) => (mode === "approve" ? $.decision.composer_note : mode === "reject" ? $.decision.composer_reason : $.decision.composer_message))
+    ? t(($) => $.decision.composer_message)
     : card.options?.length ? t(($) => $.decision.answer_note) : t(($) => $.decision.answer_text);
-  const radios = useRef<Partial<Record<Choice, HTMLButtonElement | null>>>({});
+  // The composer of an action card stays closed until asked for, unless an unsent message is waiting in it.
+  const [commenting, setCommenting] = useState(() => text.trim() !== "");
+  const composerId = useId();
+  // The action was decided in this view (before the card itself reports it): no buttons and no composer remain.
+  const decided = !!decide?.controls.decided;
+  const composer = (!decide || commenting) && !decided;
+  const issueName = card.issue_identifier || card.issue_title || t(($) => $.decision.issue_fallback);
   const draftKey = decisionAnswerDraftKey(card.id);
   // Bound to the workspace this card mounted in, so cleanup after a workspace switch still files the notice there.
   const [uploadCancelled, setUploadCancelled] = useUploadCancelledNotice(draftKey);
@@ -172,32 +171,15 @@ function DecisionAnswerForm({
     emitted.current = live;
     onSend(live, option);
   };
-  // The one button of the card: its label names what Mod+Enter does for the chosen mode.
-  const decideReady = !!decide && decide.controls.ready && (mode === "reject" || (decide.controls.mayApprove && !decide.controls.approveDisabled));
-  const press = (fromEditor = false) => {
-    if (!decide || mode === "") {
-      if (!decide) return send();
-      // Discuss more with nothing written: take the person to the composer instead of sending nothing.
-      if (!(editorRef.current?.getMarkdown() ?? text).trim()) return editorRef.current?.focus();
-      return send();
-    }
-    // A plain-Enter send shortcut would approve while the person only wants a new line.
-    if (fromEditor && isPlainShortcut(sendChord, "Enter")) return;
-    if (uploadGate.uploading || uploadGate.isBlocked()) return;
-    decide.approvalRef.current?.[mode]();
+  // Mod+Enter and the form's own submit send the comment; with nothing written they take the person to the composer.
+  const press = () => {
+    if (!decide) return send();
+    if (!(editorRef.current?.getMarkdown() ?? text).trim()) return editorRef.current?.focus();
+    return send();
   };
   // A person who may not approve is offered Reject only.
-  const approveHidden = !!decide && !decide.controls.mayApprove && mode !== "approve";
-  const moveChoice = (event: KeyboardEvent, from: Exclude<Choice, "">) => {
-    const step = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
-    if (!step || !decide) return;
-    event.preventDefault();
-    if (approveHidden) return;
-    const next = CHOICES[(CHOICES.indexOf(from) + step + CHOICES.length) % CHOICES.length]!;
-    if (next === "approve" && (approveHidden || decide.controls.approveDisabled)) return;
-    decide.onChoice(next);
-    radios.current[next]?.focus();
-  };
+  const approveHidden = !!decide && !decide.controls.mayApprove;
+  const decideBlocked = !decide?.controls.ready || !online;
 
   return (
     <form
@@ -210,37 +192,31 @@ function DecisionAnswerForm({
     >
       {!decide && (
         <p className="text-caption text-muted-foreground">
-          {t(($) => (inIssue ? $.decision.answer_helper_issue : $.decision.answer_helper), { issue: card.issue_identifier || card.issue_id })}
+          {t(($) => (inIssue ? $.decision.answer_helper_issue : $.decision.answer_helper), { issue: issueName })}
         </p>
       )}
-      {decide && (
-        <div role="radiogroup" aria-label={t(($) => $.decision.choice_label)} className="inline-flex overflow-hidden rounded-lg border border-surface-border">
-          {CHOICES.filter((value) => value !== "approve" || !approveHidden).map((value) => {
-            const selected = mode === value;
-            const blocked = value === "approve" && decide.controls.approveDisabled;
-            return (
-              // ui-pattern-ref: allow radio segment (role=radio, roving tabindex); Button has no radio variant, see choice-card
-              <button
-                key={value}
-                ref={(node) => { radios.current[value] = node; }}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                tabIndex={selected || (mode === "" && (value === "approve" || approveHidden)) ? 0 : -1}
-                disabled={blocked}
-                onClick={() => decide.onChoice(selected ? "" : value)}
-                onKeyDown={(event) => moveChoice(event, value)}
-                className={cn(
-                  "flex min-h-9 items-center gap-1.5 px-3 text-label font-medium hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:opacity-70 max-sm:min-h-11",
-                  value === "reject" && "border-l border-surface-border",
-                  selected && "bg-primary/10 text-primary hover:bg-primary/10",
-                )}
-              >
-                {selected && <Check className="size-3.5" aria-hidden />}
-                {t(($) => (value === "approve" ? $.decision.choice_approve : $.decision.choice_reject))}
-              </button>
-            );
-          })}
+      {decide && !decided && (
+        <div className="flex flex-wrap items-center gap-2" data-testid="decision-request-actions">
+          {!approveHidden && (
+            <Button
+              type="button"
+              size="sm"
+              data-testid="decision-primary-cta"
+              disabled={decideBlocked || decide.controls.approveDisabled}
+              onClick={() => decide.approvalRef.current?.approve()}
+              className="disabled:opacity-70 max-sm:h-11"
+            >
+              <KeyRound className="size-4" aria-hidden />
+              {t(($) => $.decision.approve_passkey)}
+            </Button>
+          )}
+          <Button type="button" size="sm" variant="outline" disabled={decideBlocked} onClick={() => decide.approvalRef.current?.reject()} className="disabled:opacity-70 max-sm:h-11">
+            {t(($) => $.decision.choice_reject)}
+          </Button>
+          <Button type="button" size="sm" variant="ghost" aria-expanded={commenting} aria-controls={composerId} onClick={() => setCommenting((open) => !open)} className="max-sm:h-11">
+            <MessageSquare className="size-4" aria-hidden />
+            {t(($) => $.decision.comment_toggle)}
+          </Button>
         </div>
       )}
       {!!card.options?.length && !decide && (
@@ -277,42 +253,46 @@ function DecisionAnswerForm({
           ))}
         </div>
       )}
-      <span className="block text-label font-medium">{label}</span>
-      <div className="rounded-lg border border-surface-border px-2 py-1.5 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-ring">
-        <Suspense fallback={null}>
-          <ContentEditor
-            // The editor reads its aria-label once at mount: a new mode remounts it from the kept draft.
-            key={mode}
-            ref={editorRef}
-            defaultValue={text}
-            ariaLabel={label}
-            ariaDescribedBy={decide ? undefined : `${textId}-hint`}
-            onUpdate={onEditorUpdate}
-            onSubmit={() => press(true)}
-            onUploadFile={uploadFile}
-            onUploadingChange={uploadGate.onUploadingChange}
-            debounceMs={0}
-            flushPendingOnUnmount
-            showBubbleMenu={false}
-            className="max-h-60 overflow-y-auto"
-          />
-        </Suspense>
-      </div>
-      {!decide && (
-        <p id={`${textId}-hint`} className="text-caption text-muted-foreground">
-          {t(($) => $.decision.answer_hint, { shortcut: sendShortcut })}
-        </p>
+      {composer && (
+        <div id={composerId} className="space-y-2">
+          <span className="block text-label font-medium">{label}</span>
+          <div className="rounded-lg border border-surface-border px-2 py-1.5 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-ring">
+            <Suspense fallback={null}>
+              <ContentEditor
+                ref={editorRef}
+                defaultValue={text}
+                ariaLabel={label}
+                ariaDescribedBy={decide ? undefined : `${textId}-hint`}
+                onUpdate={onEditorUpdate}
+                onSubmit={press}
+                onUploadFile={uploadFile}
+                onUploadingChange={uploadGate.onUploadingChange}
+                debounceMs={0}
+                flushPendingOnUnmount
+                showBubbleMenu={false}
+                className="max-h-60 overflow-y-auto"
+              />
+            </Suspense>
+          </div>
+          {!decide && (
+            <p id={`${textId}-hint`} className="text-caption text-muted-foreground">
+              {t(($) => $.decision.answer_hint, { shortcut: sendShortcut })}
+            </p>
+          )}
+          {decide && <p className="text-caption text-muted-foreground">{t(($) => $.decision.comment_send_hint)}</p>}
+        </div>
       )}
       {uploadCancelled && <p role="status" className="text-caption text-destructive">{t(($) => $.decision.answer_upload_cancelled)}</p>}
       {tooLong && <p role="alert" className="text-caption text-destructive">{t(($) => $.decision.answer_too_long)}</p>}
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="submit" size="sm" disabled={decide ? (mode === "" ? !canSubmit : !decideReady) : !canSend} className="disabled:opacity-70 max-sm:h-11">
-          {answer.isPending && <Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden />}
-          {mode === "approve" && <KeyRound className="size-4" aria-hidden />}
-          {decide
-            ? t(($) => (mode === "approve" ? $.decision.send_approve : mode === "reject" ? $.decision.send_reject : $.decision.send_discuss), { shortcut: sendShortcut })
-            : t(($) => (needsPasskey ? $.decision.answer_send_passkey : $.decision.answer_send))}
-        </Button>
+        {composer && (
+          <Button type="submit" size="sm" variant={decide ? "outline" : "default"} disabled={decide ? !canSubmit : !canSend} className="disabled:opacity-70 max-sm:h-11">
+            {answer.isPending && <Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden />}
+            {decide
+              ? t(($) => $.decision.comment_send)
+              : t(($) => (needsPasskey ? $.decision.answer_send_passkey : $.decision.answer_send))}
+          </Button>
+        )}
         {draft.option !== "" && (
           <Button type="button" size="sm" variant="ghost" disabled={!canSubmit} className="max-sm:h-11" onClick={() => onDraftChange({ option: "" })}>
             {t(($) => $.decision.answer_clear)}
@@ -369,10 +349,10 @@ function ActionPreview({
   onControls: (controls: ApprovalControls) => void;
 }) {
   const { t } = useT("chat");
-  const [showDetails, setShowDetails] = useState(false);
-  const detailsId = useId();
   // Once the action left pending there is nothing to preview: only its live outcome shows.
   const pending = !action.state || action.state === "pending";
+  // A decided action (applied, rejected, expired...) never offers Approve or Reject again.
+  const hide = hideControls || !pending;
   const configAction = isConfigChangeActionType(action.action_type);
   const ownerOnly = configAction || action.owner_only === true;
   const configChange = pending && configAction ? approvableConfigChange(action) : undefined;
@@ -396,22 +376,7 @@ function ActionPreview({
           <Button type="button" variant="ghost" size="sm" onClick={retry}>{t(($) => $.decision.action_retry)}</Button>
         </div>
       )}
-      {configChange && (
-        <div className="space-y-2">
-          {/* ui-pattern-ref: allow inline disclosure toggle (aria-expanded) matching the card Details link; Button has no text-disclosure variant */}
-          <button
-            type="button"
-            aria-expanded={showDetails}
-            aria-controls={detailsId}
-            onClick={() => setShowDetails((open) => !open)}
-            className="inline-flex min-h-9 items-center gap-1 text-label text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-          >
-            <ChevronDown className={cn("size-4 transition-transform duration-200 motion-reduce:transition-none", !showDetails && "-rotate-90")} aria-hidden />
-            <span className="font-medium">{t(($) => $.decision.details)}</span> · {action.action_type}
-          </button>
-          <div id={detailsId} hidden={!showDetails}>{showDetails && <ConfigChangeViewer change={configChange} />}</div>
-        </div>
-      )}
+      {configChange && <ConfigChangeViewer change={configChange} />}
       {pending && isRunBudgetActionType(action.action_type) && <DecisionRecentRuns issueId={issueId} />}
       {fields && (
         <dl data-testid="decision-request-action-preview" aria-label={t(($) => $.decision.action_preview)} className="space-y-1 rounded-lg border border-surface-border px-2 py-1.5 text-label">
@@ -424,8 +389,8 @@ function ActionPreview({
         </dl>
       )}
       {ownerOnly
-        ? <OwnerGatedApproval action={action} previewSha256={configChange?.sha256 ?? preview?.sha256} approveDisabled={unavailable} {...{ issueId, hideControls, handle, onControls }} />
-        : <DecisionActionApproval actionId={action.id} issueId={issueId} payloadSha256={action.payload_sha256} approveDisabled={unavailable} state={action.state} {...{ hideControls, handle, onControls }} />}
+        ? <OwnerGatedApproval action={action} previewSha256={configChange?.sha256 ?? preview?.sha256} approveDisabled={unavailable} {...{ issueId, hideControls: hide, handle, onControls }} />
+        : <DecisionActionApproval actionId={action.id} issueId={issueId} payloadSha256={action.payload_sha256} approveDisabled={unavailable} state={action.state} {...{ hideControls: hide, handle, onControls }} />}
     </div>
   );
 }
@@ -434,11 +399,23 @@ function ActionPreview({
 // heading. Show it apart, as plain text: it is the agent's claim, never a fact.
 const AGENT_NOTE_HEADING = "\n\n**Agent's note (not verified)**\n";
 
+// A proposal opened before CHE-13224 carries the action slug, a second copy of the diff and the raw parameters in its
+// stored ask. The card shows the stored preview instead, so a stored proposal ask is cut back to its plain-language lead.
+const LEGACY_ASK_BLOCKS = ["\n\n**Before → after**\n", "\n\n**Parameters**\n"];
+const LEGACY_SLUG_LINE = /`[a-z0-9_]+(?:\.[a-z0-9_]+)+` version \d+ on (\[Issue\]\(mention:\/\/issue\/[^)]+\))/;
+
+function withoutLegacyBlocks(facts: string): string {
+  if (!facts.startsWith("**Proposed action**")) return facts;
+  const cuts = LEGACY_ASK_BLOCKS.map((block) => facts.indexOf(block)).filter((at) => at >= 0);
+  const lead = cuts.length ? facts.slice(0, Math.min(...cuts)) : facts;
+  return lead.replace(LEGACY_SLUG_LINE, "Issue: $1");
+}
+
 function splitAgentNote(ask: string): { facts: string; note: string } {
   const at = ask.indexOf(AGENT_NOTE_HEADING);
-  if (at < 0) return { facts: ask, note: "" };
+  if (at < 0) return { facts: withoutLegacyBlocks(ask), note: "" };
   const note = ask.slice(at + AGENT_NOTE_HEADING.length).split("\n").map((line) => line.replace(/^> ?/, "")).join("\n");
-  return { facts: ask.slice(0, at), note };
+  return { facts: withoutLegacyBlocks(ask.slice(0, at)), note };
 }
 
 function AgentNote({ note }: { note: string }) {
@@ -545,7 +522,7 @@ const RING_MS = 600;
 const questionOf = (ask: string, fallback: string) => {
   const lines = ask.split("\n").map((l) => l.replace(/^[\s#>*_-]+|[*_`]+/g, "").trim()).filter(Boolean);
   const proposal = lines[0] === "Proposed action";
-  return (proposal ? lines.find((l, i) => i > 0 && !l.includes(" version ")) ?? fallback : lines[0]) || fallback;
+  return (proposal ? lines.find((l, i) => i > 0 && !l.includes(" version ") && !l.startsWith("Issue:")) ?? fallback : lines[0]) || fallback;
 };
 
 // `inIssue`: shown on the source issue page, where there is no DM message box.
@@ -553,6 +530,8 @@ export function DecisionRequestCard({ card, inIssue = false }: { card: RequestCa
   const { t } = useT("chat");
   const paths = useWorkspacePaths();
   const { facts, note } = splitAgentNote(card.ask);
+  // Where the card names its issue it never falls back to a raw id: the identifier, else the title, else a plain phrase.
+  const issueName = card.issue_identifier || card.issue_title || t(($) => $.decision.issue_fallback);
   const shown = displayState(card, useNow(card));
   // A batch answer must not be sent blind: with any covered decision unloaded the form stays away.
   const coveredCardsMissing = (card.covers_request_ids?.length ?? 0) > (card.covered_cards?.length ?? 0);
@@ -597,10 +576,8 @@ export function DecisionRequestCard({ card, inIssue = false }: { card: RequestCa
   const [draft, setDraft, clearDraft] = usePersistedDraft(useDecisionAnswerDraftStore, decisionAnswerDraftKey(card.id), EMPTY_DRAFT);
   const [, setUploadCancelled] = useUploadCancelledNotice(decisionAnswerDraftKey(card.id));
   const [refused, setRefused] = useState(false);
-  const choice: Choice = draft.choice ?? "";
-  const setChoice = (next: Choice) => setDraft({ choice: next === "" ? undefined : next });
   const approvalRef = useRef<ApprovalHandle>(null);
-  const [controls, setControls] = useState<ApprovalControls>({ ready: false, mayApprove: false, approveDisabled: false });
+  const [controls, setControls] = useState<ApprovalControls>({ ready: false, mayApprove: false, approveDisabled: false, decided: false });
   const [needsPasskey, setNeedsPasskey] = useState(false);
   const navigation = useOptionalNavigation();
   // Remounting the form empties the editor after a send: the editor takes its draft once at mount.
@@ -632,16 +609,11 @@ export function DecisionRequestCard({ card, inIssue = false }: { card: RequestCa
   };
 
   const undecided = !!card.action && (!card.action.state || card.action.state === "pending");
-  // A recorded decision (or a card closed under the reader) ends the choice; the stored one must not outlive it.
-  const choiceEnded = !!draft.choice && (card.state !== "open" || !undecided);
-  useEffect(() => {
-    if (choiceEnded) setDraft({ choice: undefined });
-  }, [choiceEnded, setDraft]);
 
   if (card.answered_by_batch_request_id && !inIssue) {
     return (
       <p data-testid="decision-request-folded" className="flex min-w-0 flex-wrap items-center gap-x-2 rounded-xl border border-surface-border bg-surface px-3 py-2 text-label text-muted-foreground">
-        <span>{t(($) => $.decision.answered_by_batch, { issue: card.issue_identifier || card.issue_id })}</span>
+        <span>{t(($) => $.decision.answered_by_batch, { issue: issueName })}</span>
         <AppLink href={issueHref} className="font-medium hover:underline focus-visible:outline-2 focus-visible:outline-ring">
           {card.issue_title}
         </AppLink>
@@ -649,9 +621,11 @@ export function DecisionRequestCard({ card, inIssue = false }: { card: RequestCa
     );
   }
 
-  const keptDraft = (refused || card.state !== "open") && hasDraft(draft) && !answer.isPending;
-  const formShown = card.state === "open" && !keptDraft && !coveredCardsMissing;
-  const decide: Decide | undefined = formShown && undecided ? { choice, onChoice: setChoice, approvalRef, controls } : undefined;
+  // The card still says open, but its action was decided (applied, rejected, expired...): no composer, any unsent text is kept.
+  const actionClosed = !!card.action && !undecided;
+  const keptDraft = (refused || card.state !== "open" || actionClosed) && hasDraft(draft) && !answer.isPending;
+  const formShown = card.state === "open" && !actionClosed && !keptDraft && !coveredCardsMissing;
+  const decide: Decide | undefined = formShown && undecided ? { approvalRef, controls } : undefined;
   // One card for the whole batch: each item is decided on its own line, so the single-action controls stay away.
   const batched = !!card.batch_id && !!card.batch_items?.length && card.state !== "withdrawn";
   const StateIcon = FOLD_ICONS[shown as keyof typeof FOLD_ICONS] ?? MessageSquareQuote;
@@ -679,7 +653,7 @@ export function DecisionRequestCard({ card, inIssue = false }: { card: RequestCa
         >
           <StateIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
           <span className="shrink-0 font-medium">{state}</span>
-          <span className="min-w-0 flex-1 truncate">{questionOf(facts, card.issue_title || card.issue_identifier || card.issue_id)}</span>
+          <span className="min-w-0 flex-1 truncate">{questionOf(facts, card.issue_title || issueName)}</span>
           {card.answer?.chosen_option_index !== undefined && shown !== "disclaimed" && (
             <span className="max-w-[40%] shrink-0 truncate rounded-xs border px-1.5 text-micro">
               {t(($) => $.decision.receipt_option, { number: card.answer.chosen_option_index + 1 })}
@@ -730,7 +704,7 @@ export function DecisionRequestCard({ card, inIssue = false }: { card: RequestCa
           className="inline-flex min-h-9 max-w-full items-center break-all rounded-md border border-surface-border px-2 font-medium hover:underline focus-visible:outline-2 focus-visible:outline-ring"
           data-testid="decision-request-source-issue"
         >
-          {card.issue_identifier || card.issue_id}
+          {issueName}
         </AppLink>
         {card.covers_request_ids && card.covers_request_ids.length > 0 && (
           <span className="text-muted-foreground" data-testid="decision-request-covers">
@@ -757,7 +731,7 @@ export function DecisionRequestCard({ card, inIssue = false }: { card: RequestCa
             className="inline-flex min-h-9 items-center hover:underline focus-visible:outline-2 focus-visible:outline-ring"
             data-testid="decision-request-record"
           >
-            {t(($) => $.decision.recorded_on, { issue: card.issue_identifier || card.issue_id })}
+            {t(($) => $.decision.recorded_on, { issue: issueName })}
           </AppLink>
         )}
       </div>
@@ -766,7 +740,7 @@ export function DecisionRequestCard({ card, inIssue = false }: { card: RequestCa
           {card.covered_cards.map((covered) => (
             <li key={covered.id} data-testid="decision-request-covered-item">
               <AppLink href={paths.issueDetail(issueRouteRef({ id: covered.issue_id, identifier: covered.issue_identifier ?? null }))} className="font-medium hover:underline focus-visible:outline-2 focus-visible:outline-ring">
-                {covered.issue_identifier || covered.issue_id}
+                {covered.issue_identifier || covered.issue_title || t(($) => $.decision.issue_fallback)}
               </AppLink>
               {covered.issue_title && <span className="text-muted-foreground">{` ${covered.issue_title}`}</span>}
               {covered.decision && <span>{`: ${covered.decision}`}</span>}
@@ -788,9 +762,7 @@ export function DecisionRequestCard({ card, inIssue = false }: { card: RequestCa
         <DecisionArtifacts requestId={card.id} answered={card.state === "answered"} />
         <div data-testid="decision-request-ask">
           <AnnotatableAnswer messageId={`${DECISION_REQUEST_SOURCE_PREFIX}${card.id}`} readOnly={card.state !== "open"}>
-            <CompactIssueChipsProvider>
-              <RichContent content={facts} density="compact" phase="settled" />
-            </CompactIssueChipsProvider>
+            <RichContent content={facts} density="compact" phase="settled" />
           </AnnotatableAnswer>
         </div>
         {note && <AgentNote note={note} />}
@@ -800,7 +772,7 @@ export function DecisionRequestCard({ card, inIssue = false }: { card: RequestCa
         ) : keptDraft ? (
           <KeptDraft draft={draft} onDiscard={discardDraft} />
         ) : (
-          card.state === "open" && (coveredCardsMissing ? (
+          card.state === "open" && !actionClosed && (coveredCardsMissing ? (
             <p role="alert" className="text-destructive" data-testid="decision-request-covers-unavailable">{t(($) => $.decision.covers_unavailable)}</p>
           ) : (
             <DecisionAnswerForm key={formKey} card={card} draft={draft} answer={answer} onDraftChange={setDraft} onSend={sendAnswer} decide={decide} inIssue={inIssue} needsPasskey={needsPasskey} onOpenWeb={() => navigation && openExternal(navigation.getShareableUrl(issueHref))} />
@@ -815,7 +787,7 @@ export function DecisionRequestCard({ card, inIssue = false }: { card: RequestCa
           <p role="status" className="text-label text-warning">
             {t(($) => $.decision.not_picked_up)}{" "}
             <AppLink href={issueHref} data-testid="decision-request-not-picked-up" className="font-medium underline focus-visible:outline-2 focus-visible:outline-ring">
-              {t(($) => $.decision.open_issue, { issue: card.issue_identifier || card.issue_id })}
+              {t(($) => $.decision.open_issue, { issue: issueName })}
             </AppLink>
           </p>
         )}

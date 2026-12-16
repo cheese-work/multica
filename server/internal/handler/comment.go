@@ -138,6 +138,9 @@ type CommentResponse struct {
 	// a status word is NOT a match and goes through the normal trigger path,
 	// leaving this field nil.
 	StatusAnswer *StatusAnswer `json:"status_answer,omitempty"`
+	// NoAgentRoute is a create-time diagnostic for delegated workers. Absence
+	// says nothing about delivery (including on an idempotent replay).
+	NoAgentRoute bool `json:"no_agent_route,omitempty"`
 	// Supplements lists every running turn this comment steered, one receipt
 	// per run. The single supplement_* fields mirror the first receipt for
 	// clients that predate multi-run steering.
@@ -2063,7 +2066,7 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 	// keep that check next to their own rule instead: the reply-parent /
 	// no_action guards below, and autopilotDelegationAuthority's lineage
 	// verification (MUL-4857).
-	var sourceTaskID pgtype.UUID
+	var sourceTaskID, delegatedFromTaskID pgtype.UUID
 	var actorTask *db.AgentTaskQueue
 	var handoffTask *db.AgentTaskQueue // set when the server derives the parent (CHE-6120)
 	if authorType == "agent" {
@@ -2081,6 +2084,13 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 			// Assignment-triggered tasks (no TriggerCommentID) are also
 			// unaffected.
 			if task.IssueID.Valid && uuidToString(task.IssueID) == uuidToString(issue.ID) {
+				// Only a report on the worker's own issue, from a run another
+				// agent's comment started, can be a missed handoff. Assigned
+				// issues (agent- or quick-created), recovery runs and wakeups
+				// hand back through status, recovery or the wakeup itself.
+				if task.TriggerEvidenceKind.String == string(attribution.EvidenceComment) {
+					delegatedFromTaskID = task.DelegatedFromTaskID
+				}
 				if statusHandoffDerivesParent(task, req) {
 					// The guard checks a parent the request sent. Here the server
 					// derives it inside the insert transaction.
@@ -2500,6 +2510,7 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 		h.publishAskSourceStub(issue, askStub)
 	}
 	h.loopBackMemberComment(r.Context(), issue, comment)
+	h.retryPendingOutcome(r.Context(), issue.ID)
 	h.publishSupersedeEvents(r, supersedeOutcomes, resp.ID, uuidToString(issue.WorkspaceID), authorType, authorID)
 
 	// Set after the websocket publish: web_url is for CLI callers, not the event.
@@ -2538,7 +2549,16 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 	// The comment is already saved; a blocked mention must not fail the whole
 	// request. Surface the per-target outcomes so the client can show partial
 	// success instead of a silent no-op (MUL-4525 §2).
-	resp.TriggerOutcomes = h.triggerTasksForComment(r.Context(), issue, comment, parentComment, authorType, authorID, originatorUserID, suppressAgentIDs, steer)
+	outcomes, unrouted := h.triggerTasksForComment(r.Context(), issue, comment, parentComment, authorType, authorID, originatorUserID, suppressAgentIDs, steer)
+	resp.TriggerOutcomes = outcomes
+	if unrouted && delegatedFromTaskID.Valid {
+		// A self-scheduled wakeup also carries a source task. Only hint
+		// when we can confirm another agent delegated this work.
+		source, err := h.Queries.GetAgentTaskInWorkspace(r.Context(), db.GetAgentTaskInWorkspaceParams{
+			ID: delegatedFromTaskID, WorkspaceID: issue.WorkspaceID,
+		})
+		resp.NoAgentRoute = err == nil && source.AgentID.Valid && source.AgentID != comment.AuthorID
+	}
 	if !steer.empty() {
 		applyCommentSupplements(&resp, h.listCommentSupplements(r.Context(), issue.WorkspaceID, []pgtype.UUID{comment.ID})[uuidToString(comment.ID)])
 	}
@@ -2583,18 +2603,21 @@ func isNoteComment(content string) bool {
 // deferred / blocked from enqueue. UI-suppressed triggers (the user unchecked
 // them) are removed before enqueue and produce no outcome.
 //
+// The second result flags an agent comment with no route. An empty outcome
+// list alone cannot establish that, since implicit squad routes have no entry.
+//
 // steer names the running turns the author chose: a recipient whose chosen
 // turn is still running receives this comment there instead of a follow-up run.
-func (h *Handler) triggerTasksForComment(ctx context.Context, issue db.Issue, comment db.Comment, parentComment *db.Comment, actorType, actorID, originatorUserID string, suppressAgentIDs []pgtype.UUID, steer commentSteerRequest) []CommentTriggerOutcome {
+func (h *Handler) triggerTasksForComment(ctx context.Context, issue db.Issue, comment db.Comment, parentComment *db.Comment, actorType, actorID, originatorUserID string, suppressAgentIDs []pgtype.UUID, steer commentSteerRequest) ([]CommentTriggerOutcome, bool) {
 	if isNoteComment(comment.Content) || comment.Type == "jev_route" {
-		return nil
+		return nil, false
 	}
 	// CHE-6241: the platform's own comments (a decision answer, the run guard
 	// notice) report state and start nothing. Without this, an untagged one on a
 	// squad-assigned issue fell back to the squad leader and the run the guard
 	// had just refused came back through the comment.
 	if comment.AuthorType == "system" {
-		return nil
+		return nil, false
 	}
 	// Shared comment-trigger seam: refresh the issue snapshot from DB so evaluation
 	// uses the true post-insert revision and state across all entry points (CreateComment,
@@ -2683,7 +2706,11 @@ func (h *Handler) triggerTasksForComment(ctx context.Context, issue db.Issue, co
 		h.archiveActorInboxOnAgentTrigger(ctx, uuidToString(issue.WorkspaceID), uuidToString(issue.ID), actorType, actorID)
 	}
 	h.noteCommentInvocationDenied(ctx, issue, comment, outcomes)
-	return outcomes
+	// Blocked mentions have their own diagnostic. Suppression and direct
+	// handoffs to a person intentionally leave the agent queue empty.
+	noAgentRoute := actorType == "agent" && comment.Type == "comment" &&
+		len(targets) == 0 && len(enqueued) == 0 && len(suppressAgentIDs) == 0 && len(handoffPlan.records) == 0
+	return outcomes, noAgentRoute
 }
 
 // computeCommentTriggers resolves a posted comment's triggers. Tests swap it to
@@ -5320,7 +5347,8 @@ func (h *Handler) UpdateComment(w http.ResponseWriter, r *http.Request) {
 		}
 
 		h.retriggerCancelledTaskSurvivors(r.Context(), issue, cancelled, existing.ID)
-		return h.triggerTasksForComment(r.Context(), issue, comment, parentComment, actorType, actorID, h.invokeOriginatorFromRequest(r, actorType, actorID), suppressAgentIDs, commentSteerRequest{})
+		outcomes, _ := h.triggerTasksForComment(r.Context(), issue, comment, parentComment, actorType, actorID, h.invokeOriginatorFromRequest(r, actorType, actorID), suppressAgentIDs, commentSteerRequest{})
+		return outcomes
 	}
 
 	// Fetch reactions and attachments for the updated comment.

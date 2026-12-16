@@ -759,9 +759,21 @@ export interface AgentBackgroundUse {
   job: "dm_title" | "quick_actions" | "compact" | "routing";
 }
 
+/**
+ * An owner's WIP slots in use against the workspace limit (CHE-13096), set on
+ * the agent list and the single-agent read. `limit` 0 means the cap is off.
+ */
+export interface AgentWip {
+  count: number;
+  limit: number;
+  enabled: boolean;
+}
+
 export interface Agent {
   id: string;
   workspace_id: string;
+  /** Owner WIP count and limit; absent on responses that did not load it. */
+  wip?: AgentWip;
   /** Present on a single-agent GET only; omitted when the agent serves no job. */
   background_use?: AgentBackgroundUse[];
   /** Set while an owner/admin has paused claims for this agent (CHE-5066). */
@@ -1004,6 +1016,7 @@ export type AgentPermissionScope = "private" | "workspace" | "members";
  * over edits the user made after it.
  */
 export interface StoredAgentDraft {
+  default_avatar_url?: string;
   qoder_agent_id?: string;
   name: string;
   description: string;

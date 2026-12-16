@@ -9,7 +9,7 @@ import { PrLinkDemo } from "@/components/demos/pr-link-demo";
 
 Once GitHub is connected, Multica automatically links pull requests based on issue identifiers. Issue detail shows PR state, change size, CI results, and merge conflicts in place.
 
-In **Runtime host Git identity** (compatibility) mode, the GitHub integration only reads the repositories authorized at install time; it never pushes commits, comments, or status checks. When **Managed Bot identity** is enabled, the GitHub App also issues short-lived single-repository tokens to push branches and open pull requests as the Multica bot. On a daemon that routes pushes through a credential push broker, Managed Bot mode falls back to the runtime host identity: the daemon never hands an agent a raw GitHub App token. One more write is optional in either mode: when [stack auto-linking](#stack-auto-linking) is set to `link`, it links dependent PRs into a GitHub stack.
+In **Runtime host Git identity** (compatibility) mode, the GitHub integration only reads the repositories authorized at install time. When **Managed Bot identity** is enabled, the GitHub App also issues short-lived repository-scoped tokens to push branches, open pull requests, and — when the installation grants **Issues: Read and write** — comment on or close GitHub issues as the Multica bot. On a daemon that routes pushes through a credential push broker, Managed Bot mode falls back to the runtime host identity: the daemon never hands an agent a raw GitHub App token. One more write is optional in either mode: when [stack auto-linking](#stack-auto-linking) is set to `link`, it links dependent PRs into a GitHub stack.
 
 Self-hosted Multica can also connect self-hosted Forgejo, Gitea, or GitLab instances in parallel, with the same PR auto-linking, merge-driven status changes, and CI display. The entry point is **Settings → Code**; see [Self-hosted Git hosting](/vcs-integration). Multica Cloud does not offer this entry point.
 
@@ -53,6 +53,7 @@ The **Pull requests & issues** section of **Settings → Code** has these settin
 | PR sidebar | Shows linked pull requests in issue detail. |
 | Agent Git identity | Choose **Managed Bot identity (`multica[bot]`)** (default for new workspaces: agents author commits, push and open PRs via the GitHub App across local and cloud runtimes, and attribute the triggerer via `Co-authored-by`) or **Runtime host Git identity** (compatibility default for existing workspaces). |
 | Co-authored-by | In Managed Bot mode, appends the human triggerer's Git identity from **Settings → Profile** (omitted when unlinked or unattended). In host compatibility mode, adds `Co-authored-by: multica-agent <github@multica.ai>`. |
+| Remove the Claude footer from commits and PRs | Off by default. When on, Claude agents stop adding `Co-Authored-By: Claude` to commits and the Claude attribution line to PR descriptions. Applies to runs that start afterwards; runs under credential isolation keep Claude Code's default, and a per-agent `--settings` custom argument is replaced by the daemon's settings file. |
 | Auto-link PRs | Links a PR to the issue whose identifier is in its branch name or title, or follows a closing or reference keyword in its body. |
 | After PRs merge, move the issue to | What merging every delivery PR linked to an issue does: move it to a status (`Done` by default) or leave it alone. Reference links do not move the issue. See [When merged PRs move an issue](#when-merged-prs-move-an-issue). |
 | PR card → CI & mergeability | For each linked PR, Multica fetches a GitHub API snapshot as the App and shows its CI status and mergeability on the card. See [View PRs on an issue](#view-prs-on-an-issue). |
@@ -113,7 +114,7 @@ A merged PR doesn't necessarily mean the issue is finished, so the workspace dec
 
 An issue moves to the chosen status when all of the following hold:
 
-1. at least one delivery PR is linked and every delivery PR is `Merged`: an `Open` or `Draft` delivery PR keeps the issue waiting, and so does a delivery PR closed without merging until you remove it from the issue. Reference-only GitHub links are excluded;
+1. at least one delivery PR is `Merged` and none is `Open` or `Draft`: an `Open` or `Draft` delivery PR keeps the issue waiting. A delivery PR closed without merging does not block once another delivery PR has merged, but the issue never moves on closed-without-merge PRs alone. Reference-only GitHub links are excluded;
 2. the issue isn't `done` or `cancelled`, doesn't already have the target status, and hasn't been switched off for this issue (**Pull requests → ⋯ → Keep status when PRs merge**).
 
 <PrLinkDemo />
@@ -387,12 +388,14 @@ Repository permissions:
 | Permission | Level |
 |---|---|
 | Metadata | Read-only |
-| Pull requests | Read and write; write is needed for [stack auto-linking](#stack-auto-linking) |
+| Contents | Read and write (required for **Managed Bot identity**; not required for read-only PR linking and CI snapshots) |
+| Pull requests | Read and write (required for **Managed Bot identity**; Read-only suffices for PR linking and CI snapshots). Write is also needed for [stack auto-linking](#stack-auto-linking). |
+| Issues | Optional. Read and write lets agents using **Managed Bot identity** comment on and close GitHub issues. Agent tokens include it only when the installation grants it. |
 | Actions | Read-only; needed by `--until-gh-run` wakeups |
-| Checks | Read-only; used to show CI status |
-| Commit statuses | Read-only; used to aggregate legacy-status CI |
+| Checks | Read-only; used to show CI status. Also passed on to **Managed Bot identity** agent tokens so agents can read check runs |
+| Commit statuses | Read-only; used to aggregate legacy-status CI. Also passed on to **Managed Bot identity** agent tokens |
 | Variables | Read-only; needed to read the `AGENT_MERGE_PAUSED` and `MAIN_RED_PAUSED` repository variables for merge pause checks |
-| Actions | Optional, read-only; lets CI status ignore a cancelled run that a newer run of the same workflow replaced on the same commit |
+| Actions | Optional, read-only or read and write; lets CI status ignore a cancelled run that a newer run of the same workflow replaced on the same commit. Also lets **Managed Bot identity** agents read workflow runs and their logs; with Read and write, they can also re-run and cancel workflow runs |
 
 Organization permissions:
 
@@ -407,7 +410,7 @@ Subscribe to these events:
 - **Workflow run** and **Workflow job**, needed by `--until-gh-run` wakeups;
 - **Check suite**, **Check run**, and **Status**, which trigger CI and mergeability refreshes.
 
-PR snapshots use the Pull requests, Checks, and Commit statuses REST APIs. Contents access is not required. With the optional Actions permission, Multica also reads the commit's workflow runs. Without it, a cancelled run still counts as failed even after a newer run of the same workflow passes. Refreshes triggered by webhooks, CI events, and the periodic sweep read only PRs linked to a Multica issue or watched by a chat wakeup waiting for their checks, so an installation with many other PRs spends correspondingly less of its API rate limit.
+PR snapshots alone use the Pull requests, Checks, and Commit statuses REST APIs and do not require Contents access; **Managed Bot identity** requires Contents and Pull requests write (with Issues write optional). With the optional Actions permission, Multica also reads the commit's workflow runs. Without it, a cancelled run still counts as failed even after a newer run of the same workflow passes. Refreshes triggered by webhooks, CI events, and the periodic sweep read only PRs linked to a Multica issue or watched by a chat wakeup waiting for their checks, so an installation with many other PRs spends correspondingly less of its API rate limit.
 
 Importing or refreshing a skill from a private repository uses a short-lived installation token for the workspace's installation on the repository owner's account, falling back to the server's `GITHUB_TOKEN`. That token needs the optional **Contents: read** permission; without it, or without an installation for the owner, the fetch uses `GITHUB_TOKEN` or no credential. The token is sent only to GitHub hosts.
 
