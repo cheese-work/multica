@@ -17,17 +17,29 @@ type Exception struct {
 	SHA       string    // the only commit it covers: the one the remote would hold
 	Paths     []string  // patterns in the policy's own syntax, matched against changed paths
 	ExpiresAt time.Time // zero never matches: an exception without an end is no exception
+	// Pins is the approved content of each protected path the approved commit
+	// changed (CHE-13227). Without it the exception covers that exact commit only.
+	Pins map[string]PathPin
 }
 
 // covers reports whether the exception allows a push of sha to ref to change
 // path p, which the policy protects. Every condition must hold.
 func (e Exception) covers(repo, ref, sha, p string, now time.Time) bool {
-	if e.Repo == "" || e.Repo != repo || e.Ref == "" || e.Ref != ref || !validOID(e.SHA) || !strings.EqualFold(e.SHA, sha) {
+	return e.live(repo, ref, now) && strings.EqualFold(e.SHA, sha) && e.names(p)
+}
+
+// live reports whether the exception is unexpired and bound to this repository
+// and ref, with a valid approved commit. It says nothing about which commit or
+// path is pushed.
+func (e Exception) live(repo, ref string, now time.Time) bool {
+	if e.Repo == "" || e.Repo != repo || e.Ref == "" || e.Ref != ref || !validOID(e.SHA) {
 		return false
 	}
-	if e.ExpiresAt.IsZero() || !now.Before(e.ExpiresAt) {
-		return false
-	}
+	return !e.ExpiresAt.IsZero() && now.Before(e.ExpiresAt)
+}
+
+// names reports whether one of the exception's path patterns matches p.
+func (e Exception) names(p string) bool {
 	for _, pat := range e.Paths {
 		if matchException(pat, p) {
 			return true
@@ -57,18 +69,37 @@ func matchException(pattern, p string) bool {
 // server at most once, and only when the push changes a protected path, so an
 // outage there never blocks an ordinary push. A failed read covers nothing.
 func (b *Broker) exemption(ctx context.Context, ref, sha string) func(p string) bool {
-	return b.exemptionUsed(ctx, ref, sha, nil)
+	ex := b.exemptionUsed(ctx, ref, sha, nil)
+	if ex == nil {
+		return nil
+	}
+	return func(p string) bool { return ex(p, nil) }
 }
 
+// exemptFn says whether a protected path p, changed by the push, is covered by
+// a live exception. probe lets it check the pushed tree against the approved
+// commit's tree; nil means only an exact-commit match can cover p.
+type exemptFn func(p string, probe *pinProbe) bool
+
 // exemptionUsed is exemption that also tells onUse which exception covered
-// which path, so the push can ask for the extra credential that path needs.
-func (b *Broker) exemptionUsed(ctx context.Context, ref, sha string, onUse func(e Exception, p string)) func(p string) bool {
+// which path, with the path's content in the pushed tree (or why it has none), so the push can ask
+// for the extra credential that path needs and record what was approved.
+//
+// An exception covers p in one of two ways. Exact: the push IS the approved
+// commit. Pinned (CHE-13227): the push is a later commit on the same repo and
+// ref, the exception recorded a pin for p, and p in the pushed tree still equals
+// that pin (same mode and blob, or still deleted). A review fix that leaves the
+// approved file alone then pushes without a second approval. Any other change
+// to p, any path outside the pin map, and any exception without a map stay
+// refused. onUse hears only of exact use: a pinned path is unchanged against the
+// approved commit already on the remote, so it needs no extra credential.
+func (b *Broker) exemptionUsed(ctx context.Context, ref, sha string, onUse func(e Exception, p string, cur PathPin, pinErr error)) exemptFn {
 	if b.active.Exceptions == nil {
 		return nil
 	}
 	var loaded bool
 	var list []Exception
-	return func(p string) bool {
+	return func(p string, probe *pinProbe) bool {
 		if !loaded {
 			loaded = true
 			var err error
@@ -80,10 +111,29 @@ func (b *Broker) exemptionUsed(ctx context.Context, ref, sha string, onUse func(
 		now := time.Now()
 		for _, e := range list {
 			if e.covers(b.active.Repo, ref, sha, p, now) {
+				// The exact approved commit always passes. What it holds at p is
+				// noted for the pin record; a path that cannot be pinned stays
+				// exact-commit only.
+				var cur PathPin
+				var pinErr error
+				if onUse != nil && probe != nil {
+					if cur, pinErr = probe.current(p); pinErr != nil {
+						b.log.Warn("broker cannot pin an excepted path", "task", b.active.Task, "path", p, "error", pinErr)
+					}
+				}
 				b.log.Info("broker protected-path exception used", "task", b.active.Task, "exception", e.ID, "ref", ref, "sha", sha, "path", p)
 				if onUse != nil {
-					onUse(e, p)
+					onUse(e, p, cur, pinErr)
 				}
+				return true
+			}
+		}
+		if probe == nil {
+			return false
+		}
+		for _, e := range list {
+			if pin, ok := e.Pins[p]; ok && e.live(b.active.Repo, ref, now) && e.names(p) && probe.matches(p, pin) {
+				b.log.Info("broker protected-path exception used by content pin", "task", b.active.Task, "exception", e.ID, "ref", ref, "approved", e.SHA, "sha", sha, "path", p)
 				return true
 			}
 		}
