@@ -54,7 +54,8 @@ func TestWorkflowsExceptionMintsBoundWorkflowsToken(t *testing.T) {
 	if code, body := r.pushStatus(t); code != http.StatusOK {
 		t.Fatalf("status %d (%s), want 200", code, body)
 	}
-	if want := []ExceptionRef{{ID: "g1", Branch: strings.TrimPrefix(r.pin.Ref, "refs/heads/")}}; !reflect.DeepEqual(src.refs, want) {
+	want := []ExceptionRef{{ID: "g1", Branch: strings.TrimPrefix(r.pin.Ref, "refs/heads/"), HeadSHA: r.headSHA(t), Paths: []string{".github/workflows/ci.yml"}}}
+	if !reflect.DeepEqual(src.refs, want) {
 		t.Fatalf("exception refs %+v, want %+v", src.refs, want)
 	}
 	f.mu.Lock()
@@ -109,14 +110,76 @@ func TestWorkflowsPushRefusedWhenSourceCannotBindException(t *testing.T) {
 
 func TestWorkflowsPermissionRefusalIsActionable(t *testing.T) {
 	t.Parallel()
-	refusal := &UpstreamError{Status: http.StatusUnprocessableEntity, Message: "The permissions requested are not granted to this installation."}
-	r, _ := workflowsRig(t, func(i *Tokens) TokenSource {
-		return &workflowsSource{fakeServerTokenSource: fakeServerTokenSource{issuer: i}, err: refusal}
+	for name, tc := range map[string]struct {
+		err      *UpstreamError
+		wantCode string
+		wantAct  bool
+	}{
+		"confirmed permission refusal": {&UpstreamError{Status: http.StatusUnprocessableEntity, Reason: reasonPermissions, Message: "The permissions requested are not granted to this installation."}, codeWorkflowsPermission, true},
+		"bare 403":                     {&UpstreamError{Status: http.StatusForbidden, Message: "Resource not accessible by integration"}, codeForbidden, false},
+		"bare 422":                     {&UpstreamError{Status: http.StatusUnprocessableEntity, Message: "Validation Failed"}, codeUpstream, false},
+		"repository ids refusal":       {&UpstreamError{Status: http.StatusUnprocessableEntity, Reason: "repository_ids", Message: "repository not found"}, codeUpstream, false},
+		"rate limit":                   {&UpstreamError{Status: http.StatusForbidden, Reason: "rate_limit", Limited: true, Message: "rate limit"}, codeRateLimited, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, _ := workflowsRig(t, func(i *Tokens) TokenSource {
+				return &workflowsSource{fakeServerTokenSource: fakeServerTokenSource{issuer: i}, err: tc.err}
+			}, ".github/workflows/**")
+			r.write(t, ".github/workflows/ci.yml", "on: push\n")
+			code, body := r.pushStatus(t)
+			if code < 400 || !strings.Contains(body, tc.wantCode) {
+				t.Fatalf("status %d (%s), want a refusal naming %s", code, body, tc.wantCode)
+			}
+			if got := strings.Contains(body, "Workflows: Read and write"); got != tc.wantAct {
+				t.Fatalf("body %q names the App permission = %t, want %t: only a confirmed permission refusal says it", body, got, tc.wantAct)
+			}
+			if got := r.remoteRef(t, r.pin.Ref); got != "" {
+				t.Fatalf("refused push changed the remote ref to %s", got)
+			}
+		})
+	}
+}
+
+func TestNoWorkflowsTokenWhenAnotherProtectedPathIsUncovered(t *testing.T) {
+	t.Parallel()
+	var src *workflowsSource
+	r, f := workflowsRig(t, func(i *Tokens) TokenSource {
+		src = &workflowsSource{fakeServerTokenSource: fakeServerTokenSource{issuer: i}}
+		return src
 	}, ".github/workflows/**")
 	r.write(t, ".github/workflows/ci.yml", "on: push\n")
-	code, body := r.pushStatus(t)
-	if code != http.StatusForbidden || !strings.Contains(body, codeWorkflowsPermission) || !strings.Contains(body, "Workflows: Read and write") {
-		t.Fatalf("status %d (%s), want 403 %s naming the App permission", code, body, codeWorkflowsPermission)
+	r.write(t, "AGENTS.md", "not approved\n")
+	if code, body := r.pushStatus(t); code != http.StatusForbidden {
+		t.Fatalf("status %d (%s), want 403", code, body)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(src.refs) != 0 {
+		t.Fatalf("workflows token requested %+v for a push the protected-path check refused", src.refs)
+	}
+}
+
+func TestWorkflowsPathsCoveredByTwoExceptionsAreRefused(t *testing.T) {
+	t.Parallel()
+	var src *workflowsSource
+	var r *rig
+	r, _, _ = tokenRig(t, func(p *Pin) {
+		issuer := p.Tokens
+		src = &workflowsSource{fakeServerTokenSource: fakeServerTokenSource{issuer: issuer}}
+		p.Tokens = &Tokens{APIBase: issuer.APIBase, Source: src}
+		p.Exceptions = func(context.Context) ([]Exception, error) {
+			sha := r.headSHA(t)
+			exp := time.Now().Add(time.Hour)
+			return []Exception{
+				{ID: "g1", Repo: p.Repo, Ref: p.Ref, SHA: sha, Paths: []string{".github/workflows/a.yml"}, ExpiresAt: exp},
+				{ID: "g2", Repo: p.Repo, Ref: p.Ref, SHA: sha, Paths: []string{".github/workflows/b.yml"}, ExpiresAt: exp},
+			}, nil
+		}
+	})
+	r.write(t, ".github/workflows/a.yml", "on: push\n")
+	r.write(t, ".github/workflows/b.yml", "on: push\n")
+	if code, body := r.pushStatus(t); code != http.StatusForbidden || len(src.refs) != 0 {
+		t.Fatalf("status %d (%s) refs %+v, want 403 without a workflows token", code, body, src.refs)
 	}
 	if got := r.remoteRef(t, r.pin.Ref); got != "" {
 		t.Fatalf("refused push changed the remote ref to %s", got)

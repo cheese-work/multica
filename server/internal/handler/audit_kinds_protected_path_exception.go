@@ -17,8 +17,10 @@ func init() {
 	}
 	// A workflows:write mint (CHE-13226) adds the issue and the permissions asked.
 	mint := spec
-	mint.Allow = append(append([]string{}, spec.Allow...), "issue_id", "permissions")
-	auditKinds["issue.protected_path_exception.workflows_token"] = mint
+	mint.Allow = append(append([]string{}, spec.Allow...), "issue_id", "permissions", "pushed_sha", "workflow_paths")
+	// "authorized" is written before GitHub is asked; "minted" only once a token exists.
+	auditKinds["issue.protected_path_exception.workflows_token_authorized"] = mint
+	auditKinds["issue.protected_path_exception.workflows_token_minted"] = mint
 	for _, kind := range []string{"issue.protected_path_exception.create", "issue.protected_path_exception.revoke"} {
 		auditKinds[kind] = spec
 	}

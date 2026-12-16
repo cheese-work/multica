@@ -85,7 +85,7 @@ func (s *serverTokenSource) mint(ctx context.Context, repoID int64, perms map[st
 		"daemon_sandbox": daemonSandbox,
 	}
 	if ex != nil {
-		request["exception_id"], request["branch"] = ex.ID, ex.Branch
+		request["exception_id"], request["branch"], request["head_sha"], request["paths"] = ex.ID, ex.Branch, ex.HeadSHA, ex.Paths
 	}
 	if err := s.client.postJSONWithToken(ctx, path, s.daemonToken, request, &response); err != nil {
 		if throttled := throttledFromRequestError(err); throttled != nil {
@@ -860,7 +860,7 @@ func upstreamFromTokenRefusal(body string) *broker.UpstreamError {
 			reason = r[1]
 		}
 	}
-	up := &broker.UpstreamError{Status: status, Message: message, Reset: reset, Limited: reason == "rate_limit"}
+	up := &broker.UpstreamError{Status: status, Message: message, Reason: reason, Reset: reset, Limited: reason == "rate_limit"}
 	if up.Message == "" && reason != "" {
 		up.Message = "reason: " + reason
 	}

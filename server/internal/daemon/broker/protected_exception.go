@@ -96,14 +96,24 @@ func (b *Broker) exemptionUsed(ctx context.Context, ref, sha string, onUse func(
 // token carries workflows:write.
 const WorkflowsDir = ".github/workflows/"
 
+// MatchExceptionPath reports whether an exception's path pattern covers p,
+// with the broker's own rule, so the server judges a token request by the same
+// match the broker used to admit the push.
+func MatchExceptionPath(pattern, p string) bool { return matchException(pattern, p) }
+
+// MaxWorkflowPaths bounds the workflow paths one token request may name.
+const MaxWorkflowPaths = 256
+
 // ChangesWorkflows reports whether p is a workflow file path.
 func ChangesWorkflows(p string) bool { return strings.HasPrefix(p, WorkflowsDir) }
 
 // ExceptionRef names the one exception a workflows:write token is bound to.
 // The server re-checks every field before it mints (CHE-13226).
 type ExceptionRef struct {
-	ID     string
-	Branch string // short name, without refs/heads/
+	ID      string
+	Branch  string   // short name, without refs/heads/
+	HeadSHA string   // the commit this push puts on the branch
+	Paths   []string // the workflow paths this push changes, all covered by the exception
 }
 
 // ExceptionTokenSource is a TokenSource that can also mint the

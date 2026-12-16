@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -579,12 +580,23 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 		}
 	}
 	// A path under .github/workflows that an exception covers also needs a token
-	// with workflows:write (CHE-13226). Note the exception; the token is minted
-	// once the whole check has passed.
+	// with workflows:write (CHE-13226). Note the exception and the paths; the
+	// token is minted once the push is authorized, right before the write.
 	var workflowsEx *Exception
+	var workflowsPaths []string
+	var workflowsSplit bool
 	noteUse := func(e Exception, p string) {
-		if workflowsEx == nil && ChangesWorkflows(p) {
+		if !ChangesWorkflows(p) {
+			return
+		}
+		if workflowsEx == nil {
 			workflowsEx = &e
+		}
+		if workflowsEx.ID != e.ID {
+			workflowsSplit = true
+		}
+		if !slices.Contains(workflowsPaths, p) {
+			workflowsPaths = append(workflowsPaths, p)
 		}
 	}
 	if status, err := b.checkProtected(ctx, work, defRef, sha, patterns, auth, b.exemptionUsed(ctx, ref, sha, noteUse)); err != nil {
@@ -593,14 +605,11 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 		}
 		return sha, status, err
 	}
-	if workflowsEx != nil && b.active.Tokens != nil {
-		g, status, err := b.mintWorkflows(ctx, *workflowsEx)
-		if err != nil {
-			return sha, status, err
-		}
-		// The widened token lives for this one push and is revoked with it.
-		defer b.revoke(g)
-		auth = basicAuthEnv(g.token)
+	if workflowsEx != nil && workflowsSplit {
+		return sha, http.StatusForbidden, refuse(codeWorkflowsPermission, "the workflow files of this push are covered by more than one exception; one exception must cover them all")
+	}
+	if len(workflowsPaths) > MaxWorkflowPaths {
+		return sha, http.StatusRequestEntityTooLarge, refuse(codeWorkflowsPermission, "this push changes more than %d workflow files", MaxWorkflowPaths)
 	}
 	commits, err := b.commitReceipts(ctx, work, sha, runSHA)
 	if errors.Is(err, errTooManyCommits) {
@@ -620,6 +629,16 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 	defer func() { b.finish(op, err) }()
 	if err := b.write(op); err != nil {
 		return sha, http.StatusForbidden, err
+	}
+	if workflowsEx != nil && b.active.Tokens != nil {
+		// Minted only now: the push passed every check and holds its authority.
+		g, status, err := b.mintWorkflows(ctx, *workflowsEx, sha, workflowsPaths)
+		if err != nil {
+			return sha, status, err
+		}
+		// The widened token lives for this one push and is revoked with it.
+		defer b.revoke(g)
+		auth = basicAuthEnv(g.token)
 	}
 	args := []string{"push", b.active.RemoteURL, sha + ":" + ref}
 	if lease != "" {
@@ -662,14 +681,14 @@ func (b *Broker) mint(ctx context.Context, pr bool) (grant, int, error) {
 
 // mintWorkflows returns a push token that also carries workflows:write, bound
 // to the one exception that covers a workflow path of this push.
-func (b *Broker) mintWorkflows(ctx context.Context, e Exception) (grant, int, error) {
+func (b *Broker) mintWorkflows(ctx context.Context, e Exception, sha string, paths []string) (grant, int, error) {
 	if _, pinned := b.snapshotPin(); !pinned {
 		return grant{}, http.StatusForbidden, errUnpinned()
 	}
 	id, _ := b.active.repoID()
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	g, err := b.tokens.mintWorkflows(ctx, id, ExceptionRef{ID: e.ID, Branch: strings.TrimPrefix(e.Ref, "refs/heads/")})
+	g, err := b.tokens.mintWorkflows(ctx, id, ExceptionRef{ID: e.ID, Branch: strings.TrimPrefix(e.Ref, "refs/heads/"), HeadSHA: sha, Paths: paths})
 	if err != nil {
 		var throttled *ThrottledError
 		if errors.As(err, &throttled) {
@@ -677,7 +696,7 @@ func (b *Broker) mintWorkflows(ctx context.Context, e Exception) (grant, int, er
 		}
 		var up *UpstreamError
 		if errors.As(err, &up) {
-			if !up.rateLimited() && (up.Status == http.StatusForbidden || up.Status == http.StatusUnprocessableEntity) {
+			if up.Reason == reasonPermissions && !up.rateLimited() {
 				return grant{}, http.StatusForbidden, refuse(codeWorkflowsPermission,
 					"GitHub refused a token with workflows:write, so the GitHub App installation probably lacks \"Workflows: Read and write\"; a workspace owner must enable that permission on the App and accept it for the installation, then retry the push (GitHub said: %s)", up.Message)
 			}

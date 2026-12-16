@@ -37,11 +37,16 @@ func errUnpinned() error {
 	return refuse(codeUnpinned, "the broker is read-only until an owned checkout pins it (run `multica repo checkout` for this task's repository)")
 }
 
+// reasonPermissions is the server's classification of a mint GitHub refused
+// because the App installation lacks a requested permission.
+const reasonPermissions = "permissions"
+
 // UpstreamError is a refusal of a token request by GitHub, or by the server
 // that mints on the daemon's behalf, with what the caller needs to act on it.
 type UpstreamError struct {
 	Status     int
 	Message    string        // GitHub's own message; never holds a token
+	Reason     string        // the server's classification of a refused mint: "permissions", "repository_ids", "rate_limit" or empty
 	RetryAfter time.Duration // from Retry-After, zero when absent
 	Reset      time.Time     // from X-RateLimit-Reset, zero when absent
 	Exhausted  bool          // X-RateLimit-Remaining was 0

@@ -44,3 +44,18 @@ SELECT * FROM run_capability_grant
 WHERE id = $1 AND workspace_id = $2 AND issue_id = $3 AND pinned_branch IS NOT NULL
   AND revoked_at IS NULL AND expires_at > clock_timestamp()
   AND sqlc.arg('scope')::text = ANY(scopes);
+
+-- One use of an exception for a workflows:write token (CHE-13226): the claim
+-- succeeds once per exception, and only while the exception is live.
+-- name: ClaimProtectedPathWorkflowsToken :one
+UPDATE run_capability_grant SET workflows_token_claimed_at = clock_timestamp()
+WHERE id = $1 AND workspace_id = $2 AND issue_id = $3 AND pinned_branch IS NOT NULL
+  AND revoked_at IS NULL AND expires_at > clock_timestamp()
+  AND workflows_token_claimed_at IS NULL
+  AND sqlc.arg('scope')::text = ANY(scopes)
+RETURNING *;
+
+-- Gives the claim back when no token was minted.
+-- name: ReleaseProtectedPathWorkflowsToken :exec
+UPDATE run_capability_grant SET workflows_token_claimed_at = NULL
+WHERE id = $1 AND workspace_id = $2 AND pinned_branch IS NOT NULL;

@@ -14,6 +14,9 @@ import (
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
+// wfSHA is the commit the test exceptions pin.
+const wfSHA = "0123456789012345678901234567890123456789"
+
 func TestDaemonWorkflowsPermissionShape(t *testing.T) {
 	for name, tc := range map[string]struct {
 		perms    map[string]string
@@ -64,36 +67,53 @@ func TestExceptionNamesWorkflows(t *testing.T) {
 
 func TestWorkflowsTokenGrantRefusal(t *testing.T) {
 	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	const sha = wfSHA
 	live := func(mut func(*db.RunCapabilityGrant)) db.RunCapabilityGrant {
 		g := db.RunCapabilityGrant{
 			PinnedRepoID: pgtype.Text{String: "42", Valid: true}, PinnedBranch: pgtype.Text{String: "agent/x/task-1", Valid: true},
-			PinnedPaths: []string{".github/workflows/**"}, ExpiresAt: pgtype.Timestamptz{Time: now.Add(time.Hour), Valid: true},
+			PinnedHeadSha: pgtype.Text{String: sha, Valid: true},
+			PinnedPaths:   []string{".github/workflows/**"}, ExpiresAt: pgtype.Timestamptz{Time: now.Add(time.Hour), Valid: true},
 		}
 		if mut != nil {
 			mut(&g)
 		}
 		return g
 	}
-	if msg := workflowsTokenGrantRefusal(live(nil), 42, "agent/x/task-1", now); msg != "" {
+	ci := []string{".github/workflows/ci.yml"}
+	if msg := workflowsTokenGrantRefusal(live(nil), 42, "agent/x/task-1", sha, ci, now); msg != "" {
 		t.Fatalf("live matching grant refused: %s", msg)
+	}
+	if msg := workflowsTokenGrantRefusal(live(nil), 42, "agent/x/task-1", sha, []string{".github/workflows/a/b.yml", ".github/workflows/c.yml"}, now); msg != "" {
+		t.Fatalf("several covered paths refused: %s", msg)
 	}
 	for name, tc := range map[string]struct {
 		g      db.RunCapabilityGrant
 		repo   int64
 		branch string
+		sha    string
+		paths  []string
 	}{
-		"expired":           {live(func(g *db.RunCapabilityGrant) { g.ExpiresAt.Time = now.Add(-time.Second) }), 42, "agent/x/task-1"},
-		"expires now":       {live(func(g *db.RunCapabilityGrant) { g.ExpiresAt.Time = now }), 42, "agent/x/task-1"},
-		"revoked":           {live(func(g *db.RunCapabilityGrant) { g.RevokedAt = pgtype.Timestamptz{Time: now, Valid: true} }), 42, "agent/x/task-1"},
-		"wrong repository":  {live(nil), 43, "agent/x/task-1"},
-		"wrong branch":      {live(nil), 42, "agent/x/other"},
-		"empty branch":      {live(func(g *db.RunCapabilityGrant) { g.PinnedBranch.String = "" }), 42, ""},
-		"refs prefixed":     {live(nil), 42, "refs/heads/agent/x/task-1"},
-		"non-workflow path": {live(func(g *db.RunCapabilityGrant) { g.PinnedPaths = []string{"AGENTS.md"} }), 42, "agent/x/task-1"},
-		"broad github path": {live(func(g *db.RunCapabilityGrant) { g.PinnedPaths = []string{".github/**"} }), 42, "agent/x/task-1"},
-		"no paths":          {live(func(g *db.RunCapabilityGrant) { g.PinnedPaths = nil }), 42, "agent/x/task-1"},
+		"expired":           {live(func(g *db.RunCapabilityGrant) { g.ExpiresAt.Time = now.Add(-time.Second) }), 42, "agent/x/task-1", sha, ci},
+		"expires now":       {live(func(g *db.RunCapabilityGrant) { g.ExpiresAt.Time = now }), 42, "agent/x/task-1", sha, ci},
+		"revoked":           {live(func(g *db.RunCapabilityGrant) { g.RevokedAt = pgtype.Timestamptz{Time: now, Valid: true} }), 42, "agent/x/task-1", sha, ci},
+		"already claimed":   {live(func(g *db.RunCapabilityGrant) { g.WorkflowsTokenClaimedAt = pgtype.Timestamptz{Time: now, Valid: true} }), 42, "agent/x/task-1", sha, ci},
+		"wrong repository":  {live(nil), 43, "agent/x/task-1", sha, ci},
+		"wrong branch":      {live(nil), 42, "agent/x/other", sha, ci},
+		"empty branch":      {live(func(g *db.RunCapabilityGrant) { g.PinnedBranch.String = "" }), 42, "", sha, ci},
+		"refs prefixed":     {live(nil), 42, "refs/heads/agent/x/task-1", sha, ci},
+		"wrong commit":      {live(nil), 42, "agent/x/task-1", "ffffffffffffffffffffffffffffffffffffffff", ci},
+		"no commit":         {live(nil), 42, "agent/x/task-1", "", ci},
+		"no paths":          {live(nil), 42, "agent/x/task-1", sha, nil},
+		"path not workflow": {live(nil), 42, "agent/x/task-1", sha, []string{"src/a.go"}},
+		"one path outside":  {live(nil), 42, "agent/x/task-1", sha, []string{".github/workflows/ci.yml", ".github/release/a.py"}},
+		"dot dot path":      {live(nil), 42, "agent/x/task-1", sha, []string{".github/workflows/../../AGENTS.md"}},
+		"absolute path":     {live(nil), 42, "agent/x/task-1", sha, []string{"/.github/workflows/ci.yml"}},
+		"pattern not named": {live(func(g *db.RunCapabilityGrant) { g.PinnedPaths = []string{"AGENTS.md"} }), 42, "agent/x/task-1", sha, ci},
+		"broad github":      {live(func(g *db.RunCapabilityGrant) { g.PinnedPaths = []string{".github/**"} }), 42, "agent/x/task-1", sha, ci},
+		"pattern misses":    {live(func(g *db.RunCapabilityGrant) { g.PinnedPaths = []string{".github/workflows/deploy.yml"} }), 42, "agent/x/task-1", sha, ci},
+		"no pinned paths":   {live(func(g *db.RunCapabilityGrant) { g.PinnedPaths = nil }), 42, "agent/x/task-1", sha, ci},
 	} {
-		if msg := workflowsTokenGrantRefusal(tc.g, tc.repo, tc.branch, now); msg == "" {
+		if msg := workflowsTokenGrantRefusal(tc.g, tc.repo, tc.branch, tc.sha, tc.paths, now); msg == "" {
 			t.Errorf("%s: grant accepted, want refused", name)
 		}
 	}
@@ -112,6 +132,8 @@ func TestRequestDaemonGitHubTokenRefusesWorkflowsWithoutException(t *testing.T) 
 		"read token asks workflows read": {"permissions": map[string]string{"contents": "read", "workflows": "read"}},
 		"exception id without workflows": {"permissions": map[string]string{"contents": "write"}, "exception_id": uuid.NewString(), "branch": "agent/x/t"},
 		"workflows without branch":       {"permissions": map[string]string{"contents": "write", "workflows": "write"}, "exception_id": uuid.NewString()},
+		"workflows without head sha":     {"permissions": map[string]string{"contents": "write", "workflows": "write"}, "exception_id": uuid.NewString(), "branch": "agent/x/t", "paths": []string{".github/workflows/ci.yml"}},
+		"workflows without paths":        {"permissions": map[string]string{"contents": "write", "workflows": "write"}, "exception_id": uuid.NewString(), "branch": "agent/x/t", "head_sha": "0123456789012345678901234567890123456789"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			body["task_id"], body["launch_path"], body["repo_id"] = taskID, "/run", 1
@@ -180,19 +202,22 @@ func TestRequestDaemonGitHubTokenWorkflowsBoundToException(t *testing.T) {
 		id := uuid.NewString()
 		exec(`INSERT INTO run_capability_grant (id, workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, revoked_at, pinned_head_sha, pinned_branch, pinned_paths, pinned_repo_id)
 			VALUES ($1,$2,$3,ARRAY['protected_paths:default'],$4, now() - $5::float8 * interval '1 second', now() - $5::float8 * interval '1 second' + $6::float8 * interval '1 second', 'workflow change', CASE WHEN $7 THEN now() END, $8, $9, $10, $11)`,
-			id, testWorkspaceID, issueID, uuid.NewString(), createdAgo.Seconds(), ttl.Seconds(), revoked, "0123456789012345678901234567890123456789", br, paths, repo)
+			id, testWorkspaceID, issueID, uuid.NewString(), createdAgo.Seconds(), ttl.Seconds(), revoked, wfSHA, br, paths, repo)
 		return id
 	}
 	workflows := []string{".github/workflows/**"}
 	repo := "654321"
-	call := func(id, br string, perms map[string]string) (*httptest.ResponseRecorder, *recordingDaemonGitHubTokenMinter) {
-		minter := &recordingDaemonGitHubTokenMinter{token: daemonGitHubToken{
+	ci := []string{".github/workflows/ci.yml"}
+	// call posts one workflows token request; failMint makes GitHub refuse it.
+	call := func(id, br, sha string, paths []string, perms map[string]string, failMint error) (*httptest.ResponseRecorder, *recordingDaemonGitHubTokenMinter) {
+		minter := &recordingDaemonGitHubTokenMinter{err: failMint, token: daemonGitHubToken{
 			Value: mint.Secret("ghs_workflows_token_must_not_appear"), ExpiresAt: time.Now().Add(time.Hour), BotLogin: "app[bot]", RepoName: repoName,
 		}}
 		h := &Handler{Queries: testHandler.Queries, githubDaemonTokenMinter: minter}
 		body := map[string]any{
 			"task_id": taskID, "launch_path": "/workspace/wf-token-test/acme/daemon-workflows-test", "repo_id": repoID,
 			"permissions": perms, "daemon_sandbox": json.RawMessage(sandbox), "exception_id": id, "branch": br,
+			"head_sha": sha, "paths": paths,
 		}
 		req := newDaemonTokenRequest(http.MethodPost, "/api/daemon/tasks/"+taskID+"/github/token", body, testWorkspaceID, daemonID)
 		req = withURLParam(req, "id", taskID)
@@ -201,36 +226,69 @@ func TestRequestDaemonGitHubTokenWorkflowsBoundToException(t *testing.T) {
 		return w, minter
 	}
 	wide := map[string]string{"contents": "write", "workflows": "write"}
+	auditRows := func(kind, grantID string) int {
+		var n int
+		if err := testPool.QueryRow(t.Context(), `SELECT count(*) FROM workspace_audit_event WHERE target_id=$1 AND kind=$2 AND after->>'grant_id'=$3 AND after->>'repo_id'=$4 AND after->>'branch'=$5 AND after->>'issue_id'=$1::text`,
+			issueID, kind, grantID, repo, branch).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	const authorized = "issue.protected_path_exception.workflows_token_authorized"
+	const minted = "issue.protected_path_exception.workflows_token_minted"
 
 	good := grant(repo, branch, workflows, time.Minute, 30*time.Minute, false)
-	w, minter := call(good, branch, wide)
+	w, minter := call(good, branch, wfSHA, ci, wide, nil)
 	if w.Code != http.StatusOK || minter.calls != 1 || minter.repositoryID != repoID ||
 		minter.permissions["workflows"] != "write" || minter.permissions["contents"] != "write" || len(minter.permissions) != 2 {
 		t.Fatalf("matching exception: status=%d minter=%+v body=%s; want one contents+workflows write mint", w.Code, minter, w.Body.String())
 	}
-	var audited int
-	if err := testPool.QueryRow(t.Context(), `SELECT count(*) FROM workspace_audit_event WHERE target_id=$1 AND kind='issue.protected_path_exception.workflows_token' AND after->>'grant_id'=$2 AND after->>'repo_id'=$3 AND after->>'branch'=$4`,
-		issueID, good, repo, branch).Scan(&audited); err != nil || audited != 1 {
-		t.Fatalf("workflows mint audit rows = %d (err %v), want 1 naming grant, repo and branch", audited, err)
+	if a, m := auditRows(authorized, good), auditRows(minted, good); a != 1 || m != 1 {
+		t.Fatalf("audit rows authorized=%d minted=%d, want 1 and 1 naming grant, issue, repo and branch", a, m)
+	}
+	// The exception backed one token: a second request for the same push is refused.
+	if w, minter := call(good, branch, wfSHA, ci, wide, nil); w.Code != http.StatusForbidden || minter.calls != 0 {
+		t.Errorf("second mint: status=%d calls=%d body=%s; want 403 without mint", w.Code, minter.calls, w.Body.String())
 	}
 
 	for name, tc := range map[string]struct {
-		id, branch string
+		id, branch, sha string
+		paths           []string
 	}{
-		"revoked":           {grant(repo, branch, workflows, time.Minute, 30*time.Minute, true), branch},
-		"expired":           {grant(repo, branch, workflows, 2*time.Minute, time.Minute, false), branch},
-		"wrong repository":  {grant("999", branch, workflows, time.Minute, 30*time.Minute, false), branch},
-		"wrong branch":      {grant(repo, "agent/x/other", workflows, time.Minute, 30*time.Minute, false), branch},
-		"non-workflow path": {grant(repo, branch, []string{"AGENTS.md"}, time.Minute, 30*time.Minute, false), branch},
-		"unknown grant":     {uuid.NewString(), branch},
-		"request branch":    {good, "agent/x/other"},
+		"revoked":           {grant(repo, branch, workflows, time.Minute, 30*time.Minute, true), branch, wfSHA, ci},
+		"expired":           {grant(repo, branch, workflows, 2*time.Minute, time.Minute, false), branch, wfSHA, ci},
+		"wrong repository":  {grant("999", branch, workflows, time.Minute, 30*time.Minute, false), branch, wfSHA, ci},
+		"wrong branch":      {grant(repo, "agent/x/other", workflows, time.Minute, 30*time.Minute, false), branch, wfSHA, ci},
+		"non-workflow path": {grant(repo, branch, []string{"AGENTS.md"}, time.Minute, 30*time.Minute, false), branch, wfSHA, ci},
+		"unknown grant":     {uuid.NewString(), branch, wfSHA, ci},
+		"request branch":    {grant(repo, branch, workflows, time.Minute, 30*time.Minute, false), "agent/x/other", wfSHA, ci},
+		"wrong commit":      {grant(repo, branch, workflows, time.Minute, 30*time.Minute, false), branch, "ffffffffffffffffffffffffffffffffffffffff", ci},
+		"path not covered":  {grant(repo, branch, []string{".github/workflows/deploy.yml"}, time.Minute, 30*time.Minute, false), branch, wfSHA, ci},
+		"path not workflow": {grant(repo, branch, workflows, time.Minute, 30*time.Minute, false), branch, wfSHA, []string{"src/a.go"}},
 	} {
-		w, minter := call(tc.id, tc.branch, wide)
+		w, minter := call(tc.id, tc.branch, tc.sha, tc.paths, wide, nil)
 		if w.Code != http.StatusForbidden || minter.calls != 0 {
 			t.Errorf("%s: status=%d calls=%d body=%s; want 403 without mint", name, w.Code, minter.calls, w.Body.String())
 		}
+		if auditRows(minted, tc.id) != 0 {
+			t.Errorf("%s: a refused request wrote a minted event", name)
+		}
 	}
-	if w, minter := call(good, branch, map[string]string{"contents": "read", "workflows": "write"}); w.Code != http.StatusForbidden || minter.calls != 0 {
+	if w, minter := call(good, branch, wfSHA, ci, map[string]string{"contents": "read", "workflows": "write"}, nil); w.Code != http.StatusForbidden || minter.calls != 0 {
 		t.Errorf("read token with workflows: status=%d calls=%d, want 403 without mint", w.Code, minter.calls)
+	}
+
+	// GitHub refuses the mint: the attempt is on record, no success event exists,
+	// and the exception is given back for the next push.
+	refused := grant(repo, branch, workflows, time.Minute, 30*time.Minute, false)
+	upstream := &mint.UpstreamError{Op: "mint", Status: http.StatusUnprocessableEntity, Reason: "permissions"}
+	if w, minter := call(refused, branch, wfSHA, ci, wide, upstream); w.Code != http.StatusForbidden || minter.calls != 1 {
+		t.Fatalf("refused mint: status=%d calls=%d body=%s; want 403 after one attempt", w.Code, minter.calls, w.Body.String())
+	}
+	if a, m := auditRows(authorized, refused), auditRows(minted, refused); a != 1 || m != 0 {
+		t.Fatalf("after an upstream refusal audit rows authorized=%d minted=%d, want 1 and 0", a, m)
+	}
+	if w, minter := call(refused, branch, wfSHA, ci, wide, nil); w.Code != http.StatusOK || minter.calls != 1 {
+		t.Fatalf("retry after refusal: status=%d calls=%d body=%s; want the released exception to mint once", w.Code, minter.calls, w.Body.String())
 	}
 }
