@@ -836,7 +836,9 @@
     "commented": "comentó",
     "commented_preview": "comentó: {{preview}}",
     "replied": "respondió",
-    "replied_preview": "respondió: {{preview}}"
+    "replied_preview": "respondió: {{preview}}",
+    "wip_parked": "fue aparcada por decaimiento",
+    "wip_parked_from": "aparcada por decaimiento (estaba en {{from}})"
   },
   "comment": {
     "add_reaction": "Añadir reacción",
@@ -2636,5 +2638,23 @@
     "project_updated": "Proyecto actualizado",
     "issue_moved": "Tarea movida",
     "issue_updated": "Tarea actualizada"
+  },
+  "wip": {
+    "chip": "WIP {{used}}/{{limit}}",
+    "chip_title": "{{used}} de {{limit}} plazas de incidencias iniciadas en uso",
+    "held_owner": "Retenida: WIP del responsable lleno ({{used}}/{{limit}}) desde {{time}}",
+    "held_owner_unnumbered": "Retenida: WIP del responsable lleno desde {{time}}",
+    "held_project": "Retenida: WIP del proyecto lleno ({{used}}/{{limit}}) desde {{time}}",
+    "held_project_unnumbered": "Retenida: WIP del proyecto lleno desde {{time}}",
+    "parked_badge": "Aparcada por decaimiento",
+    "parked_detail": "Devuelta al backlog desde {{from}}: inactiva desde {{idle}} (límite {{hours}} h). Reanudarla la inicia de nuevo y cuenta para el límite del responsable.",
+    "parked_detail_short": "Devuelta al backlog desde {{from}}. Reanudarla la inicia de nuevo y cuenta para el límite del responsable.",
+    "resume": "Reanudar",
+    "resume_done": "Incidencia reanudada.",
+    "resume_wip_full": "El responsable está en el límite de WIP. Termina o aparca una incidencia iniciada y vuelve a reanudar.",
+    "resume_not_parked": "Esta incidencia ya no está aparcada.",
+    "resume_failed": "No se pudo reanudar la incidencia.",
+    "filter_label": "Responsable de WIP",
+    "filter_clear": "Cualquier responsable"
   }
 }

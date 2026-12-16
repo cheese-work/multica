@@ -45,6 +45,7 @@
     "./workspace/auto-compact": "./workspace/auto-compact.ts",
     "./workspace/harness-profile": "./workspace/harness-profile.ts",
     "./workspace/plan-review": "./workspace/plan-review.ts",
+    "./workspace/wip-cap": "./workspace/wip-cap.ts",
     "./workspace/mermaid-orientation": "./workspace/mermaid-orientation.ts",
     "./workspace/claude-attribution": "./workspace/claude-attribution.ts",
     "./issue-statuses": "./issue-statuses/index.ts",
