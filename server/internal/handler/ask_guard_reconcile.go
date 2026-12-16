@@ -113,19 +113,24 @@ func serveAskGuardEventByOpenCard(ctx context.Context, queries *db.Queries, issu
 	return queries.ServeAskGuardEventByOpenCard(ctx, eventID)
 }
 
-// clearNotifyOnlyAskEvents (CHE-7438) closes the no-member events that a
-// refused comment of this task opened, when the task posts the same report with
-// --notify-only: the FYI is the exit the refusal named, and it asks nobody. A
-// source that names a member is a real ask and stays open for a decision
-// request. It runs in the comment's transaction, so the clear and the comment
+// clearNotifyOnlyAskEvents (CHE-7438) closes the events that a refused comment
+// of this task opened, when the task posts the same report with --notify-only:
+// the FYI is the exit the refusal named, and it asks nobody. A source that
+// names a member the FYI does not link is a real ask and stays open for a
+// decision request; a source whose members the FYI already tags needs no second
+// ping from recovery (CHE-10352). It runs in the comment's transaction, so the clear and the comment
 // commit together.
-func clearNotifyOnlyAskEvents(ctx context.Context, queries *db.Queries, issue db.Issue, taskID, commentID pgtype.UUID) error {
+func clearNotifyOnlyAskEvents(ctx context.Context, queries *db.Queries, issue db.Issue, taskID, commentID pgtype.UUID, content string) error {
 	events, err := queries.ListNotifyOnlyClearableAskGuardEvents(ctx, db.ListNotifyOnlyClearableAskGuardEventsParams{WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, TaskID: taskID})
 	if err != nil {
 		return err
 	}
+	tagged := map[string]bool{}
+	for _, id := range askguard.MentionedMembers(content) {
+		tagged[id] = true
+	}
 	for _, event := range events {
-		if len(askguard.MentionedMembers(event.Source)) > 0 {
+		if !allTagged(askguard.MentionedMembers(event.Source), tagged) {
 			continue
 		}
 		if err := queries.ClearAskGuardEventByComment(ctx, db.ClearAskGuardEventByCommentParams{ID: event.ID, ClearedByCommentID: commentID}); err != nil {
@@ -133,6 +138,16 @@ func clearNotifyOnlyAskEvents(ctx context.Context, queries *db.Queries, issue db
 		}
 	}
 	return nil
+}
+
+// allTagged reports whether every member id is in tagged. No ids is true.
+func allTagged(ids []string, tagged map[string]bool) bool {
+	for _, id := range ids {
+		if !tagged[id] {
+			return false
+		}
+	}
+	return true
 }
 
 // serveAskGuardEvents clears older asks for the request's person across runs.

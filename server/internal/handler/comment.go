@@ -2129,6 +2129,9 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if !req.DecisionIntent && !req.DecisionRecord && !req.DecisionVeto && !h.askGuardAllowsMemberTag(w, r, issue, authorType, actorTask, req.Content) {
+		return
+	}
 	if !req.DecisionIntent && !req.NotifyOnly && !h.askGuardAllowsComment(w, r, issue, authorType, actorTask, parentComment, req.Content, req.Ask, req.NoAsk) {
 		return
 	}
@@ -2429,7 +2432,7 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 		err = qtx.MarkAskRecoveryNoticeAnswered(r.Context(), notice.ID)
 	}
 	if err == nil && req.NotifyOnly && authorType == "agent" && actorTask != nil {
-		err = clearNotifyOnlyAskEvents(r.Context(), qtx, issue, actorTask.ID, created.ID)
+		err = clearNotifyOnlyAskEvents(r.Context(), qtx, issue, actorTask.ID, created.ID, req.Content)
 	}
 	if err == nil && askNoticeMember.Valid {
 		err = recordTypedAskComment(r, qtx, issue, actorTask, askNoticeMember, created.Comment())

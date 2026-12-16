@@ -2437,6 +2437,18 @@
       "quota_exceeded": "Monthly limit reached"
     }
   },
+  "ci_rerun": {
+    "section_title": "CI reruns",
+    "state": {
+      "started": "Rerun started",
+      "completed": "Rerun completed",
+      "refused": "Rerun refused",
+      "unknown": "Outcome unknown"
+    },
+    "detail": "Run {{runId}} · attempt {{attempt}}",
+    "reason": "Reason: {{reason}}",
+    "unknown_hint": "The rerun may have started. Check the run on GitHub."
+  },
   "environments": {
     "section_title": "Environments",
     "running_count_one": "{{count}} running",

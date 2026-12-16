@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sort"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -145,6 +147,20 @@ func (handler *Handler) deliverAskRecovery(ctx context.Context, listed db.AskGua
 	} else if err != nil {
 		return err
 	}
+	// One tag per ask (CHE-10352): the member was already pinged, so a notice
+	// would tag them again. The event is closed, not repaired. The run's own
+	// earlier tag or card counts even once answered; so does any open ping.
+	covered, err := askAlreadyReached(ctx, queries, event)
+	if err != nil {
+		return err
+	}
+	if covered {
+		slog.Info("ask recovery withheld: member already pinged", "event_id", uuidToString(event.ID))
+		if _, err := queries.ServeAskGuardEvent(ctx, db.ServeAskGuardEventParams{ID: event.ID, WorkspaceID: event.WorkspaceID}); err != nil {
+			return err
+		}
+		return transaction.Commit(ctx)
+	}
 	task, err := queries.GetAgentTask(ctx, event.TaskID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return repair(askRecoveryNoAgent)
@@ -165,8 +181,12 @@ func (handler *Handler) deliverAskRecovery(ctx context.Context, listed db.AskGua
 	}
 	identifier := fmt.Sprintf("%s-%d", workspace.IssuePrefix, issue.Number)
 	content := askRecoveryContent(identifier, uuidToString(issue.ID), source)
+	parent, err := askRecoveryThreadParent(ctx, queries, event)
+	if err != nil {
+		return err
+	}
 	sent, err := handler.writeMemberNotice(ctx, queries, memberNotice{
-		Issue: issue, Agent: agent, MemberID: event.MemberID, Content: content,
+		Issue: issue, Agent: agent, MemberID: event.MemberID, Content: content, ParentID: parent,
 		Kind: protocol.ChatMessageKindAskRecovery, AuthorType: "agent", AuthorID: agent.ID,
 		Link: func(commentID, messageID, sessionID pgtype.UUID) (string, pgtype.UUID, error) {
 			notice, err := queries.InsertAskRecoveryNotice(ctx, db.InsertAskRecoveryNoticeParams{ID: dbid.NewV7(), WorkspaceID: event.WorkspaceID, IssueID: issue.ID, EventID: event.ID, MemberID: event.MemberID, ChatSessionID: sessionID, ChatMessageID: messageID, CommentID: commentID})
@@ -193,13 +213,145 @@ func (handler *Handler) deliverAskRecovery(ctx context.Context, listed db.AskGua
 	return askRecoveryFaultAt("after_commit")
 }
 
+// askRecoveryThreadParent returns the thread a recovery notice joins, so it never
+// opens a second top-level thread beside the one the ask is in (CHE-10352). In
+// order: the comment the refused reply sat under, the comment the event is
+// about, the newest open ask thread of the member, then the thread the run last
+// commented in. Invalid when none applies: the notice is a new thread.
+func askRecoveryThreadParent(ctx context.Context, queries *db.Queries, event db.AskGuardEvent) (pgtype.UUID, error) {
+	for _, id := range []pgtype.UUID{event.ParentCommentID, event.CommentID} {
+		if !id.Valid {
+			continue
+		}
+		comment, err := queries.GetComment(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return pgtype.UUID{}, err
+		}
+		if comment.IssueID != event.IssueID || comment.DeletedAt.Valid {
+			continue
+		}
+		if root, err := threadRoot(ctx, queries, comment); err != nil || root.Valid {
+			return root, err
+		}
+	}
+	if event.MemberID.Valid {
+		if root, err := memberAskThread(ctx, queries, event); err != nil || root.Valid {
+			return root, err
+		}
+	}
+	latest, err := queries.GetLatestTaskCommentOnIssue(ctx, db.GetLatestTaskCommentOnIssueParams{WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, SourceTaskID: event.TaskID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return pgtype.UUID{}, nil
+	}
+	if err != nil {
+		return pgtype.UUID{}, err
+	}
+	if latest.ParentID.Valid {
+		return threadRoot(ctx, queries, latest)
+	}
+	return pgtype.UUID{}, nil
+}
+
+// memberAskThread returns the root of the newest open thread that is an ask
+// thread for the event's member: one holding an agent comment that links them,
+// a recovery notice sent to them, or a decision card asked of them.
+func memberAskThread(ctx context.Context, queries *db.Queries, event db.AskGuardEvent) (pgtype.UUID, error) {
+	type candidate struct {
+		id pgtype.UUID
+		at time.Time
+	}
+	var found []candidate
+	linked, err := linkComments(ctx, queries, event.WorkspaceID, event.IssueID, event.MemberID, pgtype.UUID{}, pgtype.Timestamptz{})
+	if err != nil {
+		return pgtype.UUID{}, err
+	}
+	for _, row := range linked {
+		found = append(found, candidate{row.ID, row.CreatedAt.Time})
+	}
+	records, err := queries.ListMemberAskRecordComments(ctx, db.ListMemberAskRecordCommentsParams{WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, MemberID: event.MemberID})
+	if err != nil {
+		return pgtype.UUID{}, err
+	}
+	for _, row := range records {
+		found = append(found, candidate{row.CommentID, row.At.Time})
+	}
+	sort.SliceStable(found, func(i, j int) bool { return found[i].at.After(found[j].at) })
+	for _, c := range found {
+		comment, err := queries.GetComment(ctx, c.id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return pgtype.UUID{}, err
+		}
+		if comment.IssueID != event.IssueID {
+			continue
+		}
+		if root, err := threadRoot(ctx, queries, comment); err != nil || root.Valid {
+			return root, err
+		}
+	}
+	return pgtype.UUID{}, nil
+}
+
+// threadRoot returns the root of the comment's thread, or invalid when the
+// thread is resolved or its chain is broken.
+func threadRoot(ctx context.Context, queries *db.Queries, comment db.Comment) (pgtype.UUID, error) {
+	root := comment
+	for range 64 {
+		if !root.ParentID.Valid {
+			if root.ResolvedAt.Valid || root.DeletedAt.Valid {
+				return pgtype.UUID{}, nil
+			}
+			return root.ID, nil
+		}
+		parent, err := queries.GetComment(ctx, root.ParentID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return pgtype.UUID{}, nil
+		}
+		if err != nil {
+			return pgtype.UUID{}, err
+		}
+		root = parent
+	}
+	return pgtype.UUID{}, nil
+}
+
+// askAlreadyReached reports whether the ask of the event already reached its
+// member through another route: the run tagged them in a comment or opened a
+// card for them (not for an edit, see below); they hold an open ping on the
+// issue; or the event is a wait notice of a run that commented on the issue.
+func askAlreadyReached(ctx context.Context, queries *db.Queries, event db.AskGuardEvent) (bool, error) {
+	if event.OperationKind == moveNoticeKind {
+		_, err := queries.GetLatestTaskCommentOnIssue(ctx, db.GetLatestTaskCommentOnIssueParams{WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, SourceTaskID: event.TaskID})
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return false, err
+		}
+	}
+	// A card the run opened for the member serves a new ask of theirs, answered or
+	// not. A refused edit is judged by the text the card delivered instead
+	// (editAddsNothingTo), so a card does not close it here.
+	if sameRun, err := taskPingedMember(ctx, queries, event, event.MemberID, event.OperationKind != "comment_edit"); err != nil || sameRun {
+		return sameRun, err
+	}
+	return memberPinged(ctx, queries, event.WorkspaceID, event.IssueID, event.MemberID)
+}
+
 // memberNotice is one notice to one member: an issue comment, a message in the
 // member's decision DM for the issue's topic, and a mandatory inbox item.
 type memberNotice struct {
-	Issue      db.Issue
-	Agent      db.Agent // owns the DM lane when the topic has no DM yet
-	MemberID   pgtype.UUID
-	Content    string
+	Issue    db.Issue
+	Agent    db.Agent // owns the DM lane when the topic has no DM yet
+	MemberID pgtype.UUID
+	Content  string
+	// ParentID is the thread root the issue comment joins; invalid starts a new thread.
+	ParentID   pgtype.UUID
 	Kind       string // chat message kind
 	AuthorType string // comment author; the inbox actor is the same
 	AuthorID   pgtype.UUID
@@ -236,7 +388,7 @@ func (handler *Handler) writeMemberNotice(ctx context.Context, queries *db.Queri
 			return sentMemberNotice{}, err
 		}
 	}
-	commentRow, err := queries.CreateComment(ctx, db.CreateCommentParams{ID: dbid.NewV7(), IssueID: issue.ID, WorkspaceID: issue.WorkspaceID, AuthorType: n.AuthorType, AuthorID: n.AuthorID, Content: n.Content, Type: "comment"})
+	commentRow, err := queries.CreateComment(ctx, db.CreateCommentParams{ID: dbid.NewV7(), IssueID: issue.ID, WorkspaceID: issue.WorkspaceID, AuthorType: n.AuthorType, AuthorID: n.AuthorID, ParentID: n.ParentID, Content: n.Content, Type: "comment"})
 	if err != nil {
 		return sentMemberNotice{}, err
 	}

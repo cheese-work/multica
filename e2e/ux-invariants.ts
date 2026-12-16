@@ -32,11 +32,11 @@ export async function expectNoRawInternals(card: Locator) {
 }
 
 /** Invariant 2a: an open card that can be approved has exactly one primary call to action. */
-export async function expectOnePrimaryCta(card: Locator) {
+export async function expectOnePrimaryCta(card: Locator, name = "Approve with passkey") {
   const primary = card.getByTestId("decision-primary-cta");
   await expect(primary).toHaveCount(1);
   await expect(primary).toBeVisible();
-  await expect(primary).toHaveAccessibleName("Approve with passkey");
+  await expect(primary).toHaveAccessibleName(name);
   await expect(card.getByRole("button", { name: "Reject", exact: true })).toBeVisible();
   await expect(card.getByRole("button", { name: "Comment / Discuss" })).toBeVisible();
 }
@@ -137,6 +137,8 @@ export interface CardInvariantOptions {
   pending?: boolean;
   /** Elements the person must see without opening anything: the named target and both the old and the new value. */
   aboveTheFold?: Locator[];
+  /** The primary button's accessible name when the action names it for what it does. Default "Approve with passkey". */
+  primaryName?: string;
 }
 
 /**
@@ -150,7 +152,7 @@ export async function expectCardInvariants(page: Page, card: Locator, testInfo: 
     await expect(card).toBeVisible();
     for (const element of options.aboveTheFold ?? []) await expectAboveTheFold(page, card, element);
     await expectNoRawInternals(card);
-    if (pending) await expectOnePrimaryCta(card);
+    if (pending) await expectOnePrimaryCta(card, options.primaryName);
     else await expectNoActiveDecisionButtons(card);
     await expectNoHorizontalOverflow(page);
     await captureCard(card, testInfo, options.name, viewport);

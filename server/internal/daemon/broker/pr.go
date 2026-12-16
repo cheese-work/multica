@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,6 +33,9 @@ type PRRequest struct {
 type PRResult struct {
 	Number int    `json:"number"`
 	URL    string `json:"url"`
+	// Note is a plain-words caveat on a success, for the caller to show; empty
+	// when there is none. A ready answer sets it when commit statuses were not read.
+	Note string `json:"note,omitempty"`
 }
 
 type ghPR struct {
@@ -171,7 +175,7 @@ func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRRes
 		if status, err = b.gh(ctx, g, http.MethodPost, repo+"/pulls", in, &pr); err != nil {
 			return res, status, err
 		}
-		return PRResult{pr.Number, pr.HTMLURL}, http.StatusOK, nil
+		return PRResult{Number: pr.Number, URL: pr.HTMLURL}, http.StatusOK, nil
 	}
 
 	// Anything but create must prove the PR belongs to this run's issue: its head
@@ -184,7 +188,7 @@ func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRRes
 	if !closableBy(pin, req.Op, pr) {
 		return res, http.StatusForbidden, errors.New("that PR is not this run's own or another run's PR of the same issue")
 	}
-	res = PRResult{pr.Number, pr.HTMLURL}
+	res = PRResult{Number: pr.Number, URL: pr.HTMLURL}
 	if err := b.write(op); err != nil {
 		return res, http.StatusForbidden, err
 	}
@@ -206,8 +210,12 @@ func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRRes
 		mutation := "markPullRequestReadyForReview"
 		if req.Op == "draft" {
 			mutation = "convertPullRequestToDraft"
-		} else if status, err = b.readyGate(ctx, g, pr.NodeID); err != nil {
-			return res, status, err
+		} else {
+			var note string
+			if status, note, err = b.readyGate(ctx, g, pr.NodeID); err != nil {
+				return res, status, err
+			}
+			res.Note = note
 		}
 		var out struct {
 			Data   json.RawMessage            `json:"data"`
@@ -244,7 +252,11 @@ const readyMaxPages = 50
 // never blocks: checks that run after ready must not hold it back. The gate
 // fails closed when GitHub's answer cannot be read, so the caller retries.
 // It reads every page of check results, so a failure past the first page is seen.
-func (b *Broker) readyGate(ctx context.Context, g grant, nodeID string) (int, error) {
+//
+// A token without statuses: read makes GitHub answer FORBIDDEN for the commit
+// statuses (CHE-13303). The gate then reads the check runs alone, which
+// checks: read covers, and returns a note that commit statuses were not read.
+func (b *Broker) readyGate(ctx context.Context, g grant, nodeID string) (int, string, error) {
 	var out struct {
 		Data struct {
 			Node struct {
@@ -273,13 +285,13 @@ func (b *Broker) readyGate(ctx context.Context, g grant, nodeID string) (int, er
 				} `json:"commits"`
 			} `json:"node"`
 		} `json:"data"`
-		Errors []struct{ Message string } `json:"errors"`
+		Errors []readyGraphQLError `json:"errors"`
 	}
 	var failed []string
 	after := ""
 	for page := 0; ; page++ {
 		if page == readyMaxPages {
-			return http.StatusBadGateway, notApplied{errors.New("github: the PR has too many check results to inspect; retry or mark it ready on GitHub")}
+			return http.StatusBadGateway, "", notApplied{errors.New("github: the PR has too many check results to inspect; retry or mark it ready on GitHub")}
 		}
 		vars := map[string]string{"id": nodeID}
 		if after != "" {
@@ -288,13 +300,16 @@ func (b *Broker) readyGate(ctx context.Context, g grant, nodeID string) (int, er
 		out.Data.Node.Commits.Nodes = nil
 		status, err := b.gh(ctx, g, http.MethodPost, "/graphql", map[string]any{"query": readyQuery, "variables": vars}, &out)
 		if err != nil {
-			return status, err
+			return status, "", err
+		}
+		if len(out.Errors) > 0 && forbiddenOnly(out.Errors) {
+			return b.readyGateChecksOnly(ctx, g, nodeID)
 		}
 		if len(out.Errors) > 0 || out.Data.Node.Mergeable == "" {
-			return http.StatusBadGateway, notApplied{errors.New("github: the PR's merge and check state could not be read; retry")}
+			return http.StatusBadGateway, "", notApplied{errors.New("github: the PR's merge and check state could not be read; retry")}
 		}
 		if out.Data.Node.Mergeable == "CONFLICTING" {
-			return http.StatusConflict, notApplied{refuse(codeNotReady, "the PR has merge conflicts (CONFLICTING); rebase or merge the base branch, push, then mark it ready")}
+			return http.StatusConflict, "", notApplied{refuse(codeNotReady, "the PR has merge conflicts (CONFLICTING); rebase or merge the base branch, push, then mark it ready")}
 		}
 		more := false
 		for _, c := range out.Data.Node.Commits.Nodes {
@@ -314,7 +329,7 @@ func (b *Broker) readyGate(ctx context.Context, g grant, nodeID string) (int, er
 			}
 			if pi := c.Commit.Rollup.Contexts.PageInfo; pi.HasNextPage {
 				if pi.EndCursor == "" || pi.EndCursor == after {
-					return http.StatusBadGateway, notApplied{errors.New("github: the PR's check results could not be paged; retry")}
+					return http.StatusBadGateway, "", notApplied{errors.New("github: the PR's check results could not be paged; retry")}
 				}
 				after, more = pi.EndCursor, true
 			}
@@ -324,9 +339,113 @@ func (b *Broker) readyGate(ctx context.Context, g grant, nodeID string) (int, er
 		}
 	}
 	if len(failed) > 0 {
-		return http.StatusConflict, notApplied{refuse(codeNotReady, "required checks already failed: %s; fix them, push, then mark the PR ready", strings.Join(failed, ", "))}
+		return http.StatusConflict, "", notApplied{refuse(codeNotReady, "required checks already failed: %s; fix them, push, then mark the PR ready", strings.Join(failed, ", "))}
 	}
-	return 0, nil
+	return 0, "", nil
+}
+
+// readyGraphQLError is one entry of a GraphQL answer's errors.
+type readyGraphQLError struct {
+	Type    string `json:"type"`
+	Message string `json:"message"`
+	Path    []any  `json:"path"`
+}
+
+// forbiddenOnly reports whether every error is GitHub refusing the token a
+// permission it lacks on the commit status rollup (its path runs through
+// statusCheckRollup, so the rollup itself or a context below it), the one
+// failure the ready gate reads around. A refusal anywhere else is not a status
+// denial and keeps the gate closed.
+func forbiddenOnly(errs []readyGraphQLError) bool {
+	for _, e := range errs {
+		if e.Type != "FORBIDDEN" && !strings.Contains(e.Message, "Resource not accessible by integration") {
+			return false
+		}
+		if !slices.Contains(e.Path, any("statusCheckRollup")) {
+			return false
+		}
+	}
+	return len(errs) > 0
+}
+
+// readyChecksNote is what a ready answer says when only check runs were read.
+const readyChecksNote = "commit statuses were not read (the token lacks statuses: read); only check runs and the merge state were verified"
+
+// readyChecksQuery reads the merge state and the latest commit's check runs
+// without the status rollup, which needs statuses: read.
+const readyChecksQuery = `query($id: ID!) { node(id: $id) { ... on PullRequest { mergeable commits(last: 1) { nodes { commit { checkSuites(first: 100) { pageInfo { hasNextPage } nodes { checkRuns(first: 100) { pageInfo { hasNextPage } nodes {
+  name conclusion isRequired(pullRequestId: $id)
+} } } } } } } } } }`
+
+// readyGateChecksOnly is the ready gate's fallback when commit statuses are
+// forbidden. It applies the same rules to the check runs alone and fails closed
+// when it cannot see them all in one page.
+func (b *Broker) readyGateChecksOnly(ctx context.Context, g grant, nodeID string) (int, string, error) {
+	var out struct {
+		Data struct {
+			Node struct {
+				Mergeable string `json:"mergeable"`
+				Commits   struct {
+					Nodes []struct {
+						Commit struct {
+							CheckSuites struct {
+								PageInfo struct {
+									HasNextPage bool `json:"hasNextPage"`
+								} `json:"pageInfo"`
+								Nodes []struct {
+									CheckRuns struct {
+										PageInfo struct {
+											HasNextPage bool `json:"hasNextPage"`
+										} `json:"pageInfo"`
+										Nodes []struct {
+											Name       string `json:"name"`
+											Conclusion string `json:"conclusion"`
+											IsRequired bool   `json:"isRequired"`
+										} `json:"nodes"`
+									} `json:"checkRuns"`
+								} `json:"nodes"`
+							} `json:"checkSuites"`
+						} `json:"commit"`
+					} `json:"nodes"`
+				} `json:"commits"`
+			} `json:"node"`
+		} `json:"data"`
+		Errors []readyGraphQLError `json:"errors"`
+	}
+	status, err := b.gh(ctx, g, http.MethodPost, "/graphql", map[string]any{"query": readyChecksQuery, "variables": map[string]string{"id": nodeID}}, &out)
+	if err != nil {
+		return status, "", err
+	}
+	if len(out.Errors) > 0 || out.Data.Node.Mergeable == "" {
+		return http.StatusBadGateway, "", notApplied{errors.New("github: the PR's merge and check state could not be read; retry")}
+	}
+	if out.Data.Node.Mergeable == "CONFLICTING" {
+		return http.StatusConflict, "", notApplied{refuse(codeNotReady, "the PR has merge conflicts (CONFLICTING); rebase or merge the base branch, push, then mark it ready")}
+	}
+	// With commit statuses unread, only a confirmed MERGEABLE answer is enough.
+	if out.Data.Node.Mergeable != "MERGEABLE" {
+		return http.StatusBadGateway, "", notApplied{errors.New("github: the PR's mergeability is not computed yet; retry")}
+	}
+	var failed []string
+	for _, c := range out.Data.Node.Commits.Nodes {
+		if c.Commit.CheckSuites.PageInfo.HasNextPage {
+			return http.StatusBadGateway, "", notApplied{errors.New("github: the PR has too many check results to inspect; retry or mark it ready on GitHub")}
+		}
+		for _, suite := range c.Commit.CheckSuites.Nodes {
+			if suite.CheckRuns.PageInfo.HasNextPage {
+				return http.StatusBadGateway, "", notApplied{errors.New("github: the PR has too many check results to inspect; retry or mark it ready on GitHub")}
+			}
+			for _, n := range suite.CheckRuns.Nodes {
+				if n.IsRequired && failedConclusion[n.Conclusion] {
+					failed = append(failed, n.Name)
+				}
+			}
+		}
+	}
+	if len(failed) > 0 {
+		return http.StatusConflict, "", notApplied{refuse(codeNotReady, "required checks already failed: %s; fix them, push, then mark the PR ready", strings.Join(failed, ", "))}
+	}
+	return 0, readyChecksNote, nil
 }
 
 // failedConclusion lists check-run conclusions that are a finished failure.
@@ -425,9 +544,17 @@ func readyOutcome(mutation string, data json.RawMessage, hasErrors bool) error {
 // gh makes one authorized call and returns the HTTP status to answer with if
 // it failed. GitHub's own error message is passed on; it never holds a token.
 func (b *Broker) gh(ctx context.Context, g grant, method, path string, in, out any) (int, error) {
+	status, _, err := b.ghHeader(ctx, g, method, path, in, out)
+	return status, err
+}
+
+// ghHeader is gh that also returns the response headers once GitHub answered,
+// so a caller that spends the shared API budget can settle it with them. The
+// header is nil when no answer arrived.
+func (b *Broker) ghHeader(ctx context.Context, g grant, method, path string, in, out any) (int, http.Header, error) {
 	resp, err := b.tokens.call(ctx, method, path, g.token, in)
 	if err != nil {
-		return http.StatusBadGateway, fmt.Errorf("github %s %s: %w", method, path, err)
+		return http.StatusBadGateway, nil, fmt.Errorf("github %s %s: %w", method, path, err)
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -435,18 +562,18 @@ func (b *Broker) gh(ctx context.Context, g grant, method, path string, in, out a
 		var msg struct{ Message string }
 		_ = json.Unmarshal(body, &msg)
 		if rl, ok := ParseRateLimit(resp.StatusCode, resp.Header, body, time.Now()); ok {
-			return http.StatusTooManyRequests, notApplied{rl}
+			return http.StatusTooManyRequests, resp.Header, notApplied{rl}
 		}
 		err := fmt.Errorf("github %s %s: status %d: %.200s", method, path, resp.StatusCode, msg.Message)
 		if resp.StatusCode/100 == 4 && resp.StatusCode != http.StatusRequestTimeout { // GitHub refused it
 			err = notApplied{err}
 		}
-		return http.StatusBadGateway, err
+		return http.StatusBadGateway, resp.Header, err
 	}
 	if out != nil {
 		if err := json.Unmarshal(body, out); err != nil {
-			return http.StatusBadGateway, fmt.Errorf("github %s %s: malformed response", method, path)
+			return http.StatusBadGateway, resp.Header, fmt.Errorf("github %s %s: malformed response", method, path)
 		}
 	}
-	return 0, nil
+	return 0, resp.Header, nil
 }

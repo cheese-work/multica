@@ -54,6 +54,8 @@ type AnswerMutation = ReturnType<typeof useAnswerDecisionRequest>;
 
 // A card with an action offers Approve with passkey and Reject as direct buttons, and a Comment / Discuss
 // toggle that opens one composer for an optional message. Approve still needs the passkey, Reject its press.
+// The action whose primary button reads "Allow once for this branch/commit" instead of the generic approve label.
+const ALLOW_ONCE_ACTION = "issue.protected_path.allow_once";
 type Decide = {
   approvalRef: RefObject<ApprovalHandle | null>;
   controls: ApprovalControls;
@@ -207,7 +209,7 @@ function DecisionAnswerForm({
               className="disabled:opacity-70 max-sm:h-11"
             >
               <KeyRound className="size-4" aria-hidden />
-              {t(($) => $.decision.approve_passkey)}
+              {t(($) => (card.action?.action_type === ALLOW_ONCE_ACTION ? $.decision.allow_once_cta : $.decision.approve_passkey))}
             </Button>
           )}
           <Button type="button" size="sm" variant="outline" disabled={decideBlocked} onClick={() => decide.approvalRef.current?.reject()} className="disabled:opacity-70 max-sm:h-11">

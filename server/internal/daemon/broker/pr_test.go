@@ -496,6 +496,70 @@ func TestPRReadyGate(t *testing.T) {
 	}
 }
 
+// A token without statuses: read makes the statusCheckRollup read answer
+// FORBIDDEN (CHE-13303). The gate must not answer 502: it falls back to the
+// check runs, which checks: read covers, and still refuses a failed required
+// check or a conflict. It says that commit statuses were not read.
+func TestPRReadyGateFallsBackToCheckRunsWhenStatusesForbidden(t *testing.T) {
+	t.Parallel()
+	req := func(c fakeCheck) fakeCheck { c.Required = true; return c }
+	run := func(mod func(*fakePR), checks ...fakeCheck) (code int, out string, ready bool) {
+		t.Helper()
+		r, f, _ := tokenRig(t, nil)
+		p := f.addPR(r.branch, 42)
+		p.StatusesForbidden, p.Checks = true, checks
+		if mod != nil {
+			mod(p)
+		}
+		code, out = r.pr(t, `{"op":"ready","number":1}`)
+		return code, out, p.Ready
+	}
+	t.Run("green check runs mark ready and name the unread statuses", func(t *testing.T) {
+		code, out, ready := run(nil,
+			req(fakeCheck{Name: "go-test", Conclusion: "SUCCESS"}),
+			fakeCheck{Name: "flaky", Conclusion: "FAILURE"})
+		if code != http.StatusOK || !ready || !strings.Contains(out, "commit statuses were not read") {
+			t.Fatalf("status %d ready %v (%s), want 200, ready, and a note that commit statuses were not read", code, ready, out)
+		}
+	})
+	refused := map[string]struct {
+		mod    func(*fakePR)
+		checks []fakeCheck
+		want   string
+	}{
+		"required check run failed": {nil, []fakeCheck{req(fakeCheck{Name: "go-test", Conclusion: "FAILURE"})}, "go-test"},
+		"conflicting":               {func(p *fakePR) { p.Conflicting = true }, nil, "CONFLICTING"},
+	}
+	for name, c := range refused {
+		t.Run("refuse "+name, func(t *testing.T) {
+			code, out, ready := run(c.mod, c.checks...)
+			if code != http.StatusConflict || !strings.Contains(out, "pr_not_ready") || !strings.Contains(out, c.want) || ready {
+				t.Fatalf("status %d ready %v (%s), want 409 pr_not_ready naming %q and no ready", code, ready, out, c.want)
+			}
+		})
+	}
+	// Not a confirmed MERGEABLE, or a refusal that is not the status rollup's:
+	// a retryable 502 and the PR stays draft.
+	notReady := map[string]func(*fakePR){
+		"unknown mergeability":            func(p *fakePR) { p.Mergeable = "UNKNOWN" },
+		"forbidden on an unrelated field": func(p *fakePR) { p.ForbiddenElsewhere = true },
+	}
+	for name, mod := range notReady {
+		t.Run("stay draft on "+name, func(t *testing.T) {
+			code, out, ready := run(mod, req(fakeCheck{Name: "go-test", Conclusion: "SUCCESS"}))
+			if code != http.StatusBadGateway || ready || !strings.Contains(out, "retry") {
+				t.Fatalf("status %d ready %v (%s), want a retryable 502 and no ready", code, ready, out)
+			}
+		})
+	}
+	t.Run("a further page of check suites fails closed", func(t *testing.T) {
+		code, out, ready := run(func(p *fakePR) { p.SuitesPaged = true }, req(fakeCheck{Name: "ok", Conclusion: "SUCCESS"}))
+		if code != http.StatusBadGateway || ready {
+			t.Fatalf("status %d ready %v (%s), want 502 and no ready", code, ready, out)
+		}
+	})
+}
+
 // A gate that cannot finish reading the checks fails closed: 502, no ready, and
 // the refusal comes from the paging guard it is meant to test. Every page the
 // fake serves is valid, so a pass cannot come from a transport error.

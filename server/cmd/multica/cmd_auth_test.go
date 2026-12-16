@@ -19,6 +19,9 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if code, ok := runTestCLIHelper(); ok {
+		os.Exit(code)
+	}
 	// A task shell exports the daemon's identity, and a warm pooled session
 	// also exports MULTICA_TASK_ENV_FILE. main() re-applies that file before
 	// every command, so a fixture token set by a test would be replaced by the

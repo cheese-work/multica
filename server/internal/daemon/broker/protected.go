@@ -161,7 +161,7 @@ func (b *Broker) checkProtected(ctx context.Context, work, defRef, sha string, p
 					if exempt != nil && exempt(q) {
 						break
 					}
-					return http.StatusForbidden, fmt.Errorf("change to protected path %q (policy %q)", p, pat)
+					return http.StatusForbidden, fmt.Errorf("change to protected path %q (policy %q); to push this branch and commit once, propose issue.protected_path.allow_once so the owner can click Allow once on a decision card, or have an owner update Settings > Guards > Protected Paths", p, pat)
 				}
 			}
 		}
