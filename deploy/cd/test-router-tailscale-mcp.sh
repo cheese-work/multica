@@ -63,7 +63,16 @@ container=""
 nginx_pid_file=""
 api_port=8081
 web_port=3000
-if [[ -n "$nginx_bin" ]]; then api_port=28081; web_port=23000; fi
+# Container mode keeps the template's in-container /tmp paths; only a local
+# nginx binary needs host paths and non-conflicting ports.
+pid_path=/tmp/router-nginx.pid
+error_log_path=/tmp/router-error.log
+if [[ -n "$nginx_bin" ]]; then
+  api_port=28081
+  web_port=23000
+  pid_path="$work_dir/nginx.pid"
+  error_log_path="$work_dir/error.log"
+fi
 cleanup() {
   if [[ -n "$container" ]]; then
     "$runtime" rm -f "$container" >/dev/null 2>&1 || true
@@ -91,8 +100,8 @@ stub_conf="$work_dir/nginx.conf"
   -e 's#access_log /var/log/nginx/access.log search_privacy;#access_log off;#' \
   -e "s#listen 127.0.0.1:8081;#listen 127.0.0.1:${api_port};#" \
   -e "s#listen 127.0.0.1:3000;#listen 127.0.0.1:${web_port};#" \
-  -e "s#^pid /tmp/router-nginx.pid;#pid $work_dir/nginx.pid;#" \
-  -e "s#^error_log /tmp/router-error.log info;#error_log $work_dir/error.log info;#" \
+  -e "s#^pid /tmp/router-nginx.pid;#pid ${pid_path};#" \
+  -e "s#^error_log /tmp/router-error.log info;#error_log ${error_log_path} info;#" \
   >"$stub_conf"
 # Append the stub servers inside http{}: drop the final closing brace.
 python3 -I - "$stub_conf" <<'PY'
@@ -179,7 +188,7 @@ expect "$api_port" "$api_host" POST /oauth/revoke    proxied-backend
 
 # Wrong Host (public origins, web port, bare tailnet name, other tailnet host).
 for host in "$web_host" "tailnet-node.example.ts.net" "multica.example.com" \
-            "api.multica.ai" "other.taila6fa8a.ts.net:19444" "localhost:8081"; do
+            "api.multica.ai" "other.example.ts.net:19444" "localhost:8081"; do
   for path in /w/acme/mcp /.well-known/oauth-protected-resource \
               /oauth/authorize /oauth/register /oauth/token /oauth/revoke; do
     expect "$api_port" "$host" GET "$path" denied
