@@ -183,6 +183,10 @@ entries:
       - packages/views/docs/components/docs-intro.tsx
       - packages/views/docs/components/move-dialog.tsx
     state: upstream
+  - screen: upstream-cli-authorize
+    paths:
+      - apps/web/app/cli/authorize/page.tsx
+    state: upstream
   - screen: upstream-mcp-oauth-consent
     paths:
       - apps/web/app/oauth/authorize/page.tsx
@@ -201,6 +205,11 @@ entries:
   - screen: upstream-apps
     paths:
       - apps/web/app/apps/return/page.tsx
+      - packages/views/apps/components/account-row.tsx
+      - packages/views/apps/components/app-accounts-card.tsx
+      - packages/views/apps/components/app-agents-card.tsx
+      - packages/views/apps/components/app-capabilities-card.tsx
+      - packages/views/apps/components/app-detail-page.tsx
       - packages/views/apps/components/directory-card.tsx
       - packages/views/apps/components/disconnect-account-dialog.tsx
     state: upstream

@@ -236,7 +236,9 @@ func (h *Handler) moveIssueOnEdgeTxWithRecovery(ctx context.Context, q *db.Queri
 		if err := service.StopGate(ctx, q, updated.ID); errors.As(err, &notConfirmed) {
 			return edgeMove{}, err
 		}
-		if !trigger.WorkflowHandoff {
+		// An agent step run is inserted by EnqueueIssueRunInTx, which a stale run
+		// would block; only a squad stage handoff keeps its earlier runs.
+		if trigger.AssigneeType == "agent" || !trigger.WorkflowHandoff {
 			staleAfter, err := th.TaskService.CancelStaleStepRunsInTx(ctx, q, updated, trigger.AgentID)
 			if err != nil {
 				return edgeMove{}, err

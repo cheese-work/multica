@@ -64,7 +64,7 @@ const (
 	// avoiding premature kills and cold 190-290k-token retries during transient
 	// provider reconnects while truly wedged cold turns stay at 60s (CHE-11937).
 	defaultCodexFirstTurnReconnectNoProgressTimeout = 120 * time.Second
-	defaultCodexHandshakeTimeout           = 30 * time.Second
+	defaultCodexHandshakeTimeout                    = 30 * time.Second
 	// defaultCodexTurnInterruptTimeout gives app-server a short, bounded window to
 	// finish an interrupted turn and report its final token usage before the
 	// process is torn down. This mirrors the native Codex stop flow without

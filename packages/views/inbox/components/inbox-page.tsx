@@ -13,8 +13,6 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { ApiError, errorCode } from "@multica/core/api";
 import { useWorkspacePaths } from "@multica/core/paths";
-import { useModalStore } from "@multica/core/modals";
-import { useIssueDraftStore } from "@multica/core/issues/stores/draft-store";
 import { cachedIssueRouteRef } from "@multica/core/issues/canonical-id";
 import { useInboxSelectionStore, type LastInboxCleared } from "@multica/core/inbox/selection-store";
 import { inboxRowKey, nextInboxRow } from "@multica/core/inbox/open-row";
@@ -47,12 +45,15 @@ import {
   useInboxFilterStore,
   type InboxAgentFilter,
 } from "@multica/core/inbox/filter-store";
-import { useInboxBarStore } from "@multica/core/inbox/bar-store";
 
 import { IssueDetail } from "../../issues/components/issue-detail-lazy";
 import type { IssueDetailInboxHost } from "../../issues/components/issue-detail";
 import { issueHighlightMementoKey } from "../../issues/components/issue-highlight-key";
-import { IssueInboxBar } from "../../issues/actions/issue-inbox-actions";
+import {
+  IssueInboxBar,
+  IssueInboxGuestMoreMenu,
+  IssueInboxMoreMenuItems,
+} from "../../issues/actions/issue-inbox-actions";
 import { ActionShortcutKeycaps } from "../../common/shortcut-keycaps";
 import { useRegisterCommandBarContext } from "../../search/register-context";
 import { IssuePeekHost } from "../../issues/components/issue-peek";
@@ -102,7 +103,7 @@ import { InboxContextMenuProvider } from "./inbox-context-menu";
 import { useInboxUnsubscribable, useUnsubscribeArchive } from "./use-unsubscribe-archive";
 import { inboxTabFromParam, inboxTabHref, type InboxTab, type InboxView } from "./inbox-view";
 import { InboxTabs } from "./inbox-tabs";
-import { InboxArchivedBar, InboxBarVisibility } from "./inbox-bar";
+import { InboxArchivedBar } from "./inbox-bar";
 import { SnoozedInboxList } from "./snoozed-inbox-list";
 import { useArchivedInboxRows, useInboxTabPrefetch, useSnoozedInboxRows } from "./use-inbox-tab-rows";
 import { useTypeLabels } from "./inbox-detail-label";
@@ -117,9 +118,9 @@ import {
 import { AutopilotQuotaNotice } from "./autopilot-quota-notice";
 import { AppCallQuotaNotice } from "./app-call-quota-notice";
 import { QuickCreateFailedNotice, QuickCreateResubmitButton } from "./quick-create-failed-notice";
+import { openQuickCreateFullForm } from "./quick-create-recovery";
 import { InboxEmptyState } from "./inbox-empty-state";
 import { InboxKeptActions, useKeptInboxRowText } from "./inbox-kept-actions";
-import { InboxSettledMoreMenu } from "./inbox-more-menu";
 import { inboxListLoad, useFilteredInboxRows } from "./use-filtered-inbox-rows";
 import { useKeptOpenInboxRow } from "./use-kept-open-inbox-row";
 import { useAutoArchiveCause } from "./use-auto-archive-cause";
@@ -493,7 +494,6 @@ export function InboxPage() {
   const archiveBatchWithUndo = useArchiveInboxBatchWithUndo();
   const restoreInbox = useRestoreInbox();
   const keptText = useKeptInboxRowText(wsId);
-  const barVisible = useInboxBarStore((s) => s.visible);
   const { categoryOf } = useIssueStatuses(wsId);
   const markAllReadMutation = useMarkAllInboxRead();
   const archiveAllMutation = useArchiveAllInbox();
@@ -1071,6 +1071,22 @@ export function InboxPage() {
     </>
   );
 
+  // A notification without an issue that left the Inbox on its own: say so
+  // in the header, with the way back and the way on. An issue's header group
+  // does this for an issue's notification.
+  const keptStatus = settledNotice ? keptText.status(settledNotice, settledCause) : null;
+  const keptNotice =
+    settledNotice && keptStatus && detailItem && inboxRowKey(detailItem) === settledNotice.key ? (
+      <InboxKeptActions
+        label={keptStatus.label}
+        hint={keptStatus.hint}
+        undoLabel={keptStatus.undo}
+        onUndo={() => void restoreInbox(settledNotice.item.id, { quiet: true })}
+        next={nextInboxRow(listedItems, settledNotice.key)}
+        onNext={() => advanceSelectionPast(settledNotice.item.id, listedItems)}
+      />
+    ) : null;
+
   // Compact widths only: the detail fills the screen there, and its leading
   // slot is the nav trigger, as on every other page. The nav sheet holds the
   // Work panel's Inbox section with the open row lit, so that is the way to
@@ -1079,48 +1095,42 @@ export function InboxPage() {
   // own header; the states drawn here (a notification with no issue, and a
   // crashed detail) need this one or they strand the reader with no nav.
   const compactHeader = isCompact ? (
-    <PageHeader>
-      <h1 className="truncate text-body font-semibold">{tabLabel}</h1>
+    <PageHeader className="@container/issue-header">
+      <h1 className="min-w-0 flex-1 truncate text-body font-semibold">{tabLabel}</h1>
+      {keptNotice}
     </PageHeader>
   ) : null;
-
-  // A notification without an issue that left the Inbox on its own: say so
-  // in a group floating over it, with the way back and the way on. An issue's
-  // group does this for an issue's notification.
-  const keptStatus = settledNotice ? keptText.status(settledNotice, settledCause) : null;
-  const keptNotice =
-    settledNotice && keptStatus && detailItem && inboxRowKey(detailItem) === settledNotice.key ? (
-      <div className="@container/inbox-bar pointer-events-none absolute inset-x-0 bottom-6 z-10 flex justify-center px-6 max-md:above-chat-launcher">
-        <InboxBarVisibility hidden={!barVisible}>
-          <InboxKeptActions
-            label={keptStatus.label}
-            hint={keptStatus.hint}
-            undoLabel={keptStatus.undo}
-            onUndo={() => void restoreInbox(settledNotice.item.id, { quiet: true })}
-            next={nextInboxRow(listedItems, settledNotice.key)}
-            onNext={() => advanceSelectionPast(settledNotice.item.id, listedItems)}
-          />
-        </InboxBarVisibility>
-      </div>
-    ) : null;
 
   // The issue the detail shows: the open notification's, or on the Snoozed
   // tab the snoozed issue itself.
   const detailIssueId = isSnoozedView ? detailKey || null : (detailItem?.issue_id ?? null);
   const inboxHost = (issueId: string): IssueDetailInboxHost => ({
     item: tab === "inbox" ? (detailItem ?? undefined) : undefined,
-    barHidden: !barVisible,
-    bar: (issueActions) => (
-      <InboxBarVisibility hidden={!barVisible}>
-        {isArchivedView && detailItem ? (
-          <InboxArchivedBar
-            onRestore={() => handleUnarchive(detailItem.id)}
-            more={<InboxSettledMoreMenu issueId={issueId} />}
-          />
-        ) : (
-          <IssueInboxBar issueId={issueId} issueActions={issueActions} movingOn={detailSwapping} isSnoozedView={isSnoozedView} />
-        )}
-      </InboxBarVisibility>
+    bar: (controls) =>
+      isArchivedView && detailItem ? (
+        <InboxArchivedBar onRestore={() => handleUnarchive(detailItem.id)} />
+      ) : (
+        <IssueInboxBar
+          issueId={issueId}
+          movingOn={detailSwapping}
+          isSnoozedView={isSnoozedView}
+          onOpenMoreMenu={controls?.openMoreMenu}
+          registerUnsubscribeShortcut={!controls?.guest}
+        />
+      ),
+    menuItems: () => (
+      <IssueInboxMoreMenuItems
+        issueId={issueId}
+        isSnoozedView={isSnoozedView}
+        isArchivedView={isArchivedView}
+      />
+    ),
+    guestMoreMenu: () => (
+      <IssueInboxGuestMoreMenu
+        issueId={issueId}
+        isSnoozedView={isSnoozedView}
+        isArchivedView={isArchivedView}
+      />
     ),
   });
 
@@ -1183,13 +1193,13 @@ export function InboxPage() {
   ) : detailItem ? (
     <>
     {!isCompact && (
-      <PageHeader>
-        <h1 className="min-w-0 truncate text-body font-semibold">
+      <PageHeader className="@container/issue-header">
+        <h1 className="min-w-0 flex-1 truncate text-body font-semibold">
           {typeLabels[detailItem.type]}
         </h1>
+        {keptNotice}
       </PageHeader>
     )}
-    {keptNotice}
     <div key={detailItem.id} className="animate-inbox-enter-fade min-h-0 flex-1 overflow-y-auto p-6">
       <h2 className="text-title font-semibold">
         {isQuotaNotice(detailItem.type)
@@ -1298,19 +1308,11 @@ export function InboxPage() {
             size="sm"
             variant={detailItem.type === "quick_create_failed" ? "outline" : undefined}
             onClick={() => {
-              // Seed the legacy advanced form with the original prompt so the
-              // user can recover their input in the full editor instead of
-              // retyping. The agent picker hint becomes the assignee
-              // candidate (still editable).
-              const prompt = detailItem.details?.original_prompt ?? "";
-              const agentId = detailItem.details?.agent_id;
-              useIssueDraftStore.getState().setManual({
-                description: prompt,
-                ...(agentId
-                  ? { assigneeType: "agent" as const, assigneeId: agentId }
-                  : {}),
-              });
-              useModalStore.getState().open("create-issue");
+              // Open the full form in an isolated draft seeded with the
+              // original request (prompt, agent or squad, project, parent,
+              // priority, due date, attachments) so recovery neither loses
+              // those fields nor overwrites an unsent draft (#12639).
+              void openQuickCreateFullForm(detailItem);
             }}
           >
             {t(($) => $.detail.edit_advanced)}

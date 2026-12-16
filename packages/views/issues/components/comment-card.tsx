@@ -62,8 +62,8 @@ import { commentWriteErrorMessage } from "../comment-write-error";
 import { CommentsFoldBar } from "./resolved-thread-bar";
 import { projectCommentThread, type CommentThreadRow } from "./comment-thread-rows";
 import { RevisionConflictCompare } from "./revision-conflict-compare";
-import { InlineCommentRun, PlacedInlineCommentRun, useInlineCommentRunState, type InlineCommentRunState } from "./inline-comment-run";
-import { EMPTY_COMMENT_RUNS, isRunFailureNotice, showCommentRunInHeader, type CommentRun, type ThreadRunSlot } from "./comment-runs";
+import { CommentRunLogButton, InlineCommentRun, PlacedInlineCommentRun, useInlineCommentRunState, type InlineCommentRunState } from "./inline-comment-run";
+import { EMPTY_COMMENT_RUNS, isRunFailureNotice, showCommentRunInHeader, type CommentRun, type CommentRunLog, type ThreadRunSlot } from "./comment-runs";
 import { descriptionPreview } from "./description-preview";
 import { useCommentAnnotations } from "./use-comment-annotations";
 import { AttachmentList } from "./attachment-list";
@@ -134,6 +134,7 @@ interface CommentCardProps {
   issueId: string;
   replyScrollParent?: HTMLElement | null;
   runs?: CommentRun[];
+  earlierLogs?: ReadonlyMap<string, CommentRunLog>;
   runViewState?: InlineCommentRunState;
   enteringRunIds?: ReadonlySet<string>;
   entry: TimelineEntry;
@@ -1449,6 +1450,7 @@ function CommentCardImpl({
   issueId,
   replyScrollParent,
   runs = EMPTY_COMMENT_RUNS,
+  earlierLogs,
   runViewState,
   enteringRunIds,
   entry,
@@ -1640,6 +1642,15 @@ function CommentCardImpl({
     .map((run) => <PlacedInlineCommentRun key={run.task.id} run={run} presentation={presentation}
       viewState={run.commentId === entry.id ? runViewState : undefined} replacesFailureNotice={run === noticeRun} />);
 
+  const renderRunHeader = (commentId: string, slotRuns?: readonly CommentRun[]) => {
+    const log = earlierLogs?.get(commentId);
+    if (log) return <CommentRunLogButton run={log} earlierOutput />;
+    // A published reply's runs are deduplicated onto its own slot.
+    if (slotRuns) return slotRuns.filter((run) => showCommentRunInHeader(run))
+      .map((run) => <InlineCommentRun key={run.task.id} run={run} presentation="header" />);
+    return renderRuns(commentId, "header");
+  };
+
   // A run slot renders the run's latest comment, or its activity until it
   // posts one. Under `virtualRow` only the row that owns the slot renders it.
   const renderThreadRow = (row: TimelineEntry | ThreadRunSlot, managedAnchor = false) => {
@@ -1702,8 +1713,7 @@ function CommentCardImpl({
           // visible comment": one body, deduplicated controls,
           // ordered by task created_at/id) — never re-render the
           // body per run the way anchor-recursion used to.
-          runHeader={slot.runs.filter((run) => showCommentRunInHeader(run))
-            .map((run) => <InlineCommentRun key={run.task.id} run={run} presentation="header" />)}
+          runHeader={renderRunHeader(slot.comment.id, slot.runs)}
           runMetadata={slot.runs.filter((run) => !showCommentRunInHeader(run))
             .map((run) => <InlineCommentRun key={run.task.id} run={run} />)}
           currentUserId={currentUserId}
@@ -1921,7 +1931,7 @@ function CommentCardImpl({
                   <PinnedMarker entry={entry} />
 
                   <SteerBadge issueId={issueId} entry={entry} />
-                  {renderRuns(entry.id, "header")}
+                  {renderRunHeader(entry.id)}
                   {shown.actorType === "agent" && entry.source_task_id && (
                     <WakeupSourceChip issueId={issueId} taskId={entry.source_task_id} />
                   )}
@@ -2247,7 +2257,7 @@ function CommentCardImpl({
                     <CommentRow
                       issueId={issueId}
                       entry={resolutionReply}
-                      runHeader={renderRuns(resolutionReply.id, "header")}
+                      runHeader={renderRunHeader(resolutionReply.id)}
                       runMetadata={renderRuns(resolutionReply.id)}
                       currentUserId={currentUserId}
                       canModerate={canModerate}

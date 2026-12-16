@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 // write opens a pending change, as the real server does: the fake applies it to
 // the stored policy only when the test's owner "signs" (outcome "sign").
 type fakePolicyServer struct {
+	mu       sync.Mutex // the server handles polls and a cancel on separate goroutines
 	policies map[string][]string
 	calls    []string
 	deny     int    // when set, opening a change answers with this status
@@ -55,6 +57,8 @@ func newFakePolicyServer(t *testing.T, stored map[string][]string) *fakePolicySe
 	}
 	const root = "/api/workspaces/ws-1"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
 		f.calls = append(f.calls, r.Method+" "+r.URL.Path)
 		path := strings.TrimPrefix(r.URL.Path, root)
 		switch {

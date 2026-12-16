@@ -40,11 +40,13 @@ function contentRoot(node: Node): HTMLElement | null {
  * Browsers end a triple-click on the next block and a drag in padding or a gutter, so an endpoint
  * outside every root is clamped to the root edge; a selection touching two roots has no owner.
  */
-function clampToRoot(card: HTMLElement, range: Range): { root: HTMLElement; range: Range } | null {
+function clampToRoot(card: HTMLElement, range: Range, editable: boolean): { root: HTMLElement; range: Range } | null {
   const roots = Array.from(card.querySelectorAll<HTMLElement>("[data-comment-content]"))
     .filter((node) => node.closest("[data-annotation-thread]") === card && range.intersectsNode(node));
   const startRoot = contentRoot(range.startContainer);
   const endRoot = contentRoot(range.endContainer);
+  // An editable source owns only a selection that starts and ends inside it.
+  if (editable && (!startRoot || !endRoot)) return null;
   const root = startRoot ?? endRoot ?? (roots.length === 1 ? roots[0]! : null);
   // An endpoint inside another comment, in this card or any other, has no single owner.
   if (!root || (startRoot && startRoot !== root) || (endRoot && endRoot !== root) ||
@@ -57,7 +59,7 @@ function clampToRoot(card: HTMLElement, range: Range): { root: HTMLElement; rang
 
 export function captureCommentSelection(card: HTMLElement, selection: Selection | null, editable = false) {
   if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return null;
-  const owned = clampToRoot(card, selection.getRangeAt(0));
+  const owned = clampToRoot(card, selection.getRangeAt(0), editable);
   if (!owned) return null;
   const { root, range } = owned;
   const { text, nodes } = indexCommentText(root, editable);
@@ -68,12 +70,15 @@ export function captureCommentSelection(card: HTMLElement, selection: Selection 
   const start = first.start + (range.startContainer === first.node ? range.startOffset : 0);
   const end = last.start + (range.endContainer === last.node ? range.endOffset : last.node.length);
   if (!text.slice(start, end).trim()) return null;
+  // An end clamped to the root edge anchors on the last selected text node.
+  const anchor = range.cloneRange();
+  if (range.endContainer === root) anchor.setEnd(last.node, last.node.length);
   return {
     sourceCommentId: root.dataset.commentContent!,
     quote: text.slice(start, end), start,
     prefix: text.slice(Math.max(0, start - 32), start),
     suffix: text.slice(end, end + 32),
-    range: range.cloneRange(), root,
+    range: anchor, root,
   };
 }
 

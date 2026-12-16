@@ -116,7 +116,6 @@ export type {
   RuntimeRateLimits,
   RuntimeRateLimitsResponse,
   RuntimeUsageByAgent,
-  RuntimeUsageByHour,
   DashboardUsageDaily,
   DashboardUsageByAgent,
   DashboardUsageBySquad,
@@ -183,7 +182,6 @@ export type {
   PluginHookResult,
   PluginInvocation,
   PluginMCPTool,
-  PluginTokenIssue,
 } from "./plugin";
 export type { InboxItem, InboxSeverity, InboxItemType, InboxWorkspaceUnread, ArchivedInboxPage, ArchivedInboxFacets, SnoozedInboxIssue } from "./inbox";
 export type {
@@ -367,7 +365,6 @@ export type {
 } from "./lark";
 export type {
   ComposioToolkit,
-  ComposioConnection,
   ComposioConnectInitResponse,
 } from "./composio";
 export type {
@@ -377,6 +374,14 @@ export type {
   AppActionPolicy,
   AppCatalogMode,
   AppConnection,
+  AppConnectionMetadata,
+  LarkDomainPreset,
+  LarkExistingAppInfo,
+  LarkDomainsResponse,
+  LarkRegisterBeginResponse,
+  LarkRegisterPollResponse,
+  LarkAuthBeginResponse,
+  LarkAuthPollResponse,
   AgentApp,
   AppsOverview,
   AppCatalogEntry,
