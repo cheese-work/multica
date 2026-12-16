@@ -47,10 +47,10 @@ import {
 } from "../runtimes/schema";
 import { AffectedMachinesSchema, EMPTY_AFFECTED_MACHINES } from "../runtimes/affected-machines";
 import type { ProviderBreaker } from "../types/provider-breaker";
-import type { GuardDecision, GuardDecisionFilters, GuardStats } from "../types/guard";
+import type { GuardDecision, GuardDecisionFilters, GuardStats, ProtectedPathException, ProtectedPathPolicy } from "../types/guard";
 import type { GitHubRateLimitResume, IssueWakeup, IssueWakeupInput, IssueWakeupSummaryRow, PausedWakeup, SystemWakeup, WakeupRun, WorkspaceSystemWakeup } from "../types/issue-wakeup";
 import type { WorkspaceWakeupPage, WorkspaceWakeupFilters, WakeupDefinition, WakeupDefinitionConfig, WakeupDefinitionList, WakeupDefinitionScope, WakeupEffectiveRule } from "../types/issue-wakeup";
-import { GuardDecisionListSchema, GuardStatsSchema, ProviderBreakerListSchema, WorkspaceWakeupPageSchema, IssueWakeupSchema, IssueWakeupSummaryRowSchema, GitHubRateLimitResumeListSchema, PausedWakeupSchema, SystemWakeupSchema, WakeupRunSchema, WorkspaceSystemWakeupSchema, WakeupDefinitionSchema, WakeupDefinitionListSchema, WakeupEffectiveRuleSchema } from "./schemas";
+import { GuardDecisionListSchema, GuardStatsSchema, ProtectedPathExceptionListSchema, ProtectedPathPolicyListSchema, ProviderBreakerListSchema, WorkspaceWakeupPageSchema, IssueWakeupSchema, IssueWakeupSummaryRowSchema, GitHubRateLimitResumeListSchema, PausedWakeupSchema, SystemWakeupSchema, WakeupRunSchema, WorkspaceSystemWakeupSchema, WakeupDefinitionSchema, WakeupDefinitionListSchema, WakeupEffectiveRuleSchema } from "./schemas";
 import { archivedInboxQuery, type ArchivedInboxFilters } from "../inbox/filters";
 import type { ArchivedInboxPage, ArchivedInboxFacets } from "../types/inbox";
 import { parseRunBudget, parseRunBudgetActionResponse, type RunBudgetActionResponse } from "../run-budget/schema";
@@ -2209,6 +2209,48 @@ export class ApiClient {
     const parsed = parseWithFallback<GuardStats | null>(raw, GuardStatsSchema, null, { endpoint: "GET /api/guard/stats" });
     if (!parsed) throw new Error("Could not load guard stats");
     return parsed;
+  }
+
+  /** Every stored protected-path policy plus the effective `default`. Owner and admin only. */
+  async listProtectedPathPolicies(workspaceId: string): Promise<ProtectedPathPolicy[]> {
+    const path = `/api/workspaces/${encodeURIComponent(workspaceId)}/protected-path-policies`;
+    const raw = await this.fetch<unknown>(path);
+    const parsed = parseWithFallback<{ policies: ProtectedPathPolicy[] } | null>(raw, ProtectedPathPolicyListSchema, null, { endpoint: `GET ${path}` });
+    if (!parsed) throw new Error("Could not load protected-path policies");
+    return parsed.policies;
+  }
+
+  private protectedPathPolicyPath(workspaceId: string, name: string): string {
+    return `/api/workspaces/${encodeURIComponent(workspaceId)}/protected-path-policies/${encodeURIComponent(name)}`;
+  }
+
+  /** Opens the owner's passkey challenge over one write: a replace (`patterns`) or a delete. A stale `base_sha256` is a 409 `ApiError`. */
+  challengeProtectedPathPolicy(workspaceId: string, name: string, input: { patterns?: string[]; delete?: boolean; base_sha256: string }): Promise<PasskeyChallenge> {
+    return this.passkeyPost(`${this.protectedPathPolicyPath(workspaceId, name)}/challenge`, PasskeyChallengeSchema, input);
+  }
+
+  /** Replaces one policy with exactly these 1 to 64 patterns, once the owner signed that change. Owner only. */
+  async setProtectedPathPolicy(workspaceId: string, name: string, input: { patterns: string[]; base_sha256: string; assertion: PasskeyAssertionEnvelope }): Promise<void> {
+    await this.fetch(this.protectedPathPolicyPath(workspaceId, name), { method: "PUT", body: JSON.stringify(input) });
+  }
+
+  /** Deletes the stored row, once the owner signed it; the name then serves the built-in policy again. */
+  async deleteProtectedPathPolicy(workspaceId: string, name: string, input: { base_sha256: string; assertion: PasskeyAssertionEnvelope }): Promise<void> {
+    await this.fetch(this.protectedPathPolicyPath(workspaceId, name), { method: "DELETE", body: JSON.stringify(input) });
+  }
+
+  /** Live one-time protected-path exceptions of the workspace. Owner and admin only. */
+  async listProtectedPathExceptions(workspaceId: string): Promise<ProtectedPathException[]> {
+    const path = `/api/workspaces/${encodeURIComponent(workspaceId)}/protected-path-grants`;
+    const raw = await this.fetch<unknown>(path);
+    const parsed = parseWithFallback<{ exceptions: ProtectedPathException[] } | null>(raw, ProtectedPathExceptionListSchema, null, { endpoint: `GET ${path}` });
+    if (!parsed) throw new Error("Could not load protected-path exceptions");
+    return parsed.exceptions;
+  }
+
+  /** Ends one exception at once; the next push by that run is refused again. */
+  async revokeProtectedPathException(issueId: string, grantId: string): Promise<void> {
+    await this.fetch(`/api/issues/${encodeURIComponent(issueId)}/protected-path-grants/${encodeURIComponent(grantId)}`, { method: "DELETE" });
   }
 
   /** The stored guard policy and its digest. An edit names the digest as its base. */

@@ -12688,7 +12688,11 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 	// This counter intentionally starts at the narrower provider-session
 	// boundary, not at the earlier server-side StartTask transition.
 	d.runningTasks.Add(1)
-	defer d.runningTasks.Add(-1)
+	d.noteRunningChanged()
+	defer func() {
+		d.runningTasks.Add(-1)
+		d.noteRunningChanged()
+	}()
 	phaseRecorder.Mark(taskPhaseRuntimeStarted)
 	outputObserver := taskOutputObserverFromContext(ctx)
 	outputObserver.begin()

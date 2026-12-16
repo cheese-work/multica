@@ -938,7 +938,9 @@
     "commented": "a commenté",
     "commented_preview": "a commenté : {{preview}}",
     "replied": "a répondu",
-    "replied_preview": "a répondu : {{preview}}"
+    "replied_preview": "a répondu : {{preview}}",
+    "wip_parked": "a été mis en attente par expiration",
+    "wip_parked_from": "mis en attente par expiration (était {{from}})"
   },
   "comment": {
     "show_full": "Afficher le commentaire complet",
@@ -2646,5 +2648,23 @@
     "project_updated": "Projet mis à jour",
     "issue_moved": "Tâche déplacée",
     "issue_updated": "Tâche mise à jour"
+  },
+  "wip": {
+    "chip": "WIP {{used}}/{{limit}}",
+    "chip_title": "{{used}} places de tickets démarrés utilisées sur {{limit}}",
+    "held_owner": "Retenu : WIP du responsable plein ({{used}}/{{limit}}) depuis {{time}}",
+    "held_owner_unnumbered": "Retenu : WIP du responsable plein depuis {{time}}",
+    "held_project": "Retenu : WIP du projet plein ({{used}}/{{limit}}) depuis {{time}}",
+    "held_project_unnumbered": "Retenu : WIP du projet plein depuis {{time}}",
+    "parked_badge": "Mis en attente par expiration",
+    "parked_detail": "Remis dans l'À planifier depuis {{from}} : inactif depuis {{idle}} (limite {{hours}} h). La reprise le redémarre et compte dans la limite du responsable.",
+    "parked_detail_short": "Remis dans l'À planifier depuis {{from}}. La reprise le redémarre et compte dans la limite du responsable.",
+    "resume": "Reprendre",
+    "resume_done": "Ticket repris.",
+    "resume_wip_full": "Le responsable a atteint la limite de WIP. Terminez ou mettez en attente un ticket démarré, puis reprenez.",
+    "resume_not_parked": "Ce ticket n'est plus en attente.",
+    "resume_failed": "Impossible de reprendre le ticket.",
+    "filter_label": "Responsable WIP",
+    "filter_clear": "Tout responsable"
   }
 }

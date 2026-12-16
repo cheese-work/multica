@@ -911,7 +911,9 @@
     "commented": "コメントしました",
     "commented_preview": "コメントしました：{{preview}}",
     "replied": "返信しました",
-    "replied_preview": "返信しました：{{preview}}"
+    "replied_preview": "返信しました：{{preview}}",
+    "wip_parked": "を自動保留しました",
+    "wip_parked_from": "を自動保留しました（元: {{from}}）"
   },
   "comment": {
     "show_full": "コメント全文を表示",
@@ -2538,5 +2540,23 @@
     "project_updated": "プロジェクトを更新しました",
     "issue_moved": "イシューを移動しました",
     "issue_updated": "イシューを更新しました"
+  },
+  "wip": {
+    "chip": "WIP {{used}}/{{limit}}",
+    "chip_title": "着手済み Issue の枠 {{limit}} のうち {{used}} を使用中",
+    "held_owner": "保留中: 担当者の WIP が上限です（{{used}}/{{limit}}）・{{time}}から",
+    "held_owner_unnumbered": "保留中: 担当者の WIP が上限です・{{time}}から",
+    "held_project": "保留中: プロジェクトの WIP が上限です（{{used}}/{{limit}}）・{{time}}から",
+    "held_project_unnumbered": "保留中: プロジェクトの WIP が上限です・{{time}}から",
+    "parked_badge": "自動保留済み",
+    "parked_detail": "{{from}} からバックログに戻しました。{{idle}} から停滞（上限 {{hours}} 時間）。再開すると再び着手され、担当者の上限に数えられます。",
+    "parked_detail_short": "{{from}} からバックログに戻しました。再開すると再び着手され、担当者の上限に数えられます。",
+    "resume": "再開",
+    "resume_done": "Issue を再開しました。",
+    "resume_wip_full": "担当者は WIP 上限に達しています。着手済みの Issue を完了または保留してから再開してください。",
+    "resume_not_parked": "この Issue はもう保留されていません。",
+    "resume_failed": "Issue を再開できませんでした。",
+    "filter_label": "WIP 担当者",
+    "filter_clear": "すべての担当者"
   }
 }

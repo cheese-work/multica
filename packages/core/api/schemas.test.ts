@@ -3234,3 +3234,25 @@ describe("Issue requester compatibility", () => {
     expect(IssueSchema.parse({ ...baseIssue, requester_id: 42 }).requester_id).toBeUndefined();
   });
 });
+
+describe("Issue wip compatibility (CHE-13096)", () => {
+  const hold = { reason: "owner_wip_full", scope: "owner", since: "2026-12-15T01:00:00Z", limit: 3, in_flight: 3, task_id: "t-1", owner_id: "a-1" };
+  const parked = { parked_at: "2026-12-15T02:00:00Z", from: "in_progress", idle_since: "2026-12-14T01:00:00Z", ttl_hours: 24, owner_id: "a-1", activity_id: "act-1" };
+
+  it("keeps the stamp, hold and parked marker the server sends", () => {
+    const wip = { started_at: "2026-12-15T00:00:00Z", owner_id: "a-1", hold, parked };
+    expect(IssueSchema.parse({ ...baseIssue, wip }).wip).toEqual(wip);
+  });
+
+  it("treats an absent wip as not loaded, not as not started", () => {
+    expect(IssueSchema.parse(baseIssue).wip).toBeUndefined();
+  });
+
+  it("drops a malformed wip or marker without losing the issue", () => {
+    expect(IssueSchema.parse({ ...baseIssue, wip: "bad" }).wip).toBeUndefined();
+    const parsed = IssueSchema.parse({ ...baseIssue, wip: { started_at: null, owner_id: null, hold: { reason: 1 }, parked } });
+    expect(parsed.id).toBe(baseIssue.id);
+    expect(parsed.wip?.hold).toBeNull();
+    expect(parsed.wip?.parked).toEqual(parked);
+  });
+});

@@ -859,7 +859,9 @@
     "commented": "發表了評論",
     "commented_preview": "評論了：{{preview}}",
     "replied": "回覆了評論",
-    "replied_preview": "回覆了：{{preview}}"
+    "replied_preview": "回覆了：{{preview}}",
+    "wip_parked": "被衰減擱置",
+    "wip_parked_from": "被衰減擱置（原狀態：{{from}}）"
   },
   "comment": {
     "show_full": "顯示完整評論",
@@ -2538,5 +2540,23 @@
     "project_updated": "專案已更新",
     "issue_moved": "任務已移動",
     "issue_updated": "任務已更新"
+  },
+  "wip": {
+    "chip": "WIP {{used}}/{{limit}}",
+    "chip_title": "已開始事項的 {{limit}} 個名額中已用 {{used}} 個",
+    "held_owner": "已暫緩：負責人 WIP 已滿（{{used}}/{{limit}}），自 {{time}}",
+    "held_owner_unnumbered": "已暫緩：負責人 WIP 已滿，自 {{time}}",
+    "held_project": "已暫緩：專案 WIP 已滿（{{used}}/{{limit}}），自 {{time}}",
+    "held_project_unnumbered": "已暫緩：專案 WIP 已滿，自 {{time}}",
+    "parked_badge": "已被衰減擱置",
+    "parked_detail": "已從 {{from}} 退回待規劃：自 {{idle}} 起閒置（時限 {{hours}} 小時）。恢復會重新開始，並計入負責人的上限。",
+    "parked_detail_short": "已從 {{from}} 退回待規劃。恢復會重新開始，並計入負責人的上限。",
+    "resume": "恢復",
+    "resume_done": "事項已恢復。",
+    "resume_wip_full": "負責人已達 WIP 上限。請先完成或擱置一個已開始的事項，再恢復。",
+    "resume_not_parked": "此事項已不在擱置狀態。",
+    "resume_failed": "無法恢復該事項。",
+    "filter_label": "WIP 負責人",
+    "filter_clear": "任意負責人"
   }
 }

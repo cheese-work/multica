@@ -435,6 +435,16 @@ multica runtime breaker reset <provider>
 
 In the web app, **Settings → Provider breakers** shows the same state for every provider. Owners and admins see a **Reset** button behind a confirm dialog; other members see the state read-only.
 
+### Route-scoped breakers
+
+By default the breaker key is the provider (`anthropic`), so one failing route holds every agent on that provider. When one provider is reached through several routes (relay groups, gateways or base URLs), give each agent its route in `runtime_config`:
+
+```json
+{ "provider_route": "group-7" }
+```
+
+The value is a label or a base URL; scheme, credentials, query and fragment are dropped and the rest is lowercased. The breaker key becomes `<provider>@<route>` (for example `anthropic@group-7`). Tripping that breaker holds only agents on the same route. Agents with no `provider_route` keep the plain provider key, so existing breakers and holds are unchanged. `multica runtime breaker list` shows a ROUTE column, and `multica runtime breaker reset anthropic@group-7` resets one route. A route-scoped breaker is always verified by a canary task, not the gateway-wide provider probe, because a healthy gateway says nothing about one route.
+
 ## Workflow failover [#workflow-failover]
 
 While a provider's circuit breaker holds its runs, a workflow can still assign work to an agent on that provider, and the work waits for the breaker. Workflow failover is an opt-in workspace setting, `workflow_failover`, that hands automatic workflow assignments to a configured healthy agent instead. It is off by default. With the setting missing, disabled, malformed or without a route for the agent, assignment is unchanged.
