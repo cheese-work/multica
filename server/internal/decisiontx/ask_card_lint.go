@@ -116,6 +116,9 @@ func (ask Ask) CheckCard(mode, class string) (hints []string, err error) {
 	if boldLabels >= 0 && len(ask.Options) > 1 {
 		add(fmt.Sprintf("ask.options[%d].label", boldLabels), "option_leak", "bold on one label only marks the recommendation; bold every label or none")
 	}
+	if class == "product_direction" && ask.onlyAgentOwnableLifecycle() {
+		add("ask.decision", "agent_ownable_direction", "every option only keeps, closes, finishes, parks, waives or splits agent-owned work, which is not a product choice; do it and record it, or if a person must still pick, file class reversible with a default that names an option and an expiry of 168h")
+	}
 	if slices.Contains(escalationClasses, class) {
 		if label, ok := ask.defaultNamesOption(); ok {
 			add("ask.default_if_no_reply", "default_leak", fmt.Sprintf("names the option %q; for class %s the default is \"No action until you pick.\"", label, class))
@@ -131,6 +134,77 @@ func (ask Ask) CheckCard(mode, class string) (hints []string, err error) {
 		hints = append(hints, finding.Error())
 	}
 	return hints, nil
+}
+
+// lifecycleLabel matches an option label that is only a lifecycle or gate step
+// an agent owns under Standing Delivery Authorization: keep, close, finish,
+// park, waive, split, cancel, defer and their Vietnamese forms, alone or with a
+// filler that names the agent-owned object ("keep open", "close it", "split the
+// step"). A negation ("do not waive") counts. A verb on any other object ("keep
+// saved searches") is a product choice and does not match. Letters outside
+// ASCII break \b, so the label is anchored at both ends.
+var lifecycleLabel = regexp.MustCompile(`(?i)^(?:(?:do not|don't|not|no|please|không)\s+)?(?:keep|close|finish|park|waive|refuse|split|step[- ]?split|cancel|abandon|drop|defer|archive|leave|hold|pause|finali[sz]e|complete|giữ|đóng|hoàn tất|tạm dừng|hoãn|hủy|bỏ qua|chia)(?:\s+(?:the\s+|this\s+|that\s+|current\s+)?(?:it|this|that|them|open|closed|issue|pr|pull request|work|step|steps|one step|two steps|hold|waiver|as is|as-is|for now|later|lại|này|issue này))?[\s.!]*$`)
+
+// productChoice marks text that names a real product decision or a class a person keeps.
+var productChoice = regexp.MustCompile(`(?i)\b(?:pricing|price|plan tiers?|tier|ux|ui|layout|copy|brand\w*|feature|roadmap|positioning|naming|onboarding|user[- ]facing|product|direction|strategy|mobile|web)\b`)
+
+// agentNoun names agent-owned work or a gate.
+const agentNoun = `(?:issues?|sub-?issues?|prs?|pull[- ]requests?|briefs?|tickets?|tasks?|work|steps?|branch(?:es)?|gates?|waiv(?:e|es|ed|er|ers|ing)|red runs?|runs?|reviews?|checks?|stages?|workflows?|autopilots?|wakeups?|follow-?ups?|(?:CHE|MUL)-\d+)`
+
+// agentOwnedLabel is the positive evidence a label can give: the label names
+// agent-owned work or a gate. A bare "Keep" / "Drop" gives none.
+var agentOwnedLabel = regexp.MustCompile(`(?i)\b` + agentNoun + `\b|(?:^|[^\p{L}])(?:việc|bước)(?:$|[^\p{L}])`)
+
+// lifecycleVerb is a lifecycle or gate verb an agent owns.
+const lifecycleVerb = `(?:keep|close|finish|park|waive|refuse|split|cancel|abandon|drop|defer|archive|leave|hold|pause|finali[sz]e|complete|giữ|đóng|hoàn tất|tạm dừng|hoãn|hủy|bỏ qua|chia)`
+
+// firstLifecycleVerb finds the first lifecycle verb in the decision text.
+var firstLifecycleVerb = regexp.MustCompile(`(?i)(?:^|[^\p{L}])` + lifecycleVerb + `(?:$|[^\p{L}])`)
+
+// verbActsOnAgentWork matches text that starts at the first lifecycle verb and
+// shows the verb (or a chain such as "keep or cancel") acting on agent-owned
+// work: an optional determiner and up to two modifiers, then an agent noun.
+// "keep saved searches after they close a task" does not match: the first verb
+// acts on a product capability, and the task is only mentioned.
+var verbActsOnAgentWork = regexp.MustCompile(`(?i)^[^\p{L}]?` + lifecycleVerb + `(?:\s+(?:or|and|hay|hoặc)\s+` + lifecycleVerb + `)*(?:\s+(?:the|this|that|current|our|my|a|an))?(?:\s+[\p{L}-]+){0,2}?\s+` + agentNoun + `\b`)
+
+// actsOnAgentWork reports a decision whose first lifecycle verb acts on agent-owned work.
+func actsOnAgentWork(decision string) bool {
+	at := firstLifecycleVerb.FindStringIndex(decision)
+	if at == nil {
+		return false
+	}
+	rest := decision[at[0]:]
+	// Stop at the first sentence end: a later sentence is not the verb's object.
+	if end := strings.IndexAny(rest, "?.!\n"); end >= 0 {
+		rest = rest[:end]
+	}
+	return verbActsOnAgentWork.MatchString(rest)
+}
+
+// onlyAgentOwnableLifecycle reports a card whose every option label is a
+// lifecycle or gate step, whose decision or labels name an agent-owned subject,
+// and whose question and options name no product topic and none of the
+// escalation classes. A single other option makes it a choice.
+func (ask Ask) onlyAgentOwnableLifecycle() bool {
+	if len(ask.Options) < 2 {
+		return false
+	}
+	text := []string{ask.Decision}
+	var labels []string
+	for _, option := range ask.Options {
+		label := strings.TrimSpace(strings.Trim(norm.NFC.String(option.Label), "*_` "))
+		if !lifecycleLabel.MatchString(label) {
+			return false
+		}
+		text = append(text, option.Label, option.WhatHappens)
+		labels = append(labels, option.Label)
+	}
+	if !actsOnAgentWork(ask.Decision) && !agentOwnedLabel.MatchString(strings.Join(labels, "\n")) {
+		return false
+	}
+	joined := notIrreversible.ReplaceAllString(strings.Join(text, "\n"), " ")
+	return !productChoice.MatchString(joined) && !escalationClass.MatchString(joined)
 }
 
 // weak reports a con list whose every nonblank item is only the human's time or one more check.

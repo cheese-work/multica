@@ -45,8 +45,11 @@ func writeDecisionError(writer http.ResponseWriter, err error, operation string)
 	var coded decisionCodedRefusal
 	var refusal decisionIntentRefusal
 	var proofRefusal passkey.Refusal
+	var decidedRefusal decidedAskRefusal
 	if errors.As(err, &coded) {
 		writeErrorCode(writer, coded.status, coded.code, coded.message)
+	} else if errors.As(err, &decidedRefusal) {
+		writeDecidedAskRefusal(writer, decidedRefusal)
 	} else if errors.As(err, &refusal) {
 		writeError(writer, refusal.status, refusal.message)
 	} else if errors.As(err, &proofRefusal) {
