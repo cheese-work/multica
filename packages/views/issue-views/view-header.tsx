@@ -239,6 +239,8 @@ export function IssueViewHeader({
       storeApi.setState({
         ...seed.query,
         ...seed.display,
+        // A saved view never pins a WIP owner.
+        wipOwnerFilter: null,
         ...(base.kind !== "my"
           ? { assigneeTypeFilter: actorKindForViewVariant(activeView.scope_variant) }
           : {}),

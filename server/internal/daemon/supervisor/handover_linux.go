@@ -424,6 +424,8 @@ func (s *Supervisor) runHandover(ctx context.Context, active *workerProc, pt pen
 	s.candidate = nil
 	s.state = StateActive
 	s.mu.Unlock()
+	// Best effort: a drainer that misses this still stops on Shutdown.
+	_ = active.sess.sendEnvelope(MsgRetire, active.sess.epoch.Load(), nil)
 	return done(HandoverCompleted, "")
 }
 

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
+import { LAST_SLOT_INDEX, prefixProblem, slotIndex, slotName } from "./migration-slots.mjs";
 import { addedMigrations, checkMigrationPrefixes, collectMigrations } from "./migration-prefix-check.mjs";
 
 const pair = (number, name) => [
@@ -238,5 +239,99 @@ test("PR-only scanner runs in parallel and required backend-tests fails closed",
       const result = spawnSync("bash", ["-c", command], { env: { ...process.env, EXPECTED_RESULT: expected, MIGRATION_RESULT: actual } });
       assert.equal(result.status === 0, actual === expected, `${expected}/${actual}`);
     }
+  }
+});
+
+// CHE-12621: the 99zzzz slot family. The old pattern read only all-digit prefixes, so these files were
+// invisible and the numeric "next free" suggestion (max + 1) sorted before every slot.
+const slot = (name) => `server/migrations/${name}.up.sql`;
+
+test("a candidate on 99zzzz83 collides with a 99zzzz83 on main and moves to the next slot", () => {
+  const result = checkMigrationPrefixes({
+    files: [slot("99zzzz83_candidate")], main: [slot("99zzzz82_a"), slot("99zzzz83_taken")], pulls: [],
+  });
+  assert.deepEqual(result.collisions, ["99zzzz83_candidate collides with origin/main (99zzzz83_taken)"]);
+  assert.equal(result.nextFree, "99zzzz84");
+  assert.deepEqual(result.commands, ["git mv -- 'server/migrations/99zzzz83_candidate.up.sql' 'server/migrations/99zzzz84_candidate.up.sql'"]);
+});
+
+test("slot 99zzzz99 is a valid last slot of the two-digit range and the next free slot is 99zzzza0", () => {
+  const result = checkMigrationPrefixes({ files: [slot("99zzzz98_candidate")], main: [slot("99zzzz97_a")], pulls: [] });
+  assert.deepEqual(result.collisions, []);
+  assert.equal(result.nextFree, "99zzzz99");
+  const full = checkMigrationPrefixes({ files: [slot("99zzzz99_candidate")], main: [slot("99zzzz98_a")], pulls: [] });
+  assert.deepEqual(full.collisions, []);
+  assert.equal(full.nextFree, "99zzzza0");
+  assert.deepEqual(full.errors, []);
+});
+
+test("the first slot after the range, 99zzzza0, is accepted and a collision on 99zzzz99 renames into it", () => {
+  assert.deepEqual(checkMigrationPrefixes({ files: [slot("99zzzza0_candidate")], main: [slot("99zzzz99_a")], pulls: [] }).collisions, []);
+  const result = checkMigrationPrefixes({ files: [slot("99zzzz99_candidate")], main: [slot("99zzzz99_taken")], pulls: [] });
+  assert.equal(result.collisions.length, 1);
+  assert.deepEqual(result.commands, ["git mv -- 'server/migrations/99zzzz99_candidate.up.sql' 'server/migrations/99zzzza0_candidate.up.sql'"]);
+});
+
+test("a malformed slot key in the candidate is an error, not a silent pass", () => {
+  for (const bad of ["99zzzz9_short", "99zzzzA1_upper", "99zzzz100_long", "99zzzzaa_letters"]) {
+    const result = checkMigrationPrefixes({ files: [slot(bad)], main: [slot("99zzzz82_a")], pulls: [] });
+    assert.equal(result.errors.length, 1, bad);
+    assert.match(result.errors[0], new RegExp(`${bad}.*99zzzz`), bad);
+  }
+});
+
+test("a low number of free slots warns and still passes", () => {
+  const result = checkMigrationPrefixes({ files: [slot("99zzzzy0_candidate")], main: [slot("99zzzzx9_a")], pulls: [] });
+  assert.deepEqual(result.collisions, []);
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.warnings.length, 1);
+  assert.match(result.warnings[0], /19 slots? left|19 free/);
+  assert.equal(checkMigrationPrefixes({ files: [slot("99zzzz83_c")], main: [slot("99zzzz82_a")], pulls: [] }).warnings.length, 0);
+});
+
+test("when the range is used up a colliding candidate fails with a clear message and no rename command", () => {
+  const result = checkMigrationPrefixes({ files: [slot("99zzzzz9_candidate")], main: [slot("99zzzzz9_taken")], pulls: [] });
+  assert.equal(result.nextFree, null);
+  assert.deepEqual(result.commands, []);
+  assert.match(result.errors.join("\n"), /99zzzzz9.*exhausted|no free .*slot/i);
+});
+
+test("taking the last slot with no collision passes with a warning that none is left", () => {
+  const result = checkMigrationPrefixes({ files: [slot("99zzzzz9_candidate")], main: [slot("99zzzzz8_a")], pulls: [] });
+  assert.deepEqual(result.collisions, []);
+  assert.deepEqual(result.errors, []);
+  assert.match(result.warnings.join("\n"), /no free|0 slots?/i);
+});
+
+test("another open PR on a slot is a reservation", () => {
+  const result = checkMigrationPrefixes({
+    files: [slot("99zzzz83_candidate")], main: [slot("99zzzz82_a")], pulls: [{ number: 7, files: [slot("99zzzz83_other")] }],
+  });
+  assert.match(result.collisions[0], /PR #7 \(99zzzz83_other\)/);
+  assert.equal(result.nextFree, "99zzzz84");
+});
+
+test("a numeric-only tree keeps the numeric suggestion", () => {
+  assert.equal(checkMigrationPrefixes({ files: pair(692, "c"), main: pair(690, "m"), pulls: [] }).nextFree, 693);
+});
+
+// Shared slot rules (migration-slots.mjs); run by the same CI step as this file.
+test("slot indexes follow byte order across the two ranges", () => {
+  const names = Array.from({ length: LAST_SLOT_INDEX + 1 }, (_, i) => slotName(i));
+  assert.equal(names[0], "99zzzz00");
+  assert.equal(names[99], "99zzzz99");
+  assert.equal(names[100], "99zzzza0");
+  assert.equal(names[LAST_SLOT_INDEX], "99zzzzz9");
+  assert.deepEqual(names, [...names].sort());
+  names.forEach((name, i) => assert.equal(slotIndex(name), i));
+  assert.equal(slotName(LAST_SLOT_INDEX + 1), null);
+});
+
+test("malformed prefixes are named", () => {
+  for (const bad of ["99zzzz9", "99zzzz100", "99zzzzA1", "99zzzzaa", "99zzzz-1", "99ZZZZ82", "x1", ""]) {
+    assert.match(prefixProblem(bad) ?? "", /prefix/, bad);
+  }
+  for (const ok of ["001", "9999979", "999j", "99zzza1", "99zzzz82", "99zzzz99", "99zzzza0", "99zzzzz9"]) {
+    assert.equal(prefixProblem(ok), null, ok);
   }
 });

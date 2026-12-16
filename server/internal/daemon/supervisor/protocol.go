@@ -40,8 +40,11 @@ const (
 	MsgServiceResponse MessageType = "service_response"
 	MsgControlSignal   MessageType = "control_signal"
 	MsgShutdown        MessageType = "shutdown"
-	MsgCleanupAck      MessageType = "cleanup_ack"
-	MsgError           MessageType = "error"
+	// MsgRetire tells a worker that a successor committed: it is now a drainer
+	// and no longer owns the profile's registrations. It carries no reply.
+	MsgRetire     MessageType = "retire"
+	MsgCleanupAck MessageType = "cleanup_ack"
+	MsgError      MessageType = "error"
 )
 
 type Envelope struct {

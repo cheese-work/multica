@@ -2220,6 +2220,33 @@ const IssueAutopilotOriginSchema = z.lazy(() => z.object({
   webhook_event: z.string().optional(),
 }).loose());
 
+const IssueWipHoldSchema = z.object({
+  reason: z.string().catch(""),
+  scope: z.string().catch("owner"),
+  since: z.string(),
+  limit: z.number().optional().catch(undefined),
+  in_flight: z.number().optional().catch(undefined),
+  task_id: z.string().catch(""),
+  owner_id: z.string().nullable().catch(null),
+});
+
+const IssueWipParkedSchema = z.object({
+  parked_at: z.string(),
+  from: z.string().catch(""),
+  idle_since: z.string().nullable().catch(null),
+  ttl_hours: z.number().nullable().catch(null),
+  owner_id: z.string().nullable().catch(null),
+  activity_id: z.string().catch(""),
+});
+
+// A malformed hold or parked marker drops that marker, not the whole object.
+const IssueWipSchema = z.object({
+  started_at: z.string().nullable().catch(null),
+  owner_id: z.string().nullable().catch(null),
+  hold: IssueWipHoldSchema.nullable().catch(null),
+  parked: IssueWipParkedSchema.nullable().catch(null),
+});
+
 export const IssueSchema = z.lazy(() => z.object({
   blocked_count: z.number().int().nonnegative().optional().catch(undefined),
   blocked_by: z.array(IssueBlockerSchema).optional().catch(undefined),
@@ -2298,6 +2325,10 @@ export const IssueSchema = z.lazy(() => z.object({
   // Optional for compatibility with older self-hosted backends; a current
   // backend emits null until its historical backfill reaches the issue.
   last_activity_at: z.string().nullable().optional(),
+  // WIP stamp, hold and parked marker (CHE-13096). Additive: older backends and
+  // renderings that did not load it omit it, and a malformed value drops only
+  // itself, so the issue stays usable and the UI shows no WIP state.
+  wip: IssueWipSchema.optional().catch(undefined),
   // Detail-only and potentially large. A malformed additive field must not
   // erase an otherwise usable issue returned by a mixed-version server.
   source_context: IssueSourceContextSchema.optional().catch(undefined),
@@ -6290,6 +6321,35 @@ export const GuardStatsSchema = z.lazy(() => z.object({
     passes: guardCount,
     daily: z.array(GuardDayCountsSchema).nullish().transform((v) => v ?? []),
   })),
+}));
+// Protected-path policies (CHE-13047). A row with no name drops; an unknown
+// source reads as a stored policy so the editor never offers a reset it cannot do.
+export const ProtectedPathPolicySchema = z.lazy(() => z.object({
+  name: z.string(),
+  patterns: z.array(z.string()).nullish().transform((v) => v ?? []),
+  source: z.enum(["workspace", "initial"]).catch("workspace"),
+  updated_at: z.string().nullish().transform((v) => v ?? null),
+  // The version a passkey write names as its base (CHE-13171). Empty from a server that predates it.
+  sha256: z.string().catch(""),
+}));
+export const ProtectedPathPolicyListSchema = z.lazy(() => z.object({
+  policies: z.array(ProtectedPathPolicySchema).nullish().transform((v) => v ?? []),
+}));
+// One-time exceptions (CHE-13084). A row without id and issue_id cannot be revoked, so it fails the parse and the list shows its error state.
+export const ProtectedPathExceptionListSchema = z.lazy(() => z.object({
+  exceptions: z.array(z.object({
+    id: z.string(),
+    issue_id: z.string(),
+    name: z.string().catch("default"),
+    repo_id: z.string().catch(""),
+    branch: z.string().catch(""),
+    head_sha: z.string().catch(""),
+    paths: z.array(z.string()).nullish().transform((v) => v ?? []),
+    reason: z.string().catch(""),
+    expires_at: z.string().catch(""),
+    revoked_at: z.string().nullish().transform((v) => v ?? null),
+    active: z.boolean().catch(false),
+  })).nullish().transform((v) => v ?? []),
 }));
 export const GuardDecisionListSchema = z.lazy(() => z.object({
   decisions: z.array(z.object({

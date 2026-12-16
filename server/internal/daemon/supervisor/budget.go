@@ -35,7 +35,9 @@ type BudgetSnapshot struct {
 	ActiveNonDM        int
 	ReservedSlots      int
 	ReservedNonDM      int
-	ChargedBytes       int64
+	// Reservations counts claims sent to the server that have not settled.
+	Reservations int
+	ChargedBytes int64
 }
 
 type budgetReservationEntry struct {
@@ -379,6 +381,7 @@ func (b *AdmissionBudget) Snapshot() BudgetSnapshot {
 		ActiveNonDM:        activeNonDM,
 		ReservedSlots:      reservedSlots,
 		ReservedNonDM:      reservedNonDM,
+		Reservations:       len(b.reservations),
 		ChargedBytes:       b.charged,
 	}
 }

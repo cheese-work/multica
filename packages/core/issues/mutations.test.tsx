@@ -18,6 +18,7 @@ import {
   useDeleteComment,
   useDeleteIssue,
   useResolveComment,
+  useResumeWipParkedIssue,
   useToggleCommentReaction,
   useToggleIssueReaction,
   useUpdateComment,
@@ -2269,5 +2270,46 @@ describe("useCreateComment — optimistic pending comments, steer receipts & unm
     expect(
       qc.getQueryData<TimelineEntry[]>(issueKeys.timeline(ISSUE_ID))?.map((e) => e.id),
     ).toEqual(["comment-retried-1"]);
+  });
+});
+
+describe("useResumeWipParkedIssue (CHE-13096)", () => {
+  const issue = (wip: unknown) => ({ id: "i-1", status: "in_progress", wip }) as unknown as Issue;
+
+  it("puts the server's answer on the detail and refetches the agents' WIP counts", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const parked = issue({ started_at: null, owner_id: "a-1", hold: null, parked: { parked_at: "t" } });
+    const resumed = issue({ started_at: "2026-12-15T10:00:00Z", owner_id: "a-1", hold: null, parked: null });
+    qc.setQueryData(issueKeys.detail("ws-1", "i-1"), { ...parked, status: "backlog", title: "Keep me" });
+    const resumeWipParkedIssue = vi.fn().mockResolvedValue(resumed);
+    setApiInstance({ resumeWipParkedIssue } as unknown as ApiClient);
+    const invalidate = vi.spyOn(qc, "invalidateQueries");
+    const { result } = renderHook(() => useResumeWipParkedIssue(), { wrapper: createWrapper(qc) });
+
+    await act(async () => {
+      await result.current.mutateAsync("i-1");
+    });
+
+    expect(resumeWipParkedIssue).toHaveBeenCalledWith("i-1");
+    const detail = qc.getQueryData<Issue>(issueKeys.detail("ws-1", "i-1"))!;
+    expect(detail).toMatchObject({ status: "in_progress", title: "Keep me", wip: { parked: null, started_at: "2026-12-15T10:00:00Z" } });
+    const keys = invalidate.mock.calls.map(([filters]) => JSON.stringify((filters as { queryKey: unknown }).queryKey));
+    expect(keys).toContain(JSON.stringify(["workspaces", "ws-1", "agents"]));
+    qc.clear();
+  });
+
+  it("refetches even when the server refuses, so a stale park clears", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    setApiInstance({ resumeWipParkedIssue: vi.fn().mockRejectedValue(new ApiError("full", 409, "Conflict", { code: "wip_full" })) } as unknown as ApiClient);
+    const invalidate = vi.spyOn(qc, "invalidateQueries");
+    const { result } = renderHook(() => useResumeWipParkedIssue(), { wrapper: createWrapper(qc) });
+
+    await act(async () => {
+      await result.current.mutateAsync("i-1").catch(() => undefined);
+    });
+
+    const keys = invalidate.mock.calls.map(([filters]) => JSON.stringify((filters as { queryKey: unknown }).queryKey));
+    expect(keys).toContain(JSON.stringify(issueKeys.detail("ws-1", "i-1")));
+    qc.clear();
   });
 });

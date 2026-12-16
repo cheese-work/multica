@@ -168,3 +168,45 @@ func TestNewDaemonBuildsHostSampler(t *testing.T) {
 		t.Fatal("New left hostSampler nil")
 	}
 }
+
+// The hygiene block must ride the serialized heartbeat on both transports, so
+// dropping the assignment in heartbeatRequest fails here.
+func TestHeartbeatRequestCarriesHygieneOnHTTPAndWS(t *testing.T) {
+	res, err := resolveHygiene(envMap(map[string]string{"MULTICA_SANDBOX_MODE": "on"}), cfgOf(`{"gc_max_bytes":"1GiB"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &Daemon{logger: slog.Default(), pressure: newPressureMonitor()}
+	d.cfg.Hygiene = res.Settings
+
+	check := func(name string, h *protocol.DaemonHygiene) {
+		t.Helper()
+		if h == nil || h.Breaker != "ok" || h.SandboxMode.Value != "on" || h.SandboxMode.Source != "env" ||
+			h.GCMaxBytes.Source != "config" || h.DiskMinFreePct.Source != "default" {
+			t.Fatalf("%s hygiene = %+v", name, h)
+		}
+	}
+
+	var got protocol.DaemonHeartbeatRequestPayload
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+	}))
+	defer srv.Close()
+	if _, err := NewClient(srv.URL).SendHeartbeat(context.Background(), d.heartbeatRequest("rt-1")); err != nil {
+		t.Fatal(err)
+	}
+	check("http", got.Hygiene)
+
+	writes := make(chan *wsOutbound, 1)
+	d.sendWSHeartbeats(context.Background(), []string{"rt-1"}, writes)
+	var msg protocol.Message
+	if err := json.Unmarshal((<-writes).data, &msg); err != nil {
+		t.Fatal(err)
+	}
+	var ws protocol.DaemonHeartbeatRequestPayload
+	if err := json.Unmarshal(msg.Payload, &ws); err != nil {
+		t.Fatal(err)
+	}
+	check("ws", ws.Hygiene)
+}
