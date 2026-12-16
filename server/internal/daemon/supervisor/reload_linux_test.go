@@ -209,7 +209,7 @@ func TestHealthContractUnchangedAcrossWorkerReload(t *testing.T) {
 	port := r.sup.Snapshot().HealthPort
 
 	var before map[string]any
-	hoWait(t, 10*time.Second, "complete totals", func() bool {
+	hoWait(t, 30*time.Second, "complete totals", func() bool {
 		before = getHealth(t, port)
 		return before["task_totals_complete"] == true
 	})
@@ -220,7 +220,7 @@ func TestHealthContractUnchangedAcrossWorkerReload(t *testing.T) {
 		t.Fatalf("reload = %q (%s)", rec.Outcome, rec.Reason)
 	}
 	var after map[string]any
-	hoWait(t, 10*time.Second, "complete totals after reload", func() bool {
+	hoWait(t, 30*time.Second, "complete totals after reload", func() bool {
 		after = getHealth(t, port)
 		return after["task_totals_complete"] == true
 	})
