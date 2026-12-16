@@ -565,6 +565,7 @@ type ghPullDetails struct {
 	MergeableState string `json:"mergeable_state"`
 	Head           struct {
 		SHA string `json:"sha"`
+		Ref string `json:"ref"`
 	} `json:"head"`
 	Base struct {
 		Ref string `json:"ref"`
