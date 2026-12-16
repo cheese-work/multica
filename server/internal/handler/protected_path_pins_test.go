@@ -1,10 +1,12 @@
 package handler
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/multica-ai/multica/server/internal/daemon/broker"
@@ -51,10 +53,21 @@ func TestPinRefusal(t *testing.T) {
 // daemon read returns it; only the exception's own commit and paths are accepted.
 func TestRecordProtectedPathPinsStoresOnceAndTheDaemonReadsThem(t *testing.T) {
 	issueID := dbfx.Issue(t, "exception pins")
-	agentID := seededReadyAgentID(t)
-	taskID := createHandlerTestTaskForAgentOnIssue(t, agentID, issueID)
-	var daemonID string
-	dbfx.QueryRow(t, `SELECT daemon_id FROM agent_runtime WHERE id = $1`, handlerTestRuntimeID(t)).Scan(&daemonID)
+	// The daemon routes need a runtime bound to the daemon token's id and owner.
+	const daemonID = "protected-path-pins-test"
+	runtimeID, agentID, taskID := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := testPool.Exec(t.Context(), query, args...); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+	}
+	exec(`INSERT INTO agent_runtime (id, workspace_id, daemon_id, name, runtime_mode, provider, status, device_info, metadata, owner_id, last_seen_at) VALUES ($1,$2,$3,'pins-test','cloud','test','online','test','{}',$4,now())`, runtimeID, testWorkspaceID, daemonID, testUserID)
+	t.Cleanup(func() { _, _ = testPool.Exec(context.Background(), `DELETE FROM agent_runtime WHERE id=$1`, runtimeID) })
+	exec(`INSERT INTO agent (id, workspace_id, name, description, runtime_mode, runtime_config, runtime_id, owner_id) VALUES ($1,$2,'pins-test','','local','{}',$3,$4)`, agentID, testWorkspaceID, runtimeID, testUserID)
+	t.Cleanup(func() { _, _ = testPool.Exec(context.Background(), `DELETE FROM agent WHERE id=$1`, agentID) })
+	exec(`INSERT INTO agent_task_queue (id, agent_id, runtime_id, issue_id, status, priority, work_dir) VALUES ($1,$2,$3,$4,'running',0,'/workspace/pins-test')`, taskID, agentID, runtimeID, issueID)
+	t.Cleanup(func() { _, _ = testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE id=$1`, taskID) })
 	grant := mintException(t, issueID) // AGENTS.md at sha40
 	oid := strings.Repeat("b", 40)
 

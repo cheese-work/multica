@@ -178,19 +178,22 @@ func TestPushRefusedWhenTheApprovedContentCannotBeRecorded(t *testing.T) {
 func TestPathPinValidity(t *testing.T) {
 	t.Parallel()
 	oid := strings.Repeat("a", 40)
-	for pin, want := range map[PathPin]bool{
-		{Mode: "100644", OID: oid}:                true,
-		{Mode: "100755", OID: oid}:                true,
-		{Deleted: true}:                           true,
-		{}:                                        false,
-		{Mode: "100644"}:                          false,
-		{Mode: "120000", OID: oid}:                false,
-		{Mode: "40000", OID: oid}:                 false,
-		{Mode: "100644", OID: "xyz"}:              false,
-		{Deleted: true, Mode: "100644", OID: oid}: false,
+	for _, tc := range []struct {
+		pin  PathPin
+		want bool
+	}{
+		{PathPin{Mode: "100644", OID: oid}, true},
+		{PathPin{Mode: "100755", OID: oid}, true},
+		{PathPin{Deleted: true}, true},
+		{PathPin{}, false},
+		{PathPin{Mode: "100644"}, false},
+		{PathPin{Mode: "120000", OID: oid}, false},
+		{PathPin{Mode: "40000", OID: oid}, false},
+		{PathPin{Mode: "100644", OID: "xyz"}, false},
+		{PathPin{Deleted: true, Mode: "100644", OID: oid}, false},
 	} {
-		if got := pin.Valid(); got != want {
-			t.Errorf("%+v.Valid() = %v, want %v", pin, got, want)
+		if got := tc.pin.Valid(); got != tc.want {
+			t.Errorf("%+v.Valid() = %v, want %v", tc.pin, got, tc.want)
 		}
 	}
 }
