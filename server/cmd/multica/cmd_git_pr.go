@@ -169,6 +169,9 @@ func runPRRequest(cmd *cobra.Command, sock string, req broker.PRRequest) error {
 	if err != nil {
 		return err
 	}
+	if res.Note != "" {
+		fmt.Fprintf(cmd.ErrOrStderr(), "note: %s\n", res.Note)
+	}
 	_, err = fmt.Fprintf(cmd.OutOrStdout(), "#%d %s\n", res.Number, res.URL)
 	return err
 }
