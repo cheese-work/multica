@@ -41,6 +41,12 @@ type fakePR struct {
 	Conflicting bool
 	// Checks are the check results the ready gate reads for the PR's head.
 	Checks []fakeCheck
+	// StatusesForbidden makes the statusCheckRollup read answer FORBIDDEN, as
+	// GitHub does for an installation token without statuses: read. The
+	// checkSuites read, which needs checks: read only, still answers.
+	StatusesForbidden bool
+	// SuitesPaged makes the checkSuites read claim a further page.
+	SuitesPaged bool
 	// Pager misbehaves the paging of the checks: "endless" always has a next
 	// page with a fresh cursor, "stuck" repeats the cursor it was given, and
 	// "nocursor" has a next page but no cursor.
@@ -450,9 +456,49 @@ func (f *fakeGitHub) readState(w http.ResponseWriter, id, after string) {
 		if p.Conflicting {
 			mergeable = "CONFLICTING"
 		}
+		if p.StatusesForbidden {
+			json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{"node": map[string]any{"mergeable": mergeable,
+					"commits": map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"statusCheckRollup": nil}}}}}},
+				"errors": []any{map[string]any{"type": "FORBIDDEN", "message": "Resource not accessible by integration",
+					"path": []any{"node", "commits", "nodes", 0, "commit", "statusCheckRollup"}}},
+			})
+			return
+		}
 		json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"node": map[string]any{"mergeable": mergeable,
 			"commits": map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{
 				"statusCheckRollup": map[string]any{"contexts": map[string]any{"pageInfo": pageInfo, "nodes": nodes}}}}}}}}})
+		return
+	}
+	http.Error(w, "no such node", http.StatusNotFound)
+}
+
+// readSuites answers the ready gate's checks-only read: the check runs of the
+// latest commit, with no commit statuses.
+func (f *fakeGitHub) readSuites(w http.ResponseWriter, id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, p := range f.prs {
+		if fmt.Sprintf("PR_node%d", p.Number) != id {
+			continue
+		}
+		p.Reads++
+		var runs []map[string]any
+		for _, c := range p.Checks {
+			if !c.StatusContext {
+				runs = append(runs, map[string]any{"name": c.Name, "conclusion": c.Conclusion, "isRequired": c.Required})
+			}
+		}
+		mergeable := "MERGEABLE"
+		if p.Conflicting {
+			mergeable = "CONFLICTING"
+		}
+		json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"node": map[string]any{"mergeable": mergeable,
+			"commits": map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{
+				"checkSuites": map[string]any{
+					"pageInfo": map[string]any{"hasNextPage": p.SuitesPaged},
+					"nodes": []any{map[string]any{"checkRuns": map[string]any{
+						"pageInfo": map[string]any{"hasNextPage": false}, "nodes": runs}}}}}}}}}}})
 		return
 	}
 	http.Error(w, "no such node", http.StatusNotFound)
@@ -467,6 +513,10 @@ func (f *fakeGitHub) graphql(w http.ResponseWriter, _ *http.Request, body []byte
 	json.Unmarshal(body, &in)
 	if strings.Contains(in.Query, "statusCheckRollup") {
 		f.readState(w, in.Variables["id"], in.Variables["after"])
+		return
+	}
+	if strings.Contains(in.Query, "checkSuites") {
+		f.readSuites(w, in.Variables["id"])
 		return
 	}
 	if strings.Contains(in.Query, "mergeQueue {") {
