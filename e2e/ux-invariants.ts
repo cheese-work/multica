@@ -49,10 +49,14 @@ export async function expectOnePrimaryCta(card: Locator) {
 export async function expectAboveTheFold(page: Page, card: Locator, element: Locator) {
   const target = element.first();
   await expect(target).toBeVisible();
-  const [box, cardBox, viewport] = [await target.boundingBox(), await card.boundingBox(), page.viewportSize()];
-  expect(box && cardBox && viewport, "element, card and viewport are measurable").toBeTruthy();
-  expect(box!.width * box!.height, "element has a real size").toBeGreaterThan(0);
-  expect(box!.y - cardBox!.y, "element starts within the first screen of the card").toBeLessThan(viewport!.height);
+  // A page that re-renders while it settles (the issue page rewrites its route after load) detaches a node for a
+  // moment: measure again until both boxes exist, then judge them.
+  await expect(async () => {
+    const [box, cardBox, viewport] = [await target.boundingBox(), await card.boundingBox(), page.viewportSize()];
+    expect(box && cardBox && viewport, "element, card and viewport are measurable").toBeTruthy();
+    expect(box!.width * box!.height, "element has a real size").toBeGreaterThan(0);
+    expect(box!.y - cardBox!.y, "element starts within the first screen of the card").toBeLessThan(viewport!.height);
+  }).toPass({ timeout: 10_000 });
 }
 
 /** Invariant 2b: a decided card (Applied, Approved, Rejected, expired) has no live Approve or Reject. */
