@@ -287,10 +287,14 @@ func TestBuiltCLIForceStopAfterWorkerRequestedReload(t *testing.T) {
 			health = c.status()
 			gens = nil
 			raw, _ := health["generations"].([]any)
+			// A candidate appears before the new worker commits its activation.
+			preparing := false
 			for _, g := range raw {
-				gens = append(gens, g.(map[string]any))
+				gen := g.(map[string]any)
+				preparing = preparing || gen["role"] == "candidate"
+				gens = append(gens, gen)
 			}
-			if len(gens) == want && health["task_totals_complete"] == true {
+			if !preparing && len(gens) == want && health["task_totals_complete"] == true {
 				return health, gens
 			}
 			if time.Now().After(deadline) {
