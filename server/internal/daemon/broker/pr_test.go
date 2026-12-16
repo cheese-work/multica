@@ -538,6 +538,20 @@ func TestPRReadyGateFallsBackToCheckRunsWhenStatusesForbidden(t *testing.T) {
 			}
 		})
 	}
+	// Not a confirmed MERGEABLE, or a refusal that is not the status rollup's:
+	// a retryable 502 and the PR stays draft.
+	notReady := map[string]func(*fakePR){
+		"unknown mergeability":            func(p *fakePR) { p.Mergeable = "UNKNOWN" },
+		"forbidden on an unrelated field": func(p *fakePR) { p.ForbiddenElsewhere = true },
+	}
+	for name, mod := range notReady {
+		t.Run("stay draft on "+name, func(t *testing.T) {
+			code, out, ready := run(mod, req(fakeCheck{Name: "go-test", Conclusion: "SUCCESS"}))
+			if code != http.StatusBadGateway || ready || !strings.Contains(out, "retry") {
+				t.Fatalf("status %d ready %v (%s), want a retryable 502 and no ready", code, ready, out)
+			}
+		})
+	}
 	t.Run("a further page of check suites fails closed", func(t *testing.T) {
 		code, out, ready := run(func(p *fakePR) { p.SuitesPaged = true }, req(fakeCheck{Name: "ok", Conclusion: "SUCCESS"}))
 		if code != http.StatusBadGateway || ready {

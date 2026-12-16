@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -347,13 +348,20 @@ func (b *Broker) readyGate(ctx context.Context, g grant, nodeID string) (int, st
 type readyGraphQLError struct {
 	Type    string `json:"type"`
 	Message string `json:"message"`
+	Path    []any  `json:"path"`
 }
 
 // forbiddenOnly reports whether every error is GitHub refusing the token a
-// permission it lacks, the one failure the ready gate reads around.
+// permission it lacks on the commit status rollup (its path runs through
+// statusCheckRollup, so the rollup itself or a context below it), the one
+// failure the ready gate reads around. A refusal anywhere else is not a status
+// denial and keeps the gate closed.
 func forbiddenOnly(errs []readyGraphQLError) bool {
 	for _, e := range errs {
 		if e.Type != "FORBIDDEN" && !strings.Contains(e.Message, "Resource not accessible by integration") {
+			return false
+		}
+		if !slices.Contains(e.Path, any("statusCheckRollup")) {
 			return false
 		}
 	}
@@ -413,6 +421,10 @@ func (b *Broker) readyGateChecksOnly(ctx context.Context, g grant, nodeID string
 	}
 	if out.Data.Node.Mergeable == "CONFLICTING" {
 		return http.StatusConflict, "", notApplied{refuse(codeNotReady, "the PR has merge conflicts (CONFLICTING); rebase or merge the base branch, push, then mark it ready")}
+	}
+	// With commit statuses unread, only a confirmed MERGEABLE answer is enough.
+	if out.Data.Node.Mergeable != "MERGEABLE" {
+		return http.StatusBadGateway, "", notApplied{errors.New("github: the PR's mergeability is not computed yet; retry")}
 	}
 	var failed []string
 	for _, c := range out.Data.Node.Commits.Nodes {

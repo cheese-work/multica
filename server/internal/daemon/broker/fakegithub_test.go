@@ -45,6 +45,11 @@ type fakePR struct {
 	// GitHub does for an installation token without statuses: read. The
 	// checkSuites read, which needs checks: read only, still answers.
 	StatusesForbidden bool
+	// ForbiddenElsewhere moves the FORBIDDEN error off the status rollup, onto
+	// an unrelated field of the commit.
+	ForbiddenElsewhere bool
+	// Mergeable overrides the merge state both ready reads answer.
+	Mergeable string
 	// SuitesPaged makes the checkSuites read claim a further page.
 	SuitesPaged bool
 	// Pager misbehaves the paging of the checks: "endless" always has a next
@@ -456,12 +461,20 @@ func (f *fakeGitHub) readState(w http.ResponseWriter, id, after string) {
 		if p.Conflicting {
 			mergeable = "CONFLICTING"
 		}
+		if p.Mergeable != "" {
+			mergeable = p.Mergeable
+		}
 		if p.StatusesForbidden {
+			// GitHub names the denied status context: the path runs below the rollup.
+			path := []any{"node", "commits", "nodes", 0, "commit", "statusCheckRollup", "contexts", "nodes", 0}
+			if p.ForbiddenElsewhere {
+				path = []any{"node", "commits", "nodes", 0, "commit", "author"}
+			}
 			json.NewEncoder(w).Encode(map[string]any{
 				"data": map[string]any{"node": map[string]any{"mergeable": mergeable,
 					"commits": map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"statusCheckRollup": nil}}}}}},
 				"errors": []any{map[string]any{"type": "FORBIDDEN", "message": "Resource not accessible by integration",
-					"path": []any{"node", "commits", "nodes", 0, "commit", "statusCheckRollup"}}},
+					"path": path}},
 			})
 			return
 		}
@@ -492,6 +505,9 @@ func (f *fakeGitHub) readSuites(w http.ResponseWriter, id string) {
 		mergeable := "MERGEABLE"
 		if p.Conflicting {
 			mergeable = "CONFLICTING"
+		}
+		if p.Mergeable != "" {
+			mergeable = p.Mergeable
 		}
 		json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"node": map[string]any{"mergeable": mergeable,
 			"commits": map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{
