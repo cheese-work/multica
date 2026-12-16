@@ -482,6 +482,66 @@ func (q *Queries) ListDecisionBatchItems(ctx context.Context, arg ListDecisionBa
 	return items, nil
 }
 
+const listOpenProposalParams = `-- name: ListOpenProposalParams :many
+SELECT a.params, r.created_at
+FROM decision_action a
+JOIN decision_request r ON r.id = a.decision_request_id AND r.workspace_id = a.workspace_id
+WHERE a.workspace_id = $1
+  AND a.state = 'pending'
+  AND r.status = 'open'
+  AND a.requested_by_agent_id = $2
+  AND r.human_user_id = $3
+  AND r.issue_id = $4
+  AND a.action_type = $5
+  AND a.action_version = $6
+  AND r.created_at > now() - interval '24 hours'
+`
+
+type ListOpenProposalParamsParams struct {
+	WorkspaceID     pgtype.UUID `json:"workspace_id"`
+	AgentID         pgtype.UUID `json:"agent_id"`
+	RecipientUserID pgtype.UUID `json:"recipient_user_id"`
+	IssueID         pgtype.UUID `json:"issue_id"`
+	ActionType      string      `json:"action_type"`
+	ActionVersion   int32       `json:"action_version"`
+}
+
+type ListOpenProposalParamsRow struct {
+	Params    []byte             `json:"params"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+// Params of this agent's pending proposals still open for this person within
+// the re-ask window, for one issue and action. The caller matches the params
+// hash, which is lane-independent and does not depend on the ask's wording, so
+// it also finds a proposal opened before the ask format changed.
+func (q *Queries) ListOpenProposalParams(ctx context.Context, arg ListOpenProposalParamsParams) ([]ListOpenProposalParamsRow, error) {
+	rows, err := q.db.Query(ctx, listOpenProposalParams,
+		arg.WorkspaceID,
+		arg.AgentID,
+		arg.RecipientUserID,
+		arg.IssueID,
+		arg.ActionType,
+		arg.ActionVersion,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListOpenProposalParamsRow{}
+	for rows.Next() {
+		var i ListOpenProposalParamsRow
+		if err := rows.Scan(&i.Params, &i.CreatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRecentRejectedProposalParams = `-- name: ListRecentRejectedProposalParams :many
 SELECT a.params, a.updated_at
 FROM decision_action a

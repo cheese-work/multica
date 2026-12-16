@@ -228,6 +228,7 @@ func (handler *Handler) cardConfigChange(ctx context.Context, action db.Decision
 	}
 	card := stored.Preview
 	card.SHA256 = stored.PreviewSHA256
+	handler.nameStoredDelegatedWrites(ctx, action, &card)
 	if card.Keys == nil {
 		card.Keys = []string{}
 	}
@@ -620,4 +621,34 @@ func (handler *Handler) fillCardReadback(ctx context.Context, card *DecisionRequ
 	if action.RevokedAt.Valid {
 		card.Revoke = &CardRevoke{At: timestampToString(action.RevokedAt), By: names[action.RevokedByUserID], Reason: action.RevokeReason.String}
 	}
+}
+
+// nameStoredDelegatedWrites gives a delegated-writes preview stored before CHE-13224 (a JSON diff of agent ids and
+// dotted field keys) the same named lines a new preview carries. Only the diff the card shows changes: the stored
+// preview, its digest and the raw before and after stay exactly as the approval checks them.
+func (handler *Handler) nameStoredDelegatedWrites(ctx context.Context, action db.DecisionAction, card *ConfigChangeCard) {
+	if card.Field != delegatedWritesField || card.DiffKind != "json" {
+		return
+	}
+	var stored struct {
+		Preview struct {
+			Before DelegatedWritesConfig `json:"before"`
+			After  DelegatedWritesConfig `json:"after"`
+		} `json:"preview"`
+	}
+	if err := json.Unmarshal(action.Preconditions, &stored); err != nil {
+		return
+	}
+	names := delegatedAgentNames(ctx, handler.Queries, action.WorkspaceID, stored.Preview.Before, stored.Preview.After)
+	hunks, err := decisiontx.Diff(
+		strings.Join(delegatedWritesLines(stored.Preview.Before, names), "\n"),
+		strings.Join(delegatedWritesLines(stored.Preview.After, names), "\n"),
+	)
+	if err != nil {
+		return // too large to name: the card keeps the stored diff
+	}
+	if hunks == nil {
+		hunks = []decisiontx.DiffHunk{}
+	}
+	card.Diff, card.DiffKind = hunks, "lines"
 }

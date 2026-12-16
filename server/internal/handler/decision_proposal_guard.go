@@ -32,7 +32,36 @@ func admitProposalOnce(ctx context.Context, queries *db.Queries, proposal Propos
 	if err := requireNoRecentRejection(ctx, queries, proposal); err != nil {
 		return err
 	}
-	return requireNoRecentReask(ctx, queries, proposal.Issue, proposal.Agent.ID, proposal.RecipientID, proposalAskIdentity(proposal.Ask, proposal.ParamsSHA256))
+	if err := requireNoRecentReask(ctx, queries, proposal.Issue, proposal.Agent.ID, proposal.RecipientID, proposalAskIdentity(proposal.Ask, proposal.ParamsSHA256)); err != nil {
+		return err
+	}
+	return requireNoOpenIdenticalProposal(ctx, queries, proposal)
+}
+
+// requireNoOpenIdenticalProposal refuses an action whose type, version and canonical parameters match a proposal
+// already open for this person in any lane. It does not read the ask, so it also covers a proposal opened before
+// the ask format changed (CHE-13224), whose stored ask identity the new format cannot reproduce.
+func requireNoOpenIdenticalProposal(ctx context.Context, queries *db.Queries, proposal ProposalAdmission) error {
+	rows, err := queries.ListOpenProposalParams(ctx, db.ListOpenProposalParamsParams{
+		WorkspaceID: proposal.Issue.WorkspaceID, AgentID: proposal.Agent.ID, RecipientUserID: proposal.RecipientID,
+		IssueID: proposal.Issue.ID, ActionType: proposal.ActionType, ActionVersion: int32(proposal.ActionVersion),
+	})
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		canonical, err := decisionaction.Canonical(row.Params)
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(canonical)
+		if hex.EncodeToString(sum[:]) != proposal.ParamsSHA256 {
+			continue
+		}
+		const layout = "2006-01-02 15:04 ICT"
+		return duplicateAskRefusal{decisionIntentRefusal{http.StatusConflict, fmt.Sprintf("this decision was already asked at %s and is unanswered; re-ask allowed after %s", row.CreatedAt.Time.In(ictZone).Format(layout), row.CreatedAt.Time.Add(decisionReaskWindow).In(ictZone).Format(layout))}}
+	}
+	return nil
 }
 
 // proposalAskIdentity is the identity of a proposal's ask. The ask is a short
