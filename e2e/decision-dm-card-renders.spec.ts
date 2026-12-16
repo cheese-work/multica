@@ -195,8 +195,10 @@ for (const [type, params] of Object.entries(TYPES)) {
     if (type === "github.repo.create") {
       await expect(preview).toContainText("cheese-work/multica");
     }
-    // One click, no radio: Approve with passkey is its own button, enabled once the card knows the action is pending.
-    await expect(page.getByRole("button", { name: "Approve with passkey" })).toBeEnabled();
+    // One click, no radio: the primary button is its own button, enabled once the card knows the action is pending.
+    // issue.protected_path.allow_once names it for what it does (CHE-13086); every other action keeps "Approve with passkey".
+    const primaryLabel = type === "issue.protected_path.allow_once" ? "Allow once for this branch/commit" : "Approve with passkey";
+    await expect(page.getByRole("button", { name: primaryLabel })).toBeEnabled();
     await expect(page.getByRole("radio")).toHaveCount(0);
     // The named old → new change is above the fold: nothing was clicked to open it.
     await expectCardInvariants(page, card, testInfo, { name: type, aboveTheFold: [preview.locator("dd")] });
