@@ -582,30 +582,11 @@ func splitGitHubFullName(value string) (string, string, bool) {
 }
 
 // daemonGitHubTokenPermissionsAllowed admits only permissions from the
-// read-only, push or CI-rerun sets. GitHub interprets omitted permissions as
-// absent, so any non-empty subset of the bounded set is safe to request.
-//
-// The CI-rerun set (CHE-12606) is the one place a daemon token may hold
-// actions:write: it may rerun a workflow run, and the only other permissions it
-// carries are pull_requests:read and metadata:read. It never mixes with
-// contents, checks or issues, and never with a write on anything else.
+// read-only or push sets. GitHub interprets omitted permissions as absent, so
+// any non-empty subset of the bounded set is safe to request.
 func daemonGitHubTokenPermissionsAllowed(permissions map[string]string) bool {
 	if len(permissions) == 0 {
 		return false
-	}
-	if permissions["actions"] == "write" {
-		for name, level := range permissions {
-			switch name {
-			case "actions":
-			case "pull_requests", "metadata":
-				if level != "read" {
-					return false
-				}
-			default:
-				return false
-			}
-		}
-		return true
 	}
 	pushSet := true
 	readSet := true
@@ -617,7 +598,12 @@ func daemonGitHubTokenPermissionsAllowed(permissions map[string]string) bool {
 		case "pull_requests":
 			pushSet = pushSet && level == "write"
 			readSet = readSet && level == "read"
-		case "issues", "checks", "actions":
+		case "checks":
+			// PR ready checks statusCheckRollup on the same write token it uses
+			// to mark the pull request ready for review.
+			pushSet = pushSet && level == "read"
+			readSet = readSet && level == "read"
+		case "issues", "actions":
 			pushSet = false
 			readSet = readSet && level == "read"
 		case "metadata":

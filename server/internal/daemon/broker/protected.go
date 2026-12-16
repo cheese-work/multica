@@ -100,7 +100,11 @@ func (b *Broker) defaultBranch(ctx context.Context, auth []string) (string, erro
 // symlink in the pushed tree makes reachable from one. The net tree diff is what
 // a merge would land; renames are split so both sides are checked. The walk is
 // bounded (see treewalk.go); a push over a bound is refused with 413.
-func (b *Broker) checkProtected(ctx context.Context, work, defRef, sha string, patterns []string, auth []string) (int, error) {
+//
+// exempt, when set, says a protected path the push changes directly is covered
+// by a live one-time exception (CHE-13084). It is never asked about a path
+// reached through a symlink: those stay refused.
+func (b *Broker) checkProtected(ctx context.Context, work, defRef, sha string, patterns []string, auth []string, exempt func(path string) bool) (int, error) {
 	const def = "refs/multica/default"
 	if out, err := b.git(ctx, work, auth, "-c", "transfer.fsckObjects=true", "fetch", "--no-tags", "--quiet", b.active.RemoteURL, "+"+defRef+":"+def); err != nil {
 		if rl, ok := rateLimitedFromGit(out, time.Now()); ok {
@@ -153,6 +157,9 @@ func (b *Broker) checkProtected(ctx context.Context, work, defRef, sha string, p
 				if matchProtected(pat, q) {
 					if q != strings.ToLower(p) {
 						return http.StatusForbidden, fmt.Errorf("change to %q reaches protected path %q through a symlink (policy %q)", p, q, pat)
+					}
+					if exempt != nil && exempt(q) {
+						break
 					}
 					return http.StatusForbidden, fmt.Errorf("change to protected path %q (policy %q)", p, pat)
 				}

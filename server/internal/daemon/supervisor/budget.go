@@ -35,7 +35,9 @@ type BudgetSnapshot struct {
 	ActiveNonDM        int
 	ReservedSlots      int
 	ReservedNonDM      int
-	ChargedBytes       int64
+	// Reservations counts claims sent to the server that have not settled.
+	Reservations int
+	ChargedBytes int64
 }
 
 type budgetReservationEntry struct {
@@ -379,6 +381,7 @@ func (b *AdmissionBudget) Snapshot() BudgetSnapshot {
 		ActiveNonDM:        activeNonDM,
 		ReservedSlots:      reservedSlots,
 		ReservedNonDM:      reservedNonDM,
+		Reservations:       len(b.reservations),
 		ChargedBytes:       b.charged,
 	}
 }
@@ -479,4 +482,25 @@ func (b *AdmissionBudget) taskOwners(taskID string) []string {
 	}
 	sort.Strings(owners)
 	return owners
+}
+
+// GenerationHolds reports how many tasks and unsettled claim reservations a
+// generation is charged for. A drainer may retire when both are zero.
+func (b *AdmissionBudget) GenerationHolds(genID string) (tasks, reservations int) {
+	if b == nil {
+		return 0, 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for key := range b.tasks {
+		if key.genID == genID {
+			tasks++
+		}
+	}
+	for _, r := range b.reservations {
+		if r.genID == genID {
+			reservations++
+		}
+	}
+	return tasks, reservations
 }

@@ -436,6 +436,16 @@ multica runtime breaker reset <provider>
 
 In the web app, **Settings → Provider breakers** shows the same state for every provider. Owners and admins see a **Reset** button behind a confirm dialog; other members see the state read-only.
 
+### Route-scoped breakers
+
+By default the breaker key is the provider (`anthropic`), so one failing route holds every agent on that provider. When one provider is reached through several routes (relay groups, gateways or base URLs), give each agent its route in `runtime_config`:
+
+```json
+{ "provider_route": "group-7" }
+```
+
+The value is a label or a base URL; scheme, credentials, query and fragment are dropped and the rest is lowercased. The breaker key becomes `<provider>@<route>` (for example `anthropic@group-7`). Tripping that breaker holds only agents on the same route. Agents with no `provider_route` keep the plain provider key, so existing breakers and holds are unchanged. `multica runtime breaker list` shows a ROUTE column, and `multica runtime breaker reset anthropic@group-7` resets one route. A route-scoped breaker is always verified by a canary task, not the gateway-wide provider probe, because a healthy gateway says nothing about one route.
+
 ## Workflow failover [#workflow-failover]
 
 While a provider's circuit breaker holds its runs, a workflow can still assign work to an agent on that provider, and the work waits for the breaker. Workflow failover is an opt-in workspace setting, `workflow_failover`, that hands automatic workflow assignments to a configured healthy agent instead. It is off by default. With the setting missing, disabled, malformed or without a route for the agent, assignment is unchanged.
@@ -463,6 +473,19 @@ It applies only when a workflow assigns an agent automatically (an author step i
 `workflow_failover` changes only through a `workspace.settings.patch` decision that a person approves. Preview it with `multica config propose workspace.settings --set 'workflow_failover:=<json>' --dry-run`. The approval is compare-and-swap, so it is refused if the stored value changed since the proposal. A generic settings save keeps the stored value.
 
 Each outcome is recorded: a `workflow_failover` activity on the issue (read it with `multica issue timeline <issue> --action workflow_failover --output json`) and a durable decision row, and a run created from the decision carries the same decision ID in its context. An assignment made without starting a run records the decision and creates no run.
+
+## Recovery claims [#recovery-claims]
+
+Automatic retries of failed runs wait while open recovery claims fill the workspace's paced slots. A claim normally settles when its retry task ends, and a background reaper settles claims whose writer stopped midway. If a claim stays open with nothing running behind it, it keeps holding a slot and blocks new retries.
+
+```bash
+multica recovery-claim list [--limit N] [--cursor <token> | --all]
+multica recovery-claim reconcile [--claim-id <id>]
+```
+
+`list` shows each open claim with its state, issue, failed and successor task, age, whether it counts toward the paced cap (`paced`) or is exempt (a `native_resume` claim: reconciling it frees no slot), and whether it is `live`, `stale`, or `fresh`. It returns one page of claims, oldest first; when more follow, it prints a `--cursor` token to continue from, and `--all` walks every page. The API returns a `next_cursor` (null on the last page) and takes it back as `?cursor=`, and **Settings → Recovery claims** has a **Load more** button. `reconcile` runs the reaper, then marks every stale claim with no live task as reconciled, which frees its slot. A claim whose task is queued, dispatched, or running, or whose autopilot run has not finished, is never changed. Both commands are limited to workspace owners and admins using their own login; run-scoped agent tokens are refused. The API is `GET /api/workspaces/{id}/recovery-claims` and `POST /api/workspaces/{id}/recovery-claims/reconcile`, and each reconcile is written to the audit log.
+
+In the web app, **Settings → Recovery claims** shows the same list. Owners and admins see a **Reconcile** button per stale claim and one for all of them, each behind a confirm dialog. Reconcile settles at most 200 claims per run; when more may remain, the CLI prints a note and Settings shows a notice, and you run it again.
 
 ## Troubleshooting an offline runtime
 

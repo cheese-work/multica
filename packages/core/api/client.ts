@@ -47,10 +47,10 @@ import {
 } from "../runtimes/schema";
 import { AffectedMachinesSchema, EMPTY_AFFECTED_MACHINES } from "../runtimes/affected-machines";
 import type { ProviderBreaker } from "../types/provider-breaker";
-import type { GuardDecision, GuardDecisionFilters, GuardStats } from "../types/guard";
+import type { GuardDecision, GuardDecisionFilters, GuardStats, ProtectedPathException, ProtectedPathPolicy } from "../types/guard";
 import type { GitHubRateLimitResume, IssueWakeup, IssueWakeupInput, IssueWakeupSummaryRow, PausedWakeup, SystemWakeup, WakeupRun, WorkspaceSystemWakeup } from "../types/issue-wakeup";
 import type { WorkspaceWakeupPage, WorkspaceWakeupFilters, WakeupDefinition, WakeupDefinitionConfig, WakeupDefinitionList, WakeupDefinitionScope, WakeupEffectiveRule } from "../types/issue-wakeup";
-import { GuardDecisionListSchema, GuardStatsSchema, ProviderBreakerListSchema, WorkspaceWakeupPageSchema, IssueWakeupSchema, IssueWakeupSummaryRowSchema, GitHubRateLimitResumeListSchema, PausedWakeupSchema, SystemWakeupSchema, WakeupRunSchema, WorkspaceSystemWakeupSchema, WakeupDefinitionSchema, WakeupDefinitionListSchema, WakeupEffectiveRuleSchema } from "./schemas";
+import { GuardDecisionListSchema, GuardStatsSchema, ProtectedPathExceptionListSchema, ProtectedPathPolicyListSchema, ProviderBreakerListSchema, WorkspaceWakeupPageSchema, IssueWakeupSchema, IssueWakeupSummaryRowSchema, GitHubRateLimitResumeListSchema, PausedWakeupSchema, SystemWakeupSchema, WakeupRunSchema, WorkspaceSystemWakeupSchema, WakeupDefinitionSchema, WakeupDefinitionListSchema, WakeupEffectiveRuleSchema } from "./schemas";
 import { archivedInboxQuery, type ArchivedInboxFilters } from "../inbox/filters";
 import type { ArchivedInboxPage, ArchivedInboxFacets } from "../types/inbox";
 import { parseRunBudget, parseRunBudgetActionResponse, type RunBudgetActionResponse } from "../run-budget/schema";
@@ -123,6 +123,8 @@ import type {
   Reaction,
   IssueReaction,
   Workspace,
+  WorkspaceWipCapPatch,
+  WorkspaceWipDecayPatch,
   WorkspaceRepo,
   WorkspaceExportPrivacy,
   WorkspaceMcpServer,
@@ -391,9 +393,16 @@ import {
   type CIWatchEvent,
 } from "../ci-watch/schema";
 import {
+  EMPTY_RECOVERY_CLAIM_PAGE,
+  RecoveryClaimPageSchema,
+  RecoveryClaimReconcileSchema,
+  type RecoveryClaimPage,
+  type RecoveryClaimReconcileResult,
+} from "../recovery-claims/schema";
+import {
   DecisionActionViewSchema, PasskeyAnswerChallengeSchema, PasskeyChallengeSchema, PasskeyBatchOutcomeSchema, PasskeyDecisionOutcomeSchema, PasskeyEnrolledSchema, PasskeyEnrollStartSchema,
-  GuardPolicyVersionSchema, PasskeyListSchema, PasskeyRevokeCodeStartSchema, PasskeyRevokedSchema, parsePasskeyResponse,
-  type DecisionActionView, type GuardPolicyVersion, type PasskeyAnswerChallenge, type PasskeyAssertionEnvelope, type PasskeyBatchOutcome, type PasskeyChallenge, type PasskeyDecisionOutcome, type PasskeyEnrollStart, type PasskeySummary,
+  GuardPolicyVersionSchema, ProtectedPathPolicyChangeListSchema, ProtectedPathPolicyChangeSchema, PasskeyListSchema, PasskeyRevokeCodeStartSchema, PasskeyRevokedSchema, parsePasskeyResponse,
+  type DecisionActionView, type GuardPolicyVersion, type ProtectedPathPolicyChange, type PasskeyAnswerChallenge, type PasskeyAssertionEnvelope, type PasskeyBatchOutcome, type PasskeyChallenge, type PasskeyDecisionOutcome, type PasskeyEnrollStart, type PasskeySummary,
 } from "./passkey-schema";
 import { getApiRequestObserver } from "./request-observer";
 import {
@@ -1863,6 +1872,7 @@ export class ApiClient {
     if (params?.creator_id) search.set("creator_id", params.creator_id);
     if (params?.created_by_user_id) search.set("created_by_user_id", params.created_by_user_id);
     if (params?.requested_by_id) search.set("requested_by_id", params.requested_by_id);
+    if (params?.wip_owner) search.set("wip_owner", params.wip_owner);
     if (params?.project_id) search.set("project_id", params.project_id);
     if (params?.assignee_filters?.length) {
       search.set("assignee_filters", params.assignee_filters.map((f) => `${f.type}:${f.id}`).join(","));
@@ -2144,11 +2154,73 @@ export class ApiClient {
     return parsed.breakers;
   }
 
+  /** One page of open claims, oldest first; `cursor` is the previous page's `next_cursor`. Owner/admin, human only. */
+  async listRecoveryClaims(workspaceId: string, cursor?: string | null): Promise<RecoveryClaimPage> {
+    const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+    const raw = await this.fetch<unknown>(`/api/workspaces/${encodeURIComponent(workspaceId)}/recovery-claims${query}`);
+    return parseWithFallback(raw, RecoveryClaimPageSchema, EMPTY_RECOVERY_CLAIM_PAGE, {
+      endpoint: "GET /api/workspaces/:id/recovery-claims",
+    });
+  }
+
+  /** Frees stale claims with no live task. `claimId` narrows it to one claim. */
+  async reconcileRecoveryClaims(workspaceId: string, claimId?: string): Promise<RecoveryClaimReconcileResult> {
+    const raw = await this.fetch<unknown>(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/recovery-claims/reconcile`,
+      { method: "POST", body: JSON.stringify(claimId ? { claim_id: claimId } : {}) },
+    );
+    return parseOrThrow<RecoveryClaimReconcileResult>(raw, RecoveryClaimReconcileSchema, {
+      endpoint: "POST /api/workspaces/:id/recovery-claims/reconcile",
+    });
+  }
+
   async getGuardStats(days: number): Promise<GuardStats> {
     const raw = await this.fetch<unknown>(`/api/guard/stats?days=${days}`);
     const parsed = parseWithFallback<GuardStats | null>(raw, GuardStatsSchema, null, { endpoint: "GET /api/guard/stats" });
     if (!parsed) throw new Error("Could not load guard stats");
     return parsed;
+  }
+
+  /** Every stored protected-path policy plus the effective `default`. Owner and admin only. */
+  async listProtectedPathPolicies(workspaceId: string): Promise<ProtectedPathPolicy[]> {
+    const path = `/api/workspaces/${encodeURIComponent(workspaceId)}/protected-path-policies`;
+    const raw = await this.fetch<unknown>(path);
+    const parsed = parseWithFallback<{ policies: ProtectedPathPolicy[] } | null>(raw, ProtectedPathPolicyListSchema, null, { endpoint: `GET ${path}` });
+    if (!parsed) throw new Error("Could not load protected-path policies");
+    return parsed.policies;
+  }
+
+  private protectedPathPolicyPath(workspaceId: string, name: string): string {
+    return `/api/workspaces/${encodeURIComponent(workspaceId)}/protected-path-policies/${encodeURIComponent(name)}`;
+  }
+
+  /** Opens the owner's passkey challenge over one write: a replace (`patterns`) or a delete. A stale `base_sha256` is a 409 `ApiError`. */
+  challengeProtectedPathPolicy(workspaceId: string, name: string, input: { patterns?: string[]; delete?: boolean; base_sha256: string }): Promise<PasskeyChallenge> {
+    return this.passkeyPost(`${this.protectedPathPolicyPath(workspaceId, name)}/challenge`, PasskeyChallengeSchema, input);
+  }
+
+  /** Replaces one policy with exactly these 1 to 64 patterns, once the owner signed that change. Owner only. */
+  async setProtectedPathPolicy(workspaceId: string, name: string, input: { patterns: string[]; base_sha256: string; assertion: PasskeyAssertionEnvelope }): Promise<void> {
+    await this.fetch(this.protectedPathPolicyPath(workspaceId, name), { method: "PUT", body: JSON.stringify(input) });
+  }
+
+  /** Deletes the stored row, once the owner signed it; the name then serves the built-in policy again. */
+  async deleteProtectedPathPolicy(workspaceId: string, name: string, input: { base_sha256: string; assertion: PasskeyAssertionEnvelope }): Promise<void> {
+    await this.fetch(this.protectedPathPolicyPath(workspaceId, name), { method: "DELETE", body: JSON.stringify(input) });
+  }
+
+  /** Live one-time protected-path exceptions of the workspace. Owner and admin only. */
+  async listProtectedPathExceptions(workspaceId: string): Promise<ProtectedPathException[]> {
+    const path = `/api/workspaces/${encodeURIComponent(workspaceId)}/protected-path-grants`;
+    const raw = await this.fetch<unknown>(path);
+    const parsed = parseWithFallback<{ exceptions: ProtectedPathException[] } | null>(raw, ProtectedPathExceptionListSchema, null, { endpoint: `GET ${path}` });
+    if (!parsed) throw new Error("Could not load protected-path exceptions");
+    return parsed.exceptions;
+  }
+
+  /** Ends one exception at once; the next push by that run is refused again. */
+  async revokeProtectedPathException(issueId: string, grantId: string): Promise<void> {
+    await this.fetch(`/api/issues/${encodeURIComponent(issueId)}/protected-path-grants/${encodeURIComponent(grantId)}`, { method: "DELETE" });
   }
 
   /** The stored guard policy and its digest. An edit names the digest as its base. */
@@ -2167,6 +2239,32 @@ export class ApiClient {
     const path = `/api/workspaces/${encodeURIComponent(workspaceId)}/guard-policy`;
     const raw: unknown = await this.fetch(path, { method: "PUT", body: JSON.stringify(input) });
     return parsePasskeyResponse(raw, GuardPolicyVersionSchema, `PUT ${path}`);
+  }
+
+  private protectedPathChangePath(workspaceId: string, changeId?: string): string {
+    const base = `/api/workspaces/${encodeURIComponent(workspaceId)}/protected-path-policy-changes`;
+    return changeId ? `${base}/${encodeURIComponent(changeId)}` : base;
+  }
+
+  /** Protected-path policy changes the command line opened and the owner has not yet signed. */
+  async listProtectedPathPolicyChanges(workspaceId: string): Promise<ProtectedPathPolicyChange[]> {
+    const path = this.protectedPathChangePath(workspaceId);
+    return parsePasskeyResponse(await this.fetch<unknown>(path), ProtectedPathPolicyChangeListSchema, `GET ${path}`).changes;
+  }
+
+  /** Opens the owner's passkey challenge over one pending change. */
+  challengeProtectedPathPolicyChange(workspaceId: string, changeId: string): Promise<PasskeyChallenge> {
+    return this.passkeyPost(`${this.protectedPathChangePath(workspaceId, changeId)}/challenge`, PasskeyChallengeSchema);
+  }
+
+  /** Applies the change the assertion signed. A stale or ended change is a 409 `ApiError`. */
+  approveProtectedPathPolicyChange(workspaceId: string, changeId: string, assertion: PasskeyAssertionEnvelope): Promise<ProtectedPathPolicyChange> {
+    return this.passkeyPost(`${this.protectedPathChangePath(workspaceId, changeId)}/approve`, ProtectedPathPolicyChangeSchema, { assertion });
+  }
+
+  /** The owner's "no": the command line sees `rejected` and the policy stays as it was. */
+  rejectProtectedPathPolicyChange(workspaceId: string, changeId: string): Promise<ProtectedPathPolicyChange> {
+    return this.passkeyPost(`${this.protectedPathChangePath(workspaceId, changeId)}/reject`, ProtectedPathPolicyChangeSchema);
   }
 
   async listGuardDecisions(filters: GuardDecisionFilters): Promise<GuardDecision[]> {
@@ -2421,6 +2519,17 @@ export class ApiClient {
     await this.fetch<unknown>(`/api/issues/${id}/workflow`, {
       method: "PUT",
       body: JSON.stringify({ workflow_id: workflowId }),
+    });
+  }
+
+  /**
+   * Restarts an issue the stale-WIP sweep parked. A restart is a start: an agent
+   * at its cap gets 409 `wip_full`, an issue that is not parked gets 409 `not_parked`.
+   */
+  async resumeWipParkedIssue(id: string): Promise<Issue> {
+    return this.fetch(`/api/issues/${id}/wip/resume`, {
+      method: "POST",
+      body: JSON.stringify({}),
     });
   }
 
@@ -4426,7 +4535,7 @@ export class ApiClient {
     });
   }
 
-  async updateWorkspace(id: string, data: { name?: string; description?: string; context?: string; settings?: Record<string, unknown>; repos?: WorkspaceRepo[]; issue_prefix?: string; avatar_url?: string; compact_prompt?: string | null; wakeups_paused?: boolean; auto_compact?: { enabled?: boolean; threshold_pct?: number; threshold_tokens_200k?: number; threshold_tokens_1m?: number } | null; harness_profile?: "personal" | "managed" | null; idle_started_guard?: { mode?: "off" | "shadow" | "act"; after_hours?: number; after_minutes?: number | null; action?: "move" | "redispatch" }; step_watchdog?: { mode?: "off" | "shadow" | "on"; after_minutes?: number }; liveness_reconciler?: { mode?: "off" | "shadow" | "active"; orphan_minutes?: number }; github_review_members?: Record<string, string>; github_review_authors?: Record<string, string> }): Promise<Workspace> {
+  async updateWorkspace(id: string, data: { name?: string; description?: string; context?: string; settings?: Record<string, unknown>; repos?: WorkspaceRepo[]; issue_prefix?: string; avatar_url?: string; compact_prompt?: string | null; wakeups_paused?: boolean; auto_compact?: { enabled?: boolean; threshold_pct?: number; threshold_tokens_200k?: number; threshold_tokens_1m?: number } | null; harness_profile?: "personal" | "managed" | null; idle_started_guard?: { mode?: "off" | "shadow" | "act"; after_hours?: number; after_minutes?: number | null; action?: "move" | "redispatch" }; step_watchdog?: { mode?: "off" | "shadow" | "on"; after_minutes?: number }; liveness_reconciler?: { mode?: "off" | "shadow" | "active"; orphan_minutes?: number }; wip_cap?: WorkspaceWipCapPatch; wip_decay?: WorkspaceWipDecayPatch; github_review_members?: Record<string, string>; github_review_authors?: Record<string, string> }): Promise<Workspace> {
     return this.fetch(`/api/workspaces/${id}`, {
       method: "PATCH",
       body: JSON.stringify(data),

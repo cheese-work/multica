@@ -1,0 +1,3 @@
+ALTER TABLE agent_runtime DROP COLUMN IF EXISTS tags;
+ALTER TABLE agent DROP COLUMN IF EXISTS seed_key, DROP COLUMN IF EXISTS pool_mode;
+DROP TABLE IF EXISTS agent_runtime_pool;

@@ -49,6 +49,10 @@ type Pin struct {
 	// on every push so an admin edit applies at once. An error or an empty list
 	// refuses the push: no policy is never "no protected paths".
 	Policy func(context.Context) ([]string, error) `json:"-"`
+	// Exceptions returns the live one-time exceptions for this run (CHE-13084),
+	// read on a push that changes a protected path. An error covers nothing. Nil
+	// means the run has none.
+	Exceptions func(context.Context) ([]Exception, error) `json:"-"`
 	// ReceiptLog, when set, is a JSON-lines file each receipt is appended to.
 	ReceiptLog string `json:"-"`
 	// MaxCommits caps the commits one push may add; zero means the default.
@@ -62,9 +66,6 @@ type Pin struct {
 	// base (plan 3.5): Base is then Synthetic.Root, and a push is translated
 	// onto the real history before any check or write.
 	Synthetic *Synthetic `json:"-"`
-	// CIRerun switches on `multica git ci rerun`. Without it POST /ci-rerun
-	// refuses: a rerun needs the shared API budget and a durable receipt.
-	CIRerun *CIRerunConfig `json:"-"`
 	// OnRateLimited is told when a refused operation hit a GitHub rate limit and
 	// when it resets. It must return at once; the daemon reports it to the server.
 	OnRateLimited func(resetAt time.Time) `json:"-"`
@@ -199,7 +200,6 @@ func newBroker(cfg UnpinnedConfig, initialPin *Pin, socket string, log *slog.Log
 	mux.HandleFunc("GET /pin", b.track(b.handlePin))
 	mux.HandleFunc("POST /push", b.track(b.handlePush))
 	mux.HandleFunc("POST /pr", b.track(b.handlePR))
-	mux.HandleFunc("POST /ci-rerun", b.track(b.handleCIRerun))
 	mux.HandleFunc("POST /pr/merge", b.track(b.handleMerge))
 	mux.HandleFunc("POST /readtoken", b.track(b.handleReadToken))
 	mux.HandleFunc("POST /readtoken/refresh", b.track(b.handleReadRefresh))
@@ -578,7 +578,7 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 			return "", status, err
 		}
 	}
-	if status, err := b.checkProtected(ctx, work, defRef, sha, patterns, auth); err != nil {
+	if status, err := b.checkProtected(ctx, work, defRef, sha, patterns, auth, b.exemption(ctx, ref, sha)); err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			return expired(sha)
 		}

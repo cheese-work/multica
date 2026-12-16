@@ -9,7 +9,15 @@ export type ProviderBreakerState = "closed" | "open" | "half_open" | "draining";
 export type ProviderBreakerProbeMode = "probe" | "canary";
 
 export interface ProviderBreaker {
+  /**
+   * The breaker key and what reset takes: the vendor, or `<vendor>@<route>` for
+   * a route-scoped breaker (CHE-12422).
+   */
   provider: string;
+  /** The vendor part of `provider`. */
+  base_provider: string;
+  /** The route this breaker is scoped to; empty for the unscoped breaker. */
+  route: string;
   /** An unknown server value parses to `open`: refusing is the safe reading. */
   state: ProviderBreakerState;
   open_reason: string;

@@ -15,6 +15,8 @@ import { useViewingTimezone } from "../../common/use-viewing-timezone";
 import { useLocale, useT } from "../../i18n";
 import { type GuardAction, type GuardReviewRule, type GuardRow, type GuardScope, buildGuardRows, parseGuardPolicy } from "./guard-model";
 import { GuardEditor } from "./guard-edit";
+import { ProtectedPathChanges } from "./protected-path-changes";
+import { ProtectedPathsSection } from "./protected-paths-section";
 import { SettingsTab } from "./settings-layout";
 
 const DECISION_LIMIT = 20;
@@ -80,6 +82,7 @@ export function GuardTab() {
         </span>
       }
     >
+      {isOwner && <ProtectedPathChanges />}
       {isError ? (
         <div role="alert" className="flex items-center justify-between gap-3 text-caption text-destructive">
           <span>{t(($) => $.guard.load_error)}</span>
@@ -132,6 +135,7 @@ export function GuardTab() {
           )}
         </div>
       )}
+      <ProtectedPathsSection />
       <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-caption text-muted-foreground">
         <span>{t(($) => $.guard.cli_footer)}</span>
         <Code>{STATS_COMMAND}</Code>

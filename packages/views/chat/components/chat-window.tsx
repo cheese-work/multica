@@ -312,6 +312,10 @@ export function ChatWindow() {
   return (
     <motion.div
       data-mc="chat-window"
+      // Only an open mobile window rides the keyboard: the floating window
+      // stays mounted while closed, and typing elsewhere must keep the
+      // shell's bottom safe-area inset.
+      data-keyboard-open={isOpen && isMobile && keyboard ? "" : undefined}
       ref={windowRef}
       inert={!isOpen}
       aria-hidden={!isOpen}

@@ -75,6 +75,10 @@ type AgentResponse struct {
 	// it with a bound-but-offline runtime (a different user story: reconnect the
 	// machine vs. pick a new one).
 	RuntimeBound bool `json:"runtime_bound"`
+	// PoolMode is true when the agent routes across its runtime pool
+	// (CHE-12242). SeedKey names a seeded role agent; omitted for user-made agents.
+	PoolMode bool    `json:"pool_mode"`
+	SeedKey  *string `json:"seed_key,omitempty"`
 	// RuntimeAvailability is the coarse liveness projection for a runtime that
 	// may be hidden from the caller's runtime list. It deliberately carries no
 	// timestamp, device, owner, configuration, or credential fields; clients
@@ -170,6 +174,9 @@ type AgentResponse struct {
 	SchedulingPausedBy *string `json:"scheduling_paused_by"`
 	// SchedulingPausedReason is the optional note given when the agent was paused.
 	SchedulingPausedReason *string `json:"scheduling_paused_reason"`
+	// WIP is the owner's WIP slots in use against the workspace limit
+	// (CHE-13096). Set on the list and the single-agent read; absent elsewhere.
+	WIP *AgentWIPResponse `json:"wip,omitempty"`
 }
 
 // runtimeConfigGatewayTokenMask is the placeholder the API substitutes for
@@ -230,6 +237,8 @@ func (h *Handler) agentToResponse(a db.Agent) AgentResponse {
 		WorkspaceID:              uuidToString(a.WorkspaceID),
 		RuntimeID:                uuidToString(a.RuntimeID),
 		RuntimeBound:             a.RuntimeID.Valid,
+		PoolMode:                 a.PoolMode,
+		SeedKey:                  textToPtr(a.SeedKey),
 		Name:                     a.Name,
 		Description:              a.Description,
 		Instructions:             a.Instructions,
@@ -1587,6 +1596,11 @@ func (h *Handler) ListAgents(w http.ResponseWriter, r *http.Request) {
 		}
 		visible = append(visible, resp)
 	}
+	wipRefs := make([]*AgentResponse, len(visible))
+	for i := range visible {
+		wipRefs[i] = &visible[i]
+	}
+	h.fillAgentsWIP(r.Context(), parseUUID(workspaceID), ws.Settings, wipRefs...)
 
 	writeJSON(w, http.StatusOK, visible)
 }
@@ -1653,6 +1667,7 @@ func (h *Handler) GetAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to load background agent use")
 		return
 	}
+	h.fillAgentsWIP(r.Context(), agent.WorkspaceID, ws.Settings, &resp)
 
 	writeJSON(w, http.StatusOK, resp)
 }

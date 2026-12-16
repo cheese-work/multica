@@ -895,6 +895,13 @@ type Daemon struct {
 	// and cleared by trySelfReload, read by /health. Diagnostic only.
 	reloadPendingReason atomic.Pointer[string]
 
+	// startupGate, when set, runs after startup preflight and blocks until the
+	// daemon may start its loops. Set before Run; supervised workers only.
+	startupGate func(ctx context.Context) error
+	// recoveryDeferred makes recoverOrphans a no-op until the supervised worker
+	// commits; recoverTrackedOrphans then runs what was skipped.
+	recoveryDeferred atomic.Bool
+
 	// claimMu guards pauseClaims and claimsInFlight. It is held only for the
 	// microseconds it takes to make a decision; ClaimTask itself runs without
 	// the lock so a slow per-runtime claim cannot stall auto-update or any
@@ -909,6 +916,7 @@ type Daemon struct {
 	// would be cancelled by triggerRestart's root-ctx cancel.
 	claimMu        sync.Mutex
 	pauseClaims    bool          // when true, the batch poller skips claiming
+	quiesceOwns    bool          // pauseClaims was set by Quiesce, so only Resume may clear it
 	claimsInFlight int           // pollers that have decided to claim but haven't yet handed the task off to handleTask
 	claimSettledCh chan struct{} // closed under claimMu when claimsInFlight drops to 0
 
@@ -948,6 +956,17 @@ type Daemon struct {
 	gcLeaseMu           sync.Mutex         // guards gcLeaseDepth and the supervisor cleanup lease acquire/release
 	gcLeaseDepth        int                // nested gcExclusive calls holding the cleanup lease
 	gcLeaseHook         func(phase string) // test seam: runs after the cleanup lease is granted, before the operation
+
+	// pressure is the disk-pressure circuit breaker (CHE-12901 PR 2). While it
+	// is tripped the claim loop asks for chat tasks only. pressureProbe replaces
+	// the statfs probe in tests; pressureSweeping admits one Tier-0 sweep at a time.
+	pressure         *pressureMonitor
+	hygieneScan      *hygieneScan // cached retained-roots / HOME-cache measurement for the status block
+	pressureProbe    func() []fsSample
+	pressureNow      func() time.Time
+	deferredSyncMu   sync.Mutex
+	deferredSyncs    map[string][]RepoData
+	pressureSweeping atomic.Bool
 
 	activeStoresMu   sync.Mutex
 	activeStoresCond *sync.Cond      // signalled when an in-flight store deletion finishes, so a blocked markActive can proceed
@@ -1106,6 +1125,8 @@ func New(cfg Config, logger *slog.Logger) *Daemon {
 		startedAt:                   time.Now(),
 		sandboxState:                daemonSandboxState(cfg, isolated),
 		hostSampler:                 newHostSampler(newProcHostCollector()),
+		pressure:                    newPressureMonitorWithMinFree(cfg.DiskMinFreePct),
+		hygieneScan:                 &hygieneScan{},
 		client:                      client,
 		repoCache:                   repoCache,
 		skillCache:                  NewSkillBundleCache(skillCacheRoot),
@@ -2612,6 +2633,14 @@ func (d *Daemon) run(ctx context.Context, healthLn net.Listener) error {
 		}
 	}()
 
+	// A supervised worker holds here until its handover commits, so a candidate
+	// that registered cannot claim, poll or report before it is the active one.
+	if d.startupGate != nil {
+		if err := d.startupGate(controlCtx); err != nil {
+			return err
+		}
+	}
+
 	// Start workspace sync loop to discover newly created workspaces.
 	go d.workspaceSyncLoop(controlCtx)
 	d.startDataLoops(taskCtx)
@@ -2630,6 +2659,7 @@ func (d *Daemon) run(ctx context.Context, healthLn net.Listener) error {
 	// generation drains any leftovers on start.
 	go d.trash.Start(controlCtx)
 	go d.gcLoop(controlCtx)
+	go d.diskPressureLoop(controlCtx)
 	go d.autoUpdateLoop(controlCtx)
 
 	// Preflight succeeded and the background loops are up: the daemon has
@@ -4370,6 +4400,12 @@ func (d *Daemon) waitBackgroundSyncs() {
 }
 
 func (d *Daemon) syncWorkspaceRepos(workspaceID string, repos []RepoData) {
+	// Disk pressure (CHE-12916): a clone or fetch into a nearly full volume only
+	// makes it worse. Keep the newest list per workspace and replay it when the
+	// breaker recovers. A task that needs a repo still syncs it on its own path.
+	if d.deferRepoSyncWhileHeld(context.Background(), workspaceID, repos) {
+		return
+	}
 	_ = d.syncWorkspaceReposContext(context.Background(), workspaceID, repos)
 }
 
@@ -6488,6 +6524,9 @@ type QuiesceState struct {
 // in-flight claims or active task contexts.
 func (d *Daemon) Quiesce(ctx context.Context) (QuiesceState, error) {
 	d.claimMu.Lock()
+	if !d.pauseClaims {
+		d.quiesceOwns = true
+	}
 	d.pauseClaims = true
 	settledCh := d.claimSettledCh
 	if d.claimsInFlight == 0 {
@@ -6523,11 +6562,24 @@ func (d *Daemon) Quiesce(ctx context.Context) (QuiesceState, error) {
 
 // Resume clears the claim pause once any outstanding claim has settled and wakes
 // the poller to claim eligible work again.
+//
+// Resume only undoes a pause Quiesce itself set. A claim barrier held by an
+// update, or the permanent pause of a retired worker, belongs to someone else
+// and stays in force.
 func (d *Daemon) Resume(ctx context.Context) error {
 	for {
 		d.claimMu.Lock()
+		if d.controlRetired.Load() {
+			d.claimMu.Unlock()
+			return errors.New("resume: control is retired")
+		}
+		if !d.quiesceOwns {
+			d.claimMu.Unlock()
+			return errors.New("resume: claims are not paused by quiesce")
+		}
 		if d.claimsInFlight == 0 {
 			d.pauseClaims = false
+			d.quiesceOwns = false
 			d.claimMu.Unlock()
 			break
 		}
@@ -6937,6 +6989,12 @@ func (d *Daemon) runBatchPoller(pollerCtx, parentCtx context.Context, sem chan i
 			}
 			nonDMBudget = d.nonDMClaimBudget()
 		}
+
+		// Disk-pressure breaker (CHE-12916): refresh the verdict before the claim.
+		// While held, claimTasksWSFirst sends hold_non_chat so the server returns
+		// chat tasks only and leaves every other task queued. Heartbeats, terminal
+		// reports, chat and GC keep running.
+		d.issueClaimsHeld(pollerCtx)
 
 		// Drain the runtimes woken since the last claim and force a server-side
 		// re-check for them so a stale cached "empty" verdict cannot strand their
@@ -12510,7 +12568,11 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 	// This counter intentionally starts at the narrower provider-session
 	// boundary, not at the earlier server-side StartTask transition.
 	d.runningTasks.Add(1)
-	defer d.runningTasks.Add(-1)
+	d.noteRunningChanged()
+	defer func() {
+		d.runningTasks.Add(-1)
+		d.noteRunningChanged()
+	}()
 	phaseRecorder.Mark(taskPhaseRuntimeStarted)
 	outputObserver := taskOutputObserverFromContext(ctx)
 	outputObserver.begin()

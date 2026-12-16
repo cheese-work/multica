@@ -20,6 +20,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/cibroker/mint"
+	"github.com/multica-ai/multica/server/internal/daemon/broker"
+	"github.com/multica-ai/multica/server/internal/integrations/ghsnapshot"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -122,20 +124,16 @@ func TestDaemonGitHubTokenPermissions(t *testing.T) {
 		want bool
 	}{
 		{"push set", map[string]string{"contents": "write", "pull_requests": "write", "metadata": "read"}, true},
+		{"pr ready push set with checks read", map[string]string{"contents": "write", "pull_requests": "write", "checks": "read"}, true},
 		{"read set", map[string]string{"contents": "read", "metadata": "read"}, true},
 		{"full broker read set", map[string]string{"contents": "read", "pull_requests": "read", "issues": "read", "checks": "read", "actions": "read", "metadata": "read"}, true},
 		{"subset", map[string]string{"contents": "read"}, true},
 		{"checks read", map[string]string{"checks": "read"}, true},
-		{"ci rerun set", map[string]string{"actions": "write", "pull_requests": "read", "metadata": "read"}, true},
-		{"ci rerun actions only", map[string]string{"actions": "write"}, true},
-		{"ci rerun with contents write", map[string]string{"actions": "write", "contents": "write"}, false},
-		{"ci rerun with contents read", map[string]string{"actions": "write", "contents": "read"}, false},
-		{"ci rerun with pull request write", map[string]string{"actions": "write", "pull_requests": "write"}, false},
-		{"ci rerun with checks", map[string]string{"actions": "write", "checks": "read"}, false},
-		{"ci rerun with issues", map[string]string{"actions": "write", "issues": "read"}, false},
-		{"actions admin", map[string]string{"actions": "admin"}, false},
 		{"mixed read and push set", map[string]string{"contents": "read", "pull_requests": "write"}, false},
-		{"mixed read and write checks", map[string]string{"contents": "write", "checks": "read"}, false},
+		{"mixed write and checks read", map[string]string{"contents": "write", "checks": "read"}, true},
+		{"mixed write and issues read", map[string]string{"contents": "write", "issues": "read"}, false},
+		{"mixed write and actions read", map[string]string{"contents": "write", "actions": "read"}, false},
+		{"pr ready with checks write refused", map[string]string{"contents": "write", "pull_requests": "write", "checks": "write"}, false},
 		{"wide permissions", map[string]string{"contents": "write", "pull_requests": "write", "workflows": "write"}, false},
 		{"metadata write", map[string]string{"metadata": "write"}, false},
 		{"checks write", map[string]string{"checks": "write"}, false},
@@ -148,6 +146,19 @@ func TestDaemonGitHubTokenPermissions(t *testing.T) {
 				t.Fatalf("daemonGitHubTokenPermissionsAllowed(%v) = %t, want %t", tt.got, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestDaemonGitHubTokenPermissionsBrokerContract(t *testing.T) {
+	for name, perms := range broker.TokenPermissionSets() {
+		t.Run(name, func(t *testing.T) {
+			if !daemonGitHubTokenPermissionsAllowed(perms) {
+				t.Fatalf("broker permission set %q (%v) rejected by daemonGitHubTokenPermissionsAllowed", name, perms)
+			}
+		})
+	}
+	if got := daemonGitHubTokenKind(broker.PRPermissions("ready")); got != ghsnapshot.BrokerTokenWrite {
+		t.Fatalf("daemonGitHubTokenKind(pr-ready) = %v, want %v", got, ghsnapshot.BrokerTokenWrite)
 	}
 }
 

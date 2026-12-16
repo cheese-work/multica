@@ -126,6 +126,17 @@ func (b *Broker) check(pin Pin, req PRRequest) (int, error) {
 	return bad("unknown op %q: only create, edit, ready, draft, comment and close exist", req.Op)
 }
 
+// PRPermissions returns the GitHub installation token permissions the broker
+// requests for a PR operation. Exported so server token-scope tests verify
+// every broker-requested permission set against the handler's allowlist.
+func PRPermissions(op string) map[string]string {
+	perms := map[string]string{"contents": "write", "pull_requests": "write"}
+	if op == "ready" {
+		perms["checks"] = "read" // the ready gate reads the PR's check results
+	}
+	return perms
+}
+
 func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRResult, status int, err error) {
 	if status, err = b.check(pin, req); err != nil {
 		return res, status, err
@@ -139,11 +150,7 @@ func (b *Broker) prOp(parent context.Context, pin Pin, req PRRequest) (res PRRes
 		return res, status, err
 	}
 	defer func() { b.finish(op, err) }()
-	perms := map[string]string{"contents": "write", "pull_requests": "write"}
-	if req.Op == "ready" {
-		perms["checks"] = "read" // the ready gate reads the PR's check results
-	}
-	g, status, err := b.mintWith(parent, perms)
+	g, status, err := b.mintWith(parent, PRPermissions(req.Op))
 	if err != nil {
 		return res, status, err
 	}
@@ -418,17 +425,9 @@ func readyOutcome(mutation string, data json.RawMessage, hasErrors bool) error {
 // gh makes one authorized call and returns the HTTP status to answer with if
 // it failed. GitHub's own error message is passed on; it never holds a token.
 func (b *Broker) gh(ctx context.Context, g grant, method, path string, in, out any) (int, error) {
-	status, _, err := b.ghHeader(ctx, g, method, path, in, out)
-	return status, err
-}
-
-// ghHeader is gh that also returns the response headers once GitHub answered,
-// so a caller that spends the shared API budget can settle it with them. The
-// header is nil when no answer arrived.
-func (b *Broker) ghHeader(ctx context.Context, g grant, method, path string, in, out any) (int, http.Header, error) {
 	resp, err := b.tokens.call(ctx, method, path, g.token, in)
 	if err != nil {
-		return http.StatusBadGateway, nil, fmt.Errorf("github %s %s: %w", method, path, err)
+		return http.StatusBadGateway, fmt.Errorf("github %s %s: %w", method, path, err)
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -436,18 +435,18 @@ func (b *Broker) ghHeader(ctx context.Context, g grant, method, path string, in,
 		var msg struct{ Message string }
 		_ = json.Unmarshal(body, &msg)
 		if rl, ok := ParseRateLimit(resp.StatusCode, resp.Header, body, time.Now()); ok {
-			return http.StatusTooManyRequests, resp.Header, notApplied{rl}
+			return http.StatusTooManyRequests, notApplied{rl}
 		}
 		err := fmt.Errorf("github %s %s: status %d: %.200s", method, path, resp.StatusCode, msg.Message)
 		if resp.StatusCode/100 == 4 && resp.StatusCode != http.StatusRequestTimeout { // GitHub refused it
 			err = notApplied{err}
 		}
-		return http.StatusBadGateway, resp.Header, err
+		return http.StatusBadGateway, err
 	}
 	if out != nil {
 		if err := json.Unmarshal(body, out); err != nil {
-			return http.StatusBadGateway, resp.Header, fmt.Errorf("github %s %s: malformed response", method, path)
+			return http.StatusBadGateway, fmt.Errorf("github %s %s: malformed response", method, path)
 		}
 	}
-	return 0, resp.Header, nil
+	return 0, nil
 }

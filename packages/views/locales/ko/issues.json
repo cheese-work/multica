@@ -911,7 +911,9 @@
     "commented": "댓글을 남겼습니다",
     "commented_preview": "댓글을 남겼습니다: {{preview}}",
     "replied": "답글을 남겼습니다",
-    "replied_preview": "답글을 남겼습니다: {{preview}}"
+    "replied_preview": "답글을 남겼습니다: {{preview}}",
+    "wip_parked": "자동 보류되었습니다",
+    "wip_parked_from": "자동 보류되었습니다(이전: {{from}})"
   },
   "comment": {
     "show_full": "전체 댓글 보기",
@@ -2525,5 +2527,23 @@
     "project_updated": "프로젝트가 업데이트되었습니다",
     "issue_moved": "이슈가 이동되었습니다",
     "issue_updated": "이슈가 업데이트되었습니다"
+  },
+  "wip": {
+    "chip": "WIP {{used}}/{{limit}}",
+    "chip_title": "시작된 이슈 자리 {{limit}}개 중 {{used}}개 사용 중",
+    "held_owner": "대기 중: 담당자 WIP 가득 참({{used}}/{{limit}}), {{time}}부터",
+    "held_owner_unnumbered": "대기 중: 담당자 WIP 가득 참, {{time}}부터",
+    "held_project": "대기 중: 프로젝트 WIP 가득 참({{used}}/{{limit}}), {{time}}부터",
+    "held_project_unnumbered": "대기 중: 프로젝트 WIP 가득 참, {{time}}부터",
+    "parked_badge": "자동 보류됨",
+    "parked_detail": "{{from}}에서 백로그로 되돌렸습니다. {{idle}}부터 유휴(한도 {{hours}}시간). 재개하면 다시 시작되며 담당자 한도에 포함됩니다.",
+    "parked_detail_short": "{{from}}에서 백로그로 되돌렸습니다. 재개하면 다시 시작되며 담당자 한도에 포함됩니다.",
+    "resume": "재개",
+    "resume_done": "이슈를 재개했습니다.",
+    "resume_wip_full": "담당자가 WIP 한도에 도달했습니다. 시작된 이슈를 끝내거나 보류한 뒤 재개하세요.",
+    "resume_not_parked": "이 이슈는 더 이상 보류 상태가 아닙니다.",
+    "resume_failed": "이슈를 재개할 수 없습니다.",
+    "filter_label": "WIP 담당자",
+    "filter_clear": "모든 담당자"
   }
 }

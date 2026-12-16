@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"strings"
 
 	"github.com/jackc/pgx/v5/pgtype"
 
@@ -162,6 +163,14 @@ func TestRouterDecisionResume_RefusesVisiblyWithoutAuthor(t *testing.T) {
 	if n := dbfx.Count(t, `SELECT count(*) FROM comment WHERE issue_id = $1 AND type = 'system' AND content LIKE '%resume to%refused%'`, issueID); n != 1 {
 		t.Fatalf("refusal comments = %d, want 1", n)
 	}
+	// One outcome: the issue is already in blocked when the answer lands, so the
+	// comment says it stays there and says nothing about a move or about keeping
+	// a status it does not hold (CHE-12670).
+	var content string
+	dbfx.QueryRow(t, `SELECT content FROM comment WHERE issue_id = $1 AND type = 'system' AND content LIKE '%resume to%refused%'`, issueID).Scan(&content)
+	if !strings.Contains(content, "stays in `blocked`") || strings.Contains(content, "moves to") || strings.Contains(content, "keeps its status") {
+		t.Fatalf("refusal comment must state only that the issue stays in blocked, got %q", content)
+	}
 }
 
 // CHE-12570: an override scoped to one workflow (<workflow_id>:<status>) makes
@@ -203,5 +212,46 @@ func TestRouterAgentIDsScopesWorkflowOverrides(t *testing.T) {
 	none := routerAgentIDs(cfg, "")
 	if !is(none, statusWide) || is(none, scoped) || is(none, foreign) {
 		t.Error("with no workflow only the status-wide overrides apply")
+	}
+}
+
+// CHE-12670: the refusal names the disqualified agent and the setting behind it.
+func TestRouterNeverKeepsAuthorStep_RefusalNamesAgentAndSetting(t *testing.T) {
+	c := newAuthorCase(t)
+	c.route(t, c.person)
+	c.setRouter(t, c.person)
+	issueID := c.issue(t)
+
+	body := updateIssueForTest(t, issueID, map[string]any{"status": "in_progress"}).Want(http.StatusConflict).Text()
+
+	for _, want := range []string{c.person, "background_agents.routing.agent_id"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("refusal %q does not name %q", body, want)
+		}
+	}
+}
+
+// CHE-12670: a stale override on an unused workflow, and one on a step that is
+// not a routing step, name the author of a chore. The author must not become a
+// Router, so todo -> in_progress assigns it.
+func TestRouterStaleOverrideOfAuthor_DoesNotRefuseChoreAuthorStep(t *testing.T) {
+	for name, key := range map[string]string{
+		"unused workflow, routing step": "bf3f7c66-956c-406b-9f21-9ffb64d61215:need_decision",
+		"unused workflow, other step":   "bf3f7c66-956c-406b-9f21-9ffb64d61215:in_review",
+		"bare non-routing step":         "in_review",
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newAuthorCase(t)
+			c.routeType(t, "chore", c.authorID)
+			c.setRouter(t, c.person)
+			dbfx.Exec(t, `UPDATE workspace SET settings = jsonb_set(settings, '{background_agents,routing,overrides}', jsonb_build_object($2::text, $3::text)) WHERE id = $1`, testWorkspaceID, key, c.authorID)
+			issueID := c.issueTitled(t, "chore(x): stale override")
+
+			updateIssueForTest(t, issueID, map[string]any{"status": "in_progress"}).Want(http.StatusOK)
+
+			if status, typ, id := issueStatusAndAssignee(t, issueID); status != "in_progress" || typ != "agent" || id != c.authorID {
+				t.Fatalf("issue = (%s, %s, %s), want in_progress assigned to the author %s", status, typ, id, c.authorID)
+			}
+		})
 	}
 }

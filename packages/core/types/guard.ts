@@ -51,3 +51,29 @@ export interface GuardDecisionFilters {
   since?: string;
   limit?: number;
 }
+
+/** One active one-time protected-path exception: one exact commit on one branch may change the named paths until `expires_at`. */
+export interface ProtectedPathException {
+  id: string;
+  issue_id: string;
+  name: string;
+  repo_id: string;
+  branch: string;
+  head_sha: string;
+  paths: string[];
+  reason: string;
+  expires_at: string;
+  revoked_at: string | null;
+  active: boolean;
+}
+
+/** One protected-path policy. Only the policy named `default` affects pushes. */
+export interface ProtectedPathPolicy {
+  name: string;
+  patterns: string[];
+  /** `workspace` is a stored row; `initial` is the built-in policy a name has until it is written. */
+  source: "workspace" | "initial";
+  updated_at: string | null;
+  /** Digest of this version; a write names it as its base so a stale page cannot overwrite a newer policy. */
+  sha256: string;
+}
