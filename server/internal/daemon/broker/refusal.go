@@ -20,6 +20,8 @@ const (
 	codeForbidden   = "github_forbidden"      // GitHub refused the token request over permissions
 	codeNotReady    = "pr_not_ready"          // the PR is CONFLICTING or a required check already failed
 	codeUpstream    = "github_upstream_error" // GitHub failed the token request another way
+
+	codeWorkflowsPermission = "workflows_permission_missing" // GitHub refused a workflows:write token
 )
 
 // refusal is an error whose text is "<code>: <message>".

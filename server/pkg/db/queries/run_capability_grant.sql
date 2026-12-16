@@ -36,3 +36,11 @@ ORDER BY created_at, id;
 UPDATE run_capability_grant SET revoked_at = clock_timestamp()
 WHERE id = $1 AND workspace_id = $2 AND issue_id = $3 AND pinned_branch IS NOT NULL AND revoked_at IS NULL
 RETURNING *;
+
+-- One live exception of one issue, by ID: the check behind a workflows:write
+-- token (CHE-13226). Revoked and expired grants never match.
+-- name: GetLiveProtectedPathExceptionForIssue :one
+SELECT * FROM run_capability_grant
+WHERE id = $1 AND workspace_id = $2 AND issue_id = $3 AND pinned_branch IS NOT NULL
+  AND revoked_at IS NULL AND expires_at > clock_timestamp()
+  AND sqlc.arg('scope')::text = ANY(scopes);

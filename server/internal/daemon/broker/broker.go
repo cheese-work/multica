@@ -578,11 +578,29 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 			return "", status, err
 		}
 	}
-	if status, err := b.checkProtected(ctx, work, defRef, sha, patterns, auth, b.exemption(ctx, ref, sha)); err != nil {
+	// A path under .github/workflows that an exception covers also needs a token
+	// with workflows:write (CHE-13226). Note the exception; the token is minted
+	// once the whole check has passed.
+	var workflowsEx *Exception
+	noteUse := func(e Exception, p string) {
+		if workflowsEx == nil && ChangesWorkflows(p) {
+			workflowsEx = &e
+		}
+	}
+	if status, err := b.checkProtected(ctx, work, defRef, sha, patterns, auth, b.exemptionUsed(ctx, ref, sha, noteUse)); err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			return expired(sha)
 		}
 		return sha, status, err
+	}
+	if workflowsEx != nil && b.active.Tokens != nil {
+		g, status, err := b.mintWorkflows(ctx, *workflowsEx)
+		if err != nil {
+			return sha, status, err
+		}
+		// The widened token lives for this one push and is revoked with it.
+		defer b.revoke(g)
+		auth = basicAuthEnv(g.token)
 	}
 	commits, err := b.commitReceipts(ctx, work, sha, runSHA)
 	if errors.Is(err, errTooManyCommits) {
@@ -640,6 +658,38 @@ func (b *Broker) mint(ctx context.Context, pr bool) (grant, int, error) {
 		perms["pull_requests"] = "write"
 	}
 	return b.mintWith(ctx, perms)
+}
+
+// mintWorkflows returns a push token that also carries workflows:write, bound
+// to the one exception that covers a workflow path of this push.
+func (b *Broker) mintWorkflows(ctx context.Context, e Exception) (grant, int, error) {
+	if _, pinned := b.snapshotPin(); !pinned {
+		return grant{}, http.StatusForbidden, errUnpinned()
+	}
+	id, _ := b.active.repoID()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	g, err := b.tokens.mintWorkflows(ctx, id, ExceptionRef{ID: e.ID, Branch: strings.TrimPrefix(e.Ref, "refs/heads/")})
+	if err != nil {
+		var throttled *ThrottledError
+		if errors.As(err, &throttled) {
+			return grant{}, http.StatusTooManyRequests, err
+		}
+		var up *UpstreamError
+		if errors.As(err, &up) {
+			if !up.rateLimited() && (up.Status == http.StatusForbidden || up.Status == http.StatusUnprocessableEntity) {
+				return grant{}, http.StatusForbidden, refuse(codeWorkflowsPermission,
+					"GitHub refused a token with workflows:write, so the GitHub App installation probably lacks \"Workflows: Read and write\"; a workspace owner must enable that permission on the App and accept it for the installation, then retry the push (GitHub said: %s)", up.Message)
+			}
+			status, err := up.classify()
+			return grant{}, status, err
+		}
+		return grant{}, http.StatusForbidden, err
+	}
+	g.repoID = id
+	g.permsKey = canonicalPermsKey(workflowsPerms)
+	b.log.Info("broker workflows token minted", "repo", id, "token", g.id(), "exception", e.ID, "expires_at", g.expires)
+	return g, 0, nil
 }
 
 func (b *Broker) mintWith(ctx context.Context, perms map[string]string) (grant, int, error) {

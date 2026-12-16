@@ -33,6 +33,10 @@ type daemonGitHubTokenRequest struct {
 	RepositoryID  int64             `json:"repo_id"`
 	Permissions   map[string]string `json:"permissions"`
 	DaemonSandbox json.RawMessage   `json:"daemon_sandbox"`
+	// ExceptionID and Branch bind a workflows:write token to one protected-path
+	// exception (CHE-13226). Both are empty on every other request.
+	ExceptionID string `json:"exception_id,omitempty"`
+	Branch      string `json:"branch,omitempty"`
 }
 
 type daemonGitHubToken struct {
@@ -425,7 +429,18 @@ func (h *Handler) RequestDaemonGitHubToken(w http.ResponseWriter, r *http.Reques
 		refuse("task id does not match the route; retry using the routed task id")
 		return
 	}
-	if repoID <= 0 || !daemonGitHubTokenPermissionsAllowed(req.Permissions) {
+	// workflows:write is never part of the plain read or push sets: only the
+	// exact exception-bound set passes here, and only with an exception named.
+	workflowsToken := daemonWorkflowsPermissions(req.Permissions)
+	if requestsWorkflows(req.Permissions) && !(workflowsToken && req.ExceptionID != "" && req.Branch != "") {
+		refuse("workflows:write is minted only as contents:write plus workflows:write for a named, live protected-path exception; request that exact set with exception_id and branch")
+		return
+	}
+	if !workflowsToken && (req.ExceptionID != "" || req.Branch != "") {
+		refuse("exception_id and branch apply only to a workflows token request")
+		return
+	}
+	if repoID <= 0 || !(workflowsToken || daemonGitHubTokenPermissionsAllowed(req.Permissions)) {
 		refuse("repository id or permissions are outside the supported read/push scope; request a configured repository and a permission subset")
 		return
 	}
@@ -468,6 +483,9 @@ func (h *Handler) RequestDaemonGitHubToken(w http.ResponseWriter, r *http.Reques
 	workspace, err := h.Queries.GetWorkspace(r.Context(), workspaceUUID)
 	if err != nil {
 		refuse("workspace repository configuration is unavailable; retry after workspace configuration is restored")
+		return
+	}
+	if workflowsToken && !h.authorizeWorkflowsToken(w, r, task, workspace, req, refuse) {
 		return
 	}
 	configuredRepos := workspaceGitHubRepos(workspace.Repos)

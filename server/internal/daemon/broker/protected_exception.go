@@ -57,6 +57,12 @@ func matchException(pattern, p string) bool {
 // server at most once, and only when the push changes a protected path, so an
 // outage there never blocks an ordinary push. A failed read covers nothing.
 func (b *Broker) exemption(ctx context.Context, ref, sha string) func(p string) bool {
+	return b.exemptionUsed(ctx, ref, sha, nil)
+}
+
+// exemptionUsed is exemption that also tells onUse which exception covered
+// which path, so the push can ask for the extra credential that path needs.
+func (b *Broker) exemptionUsed(ctx context.Context, ref, sha string, onUse func(e Exception, p string)) func(p string) bool {
 	if b.active.Exceptions == nil {
 		return nil
 	}
@@ -75,9 +81,38 @@ func (b *Broker) exemption(ctx context.Context, ref, sha string) func(p string) 
 		for _, e := range list {
 			if e.covers(b.active.Repo, ref, sha, p, now) {
 				b.log.Info("broker protected-path exception used", "task", b.active.Task, "exception", e.ID, "ref", ref, "sha", sha, "path", p)
+				if onUse != nil {
+					onUse(e, p)
+				}
 				return true
 			}
 		}
 		return false
 	}
 }
+
+// WorkflowsDir is the directory GitHub guards with the Workflows permission: a
+// push that adds, changes or deletes a file below it is refused unless the
+// token carries workflows:write.
+const WorkflowsDir = ".github/workflows/"
+
+// ChangesWorkflows reports whether p is a workflow file path.
+func ChangesWorkflows(p string) bool { return strings.HasPrefix(p, WorkflowsDir) }
+
+// ExceptionRef names the one exception a workflows:write token is bound to.
+// The server re-checks every field before it mints (CHE-13226).
+type ExceptionRef struct {
+	ID     string
+	Branch string // short name, without refs/heads/
+}
+
+// ExceptionTokenSource is a TokenSource that can also mint the
+// workflows:write token of one exception. The local App-key path never
+// implements it: only the server can verify the grant, so without a server
+// source the broker refuses to widen a token.
+type ExceptionTokenSource interface {
+	MintForException(ctx context.Context, repoID int64, perms map[string]string, ex ExceptionRef) (string, time.Time, GitIdentity, error)
+}
+
+// workflowsPerms is the whole permission set of an exception-bound push token.
+var workflowsPerms = map[string]string{"contents": "write", "workflows": "write"}

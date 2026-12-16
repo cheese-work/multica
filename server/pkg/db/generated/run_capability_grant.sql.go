@@ -113,6 +113,49 @@ func (q *Queries) CreateRunCapabilityGrant(ctx context.Context, arg CreateRunCap
 	return i, err
 }
 
+const getLiveProtectedPathExceptionForIssue = `-- name: GetLiveProtectedPathExceptionForIssue :one
+SELECT id, workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, revoked_at, pinned_base_sha, pinned_head_sha, pinned_branch, pinned_paths, pinned_repo_id FROM run_capability_grant
+WHERE id = $1 AND workspace_id = $2 AND issue_id = $3 AND pinned_branch IS NOT NULL
+  AND revoked_at IS NULL AND expires_at > clock_timestamp()
+  AND $4::text = ANY(scopes)
+`
+
+type GetLiveProtectedPathExceptionForIssueParams struct {
+	ID          pgtype.UUID `json:"id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	IssueID     pgtype.UUID `json:"issue_id"`
+	Scope       string      `json:"scope"`
+}
+
+// One live exception of one issue, by ID: the check behind a workflows:write
+// token (CHE-13226). Revoked and expired grants never match.
+func (q *Queries) GetLiveProtectedPathExceptionForIssue(ctx context.Context, arg GetLiveProtectedPathExceptionForIssueParams) (RunCapabilityGrant, error) {
+	row := q.db.QueryRow(ctx, getLiveProtectedPathExceptionForIssue,
+		arg.ID,
+		arg.WorkspaceID,
+		arg.IssueID,
+		arg.Scope,
+	)
+	var i RunCapabilityGrant
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.IssueID,
+		&i.Scopes,
+		&i.GrantedByMemberID,
+		&i.CreatedAt,
+		&i.ExpiresAt,
+		&i.Reason,
+		&i.RevokedAt,
+		&i.PinnedBaseSha,
+		&i.PinnedHeadSha,
+		&i.PinnedBranch,
+		&i.PinnedPaths,
+		&i.PinnedRepoID,
+	)
+	return i, err
+}
+
 const listActiveProtectedPathExceptionGrants = `-- name: ListActiveProtectedPathExceptionGrants :many
 SELECT id, workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, revoked_at, pinned_base_sha, pinned_head_sha, pinned_branch, pinned_paths, pinned_repo_id FROM run_capability_grant
 WHERE workspace_id = $1 AND pinned_branch IS NOT NULL AND revoked_at IS NULL AND expires_at > clock_timestamp()

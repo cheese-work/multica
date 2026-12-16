@@ -55,6 +55,18 @@ type serverTokenSource struct {
 }
 
 func (s *serverTokenSource) Mint(ctx context.Context, repoID int64, perms map[string]string) (string, time.Time, broker.GitIdentity, error) {
+	return s.mint(ctx, repoID, perms, nil)
+}
+
+// MintForException asks the server for a push token that also carries
+// workflows:write, bound to one protected-path exception (CHE-13226). The
+// server mints it only for a live exception of this task's issue, repository
+// and branch that names a workflow path.
+func (s *serverTokenSource) MintForException(ctx context.Context, repoID int64, perms map[string]string, ex broker.ExceptionRef) (string, time.Time, broker.GitIdentity, error) {
+	return s.mint(ctx, repoID, perms, &ex)
+}
+
+func (s *serverTokenSource) mint(ctx context.Context, repoID int64, perms map[string]string, ex *broker.ExceptionRef) (string, time.Time, broker.GitIdentity, error) {
 	launchPath, daemonSandbox, err := s.resolveLaunch(repoID)
 	if err != nil {
 		return "", time.Time{}, broker.GitIdentity{}, err
@@ -71,6 +83,9 @@ func (s *serverTokenSource) Mint(ctx context.Context, repoID int64, perms map[st
 	request := map[string]any{
 		"task_id": s.taskID, "launch_path": launchPath, "repo_id": repoID, "permissions": perms,
 		"daemon_sandbox": daemonSandbox,
+	}
+	if ex != nil {
+		request["exception_id"], request["branch"] = ex.ID, ex.Branch
 	}
 	if err := s.client.postJSONWithToken(ctx, path, s.daemonToken, request, &response); err != nil {
 		if throttled := throttledFromRequestError(err); throttled != nil {
