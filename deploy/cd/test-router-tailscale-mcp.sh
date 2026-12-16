@@ -13,7 +13,7 @@ set -euo pipefail
 #   - every other Host / path keeps the CHE-12510 `mcp-oauth-denied` 403.
 # Needs docker (or podman via CONTAINER_RUNTIME=podman), or a local nginx
 # binary via NGINX_BIN=/path/to/nginx (ports are remapped to 28081/23000).
-# Skips when none exists, like test-router.sh. Build/run on X99 only, never C00.
+# Skips when none exists, like test-router.sh. Never run it on the deploy host.
 
 root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root_dir"
@@ -31,9 +31,23 @@ elif [[ -z "$runtime" ]]; then
   fi
 fi
 
+# router.sh host_pin: unset fails closed, a plain host[:port] passes, anything
+# else is refused (no nginx/sed injection into the generated config).
+eval "$(awk '/^host_pin\(\) \{/,/^}/' deploy/cd/router.sh)"
+unset PIN_T
+[[ "$(host_pin PIN_T)" == "tailnet-lift-disabled.invalid" ]] || { echo "unset pin must disable the lift" >&2; exit 1; }
+PIN_T="node.example.ts.net:19444"
+[[ "$(host_pin PIN_T)" == "node.example.ts.net:19444" ]] || { echo "plain host:port must pass" >&2; exit 1; }
+for bad in 'a b' 'a;b' 'a"b' 'a/b' '-a' 'a.b:' ':19444' 'a&b'; do
+  PIN_T="$bad"
+  if (host_pin PIN_T >/dev/null 2>&1); then echo "host_pin accepted '$bad'" >&2; exit 1; fi
+done
+grep -q 's/TAILNET_API_HOST_PIN/' deploy/cd/router.sh && grep -q 's/TAILNET_WEB_HOST_PIN/' deploy/cd/router.sh || {
+  echo "router.sh must render both Host pins" >&2; exit 1; }
+
 image="${ROUTER_NGINX_IMAGE:-nginx:1.27-alpine}"
-api_host="congvc-c00.taila6fa8a.ts.net:19444"
-web_host="congvc-c00.taila6fa8a.ts.net:19443"
+api_host="tailnet-node.example.ts.net:19444"
+web_host="tailnet-node.example.ts.net:19443"
 
 work_dir="$(mktemp -d)"
 container=""
@@ -52,6 +66,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# router.sh substitutes the two Host pins from the environment; this test
+# applies the same substitution with synthetic origins.
 # Stub upstreams answer 200 with a marker so "proxied" is distinguishable
 # from the router's own 403 containment.
 stub_conf="$work_dir/nginx.conf"
@@ -61,6 +77,8 @@ stub_conf="$work_dir/nginx.conf"
 } | sed \
   -e 's#ACTIVE_BACKEND_UPSTREAM#127.0.0.1:9081#g' \
   -e 's#ACTIVE_FRONTEND_UPSTREAM#127.0.0.1:9000#g' \
+  -e "s#TAILNET_API_HOST_PIN#${api_host}#g" \
+  -e "s#TAILNET_WEB_HOST_PIN#${web_host}#g" \
   -e 's#access_log /var/log/nginx/access.log search_privacy;#access_log off;#' \
   -e "s#listen 127.0.0.1:8081;#listen 127.0.0.1:${api_port};#" \
   -e "s#listen 127.0.0.1:3000;#listen 127.0.0.1:${web_port};#" \
@@ -140,8 +158,8 @@ expect() {
 }
 
 # --- API listener (8081 behind Tailscale Serve :19444) ---
-for path in /w/cheese-work/mcp /w/cheese-work/mcp/ /.well-known/oauth-protected-resource \
-            /.well-known/oauth-protected-resource/w/cheese-work/mcp \
+for path in /w/acme/mcp /w/acme/mcp/ /.well-known/oauth-protected-resource \
+            /.well-known/oauth-protected-resource/w/acme/mcp \
             /.well-known/oauth-authorization-server; do
   expect "$api_port" "$api_host" GET "$path" proxied-backend
 done
@@ -151,27 +169,27 @@ expect "$api_port" "$api_host" POST /oauth/token     proxied-backend
 expect "$api_port" "$api_host" POST /oauth/revoke    proxied-backend
 
 # Wrong Host (public origins, web port, bare tailnet name, other tailnet host).
-for host in "$web_host" "congvc-c00.taila6fa8a.ts.net" "multica.example.com" \
+for host in "$web_host" "tailnet-node.example.ts.net" "multica.example.com" \
             "api.multica.ai" "other.taila6fa8a.ts.net:19444" "localhost:8081"; do
-  for path in /w/cheese-work/mcp /.well-known/oauth-protected-resource \
+  for path in /w/acme/mcp /.well-known/oauth-protected-resource \
               /oauth/authorize /oauth/register /oauth/token /oauth/revoke; do
     expect "$api_port" "$host" GET "$path" denied
   done
 done
 
 # Paths outside the lifted set stay denied even on the allowed Host.
-for path in /mcp /api/mcp /api/w/cheese-work/mcp /oauth /oauth/ /oauth/other \
+for path in /mcp /api/mcp /api/w/acme/mcp /oauth /oauth/ /oauth/other \
             /oauth/authorize/ /.well-known/openid-configuration; do
   expect "$api_port" "$api_host" GET "$path" denied
 done
 
 # --- Web listener (3000 behind Tailscale Serve :19443) ---
 expect "$web_port" "$web_host" GET /oauth/authorize proxied-frontend
-for path in /w/cheese-work/mcp /.well-known/oauth-protected-resource \
+for path in /w/acme/mcp /.well-known/oauth-protected-resource \
             /oauth/register /oauth/token /oauth/revoke /oauth/authorize/ /mcp /oauth; do
   expect "$web_port" "$web_host" GET "$path" denied
 done
-for host in "$api_host" "congvc-c00.taila6fa8a.ts.net" "multica.example.com" "localhost:3000"; do
+for host in "$api_host" "tailnet-node.example.ts.net" "multica.example.com" "localhost:3000"; do
   expect "$web_port" "$host" GET /oauth/authorize denied
 done
 

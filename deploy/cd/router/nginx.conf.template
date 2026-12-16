@@ -76,12 +76,13 @@ http {
 
     # CHE-13012 / CHE-13307: Tailscale-only MCP + OAuth lift. Only the exact
     # tailnet API origin (Tailscale Serve :19444; the Host header includes the
-    # port) reaches these routes. Any other Host, including both public
+    # port) reaches these routes. router.sh renders TAILNET_API_HOST_PIN from
+    # ROUTER_TAILNET_API_HOST; unset leaves the lift off (fail closed). Any other Host, including both public
     # origins, gets the same CHE-12509 D1 containment 403 as below. Keep this
     # ahead of the deny location (the first matching regex wins). No Funnel,
     # no public exposure.
     location ~ ^/(?:w/[^/]+/mcp(?:/|$)|\.well-known/oauth-[^/]*(?:/|$)|oauth/(?:authorize|register|token|revoke)$) {
-      if ($http_host != "congvc-c00.taila6fa8a.ts.net:19444") {
+      if ($http_host != "TAILNET_API_HOST_PIN") {
         add_header X-Multica-Containment "mcp-oauth-denied" always;
         return 403;
       }
@@ -133,10 +134,11 @@ http {
 
     # CHE-13012 / CHE-13307: Tailscale-only consent page. Only
     # /oauth/authorize (the interactive consent UI) is lifted on the tailnet
-    # web origin (Tailscale Serve :19443). Every other MCP/OAuth path and
-    # every other Host stays denied below.
+    # web origin (Tailscale Serve :19443), pinned by TAILNET_WEB_HOST_PIN
+    # (ROUTER_TAILNET_WEB_HOST; unset leaves it off). Every other MCP/OAuth
+    # path and every other Host stays denied below.
     location = /oauth/authorize {
-      if ($http_host != "congvc-c00.taila6fa8a.ts.net:19443") {
+      if ($http_host != "TAILNET_WEB_HOST_PIN") {
         add_header X-Multica-Containment "mcp-oauth-denied" always;
         return 403;
       }
