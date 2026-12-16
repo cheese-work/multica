@@ -114,6 +114,8 @@ multica issue assign MUL-123 --to "Backend Agent"
 multica issue comment list MUL-123
 multica issue comment add MUL-123 --content "회귀 테스트를 먼저 확인해 주세요"
 multica issue comment update <comment-id> --expected-revision 2 --content "회귀 테스트와 릴리스 노트를 확인해 주세요"
+multica issue comment pin <comment-id>
+multica issue comment unpin <comment-id>
 multica issue runs MUL-123
 ```
 
@@ -163,11 +165,12 @@ multica issue comment add MUL-123 --content-file ask.md --from-thread <comment-i
 
 `--wait`(`multica decision request`와 `multica decision ask`)는 요청이 열려 있는 동안 이슈를 보류하도록 서버에 요청합니다. 다른 작업을 진행할 수 없을 때만 사용하세요. 이슈는 워크스페이스 설정 `decision_ask_park`가 `on_wait`일 때만 보류됩니다. 기본값인 `always`에서는 모든 요청이 이슈를 보류하며 `--wait`는 아무것도 바꾸지 않습니다. `blocked` 이슈는 어느 쪽이든 보류됩니다. `--wait`가 없으면 이슈의 상태와 담당자는 그대로이고, 답변이 요청한 에이전트를 깨웁니다.
 
+댓글 본문의 단독 `@이름`은 일반 텍스트입니다. CLI는 이름을 확인하거나 댓글을 변경하거나 명령을 실패 처리하지 않고 stderr에 경고를 표시합니다. 에이전트, 멤버 또는 스쿼드를 멘션하려면 `[@이름](mention://agent/<id>)`처럼 대상 유형과 ID가 포함된 정식 링크를 사용하세요. 코드, 링크, 이메일 주소, 패키지 이름과 경로는 이 진단에서 제외됩니다.
 `issue comment add`가 시간 초과되거나 연결이 끊겨도 댓글은 이미 저장되었을 수 있습니다. 에이전트 실행 안에서는 같은 명령을 그대로 다시 실행해도 안전합니다. CLI가 실행, 이슈, 상위 댓글, 내용, 첨부 파일로 멱등 키를 만들고, 서버는 저장된 댓글을 돌려줄 뿐 다시 게시하지 않습니다. 그 밖의 경우에는 시도할 때마다 같은 `--idempotency-key <key>`를 넘기면 같은 보호를 받습니다. 이전 버전 서버는 이 키를 무시합니다.
 
 같은 프로젝트, 같은 상위 태스크 아래에 제목이 같은(대소문자와 여분의 공백은 구분하지 않음) 닫히지 않은 태스크가 이미 있으면 `issue create`는 생성을 거부하고 그 태스크를 알려 줍니다. 그래도 만들려면 `--allow-duplicate`를 붙이세요. 한 태스크를 다른 태스크의 중복으로 표시하려면 `multica issue status MUL-124 cancelled --duplicate-of MUL-123`을 실행합니다.
 
-여러 PR을 순서대로 만드는 태스크는 `issue create --title "..." --pr-auto-complete off` 또는 `issue update <id> --pr-auto-complete off`로 병합 후에도 상태를 유지할 수 있습니다. `--pr-auto-complete on`으로 워크스페이스 규칙을 복원하면 다음 PR 이벤트부터 적용됩니다. `issue pull-requests <id>`는 연결된 PR이 없어도 태스크 설정, 워크스페이스 설정, 대상 상태와 판단 결과를 표시합니다. 지원 서버는 생성 트랜잭션 안에서 설정을 저장하고, 이전 서버에는 추가 PUT을 보냅니다. 실패하면 생성된 태스크 ID와 재시도할 update 명령이 표시되므로 create를 반복하지 마세요.
+여러 PR을 순서대로 만드는 태스크는 `issue create --title "..." --pr-auto-complete off` 또는 `issue update <id> --pr-auto-complete off`로 병합 후에도 상태를 유지할 수 있습니다. `--pr-auto-complete on`으로 워크스페이스 규칙을 복원하면 다음 PR 이벤트부터 적용됩니다. `issue pull-requests <id>`는 연결된 PR이 없어도 태스크 설정, 워크스페이스 설정, 대상 상태와 판단 결과를 표시합니다. PR을 워크스페이스의 태스크에 연결할 수 없으면 `Auto-link` 줄에 이유를 표시합니다. [GitHub 연동](/github-integration)과 [자체 호스팅 Git 코드 호스팅](/vcs-integration)이 모두 연결되지 않았거나, 워크스페이스 설정에서 자동 연결이 꺼진 경우입니다. 지원 서버는 생성 트랜잭션 안에서 설정을 저장하고, 이전 서버에는 추가 PUT을 보냅니다. 실패하면 생성된 태스크 ID와 재시도할 update 명령이 표시되므로 create를 반복하지 마세요.
 
 ### 일괄 업데이트
 
@@ -445,10 +448,10 @@ multica daemon update-schedule set --runtime-id <runtime-id> --cron '0 2 * * *'
 multica runtime usage <runtime-id> --days 30
 multica runtime update <runtime-id> --target-version <version> --wait
 multica runtime profile create --display-name "사내 Claude 래퍼" \
-  --command-name ccms --runtime-type claude
+  --command-name ccms --fixed-args '["start","q36"]' --runtime-type claude
 ```
 
-`daemon autostart`는 현재 profile이 로그인할 때 시작되도록 등록합니다. 플랫폼별 차이는 [로그인 시 자동 시작](/daemon-runtimes#autostart)을 참고하세요. `runtime usage`는 기본적으로 90일을 집계하며 `--days`는 최대 365입니다. `runtime update`는 해당 컴퓨터의 데몬이 CLI를 지정한 버전으로 업데이트하게 합니다. **런타임** 페이지의 **업데이트**(사용 중일 때 [유휴 시까지 대기](/daemon-runtimes#updating-cli))와 달리, 이 요청은 대기열에 들어가지 않습니다. 머신이 작업을 실행 중이면 업데이트는 기다리지 않고 실패합니다. `--wait`를 붙이면 업데이트가 끝날 때까지 기다리며, 업데이트 실패, 업데이트 시간 초과 또는 대기 자체의 시간 초과 시 종료 코드는 0이 아닙니다. `runtime profile create`는 호환 도구를 `--runtime-type`으로 지정합니다(예전 `--protocol-family`도 쓸 수 있음). 고정 인수는 현재 웹 앱에서만 설정할 수 있습니다. `runtime profile create`는 기본적으로 현재 컴퓨터에 연결합니다. 다른 등록된 로컬 컴퓨터를 선택하려면 `--daemon-id <id>`를 지정하세요. 기존 설정은 `multica runtime profile update <profile-id> --daemon-id <id>`로 컴퓨터에 연결할 수 있습니다.
+`daemon autostart`는 현재 profile이 로그인할 때 시작되도록 등록합니다. 플랫폼별 차이는 [로그인 시 자동 시작](/daemon-runtimes#autostart)을 참고하세요. `runtime usage`는 기본적으로 90일을 집계하며 `--days`는 최대 365입니다. `runtime update`는 해당 컴퓨터의 데몬이 CLI를 지정한 버전으로 업데이트하게 합니다. **런타임** 페이지의 **업데이트**와 마찬가지로, 이 요청은 사용 중일 때 [유휴 시까지 대기](/daemon-runtimes#updating-cli)합니다. 데몬은 새 작업 가져오기를 멈추고 실행 중인 작업이 끝나면 업데이트합니다. 1시간이 지나도 작업이 실행 중이면 가져오기를 다시 시작하고 업데이트는 대기 상태로 남습니다. 이 제한은 `MULTICA_DAEMON_UPDATE_DRAIN_TIMEOUT`으로 바꿀 수 있습니다. `--wait`를 붙이면 업데이트가 끝날 때까지 기다리며, 업데이트 실패, 업데이트 시간 초과 또는 대기 자체의 시간 초과 시 종료 코드는 0이 아닙니다. `runtime profile create`는 호환 도구를 `--runtime-type`으로 지정합니다(예전 `--protocol-family`도 쓸 수 있음). `--command-name`에는 실행 파일만 지정하고, 고정 인수는 `--fixed-args`에 `--custom-args`와 같은 JSON 문자열 배열로 지정합니다. `update`에서는 각 플래그가 자기 값만 바꿉니다. `--command-name`만 바꾸면 기존 고정 인수는 그대로 남고, `--fixed-args '[]'`로 고정 인수를 지울 수 있습니다. `runtime profile create`는 기본적으로 현재 컴퓨터에 연결합니다. 다른 등록된 로컬 컴퓨터를 선택하려면 `--daemon-id <id>`를 지정하세요. 기존 설정은 `multica runtime profile update <profile-id> --daemon-id <id>`로 컴퓨터에 연결할 수 있습니다.
 
 `daemon update-schedule get|set|clear --runtime-id <id>`는 해당 런타임이 실행되는 머신의 업데이트 일정을 조회하거나 편집합니다([예약 업데이트](/daemon-runtimes#update-schedule) 참고). `set`은 `--cron`(5개 필드, 필수), `--timezone`(IANA 이름, 기본값 `Asia/Ho_Chi_Minh`), `--window-minutes`(10~30, 기본값 30), 일정을 일시 중지 상태로 저장하는 `--enabled=false`를 받습니다. `get`은 다음 3번의 실행 시각도 보여 줍니다. 머신 소유자와 워크스페이스 소유자만 변경할 수 있습니다.
 
@@ -456,7 +459,9 @@ multica runtime profile create --display-name "사내 Claude 래퍼" \
 
 `multica runtime breaker list`는 프로바이더별 서킷 브레이커를 보여 주고, `multica runtime breaker reset <provider>`는 강제로 닫습니다(소유자 또는 관리자만). [프로바이더 서킷 브레이커](/daemon-runtimes#provider-breaker)를 참고하세요.
 
-데몬이 서버 발급 GitHub 토큰(`MULTICA_BROKER_CONFIG`의 `"token_source": "server"`)을 사용하는 샌드박스 실행에서는 `multica repo checkout <url>`이 공개·비공개 저장소 모두에 대해 태스크 단위로 bare 클론·fetch·격리 폴백을 인증합니다. `MULTICA_BROKER_CONFIG`에 `repo_ids["owner/repo"]`가 없거나 워크스페이스에 GitHub App 설치가 연결되어 있지 않으면 익명 Git 호출 없이 `no GitHub repository ID configured for ...` 또는 `mint_stage=repo_not_configured` 오류로 fail-closed 실패합니다. `repo_ids`에 `"owner/repo": <id>`를 추가하고 **설정 → 코드**에서 설치를 확인한 뒤 데몬을 재시작하세요. 제한 실행은 체크아웃 전에도 허용된 범위에서 읽기 전용 `gh` 명령을 실행할 수 있습니다(첫 소유 체크아웃 전까지 변경 경로는 `HTTP 403`, 승격 실행은 원시 읽기 토큰 경로 모두 `HTTP 403` 및 중개 프록시 유지). 샌드박스 실행에서는 `gh` 래퍼가 읽기 전용 토큰만 가지므로 `gh pr create`, `gh pr edit`, `gh pr ready`, `gh pr comment`는 브로커의 자체 PR 경로(`multica git pr create|edit|ready|comment`, `--title`, `--body`, `--body-file`, `--base`, `--draft`, `--number` 사용)로 전달됩니다. 작업 브랜치 자신의 PR만 허용되며, `edit`, `ready`, `comment`에는 PR 번호가 필요합니다. 브로커에 대응이 없는 `gh` 플래그(`-R`, `--add-label`, `--fill`)는 사용할 `multica git pr <op>` 명령을 알려 주며 즉시 실패합니다. 운영자는 `multica daemon github-token-probe`로 토큰 발급과 즉시 폐기를 점검할 수 있습니다.
+`multica recovery-claim list`는 속도 제한된 재시도 슬롯을 차지하는 열린 복구 클레임을 보여 주고, `multica recovery-claim reconcile [--claim-id <id>]`는 활성 작업이 없는 오래된 클레임을 해제합니다(소유자 또는 관리자만). [복구 클레임](/daemon-runtimes#recovery-claims)을 참고하세요.
+
+데몬이 서버 발급 GitHub 토큰(`MULTICA_BROKER_CONFIG`의 `"token_source": "server"`)을 사용하는 샌드박스 실행에서는 `multica repo checkout <url>`이 공개·비공개 저장소 모두에 대해 태스크 단위로 bare 클론·fetch·격리 폴백을 인증합니다. `MULTICA_BROKER_CONFIG`에 `repo_ids["owner/repo"]`가 없거나 워크스페이스에 GitHub App 설치가 연결되어 있지 않으면 익명 Git 호출 없이 `no GitHub repository ID configured for ...` 또는 `mint_stage=repo_not_configured` 오류로 fail-closed 실패합니다. `repo_ids`에 `"owner/repo": <id>`를 추가하고 **설정 → 코드**에서 설치를 확인한 뒤 데몬을 재시작하세요. 제한 실행은 체크아웃 전에도 허용된 범위에서 읽기 전용 `gh` 명령을 실행할 수 있습니다(첫 소유 체크아웃 전까지 변경 경로는 `HTTP 403`, 승격 실행은 원시 읽기 토큰 경로 모두 `HTTP 403` 및 중개 프록시 유지). 샌드박스 실행에서는 `gh` 래퍼가 읽기 전용 토큰만 가지므로 `gh pr create`, `gh pr edit`, `gh pr ready`, `gh pr comment`, `gh pr close`는 브로커의 자체 PR 경로(`multica git pr create|edit|ready|comment|close`, `--title`, `--body`, `--body-file`, `--base`, `--draft`, `--number` 사용)로 전달됩니다. 작업 브랜치 자신의 PR 또는 같은 이슈의 다른 작업 브랜치(다른 에이전트나 이전 실행)에 있는 열린 PR만 허용되며(`edit`과 `comment`는 열린 PR, `ready`와 `close`는 열린 초안 PR 대상), 다른 이슈나 agent가 아닌 브랜치의 PR은 거부되고 승인은 하지 않습니다, `edit`, `ready`, `comment`, `close`에는 PR 번호가 필요합니다. 브로커에 대응이 없는 `gh` 플래그(`-R`, `--add-label`, `--fill`)는 사용할 `multica git pr <op>` 명령을 알려 주며 즉시 실패합니다. `ready`는 `CONFLICTING` 상태이거나 필수 검사가 이미 실패한 PR도 거부합니다(`pr_not_ready`, HTTP 409, 실패한 검사 이름 포함). 진행 중이거나 필수가 아닌 검사는 막지 않습니다. 브로커가 거부한 호출은 원인을 알려 줍니다: `broker_unpinned`, `wrong_ref`, `wrong_repo`, `github_rate_limited`(HTTP 429, 재설정 시각 포함), `github_forbidden`(GitHub 메시지 포함). 같은 이슈의 이전 작업 브랜치에 남은 보존된 체크아웃을 다시 쓰는 후속 실행은 그 브랜치를 고정합니다. `multica git push`는 같은 이슈의 다른 작업 브랜치(어떤 에이전트·실행이 만들었든)로 이미 원격에 있는 것도 이어서 푸시할 수 있습니다(fast-forward만). 다른 이슈의 브랜치, `agent/`가 아닌 브랜치, 기본 브랜치, 아직 없는 브랜치는 `wrong_ref`로 거부됩니다. `gh pr merge`는 다른 에이전트의 PR에 대한 유일한 브로커 작업인 `multica git pr merge <number> --match-head-commit <sha> [--squash|--merge] [--repo owner/repo]`로 전달됩니다. `--match-head-commit`(검토한 40자 전체 헤드)이 필수이고, PR은 열려 있고 초안이 아니어야 하며, 저장소는 워크스페이스 저장소 허용 목록을 통과해야 하고, 서버 기록상 이 실행과 다른 에이전트가 헤드를 작성·이어 작업했음이 확인되어야 합니다(작성자를 알 수 없으면 거부). `--squash`나 `--merge`가 없으면 제목의 `[squash]`/`[merge]` 태그가 정합니다. 기본 브랜치가 머지 큐를 요구하면 PR을 큐에 넣습니다. `--admin`, `--auto`, `--rebase`, `--delete-branch`는 거부되며 병합에는 소유한 체크아웃이 필요합니다. 운영자는 `multica daemon github-token-probe`로 토큰 발급과 즉시 폐기를 점검할 수 있습니다.
 
 실행 메커니즘과 사용자 지정 profile은 [데몬과 런타임](/daemon-runtimes)을 참고하세요.
 
@@ -520,8 +525,11 @@ multica config propose agent.instructions <agent-id> --file ./instructions.md --
 multica config propose workflow.step.instructions <workflow-id> --status-key review --file ./step.md --out ./action.json
 multica config propose workflow.budget <workflow-id> --max-runs 40 --include-child-prs=false --out ./action.json
 multica config propose workspace.settings --set compact_prompt="..." --set wakeups_paused:=false --out ./action.json
+multica config propose batch-write --file ./manifest.json --out ./action.json
 multica decision request --issue MUL-123 --for <user-id> --class reversible --ask-file ./ask.md --action-file ./action.json
 ```
+
+`multica config propose batch-write --file <manifest.json>`(필드 `config.batch_write`)은 이 쓰기 최대 25건을 카드 1장과 패스키 승인 1회로 묶어 전부 적용하거나 아무것도 적용하지 않습니다. 매니페스트는 JSON 배열이며 각 항목은 `field`(`agent.instructions`, `squad.instructions`, `workspace.context`, `workflow.steps`, `workflow.step.instructions`, `workspace.settings`), `target_id`(`workspace.context`와 `workspace.settings`는 없음), 새 값(`after`, `file`, `workflow.steps`는 `steps`)을 지정합니다. `workflow.step.instructions`는 `status_key`, `workspace.settings`는 `settings` 객체도 받습니다. 각 항목은 단일 쓰기와 같은 허용 표, 한도, 제안자 검사를 따릅니다. 잘못된 항목이 하나라도 있으면 아무것도 쓰기 전에 매니페스트 전체를 거부합니다. 승인 시 대상 하나라도 바뀌었다면 아무것도 쓰지 않고 거부 메시지가 해당 항목을 알려 줍니다.
 
 `decision` 카드의 각 선택지는 선택된 뒤에 누가 움직이는지 밝힐 수 있습니다. `after_choice` 를 `agent_run`, `human_steps`, `record_only` 중 하나로 설정합니다. `agent_run` 선택지는 `agent_commands` 를 나열합니다. 하나 이상의 argv 배열이며, 예는 `["$MULTICA_CLI_PATH", "daemon", "restart"]` 입니다. 하나의 문자열로 준 명령은 서버가 셸 텍스트를 해석하지 않으므로 필드 이름과 함께 거부됩니다. 콘솔 전용 화면을 쓰는 선택지는 대신 `agent_surface` 에 카탈로그 키를 설정합니다. 이 검사는 타입이 있는 필드만 읽고 `what_happens` 는 읽지 않습니다. 각 명령을 도구와 앞쪽 단어로 줄인 뒤(경로, `.exe`, 전역 플래그 `--profile`, `--server-url`, `--workspace-id`, `--debug` 는 제거) 워크스페이스 설정 `agent_cannot_do` 와 비교합니다. 이것은 에이전트 실행이 할 수 없는 일의 `{key, tool, subcommand, human_step}` 목록입니다. 이 설정이 없으면 항목은 `multica` 의 `daemon restart` 와 `daemon stop` 입니다. `env`, `sudo`, `nohup`, `timeout`, `xargs`, `bash`, `sh`, `zsh` 같은 래퍼는 실제 명령을 가리므로 명령 자체를 argv 로 주세요. 워크스페이스 설정 `agent_cannot_do_mode`(`off`, `warn`, `block`; 기본값 `off`)가 결과를 정합니다. `warn` 에서는 카드를 만들고 응답에 힌트를 담습니다. `block` 에서는 서버가 `400` 을 반환하며 선택지 라벨, 카탈로그 키, `human_steps` 에 넣을 사람의 단계를 알려 주고 카드를 만들지 않습니다. `warn` 과 `block` 에서 `after_choice` 가 없는 선택지는 힌트가 하나 붙거나 필드 이름과 함께 거부됩니다. 액션 카드와 면제 주제 카드는 검사하지 않습니다. `agent_cannot_do_mode`를 `warn` 또는 `block`으로 두면서 `agent_cannot_do` 목록이 없게 되는 워크스페이스 설정 저장 또는 패스키로 승인한 설정 패치는 `400`으로 거부됩니다. 목록을 먼저 설정하거나 모드를 `off`로 바꾸세요. 이미 그 상태인 워크스페이스는 계속 수정할 수 있습니다.
 
@@ -635,6 +643,7 @@ multica browser status <lease-id>
 | `repo` | 워크스페이스 저장소 관리 및 로컬 checkout |
 | `daemon`, `runtime` | 로컬 데몬 시작 및 중지, 런타임 확인 및 관리 |
 | `env` | 저장소가 선언한 환경 시작, 중지, 나열(에이전트의 실행 안에서만) |
+| `mcp` | Multica 워크스페이스에 연결하는 로컬 stdio MCP 브리지 실행 |
 | `attachment` | 첨부 파일 업로드 또는 다운로드 |
 | `user profile` | 현재 사용자 profile 확인 또는 업데이트 |
 | `auth`, `login`, `setup` | 로그인, 인증 상태 확인, 연결 초기화 |
@@ -683,7 +692,17 @@ multica system1 report [--scope <scope>] --output json
 multica github pr-signers --repo OWNER/NAME --pr 206 --head <40-char-sha> --issue CHE-10198 --output json
 ```
 
-JSON에는 `repo`, `pr`, `head_sha`, `issue_id`, `linked`, `comment_protection`, `pr_author`(알 수 없으면 `null`), `signers`가 들어 있습니다. 각 서명자는 `agent_id`, `agent_name`, `lab`(알 수 없으면 `""`), `comment_id`, `verdict_at`를 가집니다. 서명자는 서로 다른 에이전트이며 PR 작성자는 포함되지 않습니다. PASS는 에이전트 실행이 작성했고, 아무도 수정하거나 삭제하지 않았으며, 정확한 head에 대한 것이고, 같은 에이전트의 더 새로운 판정이 철회하지 않았을 때만 집계됩니다. 에이전트가 다른 에이전트의 댓글을 수정할 수 있으면 `comment_protection`은 `false`입니다. 서버는 사실만 반환하며 병합 규칙은 호출자에게 있습니다. `--head`는 40자 전체 SHA입니다. repo, pr, head, issue가 잘못되면 400, PR이 저장되지 않았거나 issue가 없으면 404, issue가 PR에 연결되지 않았으면 409를 반환합니다.
+JSON에는 `repo`, `pr`, `head_sha`, `issue_id`, `linked`, `comment_protection`, `pr_author`(알 수 없으면 `null`), `author_labs`, `author_agent_ids`, `author_evidence`, `author_source`, `signers`가 들어 있습니다. `author_labs`는 고유한 기여자 lab 목록(매핑되지 않은 작성자는 `"unknown"`), `author_agent_ids`는 기여자 에이전트 ID 목록, `author_evidence`는 각 lab별 `"pr_author <id>"`, `"commit <sha>"` 또는 `"run <id>"` 근거, `author_source`는 `"commit_identities"`, `"work_step_runs"`, `"pr_author"` 또는 `"none"`을 나타냅니다. 각 서명자는 `agent_id`, `agent_name`, `lab`(알 수 없으면 `""`), `comment_id`, `verdict_at`를 가집니다. 서명자는 서로 다른 에이전트이며 `author_agent_ids`에 속한 에이전트(PR 작성자 또는 작업 단계 기여자)는 포함되지 않습니다. PASS는 에이전트 실행이 작성했고, 아무도 수정하거나 삭제하지 않았으며, 정확한 head에 대한 것이고, 같은 에이전트의 더 새로운 판정이 철회하지 않았을 때만 집계됩니다. 에이전트가 다른 에이전트의 댓글을 수정할 수 있으면 `comment_protection`은 `false`입니다. 서버는 사실만 반환하며 병합 규칙은 호출자에게 있습니다. `--head`는 40자 전체 SHA입니다. repo, pr, head, issue가 잘못되면 400, PR이 저장되지 않았거나 issue가 없으면 404, issue가 PR에 연결되지 않았으면 409를 반환합니다.
+
+### GitHub App rate limit
+
+Any workspace member or agent reads the shared GitHub App quota without calling `gh api rate_limit`:
+
+```bash
+multica github rate-limit [--output json]
+```
+
+Each installation shows `remaining/limit`, the reset time and `THROTTLED` while `remaining` is below the write-headroom floor (10% of the limit, at least 500; override with `GITHUB_API_HEADROOM_FLOOR` on the server). Below the floor the server stops its background reads so agent `pr create`, `pr edit` and `push` keep quota. The caller table counts the server's GitHub requests per API family since it started: `network` requests spent quota, `304` conditional revalidations did not, `deduped` reads shared another read's request and `shed` reads were refused below the floor. The `GRAPHQL` column is GitHub's separate GraphQL bucket, held to the same floor: the server's own GraphQL reads are listed as `graphql <name>` callers. The shared quota also gates the installation tokens handed to agent runs: while the REST or the GraphQL bucket is below the floor, a new read token (the `gh` read shim and the read proxy) is refused with a 429 and a `Retry-After`, counted as `broker read-token` `shed`. Push and PR write tokens are never refused and appear as `broker write-token`. A token issued earlier keeps working until it expires or its run ends. Only managers see the numeric installation id.
 
 ## ID와 출력 형식
 
@@ -737,22 +756,22 @@ CLI 설정 파일에는 사용자를 대신해 Multica에 접근할 수 있는 t
 
 | 명령 | 하위 명령 | 용도 | 주요 flag |
 | --- | --- | --- | --- |
-| `issue` | `list` | 태스크 목록 | `--status`, `--priority`, `--assignee`, `--project`, `--blocked`(끝나지 않은 선행 작업이나 앞 단계를 기다리는 태스크만), `--updated-since` / `--updated-until`(RFC3339 범위, 함께 지정), `--metadata`(반복 가능), `--property`(반복 가능, `"이름=값"` 또는 `"Score>=3"`, `"Due<2026-01-01"`, `"Notes~=text"` 같은 비교; `__none__`은 미설정과 일치), `--limit`, `--offset`, `--sort`(`effective_due`: 상속된 가장 이른 마감일 순으로 마감일이 있는 항목을 앞에 정렬, 그리고 `property:<이름 또는 id>` 지원), `--full-id`, `--resolve-properties`(JSON 전용; 저장된 id와 함께 속성, 옵션, 멤버 이름을 반환), `--fields`(JSON 전용. 남길 필드를 쉼표로 구분) |
-| | `get <id>` | 태스크 하나 확인 | `--resolve-properties`(JSON 전용; 저장된 id와 함께 속성, 옵션, 멤버 이름을 반환) |
+| `issue` | `list` | 태스크 목록 | `--status`, `--include-closed`(기본으로 숨겨지는 취소된 태스크도 포함), `--priority`, `--assignee`, `--project`, `--blocked`(끝나지 않은 선행 작업이나 앞 단계를 기다리는 태스크만), `--updated-since` / `--updated-until`(RFC3339 범위, 함께 지정), `--metadata`(반복 가능), `--property`(반복 가능, `"이름=값"` 또는 `"Score>=3"`, `"Due<2026-01-01"`, `"Notes~=text"` 같은 비교; `__none__`은 미설정과 일치), `--limit`, `--offset`, `--sort`(`effective_due`: 상속된 가장 이른 마감일 순으로 마감일이 있는 항목을 앞에 정렬, 그리고 `property:<이름 또는 id>` 지원), `--full-id`, `--resolve-properties`(JSON 전용; 저장된 id와 함께 속성, 옵션, 멤버 이름을 반환), `--fields`(JSON 전용. 남길 필드를 쉼표로 구분) |
+| | `get <id>` | 태스크 하나 확인(`pinned_comments` 포함) | `--resolve-properties`(JSON 전용; 저장된 id와 함께 속성, 옵션, 멤버 이름을 반환) |
 | | `create` | 태스크 생성 | `--title`(필수), `--description` / `--description-stdin` / `--description-file`, `--pr-auto-complete on/off`, `--status`, `--priority`, `--assignee`, `--parent`, `--stage`, `--blocked-by`(반복 가능; 시작 전에 기다릴 태스크 키 또는 UUID), `--project`, `--start-date`, `--due-date`, `--attachment`(반복 가능), `--property`(반복 가능), `--allow-duplicate`(같은 제목의 닫히지 않은 태스크가 있어도 생성), `--discovery-reason`(빠른 생성 전용: 요청이 불명확한 이유, `--status investigating`과 함께 사용) |
 | | `update <id>` | 태스크 필드 업데이트 | `create`와 같은 종류의 필드에 `--remove-blocked-by`(반복 가능; 수동 선행 작업 제거), `--description-base-revision`(`issue get`의 값; 설명이 변경되었으면 덮어쓰기 거부), `--position`, `--no-start`, `--duplicate-of` 추가 |
 | | `edit-description <id>` | 전체를 다시 쓰지 않고 태스크 설명의 정확한 텍스트를 부분 치환 | `--old` / `--old-file`(필수), `--new` / `--new-file`(필수), `--replace-all` |
 | | `batch update <id>...` | 여러 태스크에 같은 변경 적용 | `--ids-stdin`, `--status`, `--priority`, `--assignee` / `--assignee-id` / `--unassign`, `--project`, `--start-date`, `--due-date`, `--parent`, `--stage`, `--add-label`, `--remove-label`, `--clear-labels`, `--property`, `--unset-property`, `--no-start`, `--dry-run` |
 | | `delete <id>...` | 하나 이상의 태스크를 영구 삭제 | `--yes`로 확인 생략. 태스크 번호 또는 전체 UUID 사용; `--dry-run` |
 | | `assign <id>` | 할당 또는 할당 해제 | `--to`(이름으로 멤버, 에이전트, 스쿼드 fuzzy match), `--to-id`, `--unassign`, `--no-start` |
-| | `status <id> <status>` | 상태 변경 | `--no-start`, `--duplicate-of`, `--blocked-on`, `--waiting-on` |
+| | `status <id> <status>` | 상태 변경 | `--no-start`, `--duplicate-of`, `--blocked-on`, `--waiting-on`, `--decision-request-id` |
 | | `reorder <id>` | 열 안에서 이동 | |
 | | `search <query>` | 태스크 검색 | `--limit`, `--include-closed`, `--project` |
 | | `children <id>` | 단계별로 묶은 하위 태스크 목록 | |
 | | `pull-requests <id>` | 연결된 PR 목록 | |
 | | `pull-requests link <id> <pr-url>` | 제목과 브랜치에 태스크 키가 없는 동기화된 PR 연결 | `unlink`로 제거한 PR 복원에도 사용 |
 | | `pull-requests unlink <id> <pr>` | 연결된 PR을 제거하고 이후 자동으로 다시 연결하지 않음 | `<pr>`은 PR URL, 번호 또는 id |
-| | `comment list/add/update/delete/resolve/unresolve` | 댓글 관리 | `add`: `--content` / `--content-stdin` / `--content-file`, `--parent`, `--attachment`. `update`: `--expected-revision`(필수), `--content` / `--content-stdin` / `--content-file`. `list`: `--since`, `--thread`, `--tail`, `--recent`, `--roots-only`, `--summary`, `--compact`, `--full`, `--with-me`, `--without-me`, `--waiting-on`, `--for` |
+| | `comment list/add/update/delete/resolve/unresolve/pin/unpin` | 댓글 관리 | `add`: `--content` / `--content-stdin` / `--content-file`, `--parent`, `--attachment`. `update`: `--expected-revision`(필수), `--content` / `--content-stdin` / `--content-file`. `list`: `--since`, `--thread`, `--tail`, `--recent`, `--roots-only`, `--summary`, `--compact`, `--full`, `--with-me`, `--without-me`, `--waiting-on`, `--for`. `pin` / `unpin`: 태스크 댓글 고정 또는 고정 해제 |
 | | `timeline <id>` | 활동 기록과 댓글을 시간순으로 표시 | `--action`(반복 가능), `--activity-only`, `--since`, `--tail` |
 | | `wakeup events/list/get/create/update/disable/trigger/delete/checkin/runs` | 태스크 깨우기 관리. 자세한 내용은 [태스크 깨우기](/issue-wakeups) | `create` / `update`: `--agent-id`, `--kind`(`event`, `at`, `every`, `cron`), `--event`, `--at` / `--after`, `--every`, `--cron`, `--timezone`, `--until-*` 조건, `--expires-in` / `--expires-at`, `--instruction` / `--instruction-file`. `checkin`: `--note` |
 | | `subscriber list/add/remove <issue-id>` | 구독자 관리 | `--user`, `--user-id`(생략하면 현재 사용자) |
@@ -771,7 +790,7 @@ CLI 설정 파일에는 사용자를 대신해 Multica에 접근할 수 있는 t
 | | `activity <id>` | 프로젝트 태스크의 최근 변경 사항을 최신순으로 조회 | `--limit`, `--before`(JSON 출력의 `next_cursor`), `--output`(`table` 또는 `json`) |
 | | `status <id> <status>` | 프로젝트 상태 변경 | |
 | | `archive/restore <id>` | 프로젝트 보관/복원. 보관된 프로젝트는 `list`에 표시되지 않고 새 태스크를 받지 않으며, 그 프로젝트에 태스크를 만드는 자동화는 일시 중지됨 | `list --archived`는 보관된 프로젝트만 표시 |
-| | `resource list/add/update/remove` | 프로젝트 추가 리소스 관리 | `--type`, `--url`, `--default-branch-hint`, `--ref`, `--local-path`, `--daemon-id`, `--execution-mode`(로컬 디렉터리의 `in_place` / `worktree`) |
+| | `resource list/add/update/remove` | 프로젝트 추가 리소스 관리 | `--type`, `--url`, `--default-branch-hint`, `--ref`, `--sparse-paths`(`github_repo`), `--clear-sparse-paths`(`update`, `github_repo`), `--local-path`, `--daemon-id`, `--execution-mode`(로컬 디렉터리의 `in_place` / `worktree`) |
 | | `member list/add/remove` | 비공개 프로젝트의 멤버 조회, 추가, 제거. 추가와 제거는 목록에 있는 `owner`/`admin`과 프로젝트의 접근 관리자만 가능하며, 에이전트는 접근 권한을 바꿀 수 없음 | `add <project-id> <member>...`, `remove <project-id> <member>`; 멤버는 이름, 이메일 또는 사용자 ID |
 | | `workflow get/set <project-id>` | 프로젝트에 적용된 워크플로 확인 또는 전환 | `set <project-id> <workflow\|default>`: `--map old=new`(반복 가능), `--dry-run`으로 상태 이전 계획 출력. 전환해도 태스크가 재할당되거나 실행이 시작되지 않음. 관리자와 프로젝트 리드만 가능 |
 | `workflow` | `list/get/create/update/delete` | 워크플로 관리. `get` 등은 ID, ID 접두사, 정확한 이름 또는 `default` 허용. 워크플로가 선언하는 상태는 워크스페이스 카탈로그 항목이며 `issue-status`로 편집 | `create` / `update`: `--name`, `--description`, `--steps-file`(단계 JSON 배열, 전체 교체). `update`: `--map old=new`(반복 가능), `--dry-run`. 편집·삭제는 워크플로 소유자와 워크스페이스 관리자만 가능하며, 프로젝트가 사용 중인 워크플로는 삭제 불가 |
@@ -781,12 +800,12 @@ CLI 설정 파일에는 사용자를 대신해 Multica에 접근할 수 있는 t
 | `property` | `list/get/create/update/archive/unarchive` | 워크스페이스 사용자 지정 속성 관리 | `create`: `--name`, `--type`(`text`, `number`, `select`, `multi_select`, `date`, `checkbox`, `url`, `actor`, `multi_actor`, `multi_text`, `multi_url`), `--option`(반복 가능, select 유형만). `list`: `--include-archived`. 유형은 생성 후 변경 불가 |
 | `quick-action` | `list/get/create/update/archive/restore/delete/run` | [퀵 액션](/quick-actions) 관리 및 실행. UUID, UUID 접두사 또는 정확한 이름 지원. 생성·수정·보관·삭제는 멤버 전용(`public`은 owner/admin 전용) | `list`: `--include-archived`, `--full-id`. `create` / `update`: `--name`, `--description`, `--prompt` / `--prompt-file` / `--prompt-stdin`, `--agent` / `--squad`(`update`는 `--clear-target` 지원), `--visibility`(`private` 또는 `public`, `create` 기본값 `private`), `--status`(`update`). `run <action> <issue>`: `--dry-run`은 게시 없이 미리보기 |
 | `view` | `list/get/issues/create/update/duplicate/delete` | 열 수 있는 뷰(내 뷰와 워크스페이스에 공유된 뷰)를 읽고, `issues`로 뷰에 보이는 태스크를 저장된 정렬 순서대로 나열(저장된 필터는 모두 서버에서 적용). `create`, `update`, `duplicate`, `delete`는 앱과 같은 형식으로 뷰를 저장하므로 사이드바에 보이고 앱에서 계속 편집할 수 있음. `update`는 지정한 항목만 바꾸며, 읽은 뒤 다른 사람이 바꾼 뷰는 덮어쓰지 않고 거부함. 소유자(공유 뷰는 워크스페이스 소유자와 관리자도)만 수정하거나 삭제할 수 있음. 내 에이전트 실행 중에는 런타임 소유자와 관계없이 뷰와 '나' 조건이 내 기준. 다른 실행에서는 '나' 조건이 런타임 소유자 기준이며 공유 뷰만 보임 | `<view>`는 ID, ID 접두사 또는 정확한 이름을 받음. `list`: `--scope`(`workspace`, `my`, `project`), `--project`, `--full-id`. `issues`: `--limit`(최대 100), `--cursor`(이전 페이지의 `next_cursor`), `--today`(상대 날짜 필터의 기준일, 기본값은 오늘), `--timezone`(생성일·수정일 필터가 따르는 시간대, 기본값은 이 기기), `--fields`(JSON 전용), `--full-id`. `create`: `--name`, `--scope`, `--project`, `--scope-variant`, `--visibility`. `create/update/duplicate` 필터: `--status`, `--priority`, `--assignee`, `--creator`, `--label`, `--project-filter`, `--property "Name=Value"`, `--negate <filter>`, `--created` / `--updated`(`today`, `last_3_days`, `last_7_days`, 날짜 또는 `FROM..TO`) 등. 표시: `--view-mode`, `--grouping`, `--sort`, `--direction`, `--show-sub-issues` 등. `--definition-file`, `--clear-filters`, `--dry-run` |
-| `doc` | `list/search/get` | 문서와 폴더 나열, 제목과 본문 검색, 또는 현재 revision과 함께 문서 조회. [문서](/workspace-docs) 참고 | `search`: `--limit`; `get`: `--output content`(Markdown만 출력) |
-| | `create/update/edit` | 문서 만들기, 제목이나 전체 내용 바꾸기, 인용한 텍스트 바꾸기. `edit`는 revision이 필요 없고 다른 사람이 편집 중이어도 안전 | `create`: `--title`, `--folder`, `--content` / `--content-file` / `--content-stdin`, `--message`; `update`: `--base-revision`(필수, `doc get` 값); `edit`: `--old` / `--old-file`, `--new` / `--new-file`, `--replace-all` |
-| | `move <doc-id>` | 문서를 폴더나 최상위로 이동 | `--folder`(폴더 ID 또는 `root`) |
+| `doc` | `list/search/get` | 문서와 폴더 나열, 제목과 본문 검색, 또는 현재 revision과 함께 문서 조회. [문서](/workspace-docs) 참고 | `list` / `search`: `--scope`(`workspace`, `private`, `all`; 에이전트 실행은 기본 `workspace`); `search`: `--limit`; `get`: `--output content`(Markdown만 출력) |
+| | `create/update/edit` | 문서 만들기, 제목이나 전체 내용 바꾸기, 인용한 텍스트 바꾸기. `edit`는 revision이 필요 없고 다른 사람이 편집 중이어도 안전 | `create`: `--title`, `--folder`, `--visibility`(`workspace` 또는 `private`), `--content` / `--content-file` / `--content-stdin`, `--message`; `update`: `--base-revision`(필수, `doc get` 값); `edit`: `--old` / `--old-file`, `--new` / `--new-file`, `--replace-all` |
+| | `move <doc-id>` | 문서를 폴더나 최상위로 이동하거나 공개 범위 전환 | `--folder`(폴더 ID 또는 `root`), `--visibility`(`workspace` 또는 `private`, 사람 전용) |
 | | `history/restore <doc-id>` | 버전 나열 또는 하나 보기, 이전 버전을 새 버전으로 복원 | `history`: `--version`; `restore`: `--version`, `--base-revision`(둘 다 필수) |
 | | `comment list/add <doc-id>` | 문서 토론을 읽고 답글 달기. 토론 시작, 해결, 삭제는 사람이 함 | `list`: `--thread`, `--include-resolved`; `add`: `--parent`(필수), `--content` / `--content-file` / `--content-stdin` |
-| | `folder list/create/update/move` | 문서 폴더 관리. `update`로 이름 변경 | `create`: `--title`, `--parent`; `update`: `--title`; `move`: `--parent`(폴더 ID 또는 `root`) |
+| | `folder list/create/update/move` | 문서 폴더 관리. `update`로 이름 변경 | `list`: `--scope`(`workspace`, `private`, `all`); `create`: `--title`, `--parent`, `--visibility`(`workspace` 또는 `private`); `update`: `--title`; `move`: `--parent`(폴더 ID 또는 `root`), `--visibility`(`workspace` 또는 `private`, 사람 전용) |
 | `agent` | `list/get/create/update/archive/restore` | 에이전트 관리 | `--name`, `--runtime-id`(`create`에서 필수), `--instructions`, `--conversation-starters`, `--model`, `--thinking-level`, `--custom-env` / `--custom-env-file` / `--custom-env-stdin`(`create` 전용), `--custom-args`, `--mcp-config` / `--mcp-config-file` / `--mcp-config-stdin`, `--permission-mode`, `--visibility`(예전 방식), `--max-concurrent-tasks` |
 | | `copy <agent-id>` | 원래 에이전트에 영향 없이 새 에이전트로 복사 | `--name`(기본값은 원래 이름 + ` (copy)`), `--runtime-id`(다른 런타임으로 복사할 때 `--model`도 필수), `--no-skills`. `custom_env`, `mcp_config`, `runtime_config` 같은 기밀 설정은 복사되지 않으며 `create`와 같은 flag로 다시 제공해야 함 |
 | | `tasks <id>` | 에이전트 실행 확인 | |
@@ -804,7 +823,7 @@ CLI 설정 파일에는 사용자를 대신해 Multica에 접근할 수 있는 t
 | `workspace` | `list/get/create/update/switch` | 워크스페이스 관리. `switch`는 현재 profile의 기본 워크스페이스 설정. 에이전트 실행에서는 `list`에 해당 워크스페이스만 | `create`: `--name`, `--slug`(모두 필수), `--issue-prefix`, `--description`, `--context` / `--context-stdin`. `update`는 slug를 제외한 같은 항목 변경 |
 | | `mcp list/add/update/remove` | 워크스페이스의 MCP 서버 라이브러리를 관리 | 쓰기는 owner/admin 전용. 여기에 추가한 서버는 어떤 에이전트에도 할당되지 않으며 `multica agent mcp add`로 할당합니다. `list`는 이름과 transport만 표시하고, 저장된 항목은 쓰기 전용이라 어떤 역할에도 반환되지 않습니다. `--server-config-file` / `--server-config-stdin`은 토큰이 셸 기록에 남지 않게 합니다 |
 | | `member list/invite <email>` | 멤버 확인 및 초대 전송 | `invite`: `--role`(member 또는 admin, 기본 member) |
-| `repo` | `list/add/remove/checkout` | 워크스페이스 저장소 관리 및 로컬 checkout | `--url`(반복 가능). `checkout`: `--ref` |
+| `repo` | `list/add/remove/checkout` | 워크스페이스 저장소 관리 및 로컬 checkout | `--url`(반복 가능). `add`: `--sparse-paths`, `--clear-sparse-paths`. `checkout`: `--ref`, `--fresh`, `--sparse-paths`, `--no-sparse` |
 | `skill` | `list/get/create/update/delete` | 스킬 관리 | `get`: `--with-content`(기본은 메타데이터와 `revision`만 반환); `update`: `--base-revision`(`skill get`의 값; 내용이 변경되었으면 HTTP 409로 덮어쓰기 거부) |
 | | `import` | URL 또는 로컬 파일에서 스킬 가져오기 | `--url` / `--file`, `--on-conflict`(`fail`, `overwrite`, `rename`, `skip`, 기본 `fail`) |
 | | `search <query>` | 스킬 검색 | |
@@ -833,13 +852,15 @@ CLI 설정 파일에는 사용자를 대신해 Multica에 접근할 수 있는 t
 | | `stop` / `status` / `restart` | 중지, 상태 확인, 다시 시작(`restart`와 `start`의 flag가 같음) | |
 | | `logs` | 데몬 로그 확인 | `--follow`, `--lines` |
 | | `disk-usage` | 로컬 디스크 사용량 확인 | `--by-workspace`, `--by-task`, `--top` |
+| | `gc` | 데몬 워크스페이스 및 저장소 캐시 수동 정리(데몬 관리 태스크 내부에서는 사용 불가) | `--dry-run`, `--artifacts-only`, `--max-bytes`, `--workspaces-root`, `--output`(`table` 또는 `json`) |
 | | `autostart enable/disable/status` | 현재 profile의 로그인 시 자동 시작 등록 또는 해제 | `status`: `--output` |
 | `runtime` | `list/usage/activity/update/rename/delete` | 런타임 확인 및 관리 | `usage`: `--days`(기본값 90, 최대 365). `update`: `--target-version`(필수), `--wait`. `delete`: `--cascade`(연결된 에이전트의 런타임을 해제하고 데이터를 보존하며 실행 취소) |
-| | `profile list/create/update/delete` | 사용자 지정 런타임 profile 관리 | `create`: `--display-name`, `--command-name`(모두 필수), `--runtime-type`(또는 예전 `--protocol-family`), `--description`. `update`: `--enabled` |
+| | `profile list/create/update/delete` | 사용자 지정 런타임 profile 관리 | `create`: `--display-name`, `--command-name`(모두 필수), `--runtime-type`(또는 예전 `--protocol-family`), `--description`, `--fixed-args`(JSON 배열). `update`: `--enabled`, `--fixed-args`(`'[]'`로 지움) |
 | | `profile set-path/unset-path <profile-id>` | 로컬 실행 파일 경로 고정(로컬에만 적용되고 서버에 업로드되지 않음) | |
 | | `profile set-sandbox/show-sandbox/clear-sandbox <profile-id>` | 프로필의 로컬 샌드박스 모드 재정의 설정·조회·해제(`audit` 또는 `on`, 운영자 전용, 데몬 재시작 필요) | `set-sandbox`: `--mode`(`audit` 또는 `on`), `show-sandbox`: `--output`(`table` 또는 `json`) |
 | | `breaker list/reset <provider>` | 프로바이더 서킷 브레이커 조회 또는 강제 닫기 | `reset`: 워크스페이스 소유자 또는 관리자만 |
 | `env` | `start <name>` / `stop <name>` / `list` | 이 태스크의 선언된 환경을 시작, 중지, 나열. 에이전트의 실행 안에서만 사용할 수 있습니다. [환경](/environments) 참고 | `start`: `--wait`(기본값 `true`). 모두: `--output`(`table` 또는 `json`) |
+| `mcp` | — | JSON-RPC 2.0 메시지를 Multica의 `/mcp` 또는 `/w/<slug>/mcp` 엔드포인트로 전달하는 로컬 stdio MCP 브리지를 실행. [Multica MCP](/multica-mcp) 참고 | `--workspace`(워크스페이스 slug 또는 UUID), `--token`(`mul_...`; 기본값은 `MULTICA_TOKEN` 또는 로그인된 profile) |
 
 ### Additional
 
@@ -898,6 +919,7 @@ Run 예산 자동 승인: issue가 run 예산을 다 쓰면, 직전 창에 진�
 
 ## 다음 단계
 
+- [Multica MCP](/multica-mcp) — OAuth 2.1, 정적 토큰 또는 `multica mcp`로 외부 MCP 클라이언트를 연결합니다.
 - [Multica CLI skill](https://github.com/multica-ai/multica-cli) — Codex, Claude Code, Cursor에서 Multica를 조작합니다.
 - [인증과 토큰](/auth-tokens) — PAT 생성, 갱신, 취소를 알아봅니다.
 - [문제 해결](/troubleshooting) — 명령 오류와 실행이 시작되지 않는 문제를 해결합니다.

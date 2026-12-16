@@ -71,6 +71,18 @@ func TestPriceForModelAliasCodexCurrentGeneration(t *testing.T) {
 			want:  ModelPrice{Provider: "openai", Model: "gpt-6-astra", InputPerM: 10, CacheReadPerM: 1, CacheWritePerM: 12.5, OutputPerM: 50},
 		},
 		{
+			model: "gpt-6.2-astra",
+			want:  ModelPrice{Provider: "openai", Model: "gpt-6.2-astra", InputPerM: 8, CacheReadPerM: 0.4, CacheWritePerM: 10, OutputPerM: 40},
+		},
+		{
+			model: "gpt-6.3-astra",
+			want:  ModelPrice{Provider: "openai", Model: "gpt-6.3-astra", InputPerM: 8, CacheReadPerM: 0.4, CacheWritePerM: 10, OutputPerM: 40},
+		},
+		{
+			model: "openai/gpt-6.3-astra",
+			want:  ModelPrice{Provider: "openai", Model: "gpt-6.3-astra", InputPerM: 8, CacheReadPerM: 0.4, CacheWritePerM: 10, OutputPerM: 40},
+		},
+		{
 			model: "gpt-6-sol",
 			want:  ModelPrice{Provider: "openai", Model: "gpt-6-sol", InputPerM: 2, CacheReadPerM: 0.2, CacheWritePerM: 2.5, OutputPerM: 10},
 		},
@@ -160,6 +172,10 @@ func TestPriceForModelAliasCodexCurrentGeneration(t *testing.T) {
 	// sides surface these as unmapped instead of silently pricing them.
 	for _, model := range []string{
 		"gpt-6-astra-pro",
+		"gpt-6.2-astra-pro",
+		"gpt-6.3-astra-pro",
+		"gpt-6-2-astra",
+		"gpt-6-3-astra",
 		"gpt-6.2-sol-pro",
 		"gpt-6-2-sol",
 		"gpt-6.1-sol-pro",
@@ -265,6 +281,20 @@ func TestPriceForModelAliasGrok(t *testing.T) {
 	} {
 		if got, ok := PriceForModelAlias(model); ok {
 			t.Fatalf("PriceForModelAlias(%q) unexpectedly resolved to %+v; want unmapped", model, got)
+		}
+	}
+}
+
+func TestPriceForModelAliasMinimaxM4(t *testing.T) {
+	want := ModelPrice{Provider: "minimax", Model: "m4", InputPerM: 0.80, CacheReadPerM: 0.05, CacheWritePerM: 0.80, OutputPerM: 3.10}
+	for _, model := range []string{"MiniMax-M4", "minimax/MiniMax-M4[1m]"} {
+		if got, ok := PriceForModelAlias(model); !ok || got != want {
+			t.Errorf("PriceForModelAlias(%q) = %+v, %t; want %+v", model, got, ok, want)
+		}
+	}
+	for _, model := range []string{"MiniMax-M4-Preview", "MiniMax-M40"} {
+		if _, ok := PriceForModelAlias(model); ok {
+			t.Errorf("unexpected price for %q", model)
 		}
 	}
 }

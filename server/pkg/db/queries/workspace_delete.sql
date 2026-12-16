@@ -157,6 +157,18 @@ WHERE agent_id = $1 AND id > $2
 ORDER BY id
 LIMIT $3;
 
+-- name: ListIssueOwnersWithTasks :many
+-- Screen a bounded, already-fenced owner page on the server. The lateral
+-- limit keeps each probe a single issue_id lookup instead of estimating a
+-- join over all tasks. This is a hint only: the sweep still rechecks and locks
+-- tasks before deletion, so a task that moved away is never deleted here.
+SELECT owner.id::uuid AS id
+FROM unnest(@issue_ids::uuid[]) AS owner(id)
+CROSS JOIN LATERAL (
+    SELECT 1 FROM agent_task_queue WHERE issue_id = owner.id LIMIT 1
+) AS task
+ORDER BY owner.id;
+
 -- name: ListTaskIDsByIssueFirstPage :many
 -- First page of the same walk; see ListWorkspaceAgentIDFirstPage for why this is
 -- a separate query rather than a zero-uuid cursor, and ListTaskIDsByAgentPage for
@@ -575,6 +587,10 @@ deleted_read_snapshot_approvals AS (
 deleted_protected_path_policies AS (
     DELETE FROM protected_path_policy WHERE workspace_id = $1
 ),
+-- CHE-13172 pending protected-path policy changes: workspace-owned leaf, no FK.
+deleted_protected_path_policy_changes AS (
+    DELETE FROM protected_path_policy_change WHERE workspace_id = $1
+),
 -- CHE-2510 elevation state and authorized operations: workspace-owned leaves, no FK.
 deleted_task_elevations AS (
     DELETE FROM task_elevation WHERE workspace_id = $1
@@ -595,6 +611,18 @@ deleted_issue_run_taints AS (
 -- CHE-12141 runtime-recovery wake claims: workspace-owned leaf, no FK.
 deleted_runtime_recovery_wakes AS (
     DELETE FROM runtime_recovery_wake WHERE workspace_id = $1
+),
+-- CHE-12263 GitHub rate-limit resume rows: workspace-owned leaf, no FK.
+deleted_github_rate_limit_resumes AS (
+    DELETE FROM github_rate_limit_resume WHERE workspace_id = $1
+),
+-- CHE-12428 GitHub repository ID bindings: workspace-owned leaf, no FK.
+deleted_workspace_github_repos AS (
+    DELETE FROM workspace_github_repo WHERE workspace_id = $1
+),
+-- CHE-12196 liveness reconcile counters: workspace-owned leaf, no FK.
+deleted_liveness_reconciles AS (
+    DELETE FROM liveness_reconcile WHERE workspace_id = $1
 ),
 deleted_issue_checkpoints AS (
     DELETE FROM issue_checkpoint WHERE workspace_id = $1
@@ -785,6 +813,14 @@ deleted_workflow_webhook_events AS (
 ),
 deleted_workflow_webhook_endpoints AS (
     DELETE FROM workflow_webhook_endpoint WHERE workspace_id = $1
+),
+-- CHE-10255 gate evaluation evidence: workspace-owned, no FK.
+deleted_workflow_gate_evaluations AS (
+    DELETE FROM workflow_gate_evaluation WHERE workspace_id = $1
+),
+-- CHE-11539 workflow failover decisions: workspace-owned, no FK.
+deleted_workflow_dispatch_decisions AS (
+    DELETE FROM workflow_dispatch_decision WHERE workspace_id = $1
 ),
 deleted_github_check_runs AS (
     DELETE FROM github_pull_request_check_run
@@ -1004,6 +1040,9 @@ deleted_child_events AS (
 ),
 deleted_unread AS (
  DELETE FROM issue_unread WHERE workspace_id=$1
+),
+deleted_notify_cursors AS (
+ DELETE FROM issue_notify_cursor WHERE workspace_id=$1
 ),
 deleted_description_collab_state AS (
  DELETE FROM issue_description_collab_state WHERE workspace_id=$1
@@ -1315,3 +1354,28 @@ deleted_guard_decision AS (
 )
 DELETE FROM workspace_invitation
 WHERE workspace_invitation.workspace_id = $1;
+
+-- name: DeleteWorkspacePersonalAccessTokens :many
+-- Delete PATs pinned to the deleted workspace (leaving global PATs with
+-- workspace_id IS NULL untouched) and return their hashes for cache eviction.
+DELETE FROM personal_access_token
+WHERE workspace_id = $1
+RETURNING token_hash;
+
+-- name: DeleteWorkspaceMCPOAuthData :exec
+-- Delete workspace-bound MCP OAuth auth codes, tokens, and grants.
+WITH
+    deleted_codes AS (
+        DELETE FROM mcp_oauth_auth_code
+        WHERE mcp_oauth_auth_code.workspace_id = $1
+    ),
+    deleted_tokens AS (
+        DELETE FROM mcp_oauth_token
+        WHERE mcp_oauth_token.workspace_id = $1
+    )
+DELETE FROM mcp_oauth_grant
+WHERE mcp_oauth_grant.workspace_id = $1;
+
+-- name: DeleteWorkspaceMCPCallLogs :exec
+DELETE FROM mcp_call_log
+WHERE workspace_id = $1;

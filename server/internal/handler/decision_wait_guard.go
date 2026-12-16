@@ -232,5 +232,10 @@ func decisionWaitEligible(ctx context.Context, queries *db.Queries, issue db.Iss
 	if err != nil || category == issuestatus.CategoryDone || category == issuestatus.CategoryClosed {
 		return false, err
 	}
-	return issue.Status == "need_decision", nil
+	if issue.Status != "need_decision" {
+		return false, nil
+	}
+	// A paused or parked issue waits for its project, not for a new card.
+	inactive, err := queries.IsDecisionIssueInactive(ctx, db.IsDecisionIssueInactiveParams{WorkspaceID: issue.WorkspaceID, IssueID: issue.ID})
+	return !inactive, err
 }

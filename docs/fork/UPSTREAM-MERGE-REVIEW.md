@@ -34,7 +34,16 @@ Paste the output, or a link to it, in the review. The script is read-only apart 
    - Workflow and CI files (`.github`).
    - Trust-boundary paths: auth, tokens, secrets, permissions, sessions, middleware, daemon exec and sandbox.
    - Fork overlap: files both sides changed. The reviewer runs the fork's existing tests for each listed directory. A clean merge can still break fork behaviour.
-7. **Checks on the exact head `M`.** All required check runs green (the script reads the check runs of `M` with `gh`; compare with the required list), CI job `migration-prefix-check` green, fork tests for every overlap directory. Cross-lab PASS as usual.
+   - Mobile Safari / WebKit navigation & scroll (`apps/web/platform/`, `packages/views/navigation/`, `packages/views/issues/`, `packages/views/chat/`, `packages/views/projects/`, `packages/views/layout/`): check `popstate` back navigation across Issue, DM, and Project Board for double-`popstate` bounce, wrong back target, or unexpected scroll-to-top reset.
+7. **Checks on the exact head `M`.** All required check runs green (the script reads the check runs of `M` with `gh`; compare with the required list), CI job `migration-prefix-check` green, fork tests for every overlap directory, and the Mobile Safari / WebKit back-navigation gate (`pnpm exec playwright test --project=webkit-iphone e2e/mobile-safari-back-navigation.iphone.spec.ts`, included in CI `e2e` → `frontend` before C00 deploy cutover). Cross-lab PASS as usual.
+
+## Upstream-sync C00 cutover checklist
+
+Before an upstream-sync merge on `main` proceeds to C00 deploy cutover (`deploy/cd/admission.mjs` requires `backend`, `frontend`, `mobile`, `cd-qualification`):
+
+- [ ] `migration-prefix-check` and `Fork sync preservation` green on exact head `M`.
+- [ ] Mobile Safari / WebKit back-navigation gate green (`pnpm exec playwright test --project=webkit-iphone e2e/mobile-safari-back-navigation.iphone.spec.ts`, enforced by CI `e2e` → `frontend` — required gate before C00 deploy cutover).
+- [ ] `scripts/merge-review-pack` class checks (migrations, `.github`, trust-boundary paths, fork overlap, Mobile Safari / WebKit navigation & scroll) reviewed with cross-lab PASS on exact head `M`.
 
 ## Path ledger coverage check
 

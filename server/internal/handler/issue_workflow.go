@@ -350,6 +350,28 @@ func loadWorkflowStatusCatalog(ctx context.Context, q *db.Queries, wsUUID pgtype
 	return out, nil
 }
 
+// readWorkflowStatusCatalog reads the full workspace catalog without writes.
+// A missing built-in means the catalog has not been seeded yet.
+func readWorkflowStatusCatalog(ctx context.Context, q *db.Queries, wsUUID pgtype.UUID) (map[string]issueworkflow.CatalogEntry, error) {
+	rows, err := q.ListIssueStatusEntries(ctx, db.ListIssueStatusEntriesParams{WorkspaceID: wsUUID, IncludeArchived: true})
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]issueworkflow.CatalogEntry, len(rows))
+	for _, row := range rows {
+		category, _ := issuestatus.ParseCategory(row.Category)
+		out[row.Key] = issueworkflow.CatalogEntry{
+			Key: row.Key, Name: row.Name, Category: category, Archived: row.ArchivedAt.Valid,
+		}
+	}
+	for _, key := range issuestatus.Canonical() {
+		if _, ok := out[key]; !ok {
+			return nil, decisionCodedRefusal{http.StatusConflict, "status_catalog_unseeded", "workspace status catalog is not seeded"}
+		}
+	}
+	return out, nil
+}
+
 func (h *Handler) ListIssueWorkflows(w http.ResponseWriter, r *http.Request) {
 	workspaceID := h.resolveWorkspaceID(r)
 	wsUUID, ok := parseUUIDOrBadRequest(w, workspaceID, "workspace id")
@@ -1191,7 +1213,7 @@ func (h *Handler) UpdateIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		if maxRuns.Valid {
 			proposed.MaxRunsPerIssue = int(maxRuns.Int32)
 		}
-		lintFindings, err = h.lintProposedSave(ctx, wsUUID, uuidToString(member.UserID), member.Role, current, proposed, catalog, projects)
+		lintFindings, err = h.lintProposed(ctx, wsUUID, uuidToString(member.UserID), member.Role, current, proposed, catalog, projects, false)
 		if err != nil {
 			slog.Warn("UpdateIssueWorkflow lint failed", append(logger.RequestAttrs(r), "error", err)...)
 			writeError(w, http.StatusInternalServerError, "failed to lint workflow")

@@ -142,14 +142,6 @@ func (q *Queries) GetDecisionAnswerReference(ctx context.Context, arg GetDecisio
 
 const listActiveDMFollowSessionsForIssue = `-- name: ListActiveDMFollowSessionsForIssue :many
 WITH RECURSIVE seed_sessions AS (
-    SELECT f.lineage_id AS session_id
-    FROM dm_progress_follow f
-    WHERE f.workspace_id = $1
-      AND f.issue_id = $4
-      AND f.owner_user_id = $2
-      AND f.state = 'active'
-      AND f.muted_at IS NULL
-    UNION
     SELECT t.chat_session_id AS session_id
     FROM issue i
     JOIN agent_task_queue t ON t.id = i.origin_id
@@ -196,9 +188,10 @@ type ListActiveDMFollowSessionsForIssueRow struct {
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 }
 
-// Active native DMs of human_user_id that follow issue_id (unmuted dm_progress_follow)
-// or originated issue_id from a DM task, excluding exclude_session_id so the card's
-// own DM never receives a duplicate link banner.
+// Active native DMs of human_user_id that originated issue_id from a DM task,
+// excluding exclude_session_id so the card's own DM never receives a duplicate
+// link banner. A DM that merely follows the issue gets no mirror of a card that
+// lives in another session (CHE-12589).
 func (q *Queries) ListActiveDMFollowSessionsForIssue(ctx context.Context, arg ListActiveDMFollowSessionsForIssueParams) ([]ListActiveDMFollowSessionsForIssueRow, error) {
 	rows, err := q.db.Query(ctx, listActiveDMFollowSessionsForIssue,
 		arg.WorkspaceID,
@@ -225,7 +218,7 @@ func (q *Queries) ListActiveDMFollowSessionsForIssue(ctx context.Context, arg Li
 }
 
 const lockDecisionSourceComment = `-- name: LockDecisionSourceComment :one
-SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id FROM comment
+SELECT id, issue_id, author_type, author_id, content, type, created_at, updated_at, parent_id, workspace_id, resolved_at, resolved_by_type, resolved_by_id, source_task_id, quick_action_id, via_plugin_id, revision, recovery_settled_at, deleted_at, suppressed_agent_ids, decision_request_id, decision_answer_id, decision_intent_id, decision_comment_kind, github_notify_only, taint_ids, external_read, notify_only, ask_source_root_id, pinned_at, pinned_by_type, pinned_by_id, actor_source, actor_source_label FROM comment
 WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL
 FOR SHARE NOWAIT
 `
@@ -268,6 +261,11 @@ func (q *Queries) LockDecisionSourceComment(ctx context.Context, arg LockDecisio
 		&i.ExternalRead,
 		&i.NotifyOnly,
 		&i.AskSourceRootID,
+		&i.PinnedAt,
+		&i.PinnedByType,
+		&i.PinnedByID,
+		&i.ActorSource,
+		&i.ActorSourceLabel,
 	)
 	return i, err
 }

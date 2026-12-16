@@ -557,6 +557,14 @@ func TestWorkerQuiesceRetainsPipeTaskPortAndRunAPIBeforeFinalCleanup(t *testing.
 
 	// 7. Retire control without cancelling in-flight tasks, let tasks exit cleanly,
 	// and verify final cleanup closes task port and revokes tokens + run API.
+	// Precondition: the long-running task's token is live, so the revocation
+	// check below cannot pass by never having been registered.
+	d.repoCheckoutTasksMu.RLock()
+	_, task1Live := d.repoCheckoutTasks[task1Tok]
+	d.repoCheckoutTasksMu.RUnlock()
+	if !task1Live {
+		t.Fatal("task1 token must be registered before final cleanup")
+	}
 	d.RetireControl()
 	if err := os.WriteFile(doneFile, []byte("done\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -582,12 +590,13 @@ func TestWorkerQuiesceRetainsPipeTaskPortAndRunAPIBeforeFinalCleanup(t *testing.
 		t.Fatalf("task listener %s still accepting connections after final cleanup", taskListenAddr)
 	}
 
-	// Task API token must be revoked.
+	// Every task API token must be revoked, not just the first.
 	d.repoCheckoutTasksMu.RLock()
-	_, stillRegistered := d.repoCheckoutTasks[task1Tok]
+	_, task1Registered := d.repoCheckoutTasks[task1Tok]
+	_, task2Registered := d.repoCheckoutTasks[task2Tok]
 	d.repoCheckoutTasksMu.RUnlock()
-	if stillRegistered {
-		t.Fatal("task1 API token still registered after final cleanup")
+	if task1Registered || task2Registered {
+		t.Fatalf("task API token still registered after final cleanup: task1=%v task2=%v", task1Registered, task2Registered)
 	}
 
 	// Per-run API Unix socket must be gone.

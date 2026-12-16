@@ -75,9 +75,8 @@ async function type(editor: Editor, text: string) {
 
 describe("CHE-1762 web command registry behavior", () => {
   it("matches /statistic by search terms stats, statistics, and usage in the slash suggestion list", () => {
-    const queryClient = new QueryClient();
     const config = createSlashCommandSuggestion(
-      queryClient,
+      () => [],
       () => true,
       () => true,
       (cmd) => cmd === "statistic" || cmd === "archive" || cmd === "pin",

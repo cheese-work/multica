@@ -58,12 +58,6 @@ WHERE workspace_id = sqlc.arg('workspace_id')
   AND id = ANY(sqlc.arg('issue_ids')::uuid[])
   AND triage_state IS NOT NULL;
 
--- name: GetIssueTriageState :one
--- Answers "is this issue in Triage" for the queue door, which runs immediately
--- before an INSERT and must see the status its own transaction wrote. NULL is
--- an ordinary issue.
-SELECT triage_state FROM issue WHERE id = $1;
-
 -- name: GetIssueGCStatus :one
 SELECT workspace_id, status, updated_at
 FROM issue
@@ -551,6 +545,9 @@ cleared_review_admissions AS (
 cleared_unread AS (
     DELETE FROM issue_unread WHERE issue_id IN (SELECT target.id FROM target)
 ),
+cleared_notify_cursor AS (
+    DELETE FROM issue_notify_cursor WHERE issue_id IN (SELECT target.id FROM target)
+),
 cleared_environments AS (
     DELETE FROM issue_environment WHERE issue_id IN (SELECT target.id FROM target)
 ),
@@ -596,6 +593,8 @@ WHERE i.workspace_id = $1
   AND (sqlc.narg('requested_by_id')::uuid IS NULL OR i.requested_by_id = sqlc.narg('requested_by_id'))
   AND (sqlc.narg('created_by_user_id')::uuid IS NULL OR (i.creator_type = 'member' AND i.creator_id = sqlc.narg('created_by_user_id')) OR i.requester_user_id = sqlc.narg('created_by_user_id'))
   AND (sqlc.narg('project_id')::uuid IS NULL OR i.project_id = sqlc.narg('project_id'))
+  -- CHE-13096: the issues holding one of this owner's WIP slots.
+  AND (sqlc.narg('wip_owner')::uuid IS NULL OR i.wip_owner_id = sqlc.narg('wip_owner'))
   -- MUL-8472: private projects the caller cannot see.
   AND (sqlc.narg('hidden_project_ids')::uuid[] IS NULL OR NOT (COALESCE(i.project_id, '00000000-0000-0000-0000-000000000000'::uuid) = ANY(sqlc.narg('hidden_project_ids')::uuid[])))
   AND (sqlc.narg('metadata_filter')::jsonb IS NULL OR i.metadata @> sqlc.narg('metadata_filter')::jsonb)
@@ -843,3 +842,24 @@ WHERE t.id = sqlc.arg(origin_id)::uuid
   AND t.originator_source = 'direct_human'
   AND (sqlc.arg(origin_type)::text = 'quick_create'
        OR (sqlc.arg(origin_type)::text = 'agent_create' AND t.trigger_evidence_kind = 'chat'));
+
+-- name: LockIssueForAssigneeReassign :one
+-- Locks the issue row inside a queued-task reassignment transaction so we check
+-- the live assignee (not a stale pre-tx read) before updating ownership.
+SELECT * FROM issue
+WHERE id = @id::uuid
+  AND workspace_id = @workspace_id::uuid
+FOR UPDATE;
+
+-- name: UpdateIssueAssigneeToAgent :one
+-- Atomically switches an issue's assignee to an agent when a direct-assign
+-- queued run is reassigned to another agent. Workspace_id guards tenancy.
+UPDATE issue
+SET assignee_type = 'agent',
+    assignee_id = @agent_id::uuid,
+    revision = revision + CASE WHEN assignee_type IS DISTINCT FROM 'agent' OR assignee_id IS DISTINCT FROM @agent_id::uuid THEN 1 ELSE 0 END,
+    last_activity_at = GREATEST(COALESCE(last_activity_at, updated_at), now()),
+    updated_at = now()
+WHERE id = @id::uuid
+  AND workspace_id = @workspace_id::uuid
+RETURNING *;

@@ -53,6 +53,11 @@ var configSetSupportedKeys = []string{
 	"disable_auto_update",
 	"auto_update_check_interval",
 	"disable_auto_reload",
+	"disable_tls_mlkem",
+	"sandbox_mode",
+	"gc_max_bytes",
+	"gc_completed_task_ttl",
+	"disk_min_free_pct",
 }
 
 var configSetCmd = &cobra.Command{
@@ -64,7 +69,13 @@ var configSetCmd = &cobra.Command{
 		"daemon_log_max_size_mb, daemon_log_max_backups, daemon_log_max_age_days, " +
 		"heartbeat_interval, agent_timeout, agent_idle_watchdog, agent_tool_watchdog, " +
 		"codex_semantic_inactivity_timeout, codex_handshake_timeout, " +
-		"disable_auto_update, auto_update_check_interval, disable_auto_reload, log_level.\n\n" +
+		"disable_auto_update, auto_update_check_interval, disable_auto_reload, disable_tls_mlkem, log_level, " +
+		"sandbox_mode, gc_max_bytes, gc_completed_task_ttl, disk_min_free_pct.\n\n" +
+		"The host-hygiene keys (sandbox_mode: off|audit|on; gc_max_bytes: e.g. 50GiB, 0 disables; " +
+		"gc_completed_task_ttl: e.g. 14d, 0 disables; disk_min_free_pct: 1-40, free-space percent that trips the " +
+		"disk-pressure breaker) resolve MULTICA_SANDBOX_MODE / MULTICA_GC_MAX_BYTES / MULTICA_GC_COMPLETED_TASK_TTL / " +
+		"MULTICA_DISK_MIN_FREE_PCT env > config.json > built-in default; `multica daemon status --output json` " +
+		"shows each effective value and its source under `hygiene`.\n\n" +
 		"The daemon keys (device_name, runtime_name, workspaces_root, max_concurrent_tasks, reserved_chat_slots, " +
 		"poll_interval, ws_claim_poll_interval, heartbeat_interval, agent_timeout, agent_idle_watchdog, agent_tool_watchdog, " +
 		"codex_semantic_inactivity_timeout, codex_handshake_timeout, " +
@@ -83,6 +94,9 @@ var configSetCmd = &cobra.Command{
 		"'false' clears the override so env/default decides). Pass an empty " +
 		"string to clear a persisted " +
 		"value (e.g. `config set poll_interval \"\"`). " +
+		"disable_tls_mlkem 'true' leaves the post-quantum key share out of TLS handshakes " +
+		"for every command and the daemon, including one started at login, for networks " +
+		"that drop large TLS handshakes; a GODEBUG that sets tlsmlkem overrides it. " +
 		"log_level controls daemon logs (debug, info, warn, error). LOG_LEVEL overrides it.",
 	Args: exactArgs(2),
 	RunE: runConfigSet,
@@ -131,6 +145,11 @@ func runConfigShow(cmd *cobra.Command, _ []string) error {
 	fmt.Fprintf(os.Stdout, "%-34s %t\n", "disable_auto_update:", cfg.DisableAutoUpdate)
 	fmt.Fprintf(os.Stdout, "%-34s %s\n", "auto_update_check_interval:", valueOrDefault(cfg.AutoUpdateCheckInterval, "(not set)"))
 	fmt.Fprintf(os.Stdout, "%-34s %t\n", "disable_auto_reload:", cfg.DisableAutoReload)
+	fmt.Fprintf(os.Stdout, "%-34s %t\n", "disable_tls_mlkem:", cfg.DisableTLSMLKEM)
+	fmt.Fprintf(os.Stdout, "%-34s %s\n", "sandbox_mode:", hygieneDisplay(cfg.SandboxMode))
+	fmt.Fprintf(os.Stdout, "%-34s %s\n", "gc_max_bytes:", hygieneDisplay(cfg.GCMaxBytes))
+	fmt.Fprintf(os.Stdout, "%-34s %s\n", "gc_completed_task_ttl:", hygieneDisplay(cfg.GCCompletedTaskTTL))
+	fmt.Fprintf(os.Stdout, "%-34s %s\n", "disk_min_free_pct:", hygieneDisplay(cfg.DiskMinFreePct))
 	return nil
 }
 
@@ -316,6 +335,33 @@ func applyConfigSet(cfg *cli.CLIConfig, key, value string) error {
 		if err := assignBool(&cfg.DisableAutoReload, key, value); err != nil {
 			return err
 		}
+	case "sandbox_mode", "gc_max_bytes", "gc_completed_task_ttl", "disk_min_free_pct":
+		norm, err := daemon.ValidateHygieneConfigValue(key, value)
+		if err != nil {
+			return fmt.Errorf("%w; use `config set %s \"\"` to clear it", err, key)
+		}
+		var stored *cli.HygieneValue
+		if norm != "" {
+			stored = cli.HygieneString(norm)
+			if key == "disk_min_free_pct" {
+				f, _ := strconv.ParseFloat(norm, 64)
+				stored = cli.HygieneNumber(f)
+			}
+		}
+		switch key {
+		case "sandbox_mode":
+			cfg.SandboxMode = stored
+		case "gc_max_bytes":
+			cfg.GCMaxBytes = stored
+		case "gc_completed_task_ttl":
+			cfg.GCCompletedTaskTTL = stored
+		case "disk_min_free_pct":
+			cfg.DiskMinFreePct = stored
+		}
+	case "disable_tls_mlkem":
+		if err := assignBool(&cfg.DisableTLSMLKEM, key, value); err != nil {
+			return err
+		}
 	default:
 		return fmt.Errorf("unknown config key %q (supported: %s)", key, joinKeys(configSetSupportedKeys))
 	}
@@ -448,4 +494,16 @@ func joinKeys(keys []string) string {
 		out += k
 	}
 	return out
+}
+
+// hygieneDisplay renders a raw config.json hygiene value for `config show`.
+func hygieneDisplay(v *cli.HygieneValue) string {
+	text, set, err := v.Text()
+	switch {
+	case err != nil:
+		return "(invalid: " + err.Error() + ")"
+	case !set:
+		return "(not set)"
+	}
+	return text
 }

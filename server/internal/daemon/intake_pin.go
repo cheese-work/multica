@@ -37,3 +37,30 @@ func pinAllowsRef(pinnedBranch, ref string) bool {
 func pinAllowsRepo(pinnedRepo, repoURL string) bool {
 	return pinnedRepo != "" && repocache.RepoIdentity(repoURL) == pinnedRepo
 }
+
+// continuesPR reports whether this run continues its issue's open PR in the
+// repository repoURL names: a valid agent head ref, never an intake run. A
+// checkout of any other repository keeps the ordinary task branch.
+func (t activeRepoCheckoutTask) continuesPR(repoURL string) bool {
+	return !t.IntakeRun && t.ContinuePR && validPinnedBranch(t.PinnedBranch) &&
+		strings.HasPrefix(t.PinnedBranch, "agent/") && pinAllowsRepo(t.PinnedRepo, repoURL)
+}
+
+// sameIssueRefBranch returns the branch a checkout --ref names when it is a
+// task branch of the issue this run works on, in a form the branch pin takes;
+// otherwise "". The ref may be a plain branch name, refs/heads/<name>,
+// origin/<name> or refs/remotes/origin/<name>. Other issues' branches, the
+// default branch and any non-task name give "" and keep the ordinary checkout.
+func sameIssueRefBranch(ref, issueIdentifier string) string {
+	name := strings.TrimSpace(ref)
+	for _, prefix := range []string{"refs/remotes/origin/", "refs/heads/", "origin/"} {
+		if rest, ok := strings.CutPrefix(name, prefix); ok {
+			name = rest
+			break
+		}
+	}
+	if !validPinnedBranch(name) || !repocache.IsSameIssueTaskBranch(name, issueIdentifier) {
+		return ""
+	}
+	return name
+}

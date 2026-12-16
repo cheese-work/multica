@@ -25,7 +25,6 @@ import (
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/handler"
 	"github.com/multica-ai/multica/server/internal/inbox"
-	"github.com/multica-ai/multica/server/internal/integrations/ghsnapshot"
 	"github.com/multica-ai/multica/server/internal/integrations/ghstack"
 	"github.com/multica-ai/multica/server/internal/integrations/wecom"
 	"github.com/multica-ai/multica/server/internal/logger"
@@ -283,6 +282,12 @@ func holdBeforeShutdown(sig os.Signal, signals <-chan os.Signal, duration time.D
 			"configured_duration", duration.String(),
 		)
 	}
+}
+
+// mcpPublicEnabled reports whether the public MCP gateway and its OAuth 2.1
+// authorization server are mounted. Default off (CHE-12511).
+func mcpPublicEnabled() bool {
+	return envBool("MULTICA_MCP_ENABLED", false)
 }
 
 func envBool(name string, def bool) bool {
@@ -650,7 +655,7 @@ func main() {
 	registerSubscriberListeners(bus, pool)
 	registerActivityListeners(bus, queries)
 	registerMachinePauseListeners(bus, queries)
-	registerNotificationListeners(bus, queries)
+	registerNotificationListeners(bus, pool)
 	registerChatReplyNotifications(bus, broadcaster, &membershipChecker{queries: queries})
 	registerIssueUnreadListeners(bus, queries)
 	inboxTrimmer := inbox.NewTrimmer(queries, bus)
@@ -808,6 +813,8 @@ func main() {
 	registerAutopilotListeners(bus, autopilotSvc)
 	// A pending workflow switch applies when its issue's last live task ends (CHE-7669).
 	h.RegisterDeferredWorkflowSwitch(bus)
+	// Held WIP-cap runs wake when an issue leaves in_progress (CHE-12093).
+	h.RegisterWIPCapRelease(bus)
 	// A chained run that failed gets one retry, then blocks the issue (CHE-7675). After the switch: a pending switch wins.
 	h.RegisterChainedRunRetry(bus)
 	// A task's Steel browser leases end with the task (CHE-4734).
@@ -859,6 +866,7 @@ func main() {
 	// instead of a slot in the runtime sweep tick.
 	go runSourceContextSweeper(sweepCtx, taskSvc)
 	go runWebhookNonceSweeper(sweepCtx, queries)
+	go runGateEvaluationSweeper(sweepCtx, queries)
 	go h.RunElevationFenceSweeper(sweepCtx)
 	go h.RunRunBudgetHookSweeper(sweepCtx)
 	go h.RunSteerReplaySweeper(sweepCtx)
@@ -869,6 +877,8 @@ func main() {
 		go h.ConnectedApps.RunSweeper(sweepCtx)
 	}
 	go h.RunHandoffIntentSweeper(sweepCtx)
+	go h.RunGitHubRateResumeSweeper(sweepCtx)
+	go h.RunLivenessReconciler(sweepCtx)
 	go heartbeatScheduler.Run(sweepCtx)
 	go runAutopilotFailureMonitor(autopilotCtx, queries, bus, envFailureMonitorConfig())
 	if autopilotSvc.QuotaEnabled() {
@@ -1006,6 +1016,9 @@ func main() {
 	if err := schedulerMgr.Register(scheduler.SearchIndexChangePruneJob(queries)); err != nil {
 		slog.Warn("scheduler: failed to register search index change prune job", "error", err)
 	}
+	if err := schedulerMgr.Register(scheduler.MCPCallLogPruneJob(queries)); err != nil {
+		slog.Warn("scheduler: failed to register mcp call log prune job", "error", err)
+	}
 	if err := schedulerMgr.Register(scheduler.IssueWakeupJob(&service.IssueWakeupService{Tasks: taskSvc})); err != nil {
 		slog.Error("scheduler: register issue wakeups", "error", err)
 	}
@@ -1013,10 +1026,10 @@ func main() {
 	// the GitHub App the reader stays nil, the job is a no-op and the pause
 	// state stays unknown, which holds every merge_eligibility dispatch.
 	pauseVars := &service.IssueWakeupService{Tasks: taskSvc}
-	if ghClient, err := ghsnapshot.NewClientFromEnv(); err != nil {
-		slog.Warn("github: merge pause refresh disabled (invalid App private key)", "err", err)
-	} else if ghClient != nil {
-		pauseVars.PauseVars = ghClient // ponytail: own token cache, share the handler's client if App-JWT budget matters
+	// CHE-12230: share the handler's client so these reads use its ETag cache,
+	// single-flight and write-headroom floor, and count in its quota meter.
+	if h.PRRefresh.Enabled() {
+		pauseVars.PauseVars = h.PRRefresh.Client()
 	}
 	if err := schedulerMgr.Register(scheduler.MergePauseRefreshJob(pauseVars)); err != nil {
 		slog.Error("scheduler: register merge pause refresh", "error", err)
@@ -1105,6 +1118,13 @@ func main() {
 		return h.RunAccountDeletionCleanup(ctx, pgtype.UUID{})
 	})); err != nil {
 		slog.Error("scheduler: register account deletion cleanup", "error", err)
+	}
+	// MUL-10967: settles agent turns that ended without a completion event or
+	// passed the max-silence window; one replica per bucket.
+	if err := schedulerMgr.Register(scheduler.IssueNotifySweepJob(func(ctx context.Context) (int, error) {
+		return sweepPendingIssueNotifications(ctx, pool, queries, h.ReadSelector, bus, time.Now())
+	})); err != nil {
+		slog.Error("scheduler: register issue notify sweep", "error", err)
 	}
 	go func() {
 		_ = schedulerMgr.Run(sweepCtx)

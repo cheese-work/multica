@@ -77,7 +77,7 @@ export function ChatAnnotationChip({ draftKey, annotations, disabled, onEditAnno
     useCommentDraftStore.getState().removeAnnotation(draftKey, annotation.id);
   };
 
-  return <div className="mb-2">
+  return <>
     <span role="status" className="sr-only">{announcement}</span>
     <Popover open={open} onOpenChange={(next) => {
       if (next) returningToSource.current = false;
@@ -86,7 +86,7 @@ export function ChatAnnotationChip({ draftKey, annotations, disabled, onEditAnno
     }}>
       <PopoverTrigger openOnHover delay={150} closeDelay={200} disabled={disabled}
         data-testid="chat-annotation-chip"
-        render={<Button variant="outline" size="sm" className={focusRing} />}>
+        render={<Button variant="outline" size="xs" className={`shrink-0 ${focusRing}`} />}>
         <MessageSquare />{label}
       </PopoverTrigger>
       <PopoverContent side="top" align="start" aria-label={label}
@@ -133,5 +133,5 @@ export function ChatAnnotationChip({ draftKey, annotations, disabled, onEditAnno
         </p>}
       </PopoverContent>
     </Popover>
-  </div>;
+  </>;
 }

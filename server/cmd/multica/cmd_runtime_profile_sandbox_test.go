@@ -169,3 +169,42 @@ func TestRuntimeProfileSandboxCLI_SetShowClearAndHumanLocalGuard(t *testing.T) {
 		t.Fatalf("task mutated owner config: %+v", ownerCfg.RuntimeProfileSandboxModes)
 	}
 }
+
+// A config.json sandbox_mode with the wrong JSON type stops the daemon from
+// starting, so show-sandbox must say so instead of reporting "off", unless env
+// decides the mode.
+func TestRuntimeProfileShowSandboxReportsInvalidConfigMode(t *testing.T) {
+	redirectTestHome(t, t.TempDir())
+	var cfg cli.CLIConfig
+	if err := json.Unmarshal([]byte(`{"sandbox_mode":true}`), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.SaveCLIConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	show := func() string {
+		t.Helper()
+		cmd := newProfileShowSandboxTestCmd()
+		_ = cmd.Flags().Set("output", "json")
+		out, err := captureStdout(t, func() error { return runRuntimeProfileShowSandbox(cmd, []string{"p"}) })
+		if err != nil {
+			t.Fatalf("show-sandbox: %v", err)
+		}
+		var payload struct {
+			DaemonDefault string `json:"daemon_default"`
+		}
+		if err := json.Unmarshal([]byte(out), &payload); err != nil {
+			t.Fatalf("decode %q: %v", out, err)
+		}
+		return payload.DaemonDefault
+	}
+
+	t.Setenv("MULTICA_SANDBOX_MODE", "")
+	if got := show(); !strings.HasPrefix(got, "invalid (config.json sandbox_mode") {
+		t.Fatalf("env absent: daemon_default = %q, want an invalid marker", got)
+	}
+	t.Setenv("MULTICA_SANDBOX_MODE", "on")
+	if got := show(); got != "on" {
+		t.Fatalf("valid env override: daemon_default = %q, want on", got)
+	}
+}

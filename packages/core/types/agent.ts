@@ -449,6 +449,16 @@ export interface TaskPresetRun {
   applied: (TaskPresetSettings & { reported_at: string }) | null;
 }
 
+/** Flat "who ran this" record on a run (CHE-12126); null fields = unrecorded (older runs). */
+export interface TaskProvenance {
+  runtime_name: string | null;
+  host_name: string | null;
+  model: string | null;
+  preset_name: string;
+  thinking_level: string | null;
+  context_cap: string | null;
+}
+
 /** One part of a run's first prompt, as the daemon accounted it (est. tokens = (bytes+3)/4). */
 export interface TaskInitContextPart {
   part: "instructions" | "tools" | "skills" | "memory" | "project" | "task" | "seed";
@@ -511,6 +521,10 @@ export interface AgentTask {
   failure_reason?: TaskFailureReason | (string & {}) | "";
   /** The input comment was edited or deleted, invalidating this run. */
   cancelled_by_comment_change?: boolean;
+  /** Non-empty when this queued run was cancelled because it was switched to another agent. */
+  reassigned_to_task_id?: string;
+  /** Target agent ID when this queued run was switched to another agent. */
+  reassigned_to_agent_id?: string;
   /** Present on cancellations recorded by a backend with actor provenance. */
   cancelled_by?: TaskCancellationActor;
   created_at: string;
@@ -633,6 +647,8 @@ export interface AgentTask {
   usage?: TaskUsage[];
   /** Present only when the claim recorded a preset selection. */
   preset_run?: TaskPresetRun;
+  /** Present on run-history reads; absent on older backends. */
+  provenance?: TaskProvenance;
 }
 
 /**
@@ -719,6 +735,13 @@ export interface TaskContextReceiptResponse {
   recorded_at?: string;
 }
 
+export interface ReassignTaskResponse {
+  cancelled_task: AgentTask;
+  task: AgentTask;
+  coalesced: boolean;
+  assignee_updated: boolean;
+}
+
 /**
  * Response of the Mika bootstrap endpoint: the workspace's Mika plus the
  * caller's conversation with it, resolved together server-side so two clients
@@ -736,9 +759,21 @@ export interface AgentBackgroundUse {
   job: "dm_title" | "quick_actions" | "compact" | "routing";
 }
 
+/**
+ * An owner's WIP slots in use against the workspace limit (CHE-13096), set on
+ * the agent list and the single-agent read. `limit` 0 means the cap is off.
+ */
+export interface AgentWip {
+  count: number;
+  limit: number;
+  enabled: boolean;
+}
+
 export interface Agent {
   id: string;
   workspace_id: string;
+  /** Owner WIP count and limit; absent on responses that did not load it. */
+  wip?: AgentWip;
   /** Present on a single-agent GET only; omitted when the agent serves no job. */
   background_use?: AgentBackgroundUse[];
   /** Set while an owner/admin has paused claims for this agent (CHE-5066). */
@@ -1118,6 +1153,42 @@ export interface AgentEnvResponse {
  */
 export interface UpdateAgentEnvRequest {
   custom_env: Record<string, string>;
+}
+
+/**
+ * Body for `POST /api/agents/env/batch`: set or remove the same keys on many
+ * agents at once. A merge — keys not named here are left alone. With
+ * `dry_run` the server only reports what it would do.
+ */
+export interface BatchUpdateAgentEnvRequest {
+  agent_ids: string[];
+  set?: Record<string, string>;
+  unset?: string[];
+  dry_run?: boolean;
+}
+
+export type BatchAgentEnvStatus = "updated" | "unchanged" | "skipped" | "failed";
+
+/**
+ * What a batch env request does to one agent, by key name only — values are
+ * never returned. A key the agent already has is `overwritten` whether or
+ * not the new value matches.
+ */
+export interface BatchAgentEnvResult {
+  agent_id: string;
+  status: BatchAgentEnvStatus;
+  /** Set on `skipped` / `failed`: not_found, forbidden, unsupported_runtime, error. */
+  reason?: string;
+  added: string[];
+  overwritten: string[];
+  removed: string[];
+}
+
+export interface BatchUpdateAgentEnvResponse {
+  dry_run: boolean;
+  results: BatchAgentEnvResult[];
+  /** The response could not be read, so which agents changed is unknown. */
+  unconfirmed?: boolean;
 }
 
 // Skills

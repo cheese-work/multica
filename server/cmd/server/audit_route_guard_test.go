@@ -41,6 +41,7 @@ var auditedRoutes = map[string]string{
 	"PUT /api/workspaces/{id}/":                                        "workspace.update",
 	"PATCH /api/workspaces/{id}/":                                      "workspace.update",
 	"PUT /api/agents/{id}/":                                            "agent.update",
+	"POST /api/agents/env/batch":                                       "agent.env.update",
 	"PUT /api/agents/{id}/env":                                         "agent.env.update",
 	"PATCH /api/agents/{id}/env":                                       "agent.env.update",
 	"DELETE /api/runtimes/{runtimeId}/":                                "runtime.delete",
@@ -67,6 +68,7 @@ var auditExemptRoutes = map[string]string{
 	"POST /api/cloud-subscriptions/autopilot-addon/checkout-sessions": "billing provider records the add-on checkout; this opens a payment session without mutating workspace settings or agent access",
 	"POST /api/cloud-subscriptions/plan-changes":                      "billing provider is the subscription ledger; the plan change does not mutate workspace settings, credentials or agent access",
 	"POST /api/cloud-subscriptions/plan-changes/preview":              "preview resolves provider pricing without persisting a subscription change",
+	"POST /api/workspaces/{id}/github/repo-bindings/sync":             "re-derives repository IDs from the connected GitHub App installation; the human-only owner or admin call changes no workspace setting, credential or grant (CHE-12428)",
 	"POST /api/workspaces/{id}/guard-policy/challenge":                "issues a single-use passkey challenge for a proposed edit; the guard policy changes only after the separately audited signed update",
 }
 
@@ -116,6 +118,7 @@ func init() {
 				"PATCH /api/issue-workflows/{id}/",
 				"DELETE /api/issue-workflows/{id}/",
 				"POST /api/issue-workflows/{id}/brief",
+				"POST /api/issue-workflows/{id}/lint",
 				"PUT /api/issue-workflows/{id}/handoffs/{status}",
 				"POST /api/labels/",
 				"PUT /api/labels/{id}/",

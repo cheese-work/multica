@@ -394,6 +394,49 @@ func (u antigravityStreamUsage) tokenUsage() TokenUsage {
 	}
 }
 
+// antigravityLatestStepContext is the prompt size of the turn's last model
+// call: input plus cached input of the highest step index that carried any,
+// the same "last main call" meaning claude.go and codex.go report. Steps that
+// reported only output tokens are skipped. Zero means unknown.
+func antigravityLatestStepContext(steps map[int]TokenUsage) int64 {
+	latest, found := -1, false
+	for idx, u := range steps {
+		if u.InputTokens+u.CacheReadTokens+u.CacheWriteTokens <= 0 {
+			continue
+		}
+		if !found || idx > latest {
+			latest, found = idx, true
+		}
+	}
+	if !found {
+		return 0
+	}
+	u := steps[latest]
+	return u.InputTokens + u.CacheReadTokens + u.CacheWriteTokens
+}
+
+// antigravityContextWindow resolves the context window of a model agy runs:
+// Gemini models have a 1M window; Claude models 200k, or 1M for the `[1m]`
+// variant. When the run named no model at all ("unknown"), agy runs its default
+// model, a Gemini one, so it gets the Gemini window. Any other model is unknown
+// (zero) so the meter stays hidden rather than showing a guess.
+func antigravityContextWindow(model string) int64 {
+	m := strings.ToLower(strings.TrimSpace(model))
+	switch {
+	case m == "" || m == "unknown":
+		return 1_000_000
+	case strings.Contains(m, "gemini"):
+		return 1_000_000
+	case strings.Contains(m, "claude"):
+		if strings.Contains(m, "[1m]") {
+			return 1_000_000
+		}
+		return 200_000
+	default:
+		return 0
+	}
+}
+
 func sumAntigravityStepUsage(steps map[int]TokenUsage) (TokenUsage, bool) {
 	var total TokenUsage
 	for _, step := range steps {
@@ -891,20 +934,54 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 			usageByModel[model] = usage
 		}
 
+		// agy names the conversation it was asked to resume even when that
+		// conversation is already gone (`conversation "<id>" not found`).
+		// Keeping the id makes the daemon treat the resume as still possible:
+		// antigravity cannot otherwise tell a refusal from any other startup
+		// failure, and a non-empty SessionID suppresses the fresh-session
+		// fallback. Drop the refused id and say so explicitly. Only a failed
+		// run counts: a timeout or cancellation also carries agy's stderr, and
+		// flagging it would discard a session that was still usable.
+		resumeRejected := false
+		if finalStatus == "failed" && antigravityConversationMissing(finalError, opts.ResumeSessionID) {
+			resumeRejected = true
+			if strings.EqualFold(sessionID, opts.ResumeSessionID) {
+				sessionID = ""
+			}
+		}
+
 		// CHE-12082: agy exited, so the conversation is idle. Compact it when
 		// this turn's prompt reached the configured limit; best effort. A failed
 		// turn counts too: a context-limit failure would otherwise recur on resume.
+		//
+		// The context meter reports the prompt of the turn's last model call.
+		// A conversation that was just compacted no longer has that size, and
+		// agy exposes no post-compaction prompt size, so report it unknown
+		// (zero) until the next turn rather than a stale pre-compact value.
+		contextTokens := antigravityLatestStepContext(streamStepUsage)
+		if contextTokens == 0 {
+			contextTokens = readAntigravityTranscriptContext(logPath, sessionID)
+		}
+		contextWindow := antigravityContextWindow(readAntigravitySelectedModel(logPath, streamModel, opts.Model))
 		if finalStatus != "cancelled" {
-			compactAntigravityConversation(b.cfg, execPath, sessionID, antigravityContextTokens(streamStepUsage), antigravityCompactLimit(b.cfg.Env))
+			if compactAntigravityConversation(b.cfg, execPath, sessionID, antigravityContextTokens(streamStepUsage), antigravityCompactLimit(b.cfg.Env)) {
+				contextTokens, contextWindow = 0, 0
+			}
+		}
+		if contextTokens == 0 {
+			contextWindow = 0
 		}
 
 		resCh <- Result{
-			Status:     finalStatus,
-			Output:     finalOutput,
-			Error:      finalError,
-			DurationMs: duration.Milliseconds(),
-			SessionID:  sessionID,
-			Usage:      usageByModel,
+			ContextTokens:  contextTokens,
+			ContextWindow:  contextWindow,
+			Status:         finalStatus,
+			Output:         finalOutput,
+			Error:          finalError,
+			DurationMs:     duration.Milliseconds(),
+			SessionID:      sessionID,
+			Usage:          usageByModel,
+			ResumeRejected: resumeRejected,
 		}
 	}()
 
@@ -934,6 +1011,29 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 var antigravityConversationIDRe = regexp.MustCompile(
 	`conversation=([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})`,
 )
+
+// antigravityConversationMissingRe matches agy's refusal to open a conversation
+// that is no longer on disk. The CLI prints it as the result error and again
+// on stderr (`error: conversation "<uuid>" not found`); withAgentStderr joins
+// the two, so a task row contains the phrase twice.
+var antigravityConversationMissingRe = regexp.MustCompile(
+	`(?i)conversation "([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})" not found`,
+)
+
+// antigravityConversationMissing reports that this run asked to resume
+// resumeID and agy answered that this exact conversation does not exist.
+// A different id, or the same words on a cold start, is not a resume refusal.
+func antigravityConversationMissing(errText, resumeID string) bool {
+	if errText == "" || resumeID == "" {
+		return false
+	}
+	for _, match := range antigravityConversationMissingRe.FindAllStringSubmatch(errText, -1) {
+		if strings.EqualFold(match[1], resumeID) {
+			return true
+		}
+	}
+	return false
+}
 
 // antigravityPrintTimeoutRe matches the glog line agy's printmode.go writes when
 // the print-mode wall-clock budget (--print-timeout) elapses before the agent
@@ -1024,6 +1124,10 @@ type antigravityTranscriptRecord struct {
 	Status    string          `json:"status"`
 	Content   json.RawMessage `json:"content"`
 	ToolCalls json.RawMessage `json:"tool_calls"`
+	// Per-step prompt usage agy persists on PLANNER_RESPONSE records.
+	InputTokens      int64 `json:"input_tokens"`
+	CacheReadTokens  int64 `json:"cache_read_tokens"`
+	CacheWriteTokens int64 `json:"cache_write_tokens"`
 }
 
 type antigravityTranscriptState struct {
@@ -1203,6 +1307,54 @@ func readAntigravityTranscriptOutput(logPath, conversationID string) string {
 		}
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+// readAntigravityTranscriptContext returns the prompt size of the latest
+// completed model call recorded in the conversation transcript: input plus
+// cached tokens of the last PLANNER_RESPONSE / source=MODEL / DONE record that
+// has any since the turn's last USER_INPUT. It backs the context meter when stdout carried no step usage
+// (print-mode recovery, MUL-3726). Best-effort: zero when the app data dir,
+// conversation or usage is unavailable.
+func readAntigravityTranscriptContext(logPath, conversationID string) int64 {
+	if logPath == "" || conversationID == "" || filepath.Base(conversationID) != conversationID ||
+		conversationID == "." || conversationID == ".." || strings.ContainsAny(conversationID, `/\`) {
+		return 0
+	}
+	appDataDir := readAntigravityAppDataDir(logPath)
+	if appDataDir == "" {
+		return 0
+	}
+	f, err := os.Open(filepath.Join(appDataDir, "brain", conversationID, ".system_generated", "logs", "transcript.jsonl"))
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+
+	var latest int64
+	scanner := newAgentStreamScanner(f)
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		var rec antigravityTranscriptRecord
+		if err := json.Unmarshal(line, &rec); err != nil {
+			continue
+		}
+		if rec.Type == "USER_INPUT" {
+			// The transcript accumulates across resumed turns: usage recorded
+			// before this turn's input belongs to an earlier turn.
+			latest = 0
+			continue
+		}
+		if rec.Type != "PLANNER_RESPONSE" || rec.Source != "MODEL" || !strings.EqualFold(rec.Status, "DONE") {
+			continue
+		}
+		if n := nonNegativeTokens(rec.InputTokens) + nonNegativeTokens(rec.CacheReadTokens) + nonNegativeTokens(rec.CacheWriteTokens); n > 0 {
+			latest = n
+		}
+	}
+	return latest
 }
 
 // antigravityTranscriptLineLimit bounds the transcript line the receipt scan

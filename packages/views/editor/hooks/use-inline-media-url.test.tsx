@@ -274,6 +274,30 @@ describe("registered image viewer access", () => {
   });
 });
 
+describe("inline image on a client that cannot load the API URL natively", () => {
+  const useInline = () => useResignedInlineMedia(id, stable, true);
+  it("withholds the unauthenticated URL while pending", async () => {
+    getAttachment.mockResolvedValue({ id, download_url: stable });
+    getAttachmentBlob.mockResolvedValue(new Blob(["png"], { type: "image/png" }));
+    vi.stubGlobal("URL", class extends URL {
+      static createObjectURL = vi.fn(() => "blob:inline");
+      static revokeObjectURL = vi.fn();
+    });
+    const h = renderHook(useInline, { wrapper: setup().wrapper });
+    expect(h.result.current).toMatchObject({ url: "", pending: true });
+    await waitFor(() => expect(h.result.current.url).toBe("blob:inline"));
+  });
+  it("retries a transient 503 instead of pinning the failure", async () => {
+    // setup() disables retry globally; the hook must opt in itself.
+    getAttachment
+      .mockRejectedValueOnce(new ApiError("bad gateway", 503, "Service Unavailable"))
+      .mockResolvedValue({ id, download_url: "https://cdn.example.test/ok.png?Signature=s" });
+    const h = renderHook(useInline, { wrapper: setup().wrapper });
+    await waitFor(() => expect(h.result.current.url).toBe("https://cdn.example.test/ok.png?Signature=s"), { timeout: 5000 });
+    expect(getAttachment).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("fresh image access on proxy storage", () => {
   const cached = "https://cdn.example.test/design.png?Signature=expired";
   const useOpenedImage = () =>

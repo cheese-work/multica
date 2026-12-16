@@ -58,6 +58,7 @@ func newActiveRepoCheckoutTask(task Task, workDir string) activeRepoCheckoutTask
 		IntakeRun:       task.IntakeRun,
 		PinnedBranch:    task.PinnedBranch,
 		PinnedRepo:      task.PinnedRepo,
+		ContinuePR:      task.ContinuePR,
 		Elevated:        task.EffectiveProfile() == "elevated",
 		PinnedBaseSHA:   task.PinnedBaseSHA,
 		PinnedHeadSHA:   task.PinnedHeadSHA,

@@ -55,7 +55,7 @@ function makeIssue(
   };
 }
 
-const updateIssueMutate = vi.hoisted(() => vi.fn());
+const updateIssueMutateAsync = vi.hoisted(() => vi.fn().mockResolvedValue({}));
 const batchUpdateMutateAsync = vi.hoisted(() => vi.fn());
 const batchDeleteMutateAsync = vi.hoisted(() => vi.fn());
 const openModal = vi.hoisted(() => vi.fn());
@@ -70,7 +70,11 @@ vi.mock("@multica/core/auth", () => ({
 }));
 
 vi.mock("@multica/core/issues/mutations", () => ({
-  useUpdateIssue: () => ({ mutate: updateIssueMutate, isPending: false }),
+  useUpdateIssue: () => ({
+    mutate: updateIssueMutateAsync,
+    mutateAsync: updateIssueMutateAsync,
+    isPending: false,
+  }),
   useBatchUpdateIssues: () => ({
     mutateAsync: batchUpdateMutateAsync,
     isPending: false,
@@ -213,7 +217,8 @@ describe("useIssueSurfaceController", () => {
       listSubscribedIssueIds,
     } as unknown as ApiClient);
     pruneIssueSurfaceViewStates([]);
-    updateIssueMutate.mockClear();
+    updateIssueMutateAsync.mockClear();
+    updateIssueMutateAsync.mockResolvedValue({});
     openModal.mockClear();
     batchUpdateMutateAsync.mockResolvedValue(undefined);
     batchDeleteMutateAsync.mockResolvedValue(undefined);
@@ -639,7 +644,7 @@ describe("useIssueSurfaceController", () => {
       );
     });
 
-    expect(updateIssueMutate).toHaveBeenCalledWith(
+    expect(updateIssueMutateAsync).toHaveBeenCalledWith(
       {
         id: "issue-1",
         status: "in_progress",
@@ -651,12 +656,11 @@ describe("useIssueSurfaceController", () => {
         },
       },
       expect.objectContaining({
-        onError: expect.any(Function),
         onSettled: expect.any(Function),
       }),
     );
 
-    const options = updateIssueMutate.mock.calls[0]?.[1] as
+    const options = updateIssueMutateAsync.mock.calls[0]?.[1] as
       | { onSettled?: () => void }
       | undefined;
     options?.onSettled?.();
@@ -1768,6 +1772,43 @@ describe("useIssueSurfaceController", () => {
     const chipRequests = listIssueTableFacets.mock.calls.filter(([r]) => r.facets.some((f: { kind: string }) => f.kind === "working_agents"));
     expect(chipRequests.length).toBeGreaterThan(0);
     for (const [request] of chipRequests) expect(request.query.filters.idle_only).toBeUndefined();
+  });
+
+  // CHE-12945: the owner's WIP slots live on the server, so the filter rides
+  // the table query as `wip_owner`, never a client-side match.
+  it("sends the WIP owner filter with the table query and drops it when cleared", async () => {
+    mockListByStatus({ todo: [makeIssue({ id: "todo-1", status: "todo" })] });
+    const store = getIssueSurfaceViewStore("project:p1");
+    store.getState().setWipOwnerFilter("agent-1");
+    const { result } = renderHook(
+      () => useIssueSurfaceController({ scope: { type: "project", projectId: "p1" }, modes: ["list"] }),
+      { wrapper: makeWrapper(qc) },
+    );
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.tableQuerySpec.filters).toMatchObject({ wip_owner: "agent-1" });
+    expect(listIssueTableRows).toHaveBeenCalledWith(expect.objectContaining({
+      query: expect.objectContaining({ filters: expect.objectContaining({ wip_owner: "agent-1" }) }),
+    }));
+
+    act(() => store.getState().setWipOwnerFilter(null));
+    await waitFor(() => expect(result.current.tableQuerySpec.filters.wip_owner).toBeUndefined());
+  });
+
+  // An owner with no started issues matches nothing; the empty state must offer
+  // the way out, so the owner alone counts as an active filter.
+  it("counts the WIP owner as an active filter by itself", async () => {
+    mockListByStatus({ todo: [makeIssue({ id: "todo-1", status: "todo" })] });
+    const store = getIssueSurfaceViewStore("project:p1");
+    const { result } = renderHook(
+      () => useIssueSurfaceController({ scope: { type: "project", projectId: "p1" }, modes: ["list"] }),
+      { wrapper: makeWrapper(qc) },
+    );
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.hasActiveFilters).toBe(false);
+    act(() => store.getState().setWipOwnerFilter("agent-1"));
+    await waitFor(() => expect(result.current.hasActiveFilters).toBe(true));
+    act(() => store.getState().clearFilters());
+    await waitFor(() => expect(result.current.hasActiveFilters).toBe(false));
   });
 
   it("retries a failed Idle snapshot instead of claiming everything is idle", async () => {

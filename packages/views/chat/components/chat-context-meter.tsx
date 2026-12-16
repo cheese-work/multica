@@ -1,5 +1,6 @@
 "use client";
 
+import { cn } from "@multica/ui/lib/utils";
 import { useT } from "../../i18n";
 
 function formatWindow(tokens: number): string {
@@ -36,23 +37,31 @@ export function ChatContextMeter({
     thresholdTokens !== null && turn !== null && thresholdTokens - tokens < turn;
   const nearThreshold =
     thresholdTokens !== null && turn === null && tokens >= thresholdTokens * 0.9;
+  const warning = finalTurn || nearThreshold;
+  const detail = finalTurn
+    ? t(($) => $.header.context_meter_warning)
+    : nearThreshold
+      ? t(($) => $.header.context_meter_threshold, {
+          threshold: formatWindow(thresholdTokens),
+          now: formatWindow(tokens),
+        })
+      : null;
+  const summary = t(($) => $.header.context_meter, { pct, window: formatWindow(window) });
   return (
-    <div className="flex shrink-0 flex-col items-end leading-tight tabular-nums">
-      <span className="text-caption text-muted-foreground">
-        {t(($) => $.header.context_meter, { pct, window: formatWindow(window) })}
+    <div
+      className="flex shrink-0 flex-col items-end leading-tight tabular-nums"
+      title={detail ? `${summary} — ${detail}` : summary}
+    >
+      {/* Narrow containers show just the percentage, in the warning colour when a limit is near. */}
+      <span
+        data-testid="chat-context-meter-compact"
+        aria-hidden="true"
+        className={cn("text-caption @3xl:hidden", warning ? "text-warning" : "text-muted-foreground")}
+      >
+        {pct}%
       </span>
-      {finalTurn ? (
-        <span className="text-caption text-warning">
-          {t(($) => $.header.context_meter_warning)}
-        </span>
-      ) : nearThreshold ? (
-        <span className="text-caption text-warning">
-          {t(($) => $.header.context_meter_threshold, {
-            threshold: formatWindow(thresholdTokens),
-            now: formatWindow(tokens),
-          })}
-        </span>
-      ) : null}
+      <span className="hidden text-caption text-muted-foreground @3xl:inline">{summary}</span>
+      {detail ? <span className="hidden text-caption text-warning @3xl:inline">{detail}</span> : null}
     </div>
   );
 }

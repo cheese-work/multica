@@ -83,6 +83,7 @@ func TestRunConfigShowIncludesProfileAndDefaults(t *testing.T) {
 		"disable_auto_update:",
 		"auto_update_check_interval:",
 		"disable_auto_reload:",
+		"disable_tls_mlkem:",
 	} {
 		if !strings.Contains(out, key) {
 			t.Fatalf("runConfigShow output missing %q:\n%s", key, out)
@@ -294,6 +295,7 @@ func TestApplyConfigSetSupportsDaemonKeys(t *testing.T) {
 		{"disable_auto_update", "true"},
 		{"auto_update_check_interval", "12h"},
 		{"disable_auto_reload", "true"},
+		{"disable_tls_mlkem", "true"},
 	}
 	for _, p := range pairs {
 		if err := applyConfigSet(&cfg, p.key, p.val); err != nil {
@@ -311,7 +313,8 @@ func TestApplyConfigSetSupportsDaemonKeys(t *testing.T) {
 		cfg.CodexHandshakeTimeout != "45s" ||
 		cfg.DisableAutoUpdate != true ||
 		cfg.AutoUpdateCheckInterval != "12h" ||
-		cfg.DisableAutoReload != true {
+		cfg.DisableAutoReload != true ||
+		cfg.DisableTLSMLKEM != true {
 		t.Fatalf("cfg after set = %+v", cfg)
 	}
 }
@@ -464,6 +467,7 @@ func TestApplyConfigSetRejectsBadValues(t *testing.T) {
 		{"disable_auto_update bad bool", "disable_auto_update", "maybe", "true"},
 		{"auto_update_check_interval zero", "auto_update_check_interval", "0s", "positive"},
 		{"disable_auto_reload bad bool", "disable_auto_reload", "maybe", "true"},
+		{"disable_tls_mlkem bad bool", "disable_tls_mlkem", "maybe", "true"},
 	}
 	for _, tc := range cases {
 		tc := tc
@@ -550,5 +554,44 @@ func TestPollIntervalRoundTripThroughDuration(t *testing.T) {
 	}
 	if want := time.Minute + 30*time.Second; got != want {
 		t.Fatalf("parsed = %v, want %v", got, want)
+	}
+}
+
+func TestApplyConfigSetHygieneKeys(t *testing.T) {
+	t.Parallel()
+
+	cfg := cli.CLIConfig{}
+	for _, p := range []struct{ key, val string }{
+		{"sandbox_mode", "ON"},
+		{"gc_max_bytes", "20GiB"},
+		{"gc_completed_task_ttl", "7d"},
+		{"disk_min_free_pct", "10"},
+	} {
+		if err := applyConfigSet(&cfg, p.key, p.val); err != nil {
+			t.Fatalf("applyConfigSet(%s=%s): %v", p.key, p.val, err)
+		}
+	}
+	text := func(v *cli.HygieneValue) string { s, _, _ := v.Text(); return s }
+	if text(cfg.SandboxMode) != "on" || text(cfg.GCMaxBytes) != "20GiB" || text(cfg.GCCompletedTaskTTL) != "7d" || text(cfg.DiskMinFreePct) != "10" {
+		t.Fatalf("cfg after set = %+v", cfg)
+	}
+	for _, key := range []string{"sandbox_mode", "gc_max_bytes", "gc_completed_task_ttl", "disk_min_free_pct"} {
+		if err := applyConfigSet(&cfg, key, ""); err != nil {
+			t.Fatalf("clear %s: %v", key, err)
+		}
+	}
+	if cfg.SandboxMode != nil || cfg.GCMaxBytes != nil || cfg.GCCompletedTaskTTL != nil || cfg.DiskMinFreePct != nil {
+		t.Fatalf("cfg after clear = %+v", cfg)
+	}
+	for _, p := range []struct{ key, val string }{
+		{"sandbox_mode", "maybe"},
+		{"gc_max_bytes", "lots"},
+		{"gc_completed_task_ttl", "-1h"},
+		{"disk_min_free_pct", "0"},
+		{"disk_min_free_pct", "95"},
+	} {
+		if err := applyConfigSet(&cfg, p.key, p.val); err == nil {
+			t.Errorf("applyConfigSet(%s=%s): want error", p.key, p.val)
+		}
 	}
 }

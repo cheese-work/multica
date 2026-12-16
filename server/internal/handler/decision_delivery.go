@@ -450,9 +450,29 @@ func (handler *Handler) deliverDecisionWake(ctx context.Context, snapshot decisi
 		if err != nil {
 			return false, err
 		}
-		if restored, recorded, err := unparkIssueAfterDecision(ctx, queries, locked, snapshot.answers); err != nil {
+		_, parkErr := queries.GetIssueDecisionPark(ctx, db.GetIssueDecisionParkParams{IssueID: locked.ID, WorkspaceID: workspaceID})
+		if parkErr != nil && !errors.Is(parkErr, pgx.ErrNoRows) {
+			return false, parkErr
+		}
+		restored, recorded, err := unparkIssueAfterDecision(ctx, queries, locked, snapshot.answers)
+		if err != nil {
 			return false, err
-		} else if recorded != nil {
+		}
+		// An issue in need_decision with no park row (an agent or guard put it
+		// there) has nothing to restore, yet its answer must still end the wait
+		// once no other card is open (CHE-12589).
+		if errors.Is(parkErr, pgx.ErrNoRows) && len(snapshot.answers) > 0 {
+			hasOpen, err := queries.HasOpenDecisionRequestForIssue(ctx, db.HasOpenDecisionRequestForIssueParams{WorkspaceID: workspaceID, IssueID: locked.ID})
+			if err != nil {
+				return false, err
+			}
+			if !hasOpen {
+				if restored, recorded, err = exitUnparkedNeedDecision(ctx, queries, restored, recorded); err != nil {
+					return false, err
+				}
+			}
+		}
+		if recorded != nil {
 			unparked, unparkedActivity = &restored, recorded
 		}
 	}

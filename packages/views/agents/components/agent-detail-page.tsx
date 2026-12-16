@@ -87,6 +87,7 @@ import {
   ObjectPage,
 } from "../../layout/object-page";
 import { ActorAvatar } from "../../common/actor-avatar";
+import { AgentWipChip } from "../../issues/components/wip-state";
 import { useT } from "../../i18n";
 import { usePaidFeatureErrorMessage } from "../../billing";
 import { availabilityConfig } from "../presence";
@@ -727,11 +728,14 @@ export function AgentDetailPage({ agentId }: AgentDetailPageProps) {
               title={agent.name}
               description={agent.description || undefined}
               trailing={
-                isArchived ? (
-                  <span className="inline-flex shrink-0 items-center rounded-md bg-muted px-1.5 py-0.5 text-caption text-muted-foreground">
-                    {t(($) => $.row.archived)}
-                  </span>
-                ) : null
+                <>
+                  <AgentWipChip wip={agent.wip} />
+                  {isArchived ? (
+                    <span className="inline-flex shrink-0 items-center rounded-md bg-muted px-1.5 py-0.5 text-caption text-muted-foreground">
+                      {t(($) => $.row.archived)}
+                    </span>
+                  ) : null}
+                </>
               }
             />
             <AgentPauseNote agent={agent} members={members} />

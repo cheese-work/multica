@@ -111,6 +111,10 @@ const MODEL_PRICING: Record<string, ModelPricingEntry> = {
   //    = 1.25x input (see the header note above). Mirror
   //    server/internal/metrics/pricing.go.
   "gpt-6-astra":        { input: 10,   output: 50,   cacheRead: 1.00,  cacheWrite: 12.50 },
+  // GPT-6.2 / 6.3 Astra (CHE-13108): $8 / $40 / $0.40 cached / $10 cache write.
+  // Mirror server/internal/metrics/pricing.go.
+  "gpt-6.2-astra":      { input: 8,    output: 40,   cacheRead: 0.40,  cacheWrite: 10 },
+  "gpt-6.3-astra":      { input: 8,    output: 40,   cacheRead: 0.40,  cacheWrite: 10 },
   // GPT-6.2 Sol, GPT-6.1 Sol, and GPT-6.1 Terra cache reads cost 0.05x input.
   // GPT-6 Sol cache reads cost 0.1x input.
   "gpt-6.1-sol":        { input: 2,    output: 10,   cacheRead: 0.10,  cacheWrite: 2.50 },
@@ -216,9 +220,10 @@ const MODEL_PRICING: Record<string, ModelPricingEntry> = {
   // -- MiniMax (platform.minimax.io/docs/pricing/overview). M3 uses the
   //    standard tier: rollups aggregate requests, so >512K inputs cannot be
   //    identified and long requests may be underestimated. Cache writes mirror
-  //    input for M3 and M3.1-Flash. MiniMax reports mixed-case ids
+  //    input for M3, M3.1-Flash, and M4. MiniMax reports mixed-case ids
   //    (`MiniMax-M3`); `canonicalCandidates` lowercases `minimax-*`.
   //    Mirror pricing.go. --
+  "minimax-m4":             { input: 0.80, output: 3.10, cacheRead: 0.05,  cacheWrite: 0.80 },
   "minimax-m3":             { input: 0.30, output: 1.20, cacheRead: 0.06,  cacheWrite: 0.30 },
   "minimax-m3.1-flash":     { input: 0.15, output: 0.60, cacheRead: 0.015, cacheWrite: 0.15 },
   "minimax-m2.7":           { input: 0.30, output: 1.20, cacheRead: 0.06,  cacheWrite: 0.375 },

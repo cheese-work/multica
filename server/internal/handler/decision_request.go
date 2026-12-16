@@ -131,7 +131,10 @@ type decisionRequestResult struct {
 	BackingLane bool
 	Warnings    []string
 	Replayed    bool
-	Action      *db.DecisionAction
+	// ServedByOpenCard marks a replay of the open (or, for --recovers, the
+	// answered) card of the same scope: --recovers clears its event against it.
+	ServedByOpenCard bool
+	Action           *db.DecisionAction
 	// PingItem is set only when the ping was recorded inside the request
 	// transaction (single-call path); PingRecorded distinguishes "recorded,
 	// no item for a departed recipient" from "not yet recorded".
@@ -154,10 +157,31 @@ type decisionRequestResult struct {
 // reaches that code, so it validates and clears here. Clearing is idempotent.
 func (handler *Handler) createDecisionRequest(request *http.Request, issue db.Issue, input decisionRequestInput) (decisionRequestResult, error) {
 	result, err := handler.createDecisionRequestOnce(request, issue, input)
+	taskID, _ := util.ParseUUID(request.Header.Get("X-Task-ID")) // createDecisionRequestOnce already required it
+	// CHE-12522: a recovery request refused as a repeat of an ask the person
+	// already has settles the event it recovers. The refusal still goes back to
+	// the caller; only the event closes, so no further repair run is admitted.
+	var duplicate duplicateAskRefusal
+	if errors.As(err, &duplicate) && input.Recovers.Valid {
+		person := input.HumanUserID
+		if !person.Valid && !input.SessionID.Valid {
+			person, _ = defaultAskRecipient(request.Context(), handler.Queries, issue) // the person the request asked
+		}
+		serveErr := errors.New("no person to settle the event for")
+		if person.Valid {
+			serveErr = serveAskGuardEventByOpenCard(request.Context(), handler.Queries, issue, input.Recovers, person, taskID)
+		}
+		if serveErr != nil {
+			slog.Warn("ask recovery event not settled after a duplicate refusal", "event_id", uuidToString(input.Recovers), "error", serveErr)
+		}
+		return result, err
+	}
 	if err != nil || !result.Replayed {
 		return result, err
 	}
-	taskID, _ := util.ParseUUID(request.Header.Get("X-Task-ID")) // createDecisionRequestOnce already required it
+	if result.ServedByOpenCard {
+		return result, serveAskGuardEventByOpenCard(request.Context(), handler.Queries, issue, input.Recovers, result.Request.HumanUserID, taskID)
+	}
 	return result, clearAskGuardEvent(request.Context(), handler.Queries, issue, input.Recovers, result.Request.HumanUserID, result.Request.ID, taskID)
 }
 
@@ -244,6 +268,16 @@ func (handler *Handler) createDecisionRequestOnce(request *http.Request, issue d
 		if prior, err := findDecisionRequestRetry(request.Context(), handler.Queries, issue, agentID, taskID, input); err != nil || prior.Request.ID.Valid {
 			return prior, err
 		}
+		// No person and no lane: ask the issue's requester, else the workspace owner.
+		if !input.SessionID.Valid {
+			defaulted, err := defaultAskRecipient(request.Context(), handler.Queries, issue)
+			if err != nil {
+				return empty, err
+			}
+			input.HumanUserID = defaulted
+		}
+	}
+	if !input.HumanUserID.Valid {
 		return empty, decisionIntentRefusal{http.StatusForbidden, "decision request requires a named person (for) or an open intent naming the lane's person"}
 	}
 	return finish(func() (decisionRequestResult, error) {
@@ -607,6 +641,30 @@ func (handler *Handler) createDecisionRequestTx(request *http.Request, issue db.
 	if err != nil {
 		return empty, err
 	}
+	// An open card already asks this person this scope: the window
+	// is spent on that card, as a new request would have spent it.
+	if input.Proposal == nil && input.Batch == nil {
+		open, found, err := findOpenSameIssueScopeCard(ctx, queries, issue, intent.AgentID, session.CreatorID, input.EscalationClass, effectiveDecisionScopeKey(input.ScopeKey, input.Kind, input.Parsed), input.Recovers.Valid)
+		if err != nil {
+			return empty, err
+		}
+		if found {
+			consumed, err := queries.ConsumeDecisionIntentTarget(ctx, db.ConsumeDecisionIntentTargetParams{WorkspaceID: issue.WorkspaceID, DecisionIntentID: intent.ID, HumanUserID: session.CreatorID, RequestID: open.ID})
+			if err != nil {
+				return empty, err
+			}
+			if consumed != 1 {
+				return empty, deny
+			}
+			if err := queries.CompleteDecisionIntent(ctx, db.CompleteDecisionIntentParams{WorkspaceID: issue.WorkspaceID, ID: intent.ID, RequestID: open.ID}); err != nil {
+				return empty, err
+			}
+			if err := transaction.Commit(ctx); err != nil {
+				return empty, err
+			}
+			return decisionRequestResult{Request: open, Replayed: true, ServedByOpenCard: true}, nil
+		}
+	}
 	if newDM {
 		session, err = createDecisionDM(ctx, queries, issue, session)
 		if err != nil {
@@ -960,6 +1018,12 @@ func (handler *Handler) singleCallDecisionIn(request *http.Request, queries *db.
 	}
 	if agent.Kind == "system" {
 		return empty, deny
+	}
+	if input.Proposal == nil && input.Batch == nil {
+		scopeKey := effectiveDecisionScopeKey(input.ScopeKey, input.Kind, input.Parsed)
+		if open, found, err := findOpenSameIssueScopeCard(ctx, queries, issue, agentID, input.HumanUserID, input.EscalationClass, scopeKey, input.Recovers.Valid); err != nil || found {
+			return decisionRequestResult{Request: open, Replayed: found, ServedByOpenCard: found}, err
+		}
 	}
 	authorityStatus := http.StatusConflict
 	if input.Proposal != nil {

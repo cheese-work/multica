@@ -16,6 +16,7 @@ import {
   EMPTY_LIST_TELEGRAM_INSTALLATIONS_RESPONSE,
   EMPTY_REDEEM_TELEGRAM_BINDING_TOKEN_RESPONSE,
   AgentTaskListSchema,
+  ReassignTaskResponseSchema,
   AgentActivityBucketListSchema,
   TaskMessageListSchema,
   AutopilotQuotaUsageSchema,
@@ -251,6 +252,21 @@ describe("ChatSessionSchema", () => {
     })).toEqual(EMPTY_CHAT_SESSION);
   });
 
+  // RT-12133-10: the runtime fields are optional metadata; a malformed value
+  // becomes null and never costs the session row.
+  it("reads the runtime override and degrades a malformed effective_runtime to null", () => {
+    const runtime = { id: "r-1", name: "alpha", host: "alpha.local", status: "online", provider: "claude", overridden: true };
+    const ok = ChatSessionSchema.parse({ ...baseSession, runtime_override_id: "r-1", effective_runtime: runtime });
+    expect(ok.runtime_override_id).toBe("r-1");
+    expect(ok.effective_runtime).toEqual(runtime);
+
+    const bad = ChatSessionSchema.parse({ ...baseSession, runtime_override_id: 7, effective_runtime: { id: 3, name: null } });
+    expect(bad.id).toBe("chat-1");
+    expect(bad.runtime_override_id).toBeNull();
+    expect(bad.effective_runtime).toBeNull();
+    expect(ChatSessionSchema.parse(baseSession).effective_runtime).toBeUndefined();
+  });
+
   it("drops one malformed list item without hiding the other Chats", () => {
     const latestMessageId = "00000000-0000-4000-8000-000000000002";
     const latestMessageTaskId = "00000000-0000-4000-8000-000000000003";
@@ -439,6 +455,41 @@ describe("IssueSchema (via ListIssuesResponseSchema)", () => {
       total: 1,
     });
     expect(malformed.issues[0]?.source_context).toBeUndefined();
+  });
+
+  it("parses detail-only autopilot_origin and drops malformed payloads safely", () => {
+    const valid = ListIssuesResponseSchema.parse({
+      issues: [{
+        ...baseIssue,
+        autopilot_origin: {
+          autopilot_id: "ap-1",
+          autopilot_title: "PR risk patrol",
+          trigger_source: "webhook",
+          triggered_at: "2026-12-09T09:00:00Z",
+          webhook_event: "pull_request.opened",
+        },
+      }],
+      total: 1,
+    });
+    expect(valid.issues[0]?.autopilot_origin).toEqual({
+      autopilot_id: "ap-1",
+      autopilot_title: "PR risk patrol",
+      trigger_source: "webhook",
+      triggered_at: "2026-12-09T09:00:00Z",
+      webhook_event: "pull_request.opened",
+    });
+
+    const absent = ListIssuesResponseSchema.parse({
+      issues: [baseIssue],
+      total: 1,
+    });
+    expect("autopilot_origin" in (absent.issues[0] ?? {})).toBe(false);
+
+    const malformed = ListIssuesResponseSchema.parse({
+      issues: [{ ...baseIssue, autopilot_origin: { autopilot_id: 123 } }],
+      total: 1,
+    });
+    expect(malformed.issues[0]?.autopilot_origin).toBeUndefined();
   });
   it("accepts null activity during backfill and rejects malformed activity", () => {
     const parsed = ListIssuesResponseSchema.parse({
@@ -863,6 +914,32 @@ describe("AgentTaskListSchema", () => {
     const parsed = AgentTaskListSchema.parse([{ id: "run", cancelled_by_comment_change: value }]);
     expect(parsed).toHaveLength(1);
     expect(parsed[0]?.cancelled_by_comment_change).toBe(typeof value === "boolean" ? value : undefined);
+  });
+
+  it("parses task reassignment metadata and response envelopes safely", () => {
+    const valid = ReassignTaskResponseSchema.parse({
+      cancelled_task: {
+        id: "old-task",
+        status: "cancelled",
+        reassigned_to_task_id: "new-task",
+        reassigned_to_agent_id: "agent-2",
+      },
+      task: { id: "new-task", agent_id: "agent-2", status: "queued" },
+      coalesced: true,
+      assignee_updated: false,
+    });
+    expect(valid.cancelled_task.reassigned_to_task_id).toBe("new-task");
+    expect(valid.cancelled_task.reassigned_to_agent_id).toBe("agent-2");
+    expect(valid.coalesced).toBe(true);
+    expect(valid.assignee_updated).toBe(false);
+
+    const degraded = AgentTaskListSchema.parse([
+      { id: "bad", reassigned_to_task_id: 123, reassigned_to_agent_id: null },
+    ]);
+    expect(degraded[0]?.reassigned_to_task_id).toBeUndefined();
+    expect(degraded[0]?.reassigned_to_agent_id).toBeUndefined();
+
+    expect(ReassignTaskResponseSchema.safeParse({ task: { id: "only-one" } }).success).toBe(false);
   });
 
   it("parses cancellation actor metadata without making it required", () => {
@@ -3020,5 +3097,27 @@ describe("Issue requester compatibility", () => {
     expect(IssueSchema.parse({ ...baseIssue, requester_id: null }).requester_id).toBeNull();
     expect(IssueSchema.parse({ ...baseIssue, requester_id: "member" }).requester_id).toBe("member");
     expect(IssueSchema.parse({ ...baseIssue, requester_id: 42 }).requester_id).toBeUndefined();
+  });
+});
+
+describe("Issue wip compatibility (CHE-13096)", () => {
+  const hold = { reason: "owner_wip_full", scope: "owner", since: "2026-12-15T01:00:00Z", limit: 3, in_flight: 3, task_id: "t-1", owner_id: "a-1" };
+  const parked = { parked_at: "2026-12-15T02:00:00Z", from: "in_progress", idle_since: "2026-12-14T01:00:00Z", ttl_hours: 24, owner_id: "a-1", activity_id: "act-1" };
+
+  it("keeps the stamp, hold and parked marker the server sends", () => {
+    const wip = { started_at: "2026-12-15T00:00:00Z", owner_id: "a-1", hold, parked };
+    expect(IssueSchema.parse({ ...baseIssue, wip }).wip).toEqual(wip);
+  });
+
+  it("treats an absent wip as not loaded, not as not started", () => {
+    expect(IssueSchema.parse(baseIssue).wip).toBeUndefined();
+  });
+
+  it("drops a malformed wip or marker without losing the issue", () => {
+    expect(IssueSchema.parse({ ...baseIssue, wip: "bad" }).wip).toBeUndefined();
+    const parsed = IssueSchema.parse({ ...baseIssue, wip: { started_at: null, owner_id: null, hold: { reason: 1 }, parked } });
+    expect(parsed.id).toBe(baseIssue.id);
+    expect(parsed.wip?.hold).toBeNull();
+    expect(parsed.wip?.parked).toEqual(parked);
   });
 });

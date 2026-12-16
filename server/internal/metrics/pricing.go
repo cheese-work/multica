@@ -65,6 +65,10 @@ var modelPrices = map[string]ModelPrice{
 	// Standard short-context rates from developers.openai.com/api/docs/models/.
 	// GPT-6.2 Sol, GPT-6.1 Sol, and GPT-6.1 Terra cache reads cost 0.05x input.
 	// GPT-6 Sol cache reads cost 0.1x input.
+	// GPT-6.2 / 6.3 Astra: $8 input / $40 output / $0.40 cached input / $10
+	// cache write per 1M tokens (CHE-13108). Mirror packages/core/runtimes/pricing.ts.
+	"openai:gpt-6.2-astra": {Provider: "openai", Model: "gpt-6.2-astra", InputPerM: 8.00, CacheReadPerM: 0.40, CacheWritePerM: 10.00, OutputPerM: 40.00},
+	"openai:gpt-6.3-astra": {Provider: "openai", Model: "gpt-6.3-astra", InputPerM: 8.00, CacheReadPerM: 0.40, CacheWritePerM: 10.00, OutputPerM: 40.00},
 	"openai:gpt-6.1-sol":   {Provider: "openai", Model: "gpt-6.1-sol", InputPerM: 2.00, CacheReadPerM: 0.10, CacheWritePerM: 2.50, OutputPerM: 10.00},
 	"openai:gpt-6.2-sol":   {Provider: "openai", Model: "gpt-6.2-sol", InputPerM: 2.00, CacheReadPerM: 0.10, CacheWritePerM: 2.50, OutputPerM: 10.00},
 	"openai:gpt-6.1-terra": {Provider: "openai", Model: "gpt-6.1-terra", InputPerM: 1.00, CacheReadPerM: 0.05, CacheWritePerM: 1.25, OutputPerM: 5.00},
@@ -123,6 +127,8 @@ var modelPrices = map[string]ModelPrice{
 	// costs half as much; reseller prices can also differ. Cache writes bill
 	// as ordinary input. Mirror packages/views/runtimes/utils.ts.
 	"deepseek:v4.1-flash": {Provider: "deepseek", Model: "v4.1-flash", InputPerM: 0.30, CacheReadPerM: 0.006, CacheWritePerM: 0.30, OutputPerM: 1.20},
+	// MiniMax-M4 flat list rate (https://platform.minimax.io/docs/pricing/overview).
+	"minimax:m4": {Provider: "minimax", Model: "m4", InputPerM: 0.80, CacheReadPerM: 0.05, CacheWritePerM: 0.80, OutputPerM: 3.10},
 	// MiniMax-M3 standard-tier estimate (https://platform.minimax.io/docs/pricing/overview).
 	// Usage aggregates multiple requests, so it cannot identify individual >512K
 	// inputs. As with xAI below, use the standard tier; long requests may be
@@ -279,6 +285,8 @@ var modelAliasRules = []struct {
 	// utils.ts does NOT dash-normalize, so a dashed `gpt-5-6-luna` must surface
 	// as unmapped on both sides rather than silently borrowing a tier here.
 	{regexp.MustCompile(`(^|/|:)gpt-6-astra$`), "openai:gpt-6-astra"},
+	{regexp.MustCompile(`(^|/|:)gpt-6\.2-astra$`), "openai:gpt-6.2-astra"},
+	{regexp.MustCompile(`(^|/|:)gpt-6\.3-astra$`), "openai:gpt-6.3-astra"},
 	{regexp.MustCompile(`(^|/|:)gpt-6\.1-sol$`), "openai:gpt-6.1-sol"},
 	{regexp.MustCompile(`(^|/|:)gpt-6\.2-sol$`), "openai:gpt-6.2-sol"},
 	{regexp.MustCompile(`(^|/|:)gpt-6\.1-terra$`), "openai:gpt-6.1-terra"},
@@ -335,6 +343,7 @@ var modelAliasRules = []struct {
 	// and the 1017 snapshot resolve, matching the frontend's exact keys.
 	{regexp.MustCompile(`(^|/|:)deepseek-(?:flash|v4-flash(?:-vision-exp)?|v4\.1-flash(?:-1017)?|chat|reasoner)$`), "deepseek:v4.1-flash"},
 	{regexp.MustCompile(`deepseek-v4-pro`), "deepseek:v4-pro"},
+	{regexp.MustCompile(`(^|/|:)minimax-m4$`), "minimax:m4"},
 	{regexp.MustCompile(`(^|/|:)minimax-m3\.1-flash$`), "minimax:m3.1-flash"},
 	{regexp.MustCompile(`(^|/|:)minimax-m3$`), "minimax:m3"},
 	{regexp.MustCompile(`minimax-m2[.]7.*highspeed|highspeed.*minimax-m2[.]7`), "minimax:m2.7-highspeed"},

@@ -42,6 +42,12 @@ const (
 	// Gated so only daemons+servers that both support it route claim over WS;
 	// everyone else keeps using the HTTP claim endpoint.
 	DaemonCapabilityRPCV1 = "rpc-v1"
+	// DaemonCapabilityTaskTerminalHintV1 is a server capability, sent in the
+	// WebSocket heartbeat ack: the server pushes EventDaemonTaskTerminal when it
+	// moves a task to a terminal state. Only then may a daemon on that
+	// connection poll task status at its long safety-net interval; against an
+	// older server it keeps the short cancellation poll.
+	DaemonCapabilityTaskTerminalHintV1 = "task-terminal-hint-v1"
 	// DaemonCapabilityClaimPollHintsV1 advertises that the daemon understands
 	// the batch-claim response's safety-poll metadata. The server only performs
 	// the extra deferred-task lookup for clients that opt in, and an older
@@ -273,8 +279,13 @@ type TaskProgressPayload struct {
 
 // TaskUsageUpdatedPayload invalidates cached usage after a successful report.
 // It carries no usage values; clients refetch through their authorized APIs.
+// The run's scope, like every other task event's, lets a client refresh only
+// the issue, chat or doc the run belongs to.
 type TaskUsageUpdatedPayload struct {
-	TaskID string `json:"task_id"`
+	TaskID        string `json:"task_id"`
+	IssueID       string `json:"issue_id,omitempty"`
+	ChatSessionID string `json:"chat_session_id,omitempty"`
+	DocID         string `json:"doc_id,omitempty"`
 }
 
 // TaskFailRequest reports the terminal failure of a daemon task.
@@ -634,7 +645,7 @@ type ChatSessionUpdatedPayload struct {
 	// agent was skipped and the DM agent runs it instead; empty otherwise.
 	CompactAgentName      string `json:"compact_agent_name,omitempty"`
 	CompactFallbackReason string `json:"compact_fallback_reason,omitempty"`
-	UpdatedAt             string `json:"updated_at"`
+	UpdatedAt             string `json:"updated_at,omitempty"`
 }
 
 // DaemonHeartbeatRequestPayload is sent from daemon to server over WebSocket
@@ -672,6 +683,15 @@ type DaemonHeartbeatRequestPayload struct {
 	// not per runtime), repeated on every runtime heartbeat until the next
 	// sample. Nil from a daemon that does not sample (older, macOS, Windows).
 	HostSample *DaemonHostSample `json:"host_sample,omitempty"`
+	// DiskPressure is true while the daemon's disk-pressure breaker holds new
+	// issue claims because a watched filesystem is critically low on space or
+	// inodes. Chat claims, heartbeats and GC continue. Absent when healthy.
+	DiskPressure bool `json:"disk_pressure,omitempty"`
+	// Hygiene is the daemon's host-hygiene readout (effective sandbox, GC and
+	// disk-threshold settings with their source, breaker state, trash failures,
+	// retained roots), so drift between hosts is one JSON diff. Nil from an
+	// older daemon.
+	Hygiene *DaemonHygiene `json:"hygiene,omitempty"`
 	// SupportsQueuedUpdate: the daemon can hold a deferrable update while
 	// busy and install it once idle (see DaemonHeartbeatPendingUpdate).
 	SupportsQueuedUpdate bool `json:"supports_queued_update,omitempty"`
@@ -688,6 +708,27 @@ const HostSampleStaleAfter = 3 * HostSampleInterval
 const MaxHostSampleDisks = 8
 
 // DaemonHostSample is one host reading. SampledAt is truncated to the minute.
+// DaemonHygieneSetting is one effective hygiene value and its source
+// ("env", "config" or "default").
+type DaemonHygieneSetting struct {
+	Value  string `json:"value"`
+	Source string `json:"source"`
+}
+
+// DaemonHygiene mirrors the `hygiene` block of `multica daemon status`.
+type DaemonHygiene struct {
+	SandboxMode        DaemonHygieneSetting `json:"sandbox_mode"`
+	GCMaxBytes         DaemonHygieneSetting `json:"gc_max_bytes"`
+	GCCompletedTaskTTL DaemonHygieneSetting `json:"gc_completed_task_ttl"`
+	DiskMinFreePct     DaemonHygieneSetting `json:"disk_min_free_pct"`
+	Breaker            string               `json:"breaker"`
+	LimitingMount      string               `json:"limiting_mount"`
+	TrashFailed        int                  `json:"trash_failed"`
+	HomeCacheBytes     int64                `json:"home_cache_bytes"`
+	RetainedRoots      int                  `json:"retained_roots"`
+	ScannedAt          string               `json:"scanned_at,omitempty"`
+}
+
 type DaemonHostSample struct {
 	SampledAt  time.Time        `json:"sampled_at"`
 	CPUPercent float64          `json:"cpu_percent"`

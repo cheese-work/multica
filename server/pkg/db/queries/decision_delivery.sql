@@ -1,10 +1,14 @@
 -- name: ListDecisionWakeCandidates :many
 SELECT request.* FROM decision_request request
 JOIN issue ON issue.id = request.issue_id AND issue.workspace_id = request.workspace_id
+LEFT JOIN project ON project.id = issue.project_id
 WHERE request.authority = 'human' AND request.kind <> 'action' AND request.status = 'answered' AND EXISTS (
     SELECT 1 FROM decision_answer answer
     WHERE answer.decision_request_id = request.id AND answer.disclaimed_at IS NULL
       AND answer.woken_at IS NULL AND answer.wake_at <= clock_timestamp()
+      -- CHE-12223: an answer already deferred for a paused project is not
+      -- picked up again until the project resumes.
+      AND NOT (project.status IS NOT DISTINCT FROM 'paused' AND answer.wake_outcome IS NOT DISTINCT FROM 'deferred_project_paused')
 )
 AND NOT EXISTS (SELECT 1 FROM decision_wait episode WHERE episode.closed_at IS NULL AND request.id = ANY(episode.request_ids))
 AND (request.decision_intent_id IS NULL OR EXISTS (
@@ -76,7 +80,8 @@ WHERE request.authority = 'human' AND request.id = answer.decision_request_id AN
 -- name: DeferDecisionWakeForPausedProject :execrows
 UPDATE decision_answer
 SET wake_outcome = 'deferred_project_paused'
-WHERE id = sqlc.arg('id') AND woken_at IS NULL AND disclaimed_at IS NULL;
+WHERE id = sqlc.arg('id') AND woken_at IS NULL AND disclaimed_at IS NULL
+  AND wake_outcome IS DISTINCT FROM 'deferred_project_paused';
 
 -- name: AcknowledgeDecisionGroupWake :execrows
 UPDATE decision_intent SET group_woken_at = clock_timestamp()

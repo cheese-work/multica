@@ -1076,10 +1076,10 @@ func firePullRequestWebhook(t *testing.T, secret, identifier string, installatio
 	}
 }
 
-// TestWebhook_ClosedSiblingAfterMerge pins the MUL-7429 rule for a sibling
-// that closes without merging: "all linked PRs merged" is the only completion
-// condition, so the issue waits and shows the unmerged PR. Removing that PR
-// from the issue is a PR event and completes it.
+// TestWebhook_ClosedSiblingAfterMerge pins the CHE-12571 rule for a sibling
+// that closes without merging: the issue completes once one linked PR merged
+// and none is open or draft. The closed-unmerged PR is a superseded attempt and
+// does not block (it did under MUL-7429).
 func TestWebhook_ClosedSiblingAfterMerge(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("handler test fixture not initialized (no DB?)")
@@ -1129,28 +1129,80 @@ func TestWebhook_ClosedSiblingAfterMerge(t *testing.T) {
 		t.Fatalf("issue should stay in_progress while sibling PR open, got %q", intermediate.Status)
 	}
 
-	// Close PR B WITHOUT merging — a closed PR is not a merged one, so the
-	// issue keeps waiting and names the unmerged PR.
+	// Close PR B WITHOUT merging: PR A merged and nothing is open, so the
+	// issue completes and cites only the merged PR.
 	firePullRequestWebhook(t, secret, created.Identifier, installationID, "repo-b", 2, "closed")
-	afterClose, err := testHandler.Queries.GetIssue(ctx, parseUUID(created.ID))
-	if err != nil {
-		t.Fatalf("GetIssue: %v", err)
-	}
-	if afterClose.Status != "in_progress" {
-		t.Fatalf("a closed-unmerged sibling must block auto-complete, got %q", afterClose.Status)
-	}
-	if got := prAutoCompleteStateForTest(t, created.ID); got.State != prAutoCompleteNotMerged || len(got.PullRequestIDs) != 1 {
-		t.Fatalf("auto_complete = %+v, want not_merged naming the closed PR", got)
-	}
-
-	// Removing the abandoned PR leaves only merged work behind.
-	unlinkPRForTest(t, created.ID, githubPRIDForTest(t, "repo-b", 2))
 	final, err := testHandler.Queries.GetIssue(ctx, parseUUID(created.ID))
 	if err != nil {
 		t.Fatalf("GetIssue: %v", err)
 	}
 	if final.Status != "done" {
-		t.Errorf("expected issue 'done' after the unmerged PR was removed, got %q", final.Status)
+		t.Fatalf("a closed-unmerged sibling must not block auto-complete once a PR merged, got %q", final.Status)
+	}
+}
+
+// TestWebhook_SupersededClosedPRThenReplacementMerges is the CHE-12571 case: a
+// first PR is closed unmerged, a replacement PR on the same issue merges, and
+// the issue completes with only the merged PR cited.
+func TestWebhook_SupersededClosedPRThenReplacementMerges(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("handler test fixture not initialized (no DB?)")
+	}
+	ctx := context.Background()
+	secret := "superseded-closed-secret"
+	t.Setenv("GITHUB_WEBHOOK_SECRET", secret)
+
+	req := newRequest("POST", "/api/issues?workspace_id="+testWorkspaceID, map[string]any{
+		"title":  "Superseded closed PR then replacement merges",
+		"status": "in_progress",
+	})
+	w := testutil.Call(t, testHandler.CreateIssue, req).Want(http.StatusCreated)
+	var created IssueResponse
+	json.NewDecoder(w.Body).Decode(&created)
+
+	t.Cleanup(func() {
+		testPool.Exec(ctx, `DELETE FROM issue_pull_request WHERE issue_id = $1`, created.ID)
+		testPool.Exec(ctx, `DELETE FROM github_pull_request WHERE workspace_id = $1`, testWorkspaceID)
+		testPool.Exec(ctx, `DELETE FROM github_installation WHERE workspace_id = $1`, testWorkspaceID)
+		testPool.Exec(ctx, `DELETE FROM activity_log WHERE issue_id = $1`, created.ID)
+		testPool.Exec(ctx, `DELETE FROM issue WHERE id = $1`, created.ID)
+	})
+
+	const installationID int64 = 88990011
+	if _, err := testHandler.Queries.CreateGitHubInstallation(ctx, db.CreateGitHubInstallationParams{
+		WorkspaceID:    parseUUID(testWorkspaceID),
+		InstallationID: installationID,
+		AccountLogin:   "superseded-closed-acct",
+		AccountType:    "User",
+	}); err != nil {
+		t.Fatalf("CreateGitHubInstallation: %v", err)
+	}
+
+	firePullRequestWebhook(t, secret, created.Identifier, installationID, "repo-a", 1, "open")
+	firePullRequestWebhook(t, secret, created.Identifier, installationID, "repo-a", 1, "closed")
+	if got := issueStatusForTest(t, created.ID); got != "in_progress" {
+		t.Fatalf("issue = %q with only a closed-unmerged PR, want in_progress", got)
+	}
+	firePullRequestWebhook(t, secret, created.Identifier, installationID, "repo-b", 2, "open")
+	firePullRequestWebhook(t, secret, created.Identifier, installationID, "repo-b", 2, "merged")
+
+	if got := issueStatusForTest(t, created.ID); got != "done" {
+		t.Fatalf("issue = %q after the replacement PR merged, want done", got)
+	}
+	// AC 3: the status-change activity cites only the merged replacement PR.
+	rows := statusRows(t, created.ID)
+	if len(rows) != 1 {
+		t.Fatalf("status_changed rows = %d, want 1", len(rows))
+	}
+	if rows[0]["pull_requests"] != "#2" {
+		t.Fatalf("pull_requests = %v, want only the merged replacement #2", rows[0]["pull_requests"])
+	}
+	trigger, _ := rows[0]["trigger"].(map[string]any)
+	cause, _ := trigger["cause"].(map[string]any)
+	if prs, _ := cause["prs"].([]any); len(prs) != 1 {
+		t.Fatalf("cause.prs = %v, want exactly the merged PR", cause["prs"])
+	} else if pr, _ := prs[0].(map[string]any); pr["pr_number"] != float64(2) {
+		t.Fatalf("cause.prs[0] = %v, want PR 2", prs[0])
 	}
 }
 
@@ -1312,6 +1364,60 @@ func linkedPRCountForTest(t *testing.T, issueID string) int {
 type issuePullRequestsBodyForTest struct {
 	PullRequests []GitHubPullRequestResponse `json:"pull_requests"`
 	AutoComplete prAutoCompleteResponse      `json:"auto_complete"`
+	AutoLink     *prAutoLinkResponse         `json:"auto_link"`
+}
+
+// TestListPullRequestsForIssueReportsAutoLink pins when the PR list reports
+// auto-link as active. PRs only arrive through a GitHub App installation or a
+// Git host connection, so with neither the list must not read as "waiting for
+// a PR".
+func TestListPullRequestsForIssueReportsAutoLink(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("handler test fixture not initialized (no DB?)")
+	}
+	ctx := context.Background()
+	wantAutoLink := func(t *testing.T, issueID string, want prAutoLinkResponse) {
+		t.Helper()
+		got := listIssuePRsForTest(t, issueID).AutoLink
+		if got == nil || *got != want {
+			t.Fatalf("auto_link = %+v, want %+v", got, want)
+		}
+	}
+	restoreSettings := func(t *testing.T) {
+		t.Helper()
+		var previous []byte
+		dbfx.QueryRow(t, `SELECT settings FROM workspace WHERE id = $1`, testWorkspaceID).Scan(&previous)
+		t.Cleanup(func() {
+			testPool.Exec(context.Background(), `UPDATE workspace SET settings = $1 WHERE id = $2`, previous, testWorkspaceID)
+		})
+	}
+
+	t.Run("no integration", func(t *testing.T) {
+		issue := prAutoCompleteTestIssue(t, "auto-link status: no integration", 0)
+		wantAutoLink(t, issue.ID, prAutoLinkResponse{Reason: prAutoLinkReasonNoIntegration})
+	})
+
+	t.Run("GitHub App installation", func(t *testing.T) {
+		issue := prAutoCompleteTestIssue(t, "auto-link status: GitHub", 88_120_161)
+		wantAutoLink(t, issue.ID, prAutoLinkResponse{Active: true})
+	})
+
+	t.Run("GitHub auto-link turned off in settings", func(t *testing.T) {
+		restoreSettings(t)
+		issue := prAutoCompleteTestIssue(t, "auto-link status: GitHub off", 88_120_162)
+		dbfx.Exec(t, `UPDATE workspace SET settings = COALESCE(settings, '{}'::jsonb) || '{"github_auto_link_prs_enabled": false}'::jsonb WHERE id = $1`, testWorkspaceID)
+		wantAutoLink(t, issue.ID, prAutoLinkResponse{Reason: prAutoLinkReasonDisabled})
+	})
+
+	t.Run("Git host connection links regardless of GitHub settings", func(t *testing.T) {
+		restoreSettings(t)
+		box := withVCSBox(t)
+		seedVCSConnection(t, ctx, box, "gitea", "https://gitea.auto-link-status.test")
+		t.Cleanup(func() { cleanupVCS(context.Background(), "") })
+		issue := prAutoCompleteTestIssue(t, "auto-link status: Git host", 0)
+		dbfx.Exec(t, `UPDATE workspace SET settings = COALESCE(settings, '{}'::jsonb) || '{"github_enabled": false}'::jsonb WHERE id = $1`, testWorkspaceID)
+		wantAutoLink(t, issue.ID, prAutoLinkResponse{Active: true})
+	})
 }
 
 func listIssuePRsForTest(t *testing.T, issueID string) issuePullRequestsBodyForTest {

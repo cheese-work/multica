@@ -12,7 +12,7 @@ import (
 
 // CHE-10268 (S3 of CHE-10198): `multica github pr-signers`.
 
-const prSignersTestBody = `{"repo":"acme/widget","pr":206,"head_sha":"0123456789012345678901234567890123456789","issue_id":"01a216e3-7195-7649-819f-023aafeeb7f4","linked":true,"comment_protection":true,"pr_author":{"agent_id":"11111111-1111-4111-8111-111111111111","agent_name":"author-agent","lab":"anthropic"},"signers":[{"agent_id":"22222222-2222-4222-8222-222222222222","agent_name":"reviewer-agent","lab":"openai","comment_id":"33333333-3333-4333-8333-333333333333","verdict_at":"2026-11-27T03:00:00Z"}],"future_field":"kept"}`
+const prSignersTestBody = `{"repo":"acme/widget","pr":206,"head_sha":"0123456789012345678901234567890123456789","issue_id":"01a216e3-7195-7649-819f-023aafeeb7f4","linked":true,"comment_protection":true,"pr_author":{"agent_id":"11111111-1111-4111-8111-111111111111","agent_name":"author-agent","lab":"anthropic"},"signers":[{"agent_id":"22222222-2222-4222-8222-222222222222","agent_name":"reviewer-agent","lab":"openai","comment_id":"33333333-3333-4333-8333-333333333333","verdict_at":"2026-11-27T03:00:00Z"}],"reviewers":[{"agent_id":"22222222-2222-4222-8222-222222222222","agent_name":"reviewer-agent","lab":"openai","latest_verdict":"FAIL","withdrew_pass":true,"comment_id":"44444444-4444-4444-8444-444444444444","verdict_at":"2026-11-27T04:00:00Z"}],"future_field":"kept"}`
 
 func newPRSignersTestCmd(output, repo string, pr int, head, issue string) *cobra.Command {
 	cmd := &cobra.Command{Use: "pr-signers"}
@@ -54,8 +54,12 @@ func TestGitHubPRSignersSendsTheFlagsAsAGetAndPrintsTheContractJSON(t *testing.T
 		} `json:"signers"`
 		FutureField       string `json:"future_field"`
 		CommentProtection bool   `json:"comment_protection"`
+		Reviewers         []struct {
+			LatestVerdict string `json:"latest_verdict"`
+			WithdrewPass  bool   `json:"withdrew_pass"`
+		} `json:"reviewers"`
 	}
-	if err := json.Unmarshal([]byte(out), &parsed); err != nil || len(parsed.Signers) != 1 || parsed.Signers[0].AgentName != "reviewer-agent" || !parsed.CommentProtection || parsed.FutureField != "kept" {
+	if err := json.Unmarshal([]byte(out), &parsed); err != nil || len(parsed.Signers) != 1 || parsed.Signers[0].AgentName != "reviewer-agent" || len(parsed.Reviewers) != 1 || parsed.Reviewers[0].LatestVerdict != "FAIL" || !parsed.Reviewers[0].WithdrewPass || !parsed.CommentProtection || parsed.FutureField != "kept" {
 		t.Fatalf("--output json = %q, %v: want the server body unchanged", out, err)
 	}
 }
@@ -73,7 +77,7 @@ func TestGitHubPRSignersTableListsTheAuthorAndSigners(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"author-agent", "reviewer-agent", "openai", "comment protection: on"} {
+	for _, want := range []string{"author-agent", "reviewer-agent", "openai", "FAIL", "true", "comment protection: on"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("table output missing %q:\n%s", want, out)
 		}

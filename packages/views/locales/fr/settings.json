@@ -251,6 +251,10 @@
       "full": "Taille réelle",
       "hint": "Les miniatures raccourcissent les longs fils ; cliquez sur une image pour l’afficher en taille réelle."
     },
+    "auto_fold_comments": {
+      "title": "Replier automatiquement les longs commentaires",
+      "hint": "Replie les anciens longs commentaires pour garder la chronologie lisible. Le dernier commentaire, les commentaires épinglés et le commentaire ciblé par lien restent dépliés."
+    },
     "comments_title": "Commentaires et discussion",
     "region_title": "Langue et région",
     "issue_fields_title": "Champs affichés à la création de tâches",
@@ -636,6 +640,14 @@
       "showShortcuts": {
         "label": "Afficher les raccourcis clavier",
         "description": "Ouvre la liste des raccourcis, ceux de la page actuelle en premier."
+      },
+      "copyIssueLink": {
+        "label": "Copier le lien de la tâche",
+        "description": "Copie le lien partageable de la tâche."
+      },
+      "copyIssueId": {
+        "label": "Copier l’identifiant de la tâche",
+        "description": "Copie l’identifiant de la tâche (ex. MUL-123)."
       }
     },
     "fixed": {
@@ -679,6 +691,13 @@
         "list_clear": "Effacer la sélection",
         "editor_leave": "Quitter le champ"
       }
+    },
+    "fixed_conflicts": {
+      "listMoveDown": "Descendre (liste)",
+      "listMoveUp": "Monter (liste)",
+      "listSelect": "Sélectionner (liste)",
+      "listPeek": "Aperçu (liste)",
+      "collectionSearch": "Filtrer la liste"
     }
   },
   "chat": {
@@ -765,7 +784,9 @@
       "channels": "Messagerie",
       "workflows": "Workflows",
       "voice_input": "Saisie vocale",
+      "multica_mcp": "Multica MCP",
       "provider_breakers": "Disjoncteurs des fournisseurs",
+      "recovery_claims": "Réclamations de reprise",
       "guard": "Guard",
       "background_agents": "Agents d'arrière-plan",
       "wakeups": "Réveils",
@@ -1038,7 +1059,7 @@
         "to_delete_title": "Supprimés avec votre compte",
         "to_delete_hint": "Vous êtes le seul membre de ces espaces de travail.",
         "to_leave_title": "Espaces de travail que vous quittez",
-        "to_leave_hint": "Ce que vous y avez écrit reste, attribué à \"Utilisateur supprimé\".",
+        "to_leave_hint": "Ce que vous y avez écrit reste, mais votre nom n'apparaît plus comme auteur.",
         "private_data": "Vos discussions privées, autorisations personnelles et jetons sont supprimés.",
         "sign_out": "Vous êtes déconnecté sur tous vos appareils.",
         "continue": "Continuer",
@@ -1061,6 +1082,38 @@
         "submit": "Supprimer définitivement le compte",
         "deleting": "Suppression..."
       }
+    },
+    "git_identity": {
+      "section_title": "Identité Git",
+      "section_description": "Utilisée pour vous attribuer en tant que co-auteur et lier votre compte GitHub lorsque les agents créent des commits ou des PR en votre nom.",
+      "github_label": "GitHub",
+      "status_connected": "Connecté",
+      "status_not_connected": "Non connecté",
+      "github_connect_hint": "Connectez-vous pour synchroniser automatiquement votre identifiant GitHub et votre e-mail noreply afin de comptabiliser vos contributions.",
+      "github_connect": "Connecter GitHub",
+      "github_connecting": "Ouverture...",
+      "github_sync": "Synchroniser",
+      "github_disconnect": "Déconnecter",
+      "github_disconnecting": "Déconnexion...",
+      "co_author_label": "Signature de co-auteur",
+      "customize": "Personnaliser",
+      "done_customizing": "Terminé",
+      "manual_label": "Attribution manuelle",
+      "manual_hint": "Vous utilisez GitLab, un serveur Git auto-hébergé ou ne souhaitez pas lier GitHub ? Saisissez un nom et un e-mail.",
+      "manual_action": "Configurer",
+      "git_name_label": "Nom de commit Git",
+      "git_name_hint": "Nom affiché dans la ligne Co-authored-by.",
+      "git_name_placeholder": "Votre nom",
+      "git_email_label": "E-mail de commit Git",
+      "git_email_hint": "Utilisez une adresse liée à votre hébergeur Git. Votre e-mail de connexion Multica n'est jamais utilisé automatiquement.",
+      "git_email_placeholder": "you@example.com",
+      "preview_label": "Aperçu de la signature",
+      "toast_connected": "Identité GitHub associée",
+      "toast_disconnected": "Identité GitHub dissociée",
+      "toast_connect_failed": "Échec de l'association GitHub",
+      "toast_disconnect_failed": "Échec de la dissociation GitHub",
+      "toast_not_configured": "L'intégration GitHub n'est pas configurée sur ce déploiement",
+      "toast_save_failed": "Échec de l'enregistrement de l'identité Git"
     }
   },
   "notifications": {
@@ -1298,6 +1351,9 @@
     "auto_compact_readonly_on": "Activé, à {{threshold}} %",
     "auto_compact_readonly_on_tokens": "Activé, à {{small}} / {{large}} tokens",
     "auto_compact_readonly_off": "Désactivé",
+    "run_guards_effective_label": "Run guards in force",
+    "run_guards_effective_hint": "What the server enforces, after every precedence rule. A guard set to off stays off when the runaway guard is on.",
+    "run_guards_effective_value": "Runaway {{runaway}} · run budget {{runBudget}} · weekly {{weekly}} (max {{weeklyMax}} runs) · stop-loss {{stopLoss}} ({{stopLossRuns}} runs, {{stopLossTokens}} tokens)",
     "agent_decisions_label": "Décisions des agents",
     "agent_decisions_hint": "Les agents peuvent trancher à votre place les étapes autorisées. Chaque décision apparaît dans le récapitulatif quotidien avec un veto de 24 h.",
     "agent_decisions_stopped_title": "Les décisions ont été arrêtées automatiquement",
@@ -1309,13 +1365,27 @@
     "runtime_profile_managed": "Géré",
     "runtime_profile_inherit": "Valeur par défaut de l'espace de travail",
     "idle_guard_label": "Garde des tickets inactifs",
-    "idle_guard_hint": "Déplace les tickets démarrés sans exécution ni réveil après N heures. Shadow journalise seulement.",
+    "idle_guard_hint": "Déplace les tickets démarrés sans exécution ni réveil après N heures, y compris les parents dont les sous-tickets ouverts n'ont ni exécution active, ni réveil, ni vérification de PR en cours, ni décision ouverte. Shadow journalise seulement.",
     "idle_guard_off": "Désactivée",
     "idle_guard_shadow": "Shadow",
     "idle_guard_act": "Active",
     "idle_guard_hours_label": "Après (heures)",
     "idle_guard_hours_invalid": "Saisissez un nombre entier de 1 à 72.",
     "idle_guard_readonly": "{{mode}}, après {{hours}} h",
+    "idle_guard_minutes_label": "Après (minutes, facultatif)",
+    "idle_guard_minutes_invalid": "Saisissez un entier de 30 à 4320, ou laissez vide pour utiliser les heures.",
+    "idle_guard_readonly_minutes": "{{mode}}, après {{minutes}} min",
+    "idle_guard_action_label": "Quand inactive",
+    "idle_guard_action_move": "Déplacer la tâche",
+    "idle_guard_action_redispatch": "Relancer une fois",
+    "liveness_label": "Réconciliateur de vivacité",
+    "liveness_hint": "Toutes les 5 minutes, relance les tickets d'agent sans exécution, réveil ni décision en attente. Shadow journalise seulement.",
+    "liveness_off": "Désactivé",
+    "liveness_shadow": "Shadow",
+    "liveness_active": "Actif",
+    "liveness_minutes_label": "Orphelin après (minutes)",
+    "liveness_minutes_invalid": "Saisissez un nombre entier de 1 à 1440.",
+    "liveness_readonly": "{{mode}}, après {{minutes}} min",
     "slug_hint": "Utilisé dans toutes les URL de l'espace de travail. Il ne peut pas être modifié.",
     "copy_slug": "Copier le slug",
     "copy_failed": "Impossible de copier",
@@ -1404,6 +1474,24 @@
     "toast_failed": "Échec de la mise à jour des paramètres GitHub",
     "feature_auto_link_description": "Associe automatiquement une pull request lorsqu'un ID de tâche apparaît dans le nom de sa branche ou son titre, ou suit « Closes {{example}} » dans sa description.",
     "status_paused": "En pause",
+    "rate_limit_label": "Quota de l’API GitHub",
+    "rate_limit_remaining": "{{remaining}} requêtes restantes sur {{limit}} · réinitialisation à {{time}}",
+    "rate_limit_graphql": "GraphQL : {{remaining}} requêtes restantes sur {{limit}}",
+    "rate_limit_throttled": "Limité",
+    "rate_limit_throttled_hint": "Les lectures en arrière-plan sont suspendues pour garder de la marge aux pushes et aux écritures de pull requests.",
+    "rate_limit_no_data": "Aucun appel GitHub depuis le démarrage du serveur.",
+    "rate_limit_callers": "Requêtes ayant consommé du quota : {{callers}}",
+    "repo_ids_label": "ID de dépôt",
+    "repo_ids_summary": "{{bound}} liés · {{unbound}} non liés",
+    "repo_ids_hint": "Les dépôts non liés ne sont couverts par aucune installation connectée de la GitHub App ; les agents ne peuvent pas les extraire.",
+    "repo_ids_sync": "Synchroniser les dépôts",
+    "repo_ids_syncing": "Synchronisation...",
+    "repo_ids_done": "ID de dépôt synchronisés",
+    "repo_ids_failed": "Échec de la synchronisation des dépôts",
+    "repo_ids_partial": "Certaines installations n’ont pas pu être listées ; leurs dépôts restent non liés jusqu’à la prochaine synchronisation.",
+    "repo_ids_bound": "ID {{id}}",
+    "repo_ids_unbound": "Non lié",
+    "repo_ids_unconfigured": "Les identifiants de la GitHub App ne sont pas configurés sur ce serveur ; les dépôts ne peuvent pas être synchronisés.",
     "pause": "Mettre en pause les fonctionnalités GitHub",
     "resume": "Reprendre les fonctionnalités GitHub",
     "add_account": "Ajouter un compte ou une organisation",
@@ -1416,7 +1504,8 @@
       "bad_workspace": "L’espace de travail de cette connexion est introuvable. Ouvrez l’espace souhaité et réessayez depuis Paramètres → Code.",
       "verification_failed": "Impossible de vérifier votre accès à l’installation GitHub. Réessayez ; si cela se répète, demandez à votre opérateur Multica de vérifier la configuration de la GitHub App.",
       "persist_failed": "Impossible d’enregistrer la connexion GitHub. Réessayez depuis Paramètres → Code ; si cela se répète, contactez votre opérateur Multica."
-    }
+    },
+    "feature_co_author_bot_description": "En mode Bot géré, l'agent est auteur principal du commit et ajoute le déclencheur en Co-authored-by (omis si non lié ou en exécution autonome)."
   },
   "vcs": {
     "section_title": "Git auto-hébergé",
@@ -1614,7 +1703,6 @@
     "deleted_agent": "Agent supprimé",
     "loading": "Chargement…",
     "empty_title": "Aucun bot connecté pour l'instant",
-    "identity_label": "Identifiant de personnel associé : {{identity}}",
     "disconnect": "Déconnecter",
     "disconnecting": "Déconnexion…",
     "disconnect_confirm_title": "Déconnecter ce bot DingTalk ?",
@@ -1865,6 +1953,8 @@
       "auto_start_description": "Démarre automatiquement le daemon local au lancement de Multica Desktop",
       "auto_stop_title": "Arrêt automatique à la fermeture",
       "auto_stop_description": "Arrêter le daemon à la fermeture de Desktop.",
+      "show_tray_task_count_title": "Afficher le nombre de tâches actives dans la barre des menus",
+      "show_tray_task_count_description": "Affiche le nombre de tâches locales en cours à côté de l’icône de la barre des menus.",
       "cli_status": "État du CLI",
       "cli_checking": "Vérification…",
       "cli_download_progress": "Téléchargement du runtime… {{done}} / {{total}} Mo",
@@ -1943,6 +2033,48 @@
       "reload": "Recharger",
       "close_window": "Fermer la fenêtre",
       "unknown_route_error": "Erreur de routage inconnue"
+    },
+    "storage": {
+      "title": "Stockage",
+      "description": "Multica automatically clears completed task caches and idle workspaces.",
+      "description_with_quota": "Multica automatically clears completed task caches and frees idle workspaces above {{quota}}.",
+      "refresh": "Actualiser",
+      "used_label": "used",
+      "reclaimable_summary": "{{size}} can be safely freed without affecting active tasks or uncommitted changes.",
+      "nothing_reclaimable": "No idle caches need cleanup right now.",
+      "clean_space": "Free up space ({{size}})",
+      "clean_space_short": "Free up space",
+      "legend_in_use": "In use & caches {{size}}",
+      "legend_cleanable": "Safe to clean {{size}}",
+      "auto_limit": "Auto-clean above {{quota}}",
+      "workspaces_title": "Local workspaces",
+      "filter_all": "Tout",
+      "filter_cleanable": "Nettoyable",
+      "status_running": "Running",
+      "status_dirty": "Unsaved changes",
+      "status_unpushed": "Unpushed commits",
+      "active_now": "Active now",
+      "action_reveal": "Reveal in file manager",
+      "action_delete": "Delete workspace",
+      "empty_title": "No local workspaces",
+      "empty_desc": "Local task directories created on this device will appear here.",
+      "offline_notice": "Start the local daemon to clean up storage.",
+      "loading": "Checking local storage...",
+      "load_failed": "Unable to check storage",
+      "retry": "Retry",
+      "cleanup_title": "Free up local storage?",
+      "cleanup_desc": "This will clear completed caches and idle workspaces to free about {{size}}. Active tasks and uncommitted changes are kept.",
+      "cleanup_empty": "There is nothing to clean right now.",
+      "delete_title": "Delete {{name}}?",
+      "delete_desc": "This removes the local workspace directory and frees about {{size}}.",
+      "delete_dirty_warning": "This workspace has uncommitted or unpushed changes. Deleting it cannot be undone.",
+      "confirm_cancel": "Annuler",
+      "confirm_cleanup": "Nettoyer",
+      "confirm_delete": "Supprimer",
+      "confirm_force_delete": "Supprimer quand même",
+      "toast_cleaned": "Freed {{size}} across {{count}} items",
+      "toast_cleaned_partial": "Freed {{size}} across {{count}} items ({{failed}} skipped: {{error}})",
+      "toast_clean_failed": "Cleanup failed: {{error}}"
     }
   },
   "members": {
@@ -2104,6 +2236,12 @@
     "description": "S’applique quand toutes les PR liées à une tâche sont fusionnées, pour les fusions à venir uniquement.",
     "none": "Ne pas changer"
   },
+  "claude_attribution": {
+    "section_title": "Signature des commits Claude",
+    "label": "Retirer la signature Claude des commits et des PR",
+    "description": "Les agents Claude cessent d’ajouter « Co-Authored-By: Claude » aux commits et la ligne de signature Claude aux descriptions de pull request. S’applique aux exécutions lancées après l’activation ; celles sous isolation des identifiants gardent le comportement par défaut de Claude Code. Tant que l’option est active, un argument personnalisé --settings d’un agent est remplacé par le fichier de réglages du démon.",
+    "toast_failed": "Impossible d’enregistrer le réglage."
+  },
   "layout": {
     "scope": {
       "account": "Compte · synchronisé",
@@ -2124,7 +2262,22 @@
   "code": {
     "hosting_title": "Hébergement du code",
     "pr_linking_title": "Pull requests et tâches",
-    "github_actions": "Actions GitHub"
+    "github_actions": "Actions GitHub",
+    "agent_git_identity": {
+      "section_title": "Identité Git des agents",
+      "section_description": "Choisissez l'identité utilisée par les agents pour pousser du code et ouvrir des PR. Les espaces existants conservent le mode compatibilité.",
+      "bot_label": "Identité Bot gérée (multica[bot])",
+      "bot_badge": "Recommandé",
+      "bot_description": "Les dépôts connectés utilisent multica[bot] en local et dans le cloud. L'agent est auteur du commit et le déclencheur est ajouté via Co-authored-by.",
+      "host_label": "Identité Git de la machine hôte",
+      "host_badge": "Compatibilité",
+      "host_description": "Conserve le comportement existant avec la configuration Git et les identifiants locaux. Utile pendant l'adaptation des règles CLA ou de revue.",
+      "upgrade_title": "Passer à l'identité Bot gérée",
+      "upgrade_description": "Unifiez le comportement local et cloud sous multica[bot] pour éviter les erreurs d'attribution sur les nœuds partagés. Réversible à tout moment.",
+      "upgrade_action": "Basculer",
+      "toast_updated": "Mode d'identité Git des agents mis à jour",
+      "toast_failed": "Échec de la mise à jour du mode d'identité Git"
+    }
   },
   "channels": {
     "breadcrumb": "Fil d'Ariane",
@@ -2656,6 +2809,133 @@
     "toast_joined": "Vous avez rejoint {{title}}",
     "toast_failed": "Impossible de rejoindre le projet."
   },
+  "multica_mcp": {
+    "description": "Connectez n'importe quel client MCP (OpenCode, Claude Code, Codex, Cursor, Claude.ai ou harness personnalisé) à cet espace de travail.",
+    "connect_title": "Connecter",
+    "connected_title": "Clients connectés",
+    "clients": {
+      "claude": "Claude Code",
+      "codex": "Codex",
+      "cursor": "Cursor",
+      "cli": "CLI (stdio)",
+      "http": "HTTP",
+      "claude_ai": "Claude.ai",
+      "json": "JSON générique"
+    },
+    "access_label": "Permission",
+    "access": {
+      "rw": "Lecture et écriture",
+      "ro": "Lecture seule"
+    },
+    "connect_action": "Connecter",
+    "copy": "Copier",
+    "copy_url": "Copier l’URL",
+    "copied": "Copié",
+    "add_to_cursor": "Ajouter à Cursor",
+    "cli_note": "Utilise votre session locale multica login — aucune clé requise.",
+    "shown_once_note": "Affiché une seule fois — copiez-le maintenant ou déconnectez-le ci-dessous à tout moment.",
+    "empty": "Aucun client externe connecté pour le moment.",
+    "load_failed": "Impossible de charger les clients connectés. Rechargez la page pour réessayer.",
+    "all_workspaces": "Tous les espaces de travail",
+    "last_used_with_date": "Dernière utilisation le {{date}}",
+    "last_used_never": "Jamais utilisé",
+    "disconnect": "Déconnecter",
+    "disconnect_dialog": {
+      "title": "Déconnecter le client ?",
+      "description": "{{name}} perdra immédiatement l’accès à Multica MCP.",
+      "cancel": "Annuler",
+      "confirm": "Déconnecter"
+    },
+    "toast_load_failed": "Impossible de charger les clients connectés",
+    "toast_connect_failed": "Impossible de connecter le client",
+    "toast_disconnected": "Client déconnecté",
+    "toast_disconnect_failed": "Impossible de déconnecter le client",
+    "connect_description": "Connexion via MCP OAuth 2.1 standard : autorisez dans votre navigateur, sans clé statique à copier.",
+    "oauth_badge": "OAuth 2.1 · Sans clé",
+    "oauth_hint": {
+      "claude": "Lancez /mcp après l’ajout : votre navigateur ouvrira la page d’autorisation Multica.",
+      "codex": "Collez dans ~/.codex/config.toml puis connectez-vous dans le navigateur.",
+      "cursor": "Cliquez sur Ajouter à Cursor ou ajoutez-le à mcp.json, puis autorisez dans le navigateur.",
+      "claude_ai": "Collez cette URL dans Claude.ai → Settings → Connectors → Add custom connector.",
+      "http": "Utilisez cette URL dans tout client MCP compatible OAuth 2.1.",
+      "json": "Fonctionne avec OpenCode, Windsurf, Cline, Cursor, Claude Desktop et tout client acceptant le format JSON mcpServers."
+    },
+    "static_fallback_toggle": "Environnement sans navigateur ? Utiliser un jeton statique",
+    "static_fallback_note": "Génère un jeton Bearer statique limité à cet espace pour les scripts.",
+    "auth_type": {
+      "oauth": "OAuth 2.1",
+      "pat": "Jeton statique"
+    },
+    "views": {
+      "connect": "Connexions",
+      "logs": "Journaux"
+    },
+    "logs": {
+      "filter_label": "Filtrer les journaux MCP",
+      "filters": {
+        "all": "Tous",
+        "write": "Écritures",
+        "failed": "Échecs"
+      },
+      "client_filter_label": "Filtrer par client",
+      "all_clients": "Tous les clients",
+      "refresh": "Actualiser",
+      "retry": "Réessayer",
+      "load_more": "Charger plus",
+      "empty": "Aucun appel MCP externe n'a encore été enregistré dans cet espace.",
+      "load_failed": "Impossible de charger les journaux MCP. Veuillez réessayer.",
+      "unknown_client": "MCP externe",
+      "focused_comment_notice": "Affichage du journal MCP pour le commentaire #{{id}}",
+      "show_all": "Tout afficher",
+      "target_comment": "Commentaire",
+      "target_comment_suffix": "· Commentaire",
+      "kind": {
+        "read": "Lecture",
+        "write": "Écriture"
+      },
+      "status": {
+        "ok": "Réussi",
+        "error": "Échoué",
+        "denied": "Refusé"
+      },
+      "detail": {
+        "client": "Client et identifiant",
+        "status": "Statut et durée",
+        "target": "Cible",
+        "idempotency_key": "Clé d'idempotence",
+        "error": "Erreur",
+        "summary": "Résumé",
+        "comment_summary": "Extrait du commentaire",
+        "caller": "Membre"
+      },
+      "tools": {
+        "list_workspaces": "Lister les espaces",
+        "search": "Rechercher",
+        "get_project_context": "Lire le contexte du projet",
+        "list_issues": "Lister les tickets",
+        "get_issue": "Lire le ticket",
+        "list_docs": "Lister les documents",
+        "get_doc": "Lire le document",
+        "list_agents_and_squads": "Lister agents et équipes",
+        "create_issue": "Créer un ticket",
+        "update_issue": "Mettre à jour le ticket",
+        "add_comment": "Ajouter un commentaire",
+        "create_doc": "Créer un document",
+        "edit_doc": "Modifier le document",
+        "resources_read": "Lire la ressource",
+        "resources_list": "Lister les ressources"
+      },
+      "duration_ms": "{{ms}}ms",
+      "scope_label": "Portée du journal",
+      "scope_me": "Mes appels",
+      "scope_workspace": "Espace de travail"
+    },
+    "endpoint_title": "Point de terminaison MCP",
+    "endpoint_label": "Remote MCP Server URL",
+    "endpoint_badge": "Streamable HTTP · OAuth 2.1 · Sans clé",
+    "endpoint_hint": "Collez cette URL dans tout client MCP standard (OpenCode, Claude Code, Codex, Cursor, Claude.ai, Windsurf, Cline, etc.) pour autoriser l'accès via votre navigateur.",
+    "quick_setup_title": "Configuration rapide par client"
+  },
   "provider_breakers": {
     "description": "Un disjoncteur refuse le nouveau travail d'un fournisseur après des erreurs serveur répétées, puis le sonde de nouveau tout seul.",
     "empty": "Aucun disjoncteur ne s'est déclenché dans cet espace de travail.",
@@ -2668,13 +2948,19 @@
       "failures": "Échecs",
       "opened": "Ouvert",
       "next_probe": "Prochaine sonde",
+      "last_probe": "Dernière sonde",
       "last_success": "Dernier succès",
       "actions": "Actions"
     },
     "states": {
       "closed": "Fermé",
       "open": "Ouvert",
-      "half_open": "Semi-ouvert"
+      "half_open": "Semi-ouvert",
+      "draining": "Vidange"
+    },
+    "probe_modes": {
+      "probe": "Sonde de santé",
+      "canary": "Tâche canari"
     },
     "none": "—",
     "reset": "Réinitialiser",
@@ -2686,6 +2972,49 @@
     "resetting": "Réinitialisation…",
     "reset_success": "Disjoncteur réinitialisé.",
     "reset_error": "Impossible de réinitialiser le disjoncteur."
+  },
+  "recovery_claims": {
+    "description": "Les nouvelles tentatives automatiques attendent tant que des réclamations ouvertes occupent les créneaux régulés. La réconciliation libère les réclamations périmées sans tâche active.",
+    "empty": "Aucune réclamation de reprise ouverte.",
+    "load_error": "Impossible de charger les réclamations de reprise.",
+    "retry": "Réessayer",
+    "load_more": "Charger plus",
+    "columns": {
+      "state": "État",
+      "issue": "Ticket",
+      "failed_task": "Tâche en échec",
+      "successor_task": "Tâche suivante",
+      "age": "Ancienneté",
+      "slot": "Créneau",
+      "status": "Statut",
+      "actions": "Actions"
+    },
+    "states": {
+      "claimed": "Réclamée",
+      "submitted": "Soumise",
+      "ambiguous": "Ambiguë"
+    },
+    "status": {
+      "live": "Active",
+      "stale": "Périmée",
+      "fresh": "Récente"
+    },
+    "none": "—",
+    "reconcile_all": "Réconcilier les réclamations périmées",
+    "reconcile": "Réconcilier",
+    "reconcile_label": "Réconcilier la réclamation {{id}}",
+    "confirm_title": "Réconcilier les réclamations de reprise périmées ?",
+    "confirm_description": "Les réclamations périmées sans tâche active sont marquées comme réconciliées et libèrent leur créneau. Une réclamation dont la tâche est en file, distribuée ou en cours n'est jamais modifiée. L'action est consignée dans le journal d'audit.",
+    "cancel": "Annuler",
+    "confirm": "Réconcilier",
+    "working": "Réconciliation...",
+    "success": "Réclamations réconciliées : {{count}}.",
+    "error": "Impossible de réconcilier les réclamations de reprise.",
+    "slot": {
+      "paced": "Compte dans la limite",
+      "exempt": "Exempté (reprise native)"
+    },
+    "more_remaining": "Premier lot réconcilié. Il peut rester des réclamations périmées ; réconciliez à nouveau."
   },
   "process_routing": {
     "title": "Routage des demandes de processus",
@@ -2705,6 +3034,46 @@
     "saved": "Routage des demandes de processus enregistré.",
     "save_failed": "Impossible d'enregistrer le routage des demandes de processus.",
     "member_note": "Seuls les propriétaires et administrateurs de l'espace de travail peuvent le modifier."
+  },
+  "plan_review": {
+    "title": "Tours de revue des plans",
+    "description": "Après ce tour, les constats qui ne concernent ni la sécurité, ni la perte de données, ni un contrat irréversible deviennent des suivis au lieu d'une nouvelle réécriture.",
+    "max_rounds_label": "Nombre max. de tours de revue des plans",
+    "invalid": "Saisissez un entier de 1 à 5.",
+    "save": "Enregistrer",
+    "saved": "Tours de revue des plans enregistrés.",
+    "save_failed": "Impossible d'enregistrer les tours de revue des plans.",
+    "member_note": "Seuls les propriétaires et administrateurs de l'espace de travail peuvent modifier ceci."
+  },
+  "wip_cap": {
+    "title": "Travail en cours",
+    "description": "Faites terminer le travail démarré par les agents. Activez chaque étape dans l'ordre de déploiement ci-dessous, une à la fois.",
+    "limit_label": "Tickets démarrés par responsable",
+    "off": "Désactivé",
+    "invalid": "Saisissez un nombre entier de 0 à {{max}}. 0 désactive la limite.",
+    "save": "Enregistrer",
+    "saved": "Limite de travail par responsable enregistrée.",
+    "save_failed": "Impossible d'enregistrer la limite de travail par responsable.",
+    "member_note": "Seuls les propriétaires et administrateurs de l'espace de travail peuvent modifier ceci.",
+    "rollout_title": "Ordre de déploiement sûr",
+    "rollout_here": "vous êtes ici",
+    "rollout_off": "Livrer avec la limite et l'expiration désactivées",
+    "rollout_decay_shadow": "Passer l'expiration en Observation pendant un jour et lire ce qu'elle mettrait en attente",
+    "rollout_decay_act": "Passer l'expiration en Action",
+    "rollout_cap": "Fixer la limite par responsable à 3",
+    "decay_mode_label": "Expiration du travail inactif",
+    "decay_mode_hint": "Remet dans l'À planifier les tickets démarrés sur lesquels personne ne travaille et libère leur place.",
+    "decay_mode_off": "Désactivée",
+    "decay_mode_shadow": "Observation (journal seul)",
+    "decay_mode_act": "Action (mise en attente)",
+    "decay_in_progress_label": "Mettre en attente les tickets démarrés inactifs après (heures)",
+    "decay_blocked_label": "Mettre en attente les tickets bloqués inactifs après (heures)",
+    "decay_hours_invalid": "Saisissez un nombre d'heures supérieur à 0 et au plus {{max}}.",
+    "finish_first_label": "Terminer d'abord le travail démarré",
+    "finish_first_hint": "Les exécutions des tickets démarrés sont prises avant le travail neuf.",
+    "max_wait_label": "Le travail neuf attend au plus (minutes)",
+    "max_wait_invalid": "Saisissez un nombre entier de minutes de 1 à {{max}}.",
+    "outruns_decay": "La limite est activée mais l'expiration n'est pas sur Action : les tickets démarrés inactifs gardent leur place."
   },
   "delegated_writes": {
     "title": "Écritures gouvernées déléguées",
@@ -2812,6 +3181,20 @@
     "edit_cancelled": "Clé d'accès annulée ou expirée. Rien n'a été enregistré.",
     "edit_failed": "Non enregistré : {{reason}}",
     "edit_plugin_gone": "Cette règle n'est plus dans la politique de l'espace de travail. Rien n'a été enregistré.",
+    "change_title": "Changements de politique en attente de votre clé d'accès",
+    "change_intro": "Demandé depuis la ligne de commande. Rien ne change tant que vous n'avez pas signé.",
+    "change_replace": "Remplacer la politique de chemins protégés « {{name}} » par :",
+    "change_remove": "Rétablir la politique de chemins protégés « {{name}} » à la politique intégrée.",
+    "change_sign": "Signer avec la clé d'accès",
+    "change_reject": "Refuser",
+    "change_signing": "En attente de votre clé d'accès...",
+    "change_applied": "Signé. Le changement de politique est actif.",
+    "change_rejected": "Refusé. La politique n'a pas changé.",
+    "change_cancelled": "Clé d'accès annulée ou expirée. Rien n'a été modifié.",
+    "change_closed": "Ce changement n'est plus en attente ({{status}}). La politique n'a pas changé.",
+    "change_stale": "La politique a changé après l'ouverture de cette demande. Rien n'a été modifié ; relancez la commande.",
+    "change_failed": "Non appliqué : {{reason}}",
+    "change_load_error": "Impossible de lire les changements de politique en attente.",
     "conflict_title": "Non enregistré. La politique du guard a changé pendant votre modification : {{from}} → {{to}}. Votre changement de {{name}} est conservé ci-dessous.",
     "conflict_pending_title": "Votre changement en attente",
     "conflict_pending": "{{name}} : {{from}} → {{to}}, portée espace de travail.",
@@ -2829,7 +3212,50 @@
     "scope_org": "Organisation {{target}}",
     "scope_repo": "Dépôt {{target}}",
     "scope_path": "Chemin {{target}}",
-    "shared_counts": "Les compteurs sont partagés par tous les plugins de même nom."
+    "shared_counts": "Les compteurs sont partagés par tous les plugins de même nom.",
+    "protected_paths": {
+      "title": "Chemins protégés",
+      "description": "Chemins que le broker de push refuse de modifier. Seule la politique nommée default est appliquée ; une modification s'applique au prochain push.",
+      "loading": "Chargement des chemins protégés...",
+      "load_error": "Impossible de charger les chemins protégés.",
+      "cli_footer": "CLI :",
+      "invalid": "Utilisez un chemin relatif sans \"..\", par exemple docs/**.",
+      "duplicate": "Ce motif est déjà dans la politique.",
+      "limit_reached": "Une politique contient au plus {{max}} motifs.",
+      "save_error": "Impossible d'enregistrer la politique.",
+      "source_workspace": "Espace de travail",
+      "source_initial": "Intégrée",
+      "not_enforced": "Enregistrée, non appliquée",
+      "patterns_label": "Motifs de la politique {{name}}",
+      "last_pattern": "Une politique exige au moins un motif. Utilisez Réinitialiser pour revenir à la politique intégrée.",
+      "remove_pattern": "Retirer {{pattern}}",
+      "remove": "Retirer",
+      "add_label": "Ajouter un motif à la politique {{name}}",
+      "add": "Ajouter",
+      "reset": "Revenir à l'intégrée",
+      "reset_confirm": "Supprimer cette politique et utiliser la politique intégrée ?",
+      "reset_yes": "Réinitialiser",
+      "reset_cancel": "Annuler",
+      "exceptions_title": "Exceptions ponctuelles",
+      "exceptions_description": "Chaque exception autorise un commit précis d'une branche à modifier les chemins listés jusqu'à son expiration. La politique elle-même ne change pas.",
+      "exceptions_loading": "Chargement des exceptions...",
+      "exceptions_load_error": "Impossible de charger les exceptions.",
+      "exceptions_empty": "Aucune exception ponctuelle active.",
+      "exception_expires": "Expire le {{time}}",
+      "exception_paths_label": "Chemins de cette exception",
+      "exception_revoke": "Révoquer",
+      "exception_revoke_label": "Révoquer l'exception pour {{branch}} à {{sha}}",
+      "exception_revoke_error": "Impossible de révoquer l'exception.",
+      "edit": "Modifier",
+      "edit_pattern": "Modifier {{pattern}}",
+      "edit_label": "Modifier le motif {{pattern}}",
+      "edit_save": "Enregistrer",
+      "owner_only": "Seul le propriétaire de l'espace de travail peut modifier les chemins protégés, car chaque modification est signée avec une clé d'accès. Vous pouvez les consulter ici.",
+      "passkey_cancelled": "La fenêtre de la clé d'accès a été fermée. Rien n'a été enregistré.",
+      "signing": "En attente de votre clé d'accès...",
+      "conflict": "Cette politique a changé depuis l'ouverture de la page. La liste affiche la version actuelle ; vérifiez-la, puis réessayez.",
+      "conflict_dismiss": "Ignorer"
+    }
   },
   "ci_watch": {
     "title": "Surveillance CI",
