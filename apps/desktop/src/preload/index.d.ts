@@ -217,9 +217,6 @@ interface DesktopAPI {
   openIssueWindow: (
     request: IssueWindowRequest,
   ) => Promise<{ ok: true } | { ok: false; reason: "invalid_request" }>;
-  openMediaWindow: (
-    request: IssueWindowRequest,
-  ) => Promise<{ ok: true } | { ok: false; reason: "invalid_request" }>;
   /** Tell main which workspace this main window shows (null while none). */
   reportWindowWorkspace: (workspaceSlug: string | null) => void;
   /** Workspaces shown by the other main windows (synchronous). */

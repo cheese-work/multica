@@ -276,10 +276,6 @@ export function DesktopNavigationProvider({
       },
       workspacesInOtherWindows: () => [...otherWindowWorkspaces()],
       getShareableUrl: (path: string) => `${appUrl}${path}`,
-      openMediaWindow: async (path, title) => {
-        const result = await window.desktopAPI.openMediaWindow({ path, title });
-        if (!result.ok) throw new Error("Media window request rejected");
-      },
     }),
     [appUrl, location],
   );

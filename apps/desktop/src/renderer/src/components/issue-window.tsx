@@ -17,8 +17,7 @@ import { WorkspacePresencePrefetch } from "@multica/views/layout";
 import { VoiceWorkspaceWords } from "@multica/views/voice";
 import { DragStrip, WindowTitleBarProvider } from "@multica/views/platform";
 import { useT } from "@multica/views/i18n";
-import type { IssueWindowContext, MediaWindowContext } from "../../../shared/issue-window";
-import { MediaPageRoute } from "../pages/media-page";
+import type { IssueWindowContext } from "../../../shared/issue-window";
 import { DesktopAuthRecoveryPage } from "../pages/auth-recovery";
 import { IssueWindowNavigationProvider } from "../platform/issue-window-navigation";
 import { DocumentTitleSync } from "./document-title-sync";
@@ -28,26 +27,26 @@ const IssueDetailPage = lazy(() =>
   import("../pages/issue-detail-page").then((m) => ({ default: m.IssueDetailPage })),
 );
 
-export function IssueWindow({ context }: { context: IssueWindowContext | MediaWindowContext }) {
+export function IssueWindow({ context }: { context: IssueWindowContext }) {
   const router = useMemo(
     () =>
       createMemoryRouter(
         [
           {
-            path: context.kind === "media" ? ":workspaceSlug/media/:type/:sourceId/:kind/:mediaId" : ":workspaceSlug/issues/:id",
-            element: <IssueWindowRoute media={context.kind === "media"} />,
+            path: ":workspaceSlug/issues/:id",
+            element: <IssueWindowRoute />,
             errorElement: <IssueWindowRouteError />,
           },
         ],
         { initialEntries: [context.path] },
       ),
-    [context.kind, context.path],
+    [context.path],
   );
 
   return <RouterProvider router={router} />;
 }
 
-function IssueWindowRoute({ media = false }: { media?: boolean }) {
+function IssueWindowRoute() {
   const { workspaceSlug } = useParams<{ workspaceSlug: string }>();
   const user = useAuthStore((state) => state.user);
   const { workspaces, ready, unavailable, isFetching, refetch } =
@@ -91,14 +90,10 @@ function IssueWindowRoute({ media = false }: { media?: boolean }) {
         <DocumentTitleSync />
         <WorkspacePresencePrefetch />
         <VoiceWorkspaceWords />
-        <IssueWindowFrame pageOwnsTitleBar={!media}>
-          {media ? (
-            <MediaPageRoute />
-          ) : (
-            <Suspense fallback={null}>
-              <IssueDetailPage onDelete={() => window.desktopAPI.closeWindow()} />
-            </Suspense>
-          )}
+        <IssueWindowFrame pageOwnsTitleBar>
+          <Suspense fallback={null}>
+            <IssueDetailPage onDelete={() => window.desktopAPI.closeWindow()} />
+          </Suspense>
         </IssueWindowFrame>
         <ModalRegistry />
       </IssueWindowNavigationProvider>

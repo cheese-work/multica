@@ -103,7 +103,7 @@ function watchWSLifecycle(client: WSClient) {
 function useCmdWCloseTab() {
   useEffect(() => {
     return window.desktopAPI.onCloseActiveTab(() => {
-      if (window.desktopAPI.windowContext && window.desktopAPI.windowContext.kind !== "main") {
+      if (window.desktopAPI.windowContext?.kind === "issue") {
         window.desktopAPI.closeWindow();
         return;
       }
@@ -132,7 +132,7 @@ function IssueWindowContent() {
   const authStatus = useAuthStore((state) => state.status);
   const context = window.desktopAPI.windowContext ?? { kind: "main" as const };
 
-  if (context.kind === "main") return null;
+  if (context.kind !== "issue") return null;
   if (authStatus === "recovering") return <DesktopAuthRecoveryPage />;
   if (isLoading) {
     return (
@@ -661,7 +661,7 @@ export default function App() {
                 apiUrl={runtimeConfigResult.config.apiUrl}
               />
             )}
-            {windowContext.kind !== "main" ? (
+            {windowContext.kind === "issue" ? (
               <IssueWindowContent />
             ) : (
               <AppContent />
