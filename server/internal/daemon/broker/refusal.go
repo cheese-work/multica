@@ -20,6 +20,12 @@ const (
 	codeForbidden   = "github_forbidden"      // GitHub refused the token request over permissions
 	codeNotReady    = "pr_not_ready"          // the PR is CONFLICTING or a required check already failed
 	codeUpstream    = "github_upstream_error" // GitHub failed the token request another way
+
+	// workflows:write refusals. Only the first means GitHub refused the permission;
+	// the others are the broker's or the server's own checks.
+	codeWorkflowsPermission    = "workflows_permission_missing"  // GitHub refused a workflows:write token over permissions
+	codeWorkflowsInvalid       = "workflows_push_invalid"        // the push's workflow files cannot be covered by one exception
+	codeWorkflowsNotAuthorized = "workflows_push_not_authorized" // the server did not authorize this push for a workflows token
 )
 
 // refusal is an error whose text is "<code>: <message>".
@@ -35,11 +41,16 @@ func errUnpinned() error {
 	return refuse(codeUnpinned, "the broker is read-only until an owned checkout pins it (run `multica repo checkout` for this task's repository)")
 }
 
+// reasonPermissions is the server's classification of a mint GitHub refused
+// because the App installation lacks a requested permission.
+const reasonPermissions = "permissions"
+
 // UpstreamError is a refusal of a token request by GitHub, or by the server
 // that mints on the daemon's behalf, with what the caller needs to act on it.
 type UpstreamError struct {
 	Status     int
 	Message    string        // GitHub's own message; never holds a token
+	Reason     string        // the server's classification of a refused mint: "permissions", "repository_ids", "rate_limit" or empty
 	RetryAfter time.Duration // from Retry-After, zero when absent
 	Reset      time.Time     // from X-RateLimit-Reset, zero when absent
 	Exhausted  bool          // X-RateLimit-Remaining was 0

@@ -103,6 +103,33 @@ multica workflow webhook list <workflow-id>                    # never shows sec
 `--name` is the name written in `webhook(name)`: 1-32 characters of
 `a-z`, `0-9`, `_` or `-`. `--rate-per-min` is 1-6000.
 
+## Entry gates
+
+A step's `entry` list holds gates that a status move into the step must meet:
+`{"guard": "<kind>", "mode": "off|warn|block", "param": "..."}`. In `block`
+the move is refused with `409`, the failed `fact` and a `fix`; a member can
+pass it with `entry_gate_override_reason` unless `member_override` is `false`.
+Core kinds that read what an agent wrote or the PR state: `intake_simple`
+(needs `param`), `qa_proof`, `red_proof`, `intake_po`, `outcome_measured`,
+`pr.none_open`. None is an edge guard.
+
+`red_proof` takes no `param`. It holds once any comment on the issue, at any
+time, has a `RED:` line (a `https://` link as the value, or a closed fenced
+block with content right after it) and a separate `Base: <sha>` line (7 to 40
+hex characters, outside the proof) in the same comment. Hex inside the proof
+does not count. It reads the whole history, so a return from review passes once
+proof exists. In `block` mode PR-fact edges into the step (for example
+`pr.checks_red`) meet it too. Put it on `in_progress` of a Bug workflow so no
+fix starts without a failing proof:
+
+````
+RED:
+```
+expected 200, got 500
+```
+Base: 3df5044a93
+````
+
 ## Gate evaluations
 
 A step that names a `plugin(<key>, <hook>)` entry gate writes one evidence row

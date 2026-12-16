@@ -38,6 +38,8 @@ func TestProbeLivePRStatusContexts(t *testing.T) {
 					_, _ = w.Write([]byte(runs))
 				case strings.HasSuffix(r.URL.Path, "/commits/abc/status"):
 					_, _ = w.Write([]byte(tc.status))
+				case strings.HasSuffix(r.URL.Path, "/repos/o/r"):
+					_, _ = w.Write([]byte(`{"default_branch":"main"}`))
 				case strings.HasSuffix(r.URL.Path, "/branches/main/protection/required_status_checks"):
 					switch tc.required {
 					case "":
