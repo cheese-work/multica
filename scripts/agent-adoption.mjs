@@ -19,6 +19,10 @@
 //     The issue body is the per-deploy adoption issue (CHE-9922 W5, CHE-10123): for each agent-facing PR its signal, base, target, owner and
 //     one result-line slot in the adoption-reconcile format (the adoption-reconcile format doc in the private store), plus evidence rules A1 to A4
 //     and the 7-day window. A PR states `Adoption signal:`, `Adoption base:` and `Adoption target:` in its description (`Adoption old-path:` is optional).
+//   The same run first reconciles superseded deploy issues (CHE-12238): an open issue in the project whose title scopes a C00 deploy and
+//     which states a full target SHA (`commit <sha>`, `target <sha>`, `C <sha>` or a SHA in the title) that C00's verified live revision already contains gets ONE `--notify-only` comment carrying
+//     the superseded-deploy marker (re-runs find the marker and post nothing; `--dry-run` only prints the plan). It never
+//     closes an issue or changes a status, caps at 20 comments per run, and a read error is logged as a warning and skipped.
 //   Applies no instruction; that stays in `multica-cheese-work-instruction-change`.
 import { execFileSync } from "node:child_process";
 import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
@@ -568,6 +572,120 @@ export function daily(deps) {
   return { log: plan.log, created: deps.create({ title: plan.title, body: plan.body, dueDate: dueDateICT(deps.now?.() ?? new Date(), estimate(plan.prs.length, plan.prs.some((number) => prs.find((pr) => pr.number === number)?.diff ?? ""))) }) };
 }
 
+// Notify-only reconcile of open deploy issues whose target commit C00 already runs (or has passed).
+// It never closes, re-statuses or reassigns an issue; it posts one marked comment per (issue, target) and stays silent on any read error.
+const OPEN_STATUSES = ["backlog", "todo", "in_progress", "in_review", "blocked", "need_decision", "agent_review", "approved", "investigating", "merged"];
+const CLOSED_STATUSES = new Set(["done", "cancelled", "agent_accepted"]);
+// An issue is a C00 deploy issue only when its title or description says C00 (or cd-deploy) and deploy together; a plan for another environment is not.
+const DEPLOY_SCOPE = /\bc00\b[^\n]{0,30}\bdeploy|\bdeploy\w*\b[^\n]{0,30}\bc00\b|\bcd-deploy\b/i;
+const FULL_SHA_G = /\b[0-9a-f]{40}\b/gi;
+// A target is stated, never guessed: the full SHA must directly follow a target word (`target commit`, `commit`, `C`, `deploy`, `of`, `C00`, ...).
+// A SHA that follows a history word within 40 characters (previous, from, was, rollback, ...) is a reference, not the target.
+const TARGET_LEAD = /(?:\btarget(?:\s+commit)?|\bcommit|\bsha|\bdeploy(?:ing|ment)?|\bof|\bc00|\bcd-deploy|\bC)[\s:=`]*$/i;
+const HISTORY_WORD = /\b(?:previous|prior|prev|old|older|from|base|before|since|rollback|ancestor|last|was|supersed\w*)\b/i;
+// An explicit target (`C = <sha>`, `target [commit] <sha>`, `deploy candidate <sha>`) beats an incidental commit mention (`merge commit <sha>`).
+const EXPLICIT_LEAD = /(?:\bC|\b[Tt]arget(?:\s+commit)?|\bdeploy\s+candidate)[\s:=`*]*$/;
+// An adoption issue only refers to a deploy that already happened; it is never a deploy plan. A readback step inside a plan is not an adoption.
+const ADOPTION_TITLE = /\badoption\b/i;
+const ADOPTION_NEAR = /\badoption\b/i;
+// A SHA directly after the word deploy (`C00 deploy <sha>`) names the deployment itself, so a previous target elsewhere does not hide it.
+const DIRECT_LEAD = /\bdeploy(?:ing|ment)?[\s:=`]*$/i;
+const DEPLOY_ENV = "c00";
+// The marker carries the deployment environment as a field, so each environment has its own notice per target (decision of 14 Dec 2026).
+const SUPERSEDED_MARKER = (target) => `<!-- deploy-superseded env=${DEPLOY_ENV} sha=${target} -->`;
+const RECONCILE_MAX_POSTS = 20;
+const RECONCILE_MAX_PAGES = 20;
+
+// The one target commit a C00 deploy issue states (see TARGET_LEAD / EXPLICIT_LEAD / HISTORY_WORD), from the title or the description.
+// An explicit target wins over a commit mention. Once an explicit target is seen, an unclear one (two different, or one that is excluded)
+// is never replaced by a merge commit; a unique direct `deploy <sha>` still counts when only a previous target was explicit. No target, an adoption issue, or no C00 deploy scope: null, and the issue is skipped.
+export function deployTarget(issue) {
+  const title = issue.title ?? "";
+  const text = `${title}\n${issue.description ?? ""}`;
+  if (TITLE.test(title) || ADOPTION_TITLE.test(title)) return null;
+  const titleScoped = DEPLOY_SCOPE.test(title);
+  const explicit = new Set();
+  const incidental = new Set();
+  const direct = new Set();
+  let sawExplicit = false;
+  for (const line of text.split("\n")) {
+    // The deploy scope must come from the title or sit on the same line as the SHA; a C00 mention elsewhere does not scope a quoted SHA.
+    if (!titleScoped && !DEPLOY_SCOPE.test(line)) continue;
+    for (const match of line.matchAll(FULL_SHA_G)) {
+      const before = line.slice(0, match.index);
+      const near = before.slice(-40);
+      const isExplicit = EXPLICIT_LEAD.test(before);
+      if (isExplicit) sawExplicit = true;
+      if (HISTORY_WORD.test(near) || ADOPTION_NEAR.test(near)) continue;
+      if (isExplicit) explicit.add(match[0].toLowerCase());
+      else if (TARGET_LEAD.test(before)) {
+        incidental.add(match[0].toLowerCase());
+        if (DIRECT_LEAD.test(before)) direct.add(match[0].toLowerCase());
+      }
+    }
+  }
+  // After an explicit target was seen only an explicit or a direct `deploy <sha>` one may win; a merge commit never does.
+  const winners = !sawExplicit ? incidental : explicit.size ? explicit : direct;
+  return winners.size === 1 ? [...winners][0] : null;
+}
+
+// deps: live (full SHA C00 runs), listOpen(status, offset) -> issue list page JSON, compare(target, live) -> {status, ahead_by, behind_by},
+// comments(identifier) -> comment list JSON, notify({identifier, body}), dry. Never throws: a read error is logged as a warning and skipped.
+export function reconcileSupersededDeployIssues({ live, listOpen, compare, comments, notify, dry = false }) {
+  const out = { notified: [], planned: [], log: [] };
+  const seen = new Set();
+  const relations = new Map();
+  let posts = 0;
+  const handle = (issue) => {
+    const target = deployTarget(issue);
+    if (!target) return;
+    if (!relations.has(target)) relations.set(target, compare(target, live));
+    const rel = relations.get(target);
+    if (!["identical", "ahead"].includes(rel?.status) || rel.behind_by !== 0) return;
+    const marker = SUPERSEDED_MARKER(target);
+    const list = JSON.parse(comments(issue.identifier));
+    if ((Array.isArray(list) ? list : list.comments ?? []).some((c) => String(c.content ?? "").includes(marker))) return;
+    if (posts >= RECONCILE_MAX_POSTS) {
+      out.log.push(`post cap ${RECONCILE_MAX_POSTS} reached; ${issue.identifier} waits for the next run`);
+      return;
+    }
+    const passed = rel.status === "identical" ? "the target itself" : `${rel.ahead_by} commits past the target`;
+    const body = `${marker}\nC00 already runs \`${short(live)}\`, the target \`${short(target)}\` of this issue (${passed}), so this deploy is superseded. Owner or coordinator: reconcile this issue, close it if it is superseded, and lift any hold that waits on it. This notice changes no status.`;
+    posts++;
+    if (dry) {
+      out.planned.push(issue.identifier);
+      out.log.push(`dry run: would notify ${issue.identifier} (target ${short(target)}, live ${short(live)})`);
+      return;
+    }
+    notify({ identifier: issue.identifier, body });
+    out.notified.push(issue.identifier);
+    out.log.push(`notified ${issue.identifier}: target ${short(target)} superseded by live ${short(live)}`);
+  };
+  for (const status of OPEN_STATUSES) {
+    let offset = 0;
+    try {
+      for (let page = 0; page < RECONCILE_MAX_PAGES; page++) {
+        const { issues, has_more: more } = JSON.parse(listOpen(status, offset));
+        if (!Array.isArray(issues)) throw new Error("issue list output has no issues array");
+        for (const issue of issues) {
+          if (CLOSED_STATUSES.has(issue.status) || seen.has(issue.identifier)) continue;
+          seen.add(issue.identifier);
+          try {
+            handle(issue);
+          } catch (error) {
+            out.log.push(`warning: skipped ${issue.identifier}: ${error.message}`);
+          }
+        }
+        if (!more || issues.length === 0) break;
+        offset += issues.length;
+      }
+    } catch (error) {
+      out.log.push(`warning: could not list ${status} issues: ${error.message}`);
+    }
+  }
+  return out;
+}
+
 const heldLocks = new Set();
 
 export function withAdoptionLock(lockPath, fn) {
@@ -796,6 +914,29 @@ function resolveAssigneeId(argv, env, multica, projectId) {
   throw new Error("missing --assignee-id and could not resolve an agent handler from project workflow");
 }
 
+// Runs after C00's live SHA is read back healthy. Any failure is a warning: the adoption flow never depends on it.
+function runReconcile({ repo, projectId, dry, env, multica }) {
+  try {
+    const live = gh("api", `repos/${repo}/commits/${liveShort(env)}`, "--jq", ".sha").trim();
+    ready(live, env);
+    const out = reconcileSupersededDeployIssues({
+      live,
+      dry,
+      listOpen: (status, offset) => multica("issue", "list", "--project", projectId, "--status", status, "--limit", "100", "--offset", String(offset), "--output", "json"),
+      compare: (target, head) => JSON.parse(gh("api", `repos/${repo}/compare/${target}...${head}`, "--jq", "{status,ahead_by,behind_by}")),
+      comments: (identifier) => multica("issue", "comment", "list", identifier, "--full", "--compact", "--output", "json"),
+      notify: ({ identifier, body }) => {
+        const file = join(mkdtempSync(join(tmpdir(), "deploy-superseded-")), "comment.md");
+        writeFileSync(file, body);
+        multica("issue", "comment", "add", identifier, "--notify-only", "--content-file", file, "--allow-external-file", "--output", "table");
+      },
+    });
+    for (const line of out.log) console.log(`reconcile: ${line}`);
+  } catch (error) {
+    console.log(`reconcile: warning: skipped superseded-deploy reconcile: ${error.message}`);
+  }
+}
+
 export function main(argv, env) {
   const [mode] = argv;
   if (mode === "check") {
@@ -847,6 +988,8 @@ export function main(argv, env) {
     const runOnce = () => {
       const projectId = resolveProjectId(argv, env, multica);
       const initialSha = optArg(argv, "initial-sha") || env.ADOPTION_INITIAL_SHA;
+      // Runs before the adoption flow so a fail-closed adoption run cannot hide a superseded deploy issue; it never throws.
+      runReconcile({ repo, projectId, dry, env, multica });
       const out = daily({
         liveShort: () => liveShort(env),
         resolve: (shortSha) => gh("api", `repos/${repo}/commits/${shortSha}`, "--jq", ".sha").trim(),

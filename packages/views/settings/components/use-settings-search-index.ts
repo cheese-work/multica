@@ -61,6 +61,12 @@ export function useSettingsSearchIndex(
       },
       {
         tab: "profile",
+        anchor: "git-identity",
+        title: t(($) => $.account.git_identity.section_title),
+        description: t(($) => $.account.git_identity.section_description),
+      },
+      {
+        tab: "profile",
         anchor: "delete-account",
         title: t(($) => $.account.delete.title),
         description: t(($) => $.account.delete.description),
@@ -431,6 +437,11 @@ export function useSettingsSearchIndex(
         description: t(($) => $.provider_breakers.description),
       },
       {
+        tab: "recovery-claims",
+        title: t(($) => $.page.tabs.recovery_claims),
+        description: t(($) => $.recovery_claims.description),
+      },
+      {
         tab: "guard",
         title: t(($) => $.page.tabs.guard),
         description: t(($) => $.guard.description),
@@ -455,9 +466,21 @@ export function useSettingsSearchIndex(
       { tab: "code", anchor: "vcs", title: t(($) => $.vcs.section_title) },
       {
         tab: "code",
+        anchor: "agent-git-identity",
+        title: t(($) => $.code.agent_git_identity.section_title),
+        description: t(($) => $.code.agent_git_identity.section_description),
+      },
+      {
+        tab: "code",
         anchor: "repositories",
         title: t(($) => $.repositories.section_title),
         description: t(($) => $.repositories.description),
+      },
+      {
+        tab: "code",
+        anchor: "claude-strip-attribution",
+        title: t(($) => $.claude_attribution.label),
+        description: t(($) => $.claude_attribution.description),
       },
       { tab: "code", anchor: "pr-linking", title: t(($) => $.code.pr_linking_title) },
       {
@@ -508,6 +531,11 @@ export function useSettingsSearchIndex(
         tab: "mcp",
         title: t(($) => $.page.tabs.mcp),
         description: t(($) => $.mcp.description),
+      },
+      {
+        tab: "multica-mcp",
+        title: t(($) => $.page.tabs.multica_mcp),
+        description: t(($) => $.multica_mcp.description),
       },
     ];
     // Rows without an anchor describe a whole page: fold their copy into the

@@ -26,6 +26,20 @@ export interface VisualViewportKeyboard {
  */
 const KEYBOARD_MIN_PX = 100;
 
+/** Resolves env(safe-area-inset-top) to px (0 where unsupported). */
+function readSafeAreaTop(): number {
+  const probe = document.createElement("div");
+  probe.setAttribute("data-safe-area-probe", "");
+  probe.style.cssText =
+    "position:fixed;visibility:hidden;pointer-events:none;" +
+    "padding-top:env(safe-area-inset-top)";
+  document.body.appendChild(probe);
+  const style = window.getComputedStyle(probe);
+  const top = parseFloat(style.paddingTop) || 0;
+  probe.remove();
+  return top;
+}
+
 /**
  * Reports visual-viewport geometry while the soft keyboard is open, null
  * otherwise (desktop, keyboard closed, pinch-zoomed, or no API).
@@ -56,20 +70,54 @@ export function useVisualViewportKeyboard(
     const vv = window.visualViewport;
     if (!vv) return;
 
+    // Re-measure when the overlay's containing block changes size without
+    // any visual-viewport event (the shell collapses its bottom padding once
+    // the keyboard state lands). Observing an element twice is a no-op.
+    const resizeObserver =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => update());
+
     const update = () => {
       const zoomed = Math.abs(vv.scale - 1) > 0.01;
       const layoutHeight = document.documentElement.clientHeight;
       const keyboardHeight = layoutHeight - vv.height;
       let next: VisualViewportKeyboard | null = null;
       if (!zoomed && keyboardHeight >= KEYBOARD_MIN_PX) {
-        const box = overlayRef?.current?.offsetParent?.getBoundingClientRect() ?? {
-          top: 0,
-          bottom: layoutHeight,
-        };
-        const visibleTop = Math.max(vv.offsetTop, box.top);
-        const visibleBottom = Math.min(vv.offsetTop + vv.height, box.bottom);
+        // Work in the document ("page") frame. getBoundingClientRect() is
+        // relative to a different viewport per engine (WebKit reports it
+        // against the visual viewport, already shifted by the keyboard pan),
+        // so mixing it with vv.offsetTop double-subtracts the pan and
+        // collapses the panel. Rebasing both rects on the document's own
+        // rect, and the visual viewport on its page offset, is invariant.
+        const docTop = document.documentElement.getBoundingClientRect().top;
+        const offsetParent = overlayRef?.current?.offsetParent;
+        let boxTop: number;
+        let boxBottom: number;
+        if (offsetParent) {
+          // The box itself resizes when the shell's padding changes.
+          resizeObserver?.observe(offsetParent);
+          const rect = offsetParent.getBoundingClientRect();
+          boxTop = rect.top - docTop;
+          boxBottom = rect.bottom - docTop;
+        } else {
+          boxTop = window.scrollY;
+          boxBottom = window.scrollY + layoutHeight;
+        }
+        const vvTop = typeof vv.pageTop === "number" ? vv.pageTop : window.scrollY + vv.offsetTop;
+        const vvBottom = vvTop + vv.height;
+        const safeTop = readSafeAreaTop();
+        // The status bar / Dynamic Island covers the top safe-area strip of
+        // whatever part of the page is currently visible. The strip travels
+        // with the visual viewport, so the overlay must start `safeTop`
+        // below the visible top whenever that lands below the box's top.
+        const visibleTop = Math.max(boxTop, vvTop + safeTop);
+        // Never extend past the box: an overlay pushed beyond it is clipped
+        // by the card's overflow-hidden. The shell drops its bottom
+        // safe-area padding while the keyboard is up (data-keyboard-open on
+        // the overlay), the box grows, and the ResizeObserver below
+        // re-measures against the larger box.
+        const visibleBottom = Math.min(vvBottom, boxBottom);
         next = {
-          occludedBottom: Math.max(0, Math.round(box.bottom - visibleBottom)),
+          occludedBottom: Math.max(0, Math.round(boxBottom - visibleBottom)),
           viewportHeight: Math.max(0, Math.round(visibleBottom - visibleTop)),
         };
       }
@@ -85,6 +133,7 @@ export function useVisualViewportKeyboard(
     vv.addEventListener("resize", update);
     vv.addEventListener("scroll", update);
     return () => {
+      resizeObserver?.disconnect();
       vv.removeEventListener("resize", update);
       vv.removeEventListener("scroll", update);
     };

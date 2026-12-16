@@ -209,6 +209,19 @@
     "error_attachment_count_limit": "The source has {{count}} attachments; the limit is 100.",
     "error_attachment_size_limit": "The source attachments total {{size}} bytes; the limit is 500 MiB."
   },
+  "autopilot_origin": {
+    "triggered_by": "Triggered by {{name}}",
+    "triggered_by_unknown": "Triggered by automation",
+    "source_schedule": "Schedule",
+    "source_webhook": "Webhook",
+    "source_manual": "Manual",
+    "source_api": "API",
+    "approx_length": "~{{amount}} words",
+    "includes_webhook_payload": "includes webhook payload",
+    "open_autopilot": "Automation",
+    "expand": "Expand",
+    "collapse": "Collapse"
+  },
   "revision": {
     "conflict": "The issue or comment changed. The latest version was refreshed; compare it before saving again.",
     "compare_title": "The title was changed concurrently. Compare both versions.",
@@ -885,7 +898,49 @@
     "wakeup_link_run": "View run",
     "summary_status_to": "Status: {{status}}",
     "summary_handed_off": "Handed off to {{name}}",
-    "summary_assigned_to": "Assigned to {{name}}"
+    "summary_assigned_to": "Assigned to {{name}}",
+    "project_moved": "moved to project {{name}}",
+    "project_removed_from": "removed from project {{name}}",
+    "project_removed": "removed from project",
+    "project_changed": "changed project",
+    "label_added": "added label {{name}}",
+    "label_added_generic": "added a label",
+    "label_removed": "removed label {{name}}",
+    "label_removed_generic": "removed a label",
+    "parent_set": "set parent issue to {{identifier}}",
+    "parent_removed_from": "removed parent issue {{identifier}}",
+    "parent_removed": "removed parent issue",
+    "parent_changed": "changed parent issue",
+    "stage_set": "moved to stage {{stage}}",
+    "stage_removed": "removed from stage",
+    "blocker_added": "added blocker {{identifier}}",
+    "blocker_added_hidden": "added a blocker",
+    "blocker_removed": "removed blocker {{identifier}}",
+    "blocker_removed_hidden": "removed a blocker",
+    "pr_linked": "linked PR {{pr}}",
+    "pr_unlinked": "unlinked PR {{pr}}",
+    "property_set": "set {{name}} to {{value}}",
+    "property_cleared": "cleared {{name}}",
+    "property_updated": "updated {{name}}",
+    "property_value_checked": "checked",
+    "property_value_unchecked": "unchecked",
+    "task_cancelled_agent": "stopped {{name}}’s run",
+    "task_cancelled": "stopped a run",
+    "task_rerun_agent": "reran {{name}}",
+    "task_rerun": "reran this issue",
+    "task_reassigned": "switched queued run from {{from}} to {{to}}",
+    "wakeup_enabled": "enabled wakeup: {{condition}} · wake {{agent}}",
+    "wakeup_enabled_scheduled": "enabled wakeup for {{agent}}: {{condition}}",
+    "wakeup_disabled": "disabled wakeup: {{condition}} · wake {{agent}}",
+    "wakeup_disabled_scheduled": "disabled wakeup for {{agent}}: {{condition}}",
+    "wakeup_deleted": "deleted wakeup: {{condition}} · wake {{agent}}",
+    "wakeup_deleted_scheduled": "deleted wakeup for {{agent}}: {{condition}}",
+    "commented": "commented",
+    "commented_preview": "commented: {{preview}}",
+    "replied": "replied",
+    "replied_preview": "replied: {{preview}}",
+    "wip_parked": "was parked by decay",
+    "wip_parked_from": "parked by decay (was {{from}})"
   },
   "comment": {
     "show_full": "Show full comment",
@@ -1004,11 +1059,9 @@
     "pin": {
       "pin_action": "Pin to top",
       "unpin_action": "Unpin",
-      "limit_action": "Pin limit reached ({{max}})",
       "pinned_marker": "Pinned",
       "pinned_by": "Pinned by {{name}}",
       "list_label": "Pinned comments",
-      "limit_reached": "An issue can have at most {{max}} pinned comments. Unpin one first.",
       "pin_failed": "Failed to pin comment",
       "unpin_failed": "Failed to unpin comment"
     },
@@ -1019,19 +1072,16 @@
       "approx_chars": "~{{value}} chars",
       "approx_words": "~{{value}} words"
     },
-    "reader": {
-      "open_button": "Reading mode",
-      "open_action": "Open in reading mode",
-      "dialog_label": "{{name}}’s comment — Reading mode",
-      "reading_minutes": "~{{minutes}} min read",
-      "go_to_reply": "Reply",
-      "find_action": "Find in comment",
-      "locate_action": "Jump to comment",
-      "close_action": "Close"
-    },
     "sending": "Sending...",
     "retry_send": "Retry",
-    "discard_failed": "Discard"
+    "discard_failed": "Discard",
+    "mcp_source": {
+      "badge": "via MCP",
+      "badge_with_client": "via MCP · {{client}}",
+      "tooltip_title": "Posted via external MCP",
+      "tooltip_client": "Client: {{client}}",
+      "tooltip_view_log": "View MCP log"
+    }
   },
   "reply": {
     "recipients_changed": "Reply target changed. Review the recipients before sending again.",
@@ -1384,7 +1434,8 @@
       "recent_group": "Recent",
       "members_group": "Members",
       "agents_group": "Agents",
-      "squads_group": "Squads"
+      "squads_group": "Squads",
+      "stop_runs_label": "Stop the current assignee's active runs"
     },
     "start_date": {
       "trigger_label": "Start date",
@@ -2584,5 +2635,23 @@
     "project_updated": "Project updated",
     "issue_moved": "Issue moved",
     "issue_updated": "Issue updated"
+  },
+  "wip": {
+    "chip": "WIP {{used}}/{{limit}}",
+    "chip_title": "{{used}} of {{limit}} started-issue slots in use",
+    "held_owner": "Held: owner WIP full ({{used}}/{{limit}}) since {{time}}",
+    "held_owner_unnumbered": "Held: owner WIP full since {{time}}",
+    "held_project": "Held: project WIP full ({{used}}/{{limit}}) since {{time}}",
+    "held_project_unnumbered": "Held: project WIP full since {{time}}",
+    "parked_badge": "Parked by decay",
+    "parked_detail": "Moved back to backlog from {{from}}: idle since {{idle}} (limit {{hours}} h). Resuming starts it again and counts against the owner's limit.",
+    "parked_detail_short": "Moved back to backlog from {{from}}. Resuming starts it again and counts against the owner's limit.",
+    "resume": "Resume",
+    "resume_done": "Issue resumed.",
+    "resume_wip_full": "The owner is at the WIP limit. Finish or park a started issue, then resume.",
+    "resume_not_parked": "This issue is no longer parked.",
+    "resume_failed": "Could not resume the issue.",
+    "filter_label": "WIP owner",
+    "filter_clear": "Any owner"
   }
 }

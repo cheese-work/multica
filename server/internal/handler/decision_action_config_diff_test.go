@@ -105,6 +105,27 @@ func TestLineListDiffShowsOneAddAndOneRemove(test *testing.T) {
 	}
 }
 
+// CHE-13224: a single-target change names its target from the live row, inside the
+// preview digest, so the card never has to show the target's raw UUID.
+func TestPreviewCarriesTheTargetNameInsideTheDigest(test *testing.T) {
+	read := textRead("a", "b")
+	read.TargetName = "Docs agent"
+	stored, preview := previewOf(test, read)
+	var meta map[string]any
+	if err := json.Unmarshal(preview["meta"], &meta); err != nil || meta["target_name"] != "Docs agent" {
+		test.Fatalf("meta %s (%v); want target_name %q", preview["meta"], err, "Docs agent")
+	}
+	read.TargetName = "Other agent"
+	other, _ := previewOf(test, read)
+	if other["preview_sha256"] == stored["preview_sha256"] {
+		test.Fatal("target_name is not inside the preview digest")
+	}
+	read.TargetName = ""
+	if _, bare := previewOf(test, read); bare["meta"] != nil {
+		test.Fatalf("a read with no name must not invent one: %s", bare["meta"])
+	}
+}
+
 func TestPreviewCarriesDiffKindAndMetaInsideTheDigest(test *testing.T) {
 	read := textRead("a\nb", "a\nc")
 	read.Meta = map[string]any{"unit": "code_points", "chars_before": 3, "chars_after": 3, "cap": 10000}

@@ -38,9 +38,13 @@ const (
 	MsgEnqueueReport   MessageType = "enqueue_report"
 	MsgServiceRequest  MessageType = "service_request"
 	MsgServiceResponse MessageType = "service_response"
+	MsgControlSignal   MessageType = "control_signal"
 	MsgShutdown        MessageType = "shutdown"
-	MsgCleanupAck      MessageType = "cleanup_ack"
-	MsgError           MessageType = "error"
+	// MsgRetire tells a worker that a successor committed: it is now a drainer
+	// and no longer owns the profile's registrations. It carries no reply.
+	MsgRetire     MessageType = "retire"
+	MsgCleanupAck MessageType = "cleanup_ack"
+	MsgError      MessageType = "error"
 )
 
 type Envelope struct {
@@ -180,7 +184,24 @@ const (
 	ServiceOpReleaseTask   ServiceOp = "release_task"
 	ServiceOpEnqueueReport ServiceOp = "enqueue_report"
 	ServiceOpEnvironment   ServiceOp = "environment"
+	// ServiceOpOwnershipPublish records the calling generation's OwnershipFacts.
+	ServiceOpOwnershipPublish ServiceOp = "ownership_publish"
+	// ServiceOpOwnershipUnion returns what every other generation holds.
+	ServiceOpOwnershipUnion ServiceOp = "ownership_union"
+	// ServiceOpRouteSignal delivers a ControlSignal to the owner of its task.
+	ServiceOpRouteSignal ServiceOp = "route_signal"
+	// ServiceOpCleanupAcquire asks for the exclusive cleanup lease; the
+	// response carries a CleanupGrant.
+	ServiceOpCleanupAcquire ServiceOp = "cleanup_acquire"
+	// ServiceOpCleanupRelease drops the cleanup lease.
+	ServiceOpCleanupRelease ServiceOp = "cleanup_release"
 )
+
+// CleanupGrant is the answer to a cleanup lease request.
+type CleanupGrant struct {
+	Granted bool   `json:"granted"`
+	Reason  string `json:"reason,omitempty"`
+}
 
 type BudgetTaskSpec struct {
 	TaskID  string `json:"task_id"`

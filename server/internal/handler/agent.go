@@ -75,6 +75,10 @@ type AgentResponse struct {
 	// it with a bound-but-offline runtime (a different user story: reconnect the
 	// machine vs. pick a new one).
 	RuntimeBound bool `json:"runtime_bound"`
+	// PoolMode is true when the agent routes across its runtime pool
+	// (CHE-12242). SeedKey names a seeded role agent; omitted for user-made agents.
+	PoolMode bool    `json:"pool_mode"`
+	SeedKey  *string `json:"seed_key,omitempty"`
 	// RuntimeAvailability is the coarse liveness projection for a runtime that
 	// may be hidden from the caller's runtime list. It deliberately carries no
 	// timestamp, device, owner, configuration, or credential fields; clients
@@ -170,6 +174,9 @@ type AgentResponse struct {
 	SchedulingPausedBy *string `json:"scheduling_paused_by"`
 	// SchedulingPausedReason is the optional note given when the agent was paused.
 	SchedulingPausedReason *string `json:"scheduling_paused_reason"`
+	// WIP is the owner's WIP slots in use against the workspace limit
+	// (CHE-13096). Set on the list and the single-agent read; absent elsewhere.
+	WIP *AgentWIPResponse `json:"wip,omitempty"`
 }
 
 // runtimeConfigGatewayTokenMask is the placeholder the API substitutes for
@@ -230,6 +237,8 @@ func (h *Handler) agentToResponse(a db.Agent) AgentResponse {
 		WorkspaceID:              uuidToString(a.WorkspaceID),
 		RuntimeID:                uuidToString(a.RuntimeID),
 		RuntimeBound:             a.RuntimeID.Valid,
+		PoolMode:                 a.PoolMode,
+		SeedKey:                  textToPtr(a.SeedKey),
 		Name:                     a.Name,
 		Description:              a.Description,
 		Instructions:             a.Instructions,
@@ -342,9 +351,10 @@ func openclawModelOverride(raw []byte) string {
 // RepoData holds repository information included in claim responses so the
 // daemon can set up worktrees for each workspace repo.
 type RepoData struct {
-	URL         string `json:"url"`
-	Description string `json:"description,omitempty"`
-	Ref         string `json:"ref,omitempty"`
+	URL         string   `json:"url"`
+	Description string   `json:"description,omitempty"`
+	Ref         string   `json:"ref,omitempty"`
+	SparsePaths []string `json:"sparse_paths,omitempty"`
 }
 
 // ProjectResourceData is the wire shape for a project resource included in a
@@ -616,6 +626,8 @@ type AgentTaskResponse struct {
 	SupplementCommentIDs  []string               `json:"supplement_comment_ids,omitempty"`
 	CanSupplement         bool                   `json:"can_supplement,omitempty"`
 	TriggerThreadID       string                 `json:"trigger_thread_id,omitempty"`       // root comment ID for the triggering thread
+	TriggerReplyOverride  bool                   `json:"trigger_reply_override,omitempty"`  // when true, the daemon routes replies to TriggerReplyParentID (or top-level when empty) instead of nesting under TriggerCommentID
+	TriggerReplyParentID  string                 `json:"trigger_reply_parent_id,omitempty"` // explicit --parent target when TriggerReplyOverride is true; empty means post a top-level comment
 	TriggerCommentContent string                 `json:"trigger_comment_content,omitempty"` // content of the triggering comment
 	TriggerThreadContext  string                 `json:"trigger_thread_context,omitempty"`  // CHE-2070: bounded transcript of the triggering thread (root + last replies), excluding the trigger
 	TriggerSummary        *string                `json:"trigger_summary,omitempty"`         // canonical short description snapshot — comment text / autopilot title — taken at task creation; survives source edits/deletes
@@ -782,6 +794,17 @@ type AgentTaskResponse struct {
 	// ChatFeishuSource is the Feishu ids of the message this task answers,
 	// from its frozen delivery. Absent for other surfaces.
 	ChatFeishuSource *protocol.FeishuSource `json:"chat_feishu_source,omitempty"`
+
+	// Agent Git identity fields (MUL-10855). Omitted on legacy payloads and safe
+	// for older daemons to ignore.
+	RuntimeOwnerID       string `json:"runtime_owner_id,omitempty"`
+	AccountableUserID    string `json:"accountable_user_id,omitempty"`
+	InitiatorGitHubLogin string `json:"initiator_github_login,omitempty"`
+	InitiatorGitName     string `json:"initiator_git_name,omitempty"`
+	InitiatorGitEmail    string `json:"initiator_git_email,omitempty"`
+	AgentGitIdentityMode string `json:"agent_git_identity_mode,omitempty"`
+	GitHubBotName        string `json:"github_bot_name,omitempty"`
+	GitHubBotEmail       string `json:"github_bot_email,omitempty"`
 }
 
 // TaskAttribution is the wire shape of a run's accountable-human provenance
@@ -812,10 +835,13 @@ type TaskAttribution struct {
 // AttributionUser is a departed-member-safe user ref, resolved from the global user
 // table. Name/Email/AvatarURL are empty until hydrated.
 type AttributionUser struct {
-	ID        string `json:"id"`
-	Name      string `json:"name,omitempty"`
-	Email     string `json:"email,omitempty"`
-	AvatarURL string `json:"avatar_url,omitempty"`
+	ID          string `json:"id"`
+	Name        string `json:"name,omitempty"`
+	Email       string `json:"email,omitempty"`
+	AvatarURL   string `json:"avatar_url,omitempty"`
+	GitHubLogin string `json:"github_login,omitempty"`
+	GitName     string `json:"git_name,omitempty"`
+	GitEmail    string `json:"git_email,omitempty"`
 }
 
 // TaskEvidence is the kind-tagged handle to a run's direct cause (a comment,
@@ -897,6 +923,10 @@ func (h *Handler) hydrateTaskAttributions(ctx context.Context, attrs []*TaskAttr
 			if u.AvatarUrl.Valid {
 				ref.AvatarURL = h.resolveAvatarURL(u.AvatarUrl.String)
 			}
+			if u.GithubLogin.Valid {
+				ref.GitHubLogin = strings.TrimSpace(u.GithubLogin.String)
+			}
+			ref.GitName, ref.GitEmail = effectiveUserGitIdentity(u.Name, u.GithubUserID, u.GithubLogin, u.GitName, u.GitEmail)
 		}
 	}
 	for _, a := range attrs {
@@ -952,8 +982,10 @@ type CoalescedCommentData struct {
 	// MUL-8218: set when this comment was edited after the run whose session
 	// this claim resumes had started (see triggerCommentEditedSince). omitempty
 	// so old daemons ignore both.
-	EditedAt string `json:"edited_at,omitempty"`
-	Revision int64  `json:"revision,omitempty"`
+	EditedAt            string `json:"edited_at,omitempty"`
+	Revision            int64  `json:"revision,omitempty"`
+	ReplyParentOverride bool   `json:"reply_parent_override,omitempty"`
+	ReplyParentID       string `json:"reply_parent_id,omitempty"`
 
 	// source is the row this entry was read from, kept so the claim can run
 	// the edit check once the resumed session is known. Never serialized.
@@ -1564,6 +1596,11 @@ func (h *Handler) ListAgents(w http.ResponseWriter, r *http.Request) {
 		}
 		visible = append(visible, resp)
 	}
+	wipRefs := make([]*AgentResponse, len(visible))
+	for i := range visible {
+		wipRefs[i] = &visible[i]
+	}
+	h.fillAgentsWIP(r.Context(), parseUUID(workspaceID), ws.Settings, wipRefs...)
 
 	writeJSON(w, http.StatusOK, visible)
 }
@@ -1630,6 +1667,7 @@ func (h *Handler) GetAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to load background agent use")
 		return
 	}
+	h.fillAgentsWIP(r.Context(), agent.WorkspaceID, ws.Settings, &resp)
 
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -2758,6 +2796,14 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// CHE-12272: a routed agent cannot be made private, or workspace routing
+	// would skip it silently.
+	if params.Visibility.Valid && params.Visibility.String != "workspace" && existing.Visibility == "workspace" {
+		if msg := h.capabilityRoutingVisibilityConflict(r.Context(), existing); msg != "" {
+			writeError(w, http.StatusBadRequest, msg)
+			return
+		}
+	}
 	if req.Status != nil {
 		params.Status = pgtype.Text{String: *req.Status, Valid: true}
 	}
@@ -3661,6 +3707,14 @@ func (h *Handler) ListAgentTasks(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to list agent tasks")
 		return
 	}
+	if err := h.redactHiddenDocTasks(r.Context(), agent.WorkspaceID, h.privateViewerID(r), tasks, resp); err != nil {
+		if writeQueryCancellation(w, r, err) {
+			return
+		}
+		slog.Warn("list agent tasks: resolve doc visibility failed", append(logger.RequestAttrs(r), "error", err, "agent_id", id)...)
+		writeError(w, http.StatusInternalServerError, "failed to list agent tasks")
+		return
+	}
 	h.hydrateTaskSupplementMetadata(r.Context(), r, agent.WorkspaceID, tasks, resp)
 	h.hydrateTaskProvenance(r.Context(), r, tasks, resp)
 	if err := h.redactHiddenProjectTasks(r, workspaceID, tasks, resp); err != nil {
@@ -4053,12 +4107,18 @@ func (h *Handler) ListWorkspaceAgentTaskSnapshot(w http.ResponseWriter, r *http.
 		writeError(w, http.StatusInternalServerError, "failed to list agent task snapshot")
 		return
 	}
+	if err := h.redactHiddenDocTasks(r.Context(), parseUUID(workspaceID), h.privateViewerID(r), kept, resp); err != nil {
+		slog.Warn("agent task snapshot: resolve doc visibility failed", append(logger.RequestAttrs(r), "error", err)...)
+		writeError(w, http.StatusInternalServerError, "failed to list agent task snapshot")
+		return
+	}
 	if err := h.redactHiddenProjectTasks(r, workspaceID, kept, resp); err != nil {
 		slog.Warn("agent task snapshot: resolve project access failed", append(logger.RequestAttrs(r), "error", err)...)
 		writeError(w, http.StatusInternalServerError, "failed to list agent task snapshot")
 		return
 	}
 	h.hydrateTaskProvenance(r.Context(), r, kept, resp)
+	h.hydrateSnapshotIssueMetadata(r.Context(), workspaceID, resp)
 	h.hydrateTaskAttributions(r.Context(), attributionsOf(resp))
 
 	writeJSON(w, http.StatusOK, resp)
@@ -4101,4 +4161,60 @@ func taskPresetRun(t db.AgentTaskQueue) *TaskPresetRun {
 		}
 	}
 	return run
+}
+
+// hydrateSnapshotIssueMetadata populates issue_identifier and issue_title on
+// non-restricted issue tasks in one batch read. Called after
+// redactHiddenProjectTasks so restricted private-project tasks never receive
+// issue titles or identifiers.
+func (h *Handler) hydrateSnapshotIssueMetadata(ctx context.Context, workspaceID string, resp []AgentTaskResponse) {
+	seen := make(map[string]struct{})
+	issueIDs := make([]pgtype.UUID, 0)
+	for i := range resp {
+		if resp[i].Restricted || resp[i].IssueID == "" {
+			continue
+		}
+		if _, dup := seen[resp[i].IssueID]; dup {
+			continue
+		}
+		seen[resp[i].IssueID] = struct{}{}
+		issueIDs = append(issueIDs, parseUUID(resp[i].IssueID))
+	}
+	if len(issueIDs) == 0 {
+		return
+	}
+	wsUUID := parseUUID(workspaceID)
+	ws, err := h.Queries.GetWorkspace(ctx, wsUUID)
+	if err != nil {
+		slog.Warn("agent task snapshot: get workspace for issue metadata failed", "workspace_id", workspaceID, "error", err)
+		return
+	}
+	refs, err := h.Queries.ListIssueRefsInWorkspace(ctx, db.ListIssueRefsInWorkspaceParams{
+		WorkspaceID: wsUUID,
+		Ids:         issueIDs,
+	})
+	if err != nil {
+		slog.Warn("agent task snapshot: list issue refs failed", "workspace_id", workspaceID, "error", err)
+		return
+	}
+	type issueMeta struct {
+		identifier string
+		title      string
+	}
+	byID := make(map[string]issueMeta, len(refs))
+	for _, ref := range refs {
+		byID[uuidToString(ref.ID)] = issueMeta{
+			identifier: service.IssueIdentifier(ws.IssuePrefix, ref.Number),
+			title:      ref.Title,
+		}
+	}
+	for i := range resp {
+		if resp[i].Restricted || resp[i].IssueID == "" {
+			continue
+		}
+		if meta, ok := byID[resp[i].IssueID]; ok {
+			resp[i].IssueIdentifier = meta.identifier
+			resp[i].IssueTitle = meta.title
+		}
+	}
 }

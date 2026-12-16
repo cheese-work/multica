@@ -64,6 +64,7 @@ import { DeleteWorkspaceDialog } from "./delete-workspace-dialog";
 import { PrivateProjectsSection } from "./private-projects-section";
 import { ProcessRoutingSection } from "./process-routing-section";
 import { PlanReviewSection } from "./plan-review-section";
+import { WipCapSection } from "./wip-cap-section";
 import { useT } from "../../i18n";
 import {
   SettingsCard,
@@ -75,6 +76,8 @@ import {
   type SettingsSaveStatus,
 } from "./settings-layout";
 import { IdleGuardRows } from "./idle-guard-rows";
+import { LivenessReconcilerRows } from "./liveness-reconciler-rows";
+import { RunGuardsEffectiveRow } from "./run-guards-effective-row";
 import { WorkspaceSchedulingRow } from "./workspace-scheduling-row";
 import { RuntimeProfileRow } from "./runtime-profile-row";
 import { useAutoSave } from "./use-auto-save";
@@ -688,6 +691,8 @@ export function WorkspaceTab() {
 
           {isOwner ? <AgentDecisionsRow wsId={workspace.id} /> : null}
           <IdleGuardRows workspace={workspace} canEdit={isOwner} />
+          <LivenessReconcilerRows workspace={workspace} canEdit={isOwner} />
+          <RunGuardsEffectiveRow workspace={workspace} />
           <WorkspaceSchedulingRow workspace={workspace} canManage={canManageWorkspace} />
 
           <SettingsRow
@@ -748,6 +753,7 @@ export function WorkspaceTab() {
         <>
           <ProcessRoutingSection workspace={workspace} canEdit={canManageWorkspace} />
           <PlanReviewSection workspace={workspace} canEdit={canManageWorkspace} />
+          <WipCapSection workspace={workspace} canEdit={canManageWorkspace} />
         </>
       )}
 

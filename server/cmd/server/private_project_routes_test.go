@@ -88,6 +88,7 @@ var routeParamsOutsideProjects = map[string]outsideProjectParam{
 	"share-links/{code}":             {why: "a workspace join link"},
 	"share-links/{linkId}":           {why: "a workspace join link"},
 	"tokens/{id}":                    {why: "the caller's own access token"},
+	"grants/{id}":                    {why: "the caller's own MCP OAuth grant"},
 	"checkout-sessions/{sessionId}":  {why: "a billing checkout"},
 	"themes/{themeId}":               {why: "a theme store entry"},
 	"screenshots/{mode}":             {why: "a theme screenshot variant"},
@@ -117,6 +118,7 @@ var routeParamsOutsideProjects = map[string]outsideProjectParam{
 	"quick-actions/{quickActionId}":  {why: "a workspace quick action", value: func(f *privateRouteFixture) string { return f.shared.quickActionID }},
 	"issue-statuses/{id}":            {why: "a workspace issue status"},
 	"issue-workflows/{id}":           {why: "a workspace workflow; the projects using it are filtered out of its payload"},
+	"workflows/{id}":                 {why: "a workspace workflow (alias of issue-workflows/{id}); gate evidence of issues in hidden projects is filtered out"},
 	"wakeup-definitions/{rule}":      {why: "a configuration key; the containing issue, project, or workspace is checked separately", value: func(*privateRouteFixture) string { return "child_done" }},
 	"handoffs/{status}":              {why: "a workflow handoff status key"},
 	"project-folders/{id}":           {why: "a workspace folder of projects"},
@@ -156,8 +158,15 @@ var routeParamsOutsideProjects = map[string]outsideProjectParam{
 	"browser-profiles/{profileId}":   {why: "a workspace browser profile"},
 	"repos/{repo}":                   {why: "a repository in the workspace CI watch configuration"},
 	"background-agents/{job}":        {why: "a background agent job owned by the caller's workspace"},
+
+	// CHE-13084: an exception grant of one issue.
+	"protected-path-grants/{grantId}": {why: "an exception grant of one issue; the issue is loaded, and its project checked, first", value: func(*privateRouteFixture) string { return "00000000-0000-4000-8000-000000000001" }},
+
 	"protected-path-policies/{name}": {why: "a workspace protected-path policy"},
-	"provider-breakers/{provider}":   {why: "a workspace provider-breaker setting"},
+	// CHE-13172: a pending change of a workspace protected-path policy.
+	"protected-path-policy-changes/{changeId}": {why: "a pending change of a workspace protected-path policy"},
+	"provider-breakers/{provider}":             {why: "a workspace provider-breaker setting"},
+	"w/{slug}":                                 {why: "a workspace slug for the public MCP gateway"},
 }
 
 // routePrefixesNotProbed are route trees a member session cannot probe, each
@@ -182,6 +191,7 @@ var privateProjectRoutesNotProbed = map[string]string{
 	"POST /api/issues/{id}/run-budget":                       "removed route always returns 410 before loading the issue; the replacement request route is human-only",
 	"POST /api/issues/{id}/run-budget/top-up":                "removed route always returns 410 before loading the issue; the replacement request route is human-only",
 	"GET /api/decisions/{id}/state":                          "decisions:read owner-PAT-only route; member sessions are denied before project visibility is checked",
+	"POST /api/decisions/{id}/jev-answer":                    "task-token-only route; member sessions are denied before project visibility is checked",
 	"POST /api/decisions/feed/{id}/ack":                      "decisions:feed owner-PAT-only route; member sessions are denied before project visibility is checked",
 }
 
@@ -639,6 +649,8 @@ func TestEveryRouteByProjectObjectIDHidesPrivateProjects(t *testing.T) {
 	t.Setenv("LOCAL_UPLOAD_BASE_URL", "")
 	shared.uploadDir = t.TempDir()
 	t.Setenv("LOCAL_UPLOAD_DIR", shared.uploadDir)
+	// The MCP/OAuth surface is default-off; this audit must still see it.
+	t.Setenv("MULTICA_MCP_ENABLED", "true")
 	router, _ := NewRouterWithOptions(testPool, realtime.NewHub(), events.New(), analytics.NoopClient{}, nil, RouterOptions{})
 	call := func(token, method, path, body string) routeAnswer {
 		var req *http.Request

@@ -483,6 +483,12 @@ SELECT
         WHEN sqlc.narg(workflow_handoff_revision)::bigint IS NOT NULL
         THEN jsonb_build_object('workflow_handoff_revision', sqlc.narg(workflow_handoff_revision)::bigint)
         ELSE '{}'::jsonb
+    END || CASE
+        -- Additive, versioned failover provenance (CHE-11539): merged beside
+        -- the keys above, never replacing them.
+        WHEN sqlc.narg(workflow_failover)::jsonb IS NOT NULL
+        THEN jsonb_build_object('workflow_failover', sqlc.narg(workflow_failover)::jsonb)
+        ELSE '{}'::jsonb
     END, '{}'::jsonb),
     sqlc.narg(originator_user_id),
     sqlc.narg(accountable_user_id),
@@ -570,7 +576,11 @@ SELECT
     jsonb_strip_nulls(jsonb_build_object(
         'head_sha', NULLIF(COALESCE(sqlc.narg('head_sha')::text, ''), ''),
         'channel_issue_media_pending', TRUE
-    )) || COALESCE((SELECT context FROM provider_hold), '{}'::jsonb),
+    )) || COALESCE((SELECT context FROM provider_hold), '{}'::jsonb) || CASE
+        WHEN sqlc.narg(workflow_failover)::jsonb IS NOT NULL
+        THEN jsonb_build_object('workflow_failover', sqlc.narg(workflow_failover)::jsonb)
+        ELSE '{}'::jsonb
+    END,
     sqlc.narg(originator_user_id),
     sqlc.narg(accountable_user_id),
     sqlc.narg(runtime_mcp_overlay),
@@ -1166,6 +1176,16 @@ SET status = 'dispatched',
     chat_compaction_epoch = (SELECT cs.compaction_epoch FROM chat_session cs WHERE cs.id = agent_task_queue.chat_session_id)
 WHERE id = (
     SELECT atq.id FROM agent_task_queue atq
+    -- CHE-12944: Finish-First rank, computed once per candidate. bf is the rank
+    -- of the bound task (upto_id), read in this statement so both sides use one
+    -- now(); a bound task that is gone is compared by the supplied priority,
+    -- step, time and id alone, as before the rank existed.
+    CROSS JOIN LATERAL (SELECT wip_finish_first_rank(atq) AS rank) ff
+    LEFT JOIN LATERAL (
+        SELECT wip_finish_first_rank(ub) AS rank
+        FROM agent_task_queue ub
+        WHERE ub.id = sqlc.narg('upto_id')::uuid
+    ) bf ON TRUE
     WHERE atq.agent_id = @agent_id
       AND atq.runtime_id = @runtime_id
       AND atq.status = 'queued'
@@ -1178,6 +1198,34 @@ WHERE id = (
           OR atq.created_at >= now() - make_interval(secs => (atq.context->>'claim_deadline_seconds')::double precision)
       )
       AND NOT (COALESCE(atq.context, '{}'::jsonb) ? 'provider_hold')
+      -- CHE-12093 / CHE-12943: while the owner or a project WIP cap is in play, a
+      -- run of an unstarted issue (todo, backlog or any unstarted-category
+      -- status) is claimable only when the claiming owner is under its cap and no
+      -- project cap holds the issue's project. Urgent runs and runs of an issue
+      -- that blocks one of this owner's started issues pass (the latter
+      -- audited). Runs of started issues (reviews, mergers, decision resumes,
+      -- handoffs) are never gated. Which held run goes first is the claim order
+      -- (priority, then age).
+      AND (NOT @wip_gated::boolean
+          OR atq.issue_id IS NULL
+          OR (@wip_urgent_bypass::boolean AND atq.priority >= 4)
+          OR EXISTS (SELECT 1 FROM effective_issue_blocker ub
+              JOIN issue ui ON ui.id = ub.issue_id AND ui.workspace_id = ub.workspace_id
+              WHERE ub.blocker_issue_id = atq.issue_id
+                AND ui.wip_owner_id = atq.agent_id
+                AND ui.wip_started_at IS NOT NULL)
+          OR NOT EXISTS (SELECT 1 FROM issue wti WHERE wti.id = atq.issue_id
+              AND issue_wip_category(wti.workspace_id, wti.status) = 'unstarted')
+          -- A run into a capped project is claimed only while this claim holds that
+          -- project's admission lock (wip_unlocked_project_ids lists the capped
+          -- projects it does not hold), and the project has room.
+          OR (NOT @wip_owner_blocked::boolean
+              AND NOT EXISTS (SELECT 1 FROM issue pi
+                  WHERE pi.id = atq.issue_id
+                    AND pi.project_id = ANY(@wip_blocked_project_ids::uuid[]))
+              AND NOT EXISTS (SELECT 1 FROM issue pi
+                  WHERE pi.id = atq.issue_id
+                    AND pi.project_id = ANY(@wip_unlocked_project_ids::uuid[]))))
       -- 0 for a normal claim; 4 (urgent) when the agent is at its cap and only
       -- the reserved urgent slot is left (CHE-5118).
       AND atq.priority >= @min_priority::int
@@ -1211,8 +1259,6 @@ WHERE id = (
                 OR r.visibility = 'private'
             )
             AND r.status = 'online'
-            AND COALESCE(r.last_seen_at, r.updated_at) >=
-                now() - make_interval(secs => @runtime_stale_secs::double precision)
             AND (
                 atq.eligible_at IS NULL
                 OR atq.eligible_at <= now()
@@ -1272,6 +1318,9 @@ WHERE id = (
               WHERE ctd.task_id = atq.id AND ctd.chat_type = 'group'
           )
       ))
+      -- CHE-12916: a daemon holding claims under disk pressure takes chat tasks
+      -- (DM and group) only. Any other task waits in the queue.
+      AND (NOT @hold_non_chat::boolean OR atq.chat_session_id IS NOT NULL)
       -- CHE-11904: when a lab is above its calibrated ceiling, protected classes
       -- (human chat/direct_human, RGS-1 agent_review, need_decision, urgent/incident)
       -- claim ahead of deferrable work.
@@ -1290,7 +1339,9 @@ WHERE id = (
       -- as the row's own so the bound row compares equal to itself.
       AND (
           sqlc.narg('upto_priority')::int IS NULL
-          OR GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 3)) > GREATEST(sqlc.narg('upto_priority')::int, LEAST(sqlc.narg('upto_priority')::int + COALESCE(floor(extract(epoch FROM now() - sqlc.narg('upto_created_at')::timestamptz) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 3))
+          OR ff.rank > bf.rank
+          OR ((bf.rank IS NULL OR ff.rank = bf.rank) AND (
+          GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 3)) > GREATEST(sqlc.narg('upto_priority')::int, LEAST(sqlc.narg('upto_priority')::int + COALESCE(floor(extract(epoch FROM now() - sqlc.narg('upto_created_at')::timestamptz) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 3))
           OR (GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 3)) = GREATEST(sqlc.narg('upto_priority')::int, LEAST(sqlc.narg('upto_priority')::int + COALESCE(floor(extract(epoch FROM now() - sqlc.narg('upto_created_at')::timestamptz) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 3)) AND (
               LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 2) >
               LEAST((CASE sqlc.narg('upto_workflow_step')::text WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - sqlc.narg('upto_created_at')::timestamptz) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 2)
@@ -1299,16 +1350,18 @@ WHERE id = (
                   AND (atq.created_at < sqlc.narg('upto_created_at')::timestamptz
                        OR (atq.created_at = sqlc.narg('upto_created_at')::timestamptz AND atq.id <= sqlc.narg('upto_id')::uuid)))
           ))
+          ))
       )
 -- CHE-9926 priority aging stays capped at 3, below explicit urgent priority 4.
 -- Workflow rank ages at the same rate and caps at close rank 2, so lower-ranked
 -- work eventually joins the same FIFO group. Keep all three orderings and the
 -- claim bound comparison identical.
-    ORDER BY GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 3)) DESC,
+    ORDER BY ff.rank DESC,
+        GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 3)) DESC,
         LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 2) DESC,
         atq.created_at ASC, atq.id ASC
     LIMIT 1
-    FOR UPDATE SKIP LOCKED
+    FOR UPDATE OF atq SKIP LOCKED
 )
 RETURNING *;
 
@@ -1516,8 +1569,6 @@ WHERE id = (
                 )
             )
             AND r.status = 'online'
-            AND COALESCE(r.last_seen_at, r.updated_at) >=
-                now() - make_interval(secs => @runtime_stale_secs::double precision)
             -- CHE-4100: same capability gate as the queued claim. A background
             -- task is never re-delivered to a runtime that no longer advertises
             -- the runner. Keep the literal equal to
@@ -1559,6 +1610,7 @@ WITH candidates AS MATERIALIZED (
       AND atq.status = 'dispatched'
       AND atq.started_at IS NULL
       AND NOT (atq.id = ANY(COALESCE(@exclude_task_ids::uuid[], '{}'::uuid[])))
+      AND (NOT @hold_non_chat::boolean OR atq.chat_session_id IS NOT NULL)
       AND atq.dispatched_at < now() - make_interval(secs => @claim_recovery_secs::double precision)
       AND (atq.prepare_lease_expires_at IS NULL OR atq.prepare_lease_expires_at < now())
       AND (atq.first_dispatched_at IS NULL
@@ -1585,8 +1637,6 @@ WITH candidates AS MATERIALIZED (
                 )
             )
             AND r.status = 'online'
-            AND COALESCE(r.last_seen_at, r.updated_at) >=
-                now() - make_interval(secs => @runtime_stale_secs::double precision)
             -- CHE-4100: same capability gate as the queued claim. A background
             -- task is never re-delivered to a runtime that no longer advertises
             -- the runner. Keep the literal equal to
@@ -1639,6 +1689,7 @@ WITH candidates AS MATERIALIZED (
       AND atq.status = 'dispatched'
       AND atq.started_at IS NULL
       AND NOT (atq.id = ANY(@held_task_ids::uuid[]))
+      AND (NOT @hold_non_chat::boolean OR atq.chat_session_id IS NOT NULL)
       AND (atq.first_dispatched_at IS NULL
            OR atq.first_dispatched_at >= now() - make_interval(secs => @delivery_window_secs::double precision))
       AND EXISTS (
@@ -1662,8 +1713,6 @@ WITH candidates AS MATERIALIZED (
                 )
             )
             AND r.status = 'online'
-            AND COALESCE(r.last_seen_at, r.updated_at) >=
-                now() - make_interval(secs => @runtime_stale_secs::double precision)
       )
     ORDER BY atq.priority DESC, atq.dispatched_at ASC
     LIMIT @max_tasks::int
@@ -1703,11 +1752,7 @@ WHERE status = 'dispatched'
   -- A scalar subquery, unlike EXISTS, cannot become a hashed SubPlan, so
   -- generic plans also look the runtime up by primary key.
   AND COALESCE((
-    SELECT (
-        r.status = 'online'
-        AND COALESCE(r.last_seen_at, r.updated_at) >=
-            now() - make_interval(secs => @runtime_stale_secs::double precision)
-      )
+    SELECT r.status = 'online'
       OR COALESCE(r.last_seen_at, r.updated_at) <
          now() - make_interval(secs => @runtime_reconnect_grace_secs::double precision)
     FROM agent_runtime r
@@ -2118,15 +2163,19 @@ RETURNING *;
 --   * Dispatched: `prepare_lease_expires_at` is refreshed every 15s by the
 --     daemon between claim and StartTask (see startTaskPrepareLeaseExtender).
 --     A live lease excludes the row. An expired lease may fail immediately on
---     a healthy runtime, but a disconnected runtime gets the same reconnect
+--     an online runtime, but a disconnected runtime gets the same reconnect
 --     grace as a running task.
 --
 --   * Running: no per-task lease is renewed once StartTask fires, so we key
---     off the daemon-wide heartbeat instead — `agent_runtime.last_seen_at`,
---     which the daemon bumps every ~15s while it is up. A running task is not
---     killed until that heartbeat has been absent for the full reconnect
---     grace, even when its own wall-clock timeout elapsed earlier. This keeps
+--     off the runtime instead. An online runtime is alive; an offline one is
+--     given the full reconnect grace counted from `agent_runtime.last_seen_at`,
+--     which every offline transition stamps with the last moment the runtime
+--     was known alive. A running task is not killed until that grace has
+--     elapsed, even when its own wall-clock timeout elapsed earlier. This keeps
 --     healthy multi-hour work alive through a network partition.
+--
+-- Liveness is agent_runtime.status, never heartbeat age: last_seen_at is not
+-- a heartbeat clock for online rows (MUL-10946).
 --
 -- The daemon-dead case is recovered immediately when that daemon restarts via
 -- RecoverOrphanedTasksForRuntime. Until then, this query and
@@ -2157,11 +2206,7 @@ WHERE (
     AND dispatched_at < now() - make_interval(secs => @dispatch_timeout_secs::double precision)
     AND (prepare_lease_expires_at IS NULL OR prepare_lease_expires_at < now())
     AND COALESCE((
-      SELECT (
-          r.status = 'online'
-          AND COALESCE(r.last_seen_at, r.updated_at) >=
-              now() - make_interval(secs => @runtime_stale_secs::double precision)
-        )
+      SELECT r.status = 'online'
         OR COALESCE(r.last_seen_at, r.updated_at) <
            now() - make_interval(secs => @runtime_reconnect_grace_secs::double precision)
       FROM agent_runtime r
@@ -2172,7 +2217,8 @@ WHERE (
     status = 'running'
     AND started_at < now() - make_interval(secs => @running_timeout_secs::double precision)
     AND NOT COALESCE((
-      SELECT COALESCE(r.last_seen_at, r.updated_at) >=
+      SELECT r.status = 'online'
+           OR COALESCE(r.last_seen_at, r.updated_at) >=
              now() - make_interval(secs => @runtime_reconnect_grace_secs::double precision)
       FROM agent_runtime r
       WHERE r.id = agent_task_queue.runtime_id
@@ -2181,10 +2227,11 @@ WHERE (
 RETURNING *;
 
 -- name: ExpireStaleQueuedTasks :many
--- Expire queued work only when both the task's waiting age and the runtime's
--- heartbeat age exceed reconnect grace. Busy but heartbeating runtimes keep their
--- queues regardless of length. Read heartbeat age directly so a stale online
--- status cannot strand tasks. Missing runtime references are handled defensively.
+-- Expire queued work only when the task has waited beyond reconnect grace AND
+-- its runtime has been offline for longer than that grace (last_seen_at on an
+-- offline row is the last moment it was known alive). Online runtimes keep
+-- their queues regardless of length. Missing runtime references are handled
+-- defensively.
 --
 -- runtime_offline retries have a separate reconnect expiry policy and are exempt.
 -- Select bounded victims with SKIP LOCKED, then re-check status and liveness in
@@ -2201,6 +2248,7 @@ WITH victims AS (
           OR EXISTS (
               SELECT 1 FROM agent_runtime r
               WHERE r.id = agent_task_queue.runtime_id
+                AND r.status <> 'online'
                 AND COALESCE(r.last_seen_at, r.updated_at) <
                     now() - make_interval(secs => @reconnect_grace_secs::double precision)
           )
@@ -2230,6 +2278,7 @@ WHERE t.id = v.id
       OR EXISTS (
           SELECT 1 FROM agent_runtime r
           WHERE r.id = t.runtime_id
+            AND r.status <> 'online'
             AND COALESCE(r.last_seen_at, r.updated_at) <
                 now() - make_interval(secs => @reconnect_grace_secs::double precision)
       )
@@ -2310,8 +2359,6 @@ WITH victims AS (
           SELECT 1 FROM agent_runtime runtime
           WHERE runtime.id = retry.runtime_id
             AND runtime.status = 'online'
-            AND COALESCE(runtime.last_seen_at, runtime.updated_at) >=
-                now() - make_interval(secs => @runtime_stale_secs::double precision)
       )
     ORDER BY retry.fire_at, retry.created_at
     LIMIT @max_per_tick::int
@@ -2337,8 +2384,6 @@ WHERE retry.id = victims.id
       SELECT 1 FROM agent_runtime runtime
       WHERE runtime.id = retry.runtime_id
         AND runtime.status = 'online'
-        AND COALESCE(runtime.last_seen_at, runtime.updated_at) >=
-            now() - make_interval(secs => @runtime_stale_secs::double precision)
   )
 RETURNING retry.*;
 
@@ -3780,6 +3825,7 @@ ORDER BY priority DESC, created_at ASC;
 -- runtime is busy on a long-running task. Backed by the partial index
 -- idx_agent_task_queue_claim_candidates so the warm path is cheap.
 SELECT atq.* FROM agent_task_queue atq
+CROSS JOIN LATERAL (SELECT wip_finish_first_rank(atq) AS rank) ff
 WHERE atq.runtime_id = @runtime_id
   AND atq.status = 'queued'
   AND NOT (COALESCE(atq.context, '{}'::jsonb) ? 'provider_hold')
@@ -3812,7 +3858,8 @@ WHERE atq.runtime_id = @runtime_id
             OR r.visibility = 'private'
         )
   )
-ORDER BY GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 3)) DESC,
+ORDER BY ff.rank DESC,
+    GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 3)) DESC,
     LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 2) DESC,
     atq.created_at ASC, atq.id ASC;
 
@@ -3889,8 +3936,6 @@ WITH due AS (
         SELECT 1 FROM agent_runtime r
         WHERE r.id = t.runtime_id
           AND r.status = 'online'
-          AND COALESCE(r.last_seen_at, r.updated_at) >=
-              now() - make_interval(secs => @runtime_stale_secs::double precision)
       )
       AND NOT EXISTS (
         SELECT 1 FROM agent_task_queue occupant
@@ -3921,6 +3966,7 @@ RETURNING *;
 -- runtimes' rows into one priority/FIFO order is not). The per-machine
 -- candidate set is small, so this is cheap in practice.
 SELECT atq.* FROM agent_task_queue atq
+CROSS JOIN LATERAL (SELECT wip_finish_first_rank(atq) AS rank) ff
 WHERE atq.runtime_id = ANY(@runtime_ids::uuid[])
   AND atq.status = 'queued'
   AND NOT (COALESCE(atq.context, '{}'::jsonb) ? 'provider_hold')
@@ -3953,14 +3999,15 @@ WHERE atq.runtime_id = ANY(@runtime_ids::uuid[])
             OR r.visibility = 'private'
         )
   )
-ORDER BY GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 3)) DESC,
+ORDER BY ff.rank DESC,
+    GREATEST(atq.priority, LEAST(atq.priority + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 3)) DESC,
     LEAST((CASE atq.workflow_step WHEN 'approved' THEN 2 WHEN 'agent_accepted' THEN 2 WHEN 'agent_review' THEN 1 ELSE 0 END) + COALESCE(floor(extract(epoch FROM now() - atq.created_at) / NULLIF(@aging_step_secs::double precision, 0))::int, 0), 2) DESC,
     atq.created_at ASC, atq.id ASC;
 
 -- name: NextDeferredTaskFireAtForRuntimes :one
 -- Returns the next future deferred task for a daemon's authorized runtime set,
 -- or an eligible task that crossed fire_at during this claim. Overdue tasks
--- whose runtime is offline/stale or that are blocked by an existing issue+agent
+-- whose runtime is offline or that are blocked by an existing issue+agent
 -- occupant are omitted so they cannot cause a tight poll loop. Keep both fences
 -- in sync with PromoteDueDeferredTasksForRuntimes: a task that cannot be
 -- promoted must not advertise an immediate follow-up claim. The response
@@ -3977,8 +4024,6 @@ FROM (
         SELECT 1 FROM agent_runtime r
         WHERE r.id = t.runtime_id
           AND r.status = 'online'
-          AND COALESCE(r.last_seen_at, r.updated_at) >=
-              now() - make_interval(secs => @runtime_stale_secs::double precision)
       )
       AND (
         t.fire_at > now()
@@ -4012,8 +4057,6 @@ FROM (
             AND (pw.scheduling_paused_at IS NOT NULL OR pw.settings->>'load_smoothing_ceiling_enabled' = 'false')
       )
       AND r.status = 'online'
-      AND COALESCE(r.last_seen_at, r.updated_at) >=
-          now() - make_interval(secs => @runtime_stale_secs::double precision)
 ) next_candidates;
 
 -- name: PromoteDueDeferredTasksForRuntimes :many
@@ -4036,8 +4079,6 @@ WITH due AS (
         SELECT 1 FROM agent_runtime r
         WHERE r.id = t.runtime_id
           AND r.status = 'online'
-          AND COALESCE(r.last_seen_at, r.updated_at) >=
-              now() - make_interval(secs => @runtime_stale_secs::double precision)
       )
       AND NOT EXISTS (
         SELECT 1 FROM agent_task_queue occupant

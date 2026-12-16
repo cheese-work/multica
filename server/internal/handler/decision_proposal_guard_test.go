@@ -154,3 +154,20 @@ func TestProposalAskedAgainInAnotherLaneWhileOpenIsRefused(test *testing.T) {
 		test.Fatalf("body = %s", text)
 	}
 }
+
+// CHE-13224: a proposal opened before the ask format changed keeps its old ask text and ask identity. The refusal of
+// an identical proposal in another lane reads the stored action type, version and parameters, so it still holds.
+func TestProposalAskedAgainInAnotherLaneBeforeTheAskFormatChangedIsRefused(test *testing.T) {
+	fixture := newProposalFixture(test)
+	body := fixture.proposal(test)
+	first := fixture.propose(test, body, http.StatusCreated)
+	dbfx.Exec(test, `UPDATE chat_session SET status = 'archived' WHERE id = $1`, first.ChatSessionID)
+	dbfx.Exec(test, `UPDATE decision_request SET proposal_fingerprint = 'p1:other-lane', ask = 'legacy ask with its parameters', ask_identity = 'legacy-ask-identity' WHERE id = $1`, first.ID)
+	if text := testutil.Call(test, testHandler.ProposeDecisionAction, fixture.proposeRequest(body)).Want(http.StatusConflict).Text(); !strings.Contains(text, "already asked") {
+		test.Fatalf("body = %s", text)
+	}
+	// Other parameters are another proposal and still open.
+	other := fixture.proposal(test)
+	other["issue_id"] = body["issue_id"]
+	testutil.Call(test, testHandler.ProposeDecisionAction, fixture.proposeRequest(other)).Want(http.StatusCreated)
+}

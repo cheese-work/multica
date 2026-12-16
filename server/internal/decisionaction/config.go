@@ -56,7 +56,7 @@ var configFields = []string{
 	// Dedicated identities (CHE-4462 E0a): none is a settings key, so the generic
 	// patch still refuses routing_agent and delegated_governed_writes.
 	"workspace.routing_agent", "workspace.delegated_writes", "agent.skills",
-	ConfigBatchDeleteField, AgentSkillsTrimBatchField,
+	ConfigBatchDeleteField, AgentSkillsTrimBatchField, ConfigBatchWriteField,
 }
 
 // SettingsField is the field a workspace settings patch writes.
@@ -64,6 +64,9 @@ const SettingsField = "workspace.settings"
 
 // ConfigBatchDeleteField is the config-change field name for ConfigBatchDelete.
 const ConfigBatchDeleteField = "config.batch_delete"
+
+// ConfigBatchWriteField is the config-change field name for ConfigBatchWrite.
+const ConfigBatchWriteField = "config.batch_write"
 
 // AgentSkillsTrimBatchField is the config-change field name for AgentSkillsTrimBatch.
 const AgentSkillsTrimBatchField = "agent.skills_trim_batch"
@@ -74,7 +77,7 @@ const AgentSkillsTrimBatchField = "agent.skills_trim_batch"
 // any key not yet written stay out.
 var settingsKeys = []string{
 	"compact_prompt", "auto_compact", "idle_started_guard", "step_watchdog", "wakeups_paused",
-	"github_auto_link_prs_enabled", "github_pr_sidebar_enabled", "co_authored_by_enabled", "commit_author_app",
+	"github_auto_link_prs_enabled", "github_pr_sidebar_enabled", "co_authored_by_enabled", "claude_strip_attribution", "commit_author_app",
 	"load_smoothing_ceiling_enabled",
 	"github_wake_on_pr_merge", "github_wake_on_ci_failure", "github_wake_on_ci_success", "github_wake_on_pr_attention",
 	"pr_event_capture", "system_wakeup_child_done", "system_wakeup_child_done_instruction",

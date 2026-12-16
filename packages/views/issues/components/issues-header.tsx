@@ -33,6 +33,7 @@ import {
   User,
   UserMinus,
   UserPen,
+  Users,
   Waves,
 } from "@multica/ui/icons";
 import { Button } from "@multica/ui/components/ui/button";
@@ -134,6 +135,7 @@ import {
   type AdvancedFilterGroup,
 } from "@multica/core/issues/stores/filter-tree";
 import { actorFilterKey, type IssueViewBaseline } from "@multica/core/issue-views/baseline";
+import type { WorkspaceIssueActorKind } from "@multica/core/issues/surface/scope";
 import { dateOnlyToLocalDate, formatDateOnly, toDateOnly } from "@multica/core/issues/date";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@multica/ui/components/ui/tooltip";
 import { useT } from "../../i18n";
@@ -161,8 +163,11 @@ type LocalDateRange = {
 
 // Helpers
 
+const ASSIGNEE_TYPE_OPTIONS: WorkspaceIssueActorKind[] = ["all", "members", "agents"];
+
 function getActiveFilterCount(
   state: {
+    assigneeTypeFilter?: WorkspaceIssueActorKind;
     statusFilters: string[];
     priorityFilters: string[];
     assigneeFilters: ActorFilterValue[];
@@ -181,6 +186,7 @@ function getActiveFilterCount(
     dateFilter?: IssueDateFilter | null;
     agentRunningFilter?: boolean;
     agentIdleFilter?: boolean;
+    wipOwnerFilter?: string | null;
     unreadFilter?: boolean;
   },
   // Inside a saved view only the user's additions on top of the view's own
@@ -194,6 +200,13 @@ function getActiveFilterCount(
     baseline && baseline.negated.has(dimension) === negated.has(dimension) ? fixed : undefined;
   const delta = (values: string[], fixed?: Set<string>) =>
     fixed ? values.filter((v) => !fixed.has(v)).length : values.length;
+  if (
+    state.assigneeTypeFilter &&
+    state.assigneeTypeFilter !== "all" &&
+    state.assigneeTypeFilter !== (baseline?.assigneeType ?? "all")
+  ) {
+    count++;
+  }
   if (delta(state.statusFilters, fixedFor("status", baseline?.status)) > 0) count++;
   if (delta(state.priorityFilters, fixedFor("priority", baseline?.priority)) > 0) count++;
   const assigneeFixed = fixedFor("assignee", baseline?.assignee);
@@ -231,6 +244,7 @@ function getActiveFilterCount(
   if (state.dateFilter && !sameIssueDateFilter(state.dateFilter, baseline?.date ?? null)) count++;
   if (state.agentRunningFilter && !baseline?.agentRunning) count++;
   if (state.agentIdleFilter && !baseline?.agentIdle) count++;
+  if (state.wipOwnerFilter) count++;
   if (state.unreadFilter && !baseline?.unread) count++;
   return count;
 }
@@ -734,6 +748,54 @@ function WorkflowSubContent({
   );
 }
 
+// WIP owner sub-menu content (CHE-12945): the issues holding one agent's WIP
+// slots. A single choice; picking the checked agent clears it. The server
+// answers the filter, since the slots live there.
+function WipOwnerSubContent({
+  wsId,
+  selected,
+  onSelect,
+}: {
+  wsId: string;
+  selected: string | null;
+  onSelect: (agentId: string | null) => void;
+}) {
+  const { t } = useT("issues");
+  const { data: agents = [] } = useQuery(agentListOptions(wsId));
+  const owners = agents.filter((agent) => !agent.archived_at);
+  return (
+    <div className="p-1">
+      <DropdownMenuCheckboxItem
+        checked={selected === null}
+        onCheckedChange={() => onSelect(null)}
+        className={FILTER_ITEM_CLASS}
+      >
+        <HoverCheck checked={selected === null} />
+        {t(($) => $.wip.filter_clear)}
+      </DropdownMenuCheckboxItem>
+      {owners.map((agent) => {
+        const checked = selected === agent.id;
+        return (
+          <DropdownMenuCheckboxItem
+            key={agent.id}
+            checked={checked}
+            onCheckedChange={() => onSelect(checked ? null : agent.id)}
+            className={FILTER_ITEM_CLASS}
+          >
+            <HoverCheck checked={checked} />
+            <span className="min-w-0 flex-1 truncate">{agent.name}</span>
+            {agent.wip?.enabled ? (
+              <span className="text-caption tabular-nums text-muted-foreground">
+                {agent.wip.count}/{agent.wip.limit}
+              </span>
+            ) : null}
+          </DropdownMenuCheckboxItem>
+        );
+      })}
+    </div>
+  );
+}
+
 // Label sub-menu content
 
 export function LabelSubContent({
@@ -1084,6 +1146,7 @@ export function IssueFilterMenu({
   viewBaseline,
   leadingSections,
   align = "end",
+  showAssigneeType = false,
   showRelation = true,
   hiddenFields,
   modifiedKeys,
@@ -1094,6 +1157,9 @@ export function IssueFilterMenu({
   /** Rendered above the filter dimensions, e.g. the surface's scope axis. */
   leadingSections?: React.ReactNode;
   tooltip?: string;
+  /** Offer "assignee type" (members / agents). Shown on workspace and project
+   *  surfaces; hidden on "my" and actor-scoped surfaces. */
+  showAssigneeType?: boolean;
   /** Offer "relation to me". A surface already scoped to me hides it. */
   showRelation?: boolean;
   /** Fields the scope already fixes, left out of search and advanced mode. */
@@ -1125,6 +1191,7 @@ export function IssueFilterMenu({
   const { t } = useT("issues");
   const triggerRef = useRef<HTMLElement>(null);
   const [frozenAnchor, setFrozenAnchor] = useState<{ getBoundingClientRect: () => DOMRect } | null>(null);
+  const assigneeTypeFilter = useViewStore((s) => s.assigneeTypeFilter);
   const statusFilters = useViewStore((s) => s.statusFilters);
   const priorityFilters = useViewStore((s) => s.priorityFilters);
   const assigneeFilters = useViewStore((s) => s.assigneeFilters);
@@ -1142,6 +1209,7 @@ export function IssueFilterMenu({
   const propertyFilters = useViewStore((s) => s.propertyFilters);
   const agentRunningFilter = useViewStore((s) => s.agentRunningFilter);
   const agentIdleFilter = useViewStore((s) => s.agentIdleFilter);
+  const wipOwnerFilter = useViewStore((s) => s.wipOwnerFilter);
   const unreadFilter = useViewStore((s) => s.unreadFilter);
   const viewStoreApi = useViewStoreApi();
   const act = viewStoreApi.getState();
@@ -1190,6 +1258,7 @@ export function IssueFilterMenu({
   const hasActiveFilters =
     getActiveFilterCount(
       {
+        assigneeTypeFilter: showAssigneeType ? assigneeTypeFilter : "all",
         statusFilters,
         priorityFilters,
         propertyFilters: effectivePropertyFilters,
@@ -1208,6 +1277,7 @@ export function IssueFilterMenu({
         dateFilter: showDateFilter ? dateFilter : null,
         agentRunningFilter,
         agentIdleFilter,
+        wipOwnerFilter,
         unreadFilter,
       },
       viewBaseline,
@@ -1215,7 +1285,11 @@ export function IssueFilterMenu({
   const fixedTitle = viewBaseline ? t(($) => $.filters.in_view) : undefined;
   const relationsFixed = (viewBaseline?.relation.size ?? 0) > 0;
   const { chips: allChips } = useFilterChips(showDateFilter ? dateFilter : null, onDateFilterChange, viewBaseline);
-  const chips = showRelation ? allChips : allChips.filter((chip) => chip.key !== "relation");
+  const chips = allChips.filter(
+    (chip) =>
+      (showRelation || chip.key !== "relation") &&
+      (showAssigneeType || chip.key !== "assigneeType"),
+  );
   const chipByKey = new Map(chips.map((chip) => [chip.key, chip]));
   const triggerValue = (key: string) => (
     <FilterTriggerValue chip={chipByKey.get(key)} modified={modifiedKeys?.has(key)} />
@@ -1224,6 +1298,7 @@ export function IssueFilterMenu({
   const currentActiveKeys = () => {
     const keys = new Set(chipByKey.keys());
     if (workflowFilters.length > 0) keys.add("workflow");
+    if (wipOwnerFilter) keys.add("wipOwner");
     return keys;
   };
   const [activeAtOpen, setActiveAtOpen] = useState<ReadonlySet<string> | null>(null);
@@ -1251,12 +1326,16 @@ export function IssueFilterMenu({
   const inPass = (key: string, pass: "active" | "rest") =>
     activeKeys.has(key) === (pass === "active");
   const sectionLabel = (key: string) =>
-    key === "date"
+    key === "assigneeType"
+      ? `${t(($) => $.save_view.scope_label_workspace)} ${t(($) => $.save_view.variant_all)} ${t(($) => $.save_view.variant_members)} ${t(($) => $.save_view.variant_agents)}`
+      : key === "date"
       ? t(($) => $.filters.section_date)
       : key === "agentRunning"
         ? `${t(($) => $.filters.section_agent_status)} ${t(($) => $.filters.agent_status_running)} ${t(($) => $.filters.agent_status_idle)}`
         : key === "workflow"
           ? t(($) => $.filters.section_workflow)
+          : key === "wipOwner"
+            ? t(($) => $.wip.filter_label)
           : key === "unread"
             ? `${t(($) => $.filters.section_read_state)} ${t(($) => $.filters.read_state_unread)}`
             : key.startsWith("property:")
@@ -1267,6 +1346,35 @@ export function IssueFilterMenu({
       pass === "search" ? matchesFilterQuery(sectionLabel(key), query) : inPass(key, pass);
     return (
           <>
+            {/* Assignee type */}
+            {showAssigneeType && show("assigneeType") && (
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>
+                <Users className="size-3.5" />
+                <span className="flex-1">{t(($) => $.save_view.scope_label_workspace)}</span>
+                {triggerValue("assigneeType")}
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="w-auto min-w-44">
+                <DropdownMenuRadioGroup
+                  value={assigneeTypeFilter}
+                  onValueChange={(next) => act.setAssigneeTypeFilter(next as WorkspaceIssueActorKind)}
+                >
+                  {ASSIGNEE_TYPE_OPTIONS.map((value) => (
+                    <DropdownMenuRadioItem
+                      key={value}
+                      value={value}
+                      closeOnClick={false}
+                      disabled={viewBaseline !== undefined && viewBaseline.assigneeType !== "all"}
+                      title={viewBaseline !== undefined && viewBaseline.assigneeType !== "all" ? fixedTitle : undefined}
+                    >
+                      {t(($) => $.save_view[value === "all" ? "variant_all" : value === "members" ? "variant_members" : "variant_agents"])}
+                    </DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            )}
+
             {/* Status */}
             {show("status") && (
             <DropdownMenuSub
@@ -1612,6 +1720,26 @@ export function IssueFilterMenu({
             </DropdownMenuSub>
             )}
 
+            {/* WIP owner (CHE-12945) — the issues holding one agent's WIP slots */}
+            {show("wipOwner") && (
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>
+                <Bot className="size-3.5" />
+                <span className="flex-1">{t(($) => $.wip.filter_label)}</span>
+                {wipOwnerFilter && (
+                  <span className="text-caption text-primary font-medium">1</span>
+                )}
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="w-auto min-w-52 p-0">
+                <WipOwnerSubContent
+                  wsId={wsId}
+                  selected={wipOwnerFilter}
+                  onSelect={act.setWipOwnerFilter}
+                />
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            )}
+
             {/* Label */}
             {show("label") && (
             <DropdownMenuSub
@@ -1735,6 +1863,7 @@ export function IssueFilterMenu({
     return viewBaseline[field].has(value);
   };
   const sectionKeys = [
+    ...(showAssigneeType ? ["assigneeType"] : []),
     ...searchFields.filter((field) => field !== "relation" || showRelation),
     "agentRunning",
     "unread",
@@ -1832,6 +1961,8 @@ export function IssueFilterMenu({
               // Inside a saved view, reset returns to the view's own
               // conditions, never to nothing.
               act.resetFiltersTo(viewBaseline.raw);
+              // A saved view never pins a WIP owner, so reset drops it too.
+              act.setWipOwnerFilter(null);
             } else {
               act.clearFilters();
             }
@@ -2001,6 +2132,7 @@ export function IssueDisplayControls({
   const negatedFilters = useViewStore((s) => s.negatedFilters);
   const agentRunningFilter = useViewStore((s) => s.agentRunningFilter);
   const agentIdleFilter = useViewStore((s) => s.agentIdleFilter);
+  const wipOwnerFilter = useViewStore((s) => s.wipOwnerFilter);
   const unreadFilter = useViewStore((s) => s.unreadFilter);
   const cardPropertyIds = useViewStore((s) => s.cardPropertyIds);
   const sortBy = useViewStore((s) => s.sortBy);
@@ -2085,6 +2217,7 @@ export function IssueDisplayControls({
       dateFilter: showDateFilter ? dateFilter : null,
       agentRunningFilter,
       agentIdleFilter,
+      wipOwnerFilter,
       unreadFilter,
     },
     viewBaseline,

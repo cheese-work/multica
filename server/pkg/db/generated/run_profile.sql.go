@@ -11,6 +11,28 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const deleteProtectedPathPolicy = `-- name: DeleteProtectedPathPolicy :one
+DELETE FROM protected_path_policy WHERE workspace_id = $1 AND name = $2 RETURNING workspace_id, name, patterns, updated_by_member_id, updated_at
+`
+
+type DeleteProtectedPathPolicyParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	Name        string      `json:"name"`
+}
+
+func (q *Queries) DeleteProtectedPathPolicy(ctx context.Context, arg DeleteProtectedPathPolicyParams) (ProtectedPathPolicy, error) {
+	row := q.db.QueryRow(ctx, deleteProtectedPathPolicy, arg.WorkspaceID, arg.Name)
+	var i ProtectedPathPolicy
+	err := row.Scan(
+		&i.WorkspaceID,
+		&i.Name,
+		&i.Patterns,
+		&i.UpdatedByMemberID,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getProtectedPathPolicy = `-- name: GetProtectedPathPolicy :one
 SELECT workspace_id, name, patterns, updated_by_member_id, updated_at FROM protected_path_policy WHERE workspace_id = $1 AND name = $2
 `
@@ -34,8 +56,8 @@ func (q *Queries) GetProtectedPathPolicy(ctx context.Context, arg GetProtectedPa
 }
 
 const listActiveRunCapabilityGrants = `-- name: ListActiveRunCapabilityGrants :many
-SELECT id, workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, revoked_at, pinned_base_sha, pinned_head_sha FROM run_capability_grant
-WHERE workspace_id = $1 AND issue_id = $2 AND revoked_at IS NULL AND expires_at > now()
+SELECT id, workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, revoked_at, pinned_base_sha, pinned_head_sha, pinned_branch, pinned_paths, pinned_repo_id, workflows_token_claimed_at, workflows_token_push_sha256, workflows_token_minted_at FROM run_capability_grant
+WHERE workspace_id = $1 AND issue_id = $2 AND revoked_at IS NULL AND expires_at > now() AND pinned_branch IS NULL
 ORDER BY created_at
 `
 
@@ -44,6 +66,7 @@ type ListActiveRunCapabilityGrantsParams struct {
 	IssueID     pgtype.UUID `json:"issue_id"`
 }
 
+// A protected-path exception (pinned_branch set) is read by the push broker only; it never elevates a run.
 func (q *Queries) ListActiveRunCapabilityGrants(ctx context.Context, arg ListActiveRunCapabilityGrantsParams) ([]RunCapabilityGrant, error) {
 	rows, err := q.db.Query(ctx, listActiveRunCapabilityGrants, arg.WorkspaceID, arg.IssueID)
 	if err != nil {
@@ -65,6 +88,42 @@ func (q *Queries) ListActiveRunCapabilityGrants(ctx context.Context, arg ListAct
 			&i.RevokedAt,
 			&i.PinnedBaseSha,
 			&i.PinnedHeadSha,
+			&i.PinnedBranch,
+			&i.PinnedPaths,
+			&i.PinnedRepoID,
+			&i.WorkflowsTokenClaimedAt,
+			&i.WorkflowsTokenPushSha256,
+			&i.WorkflowsTokenMintedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProtectedPathPolicies = `-- name: ListProtectedPathPolicies :many
+SELECT workspace_id, name, patterns, updated_by_member_id, updated_at FROM protected_path_policy WHERE workspace_id = $1 ORDER BY name
+`
+
+func (q *Queries) ListProtectedPathPolicies(ctx context.Context, workspaceID pgtype.UUID) ([]ProtectedPathPolicy, error) {
+	rows, err := q.db.Query(ctx, listProtectedPathPolicies, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ProtectedPathPolicy{}
+	for rows.Next() {
+		var i ProtectedPathPolicy
+		if err := rows.Scan(
+			&i.WorkspaceID,
+			&i.Name,
+			&i.Patterns,
+			&i.UpdatedByMemberID,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}

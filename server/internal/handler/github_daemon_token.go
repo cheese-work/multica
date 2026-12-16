@@ -14,11 +14,13 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/multica-ai/multica/server/internal/cibroker/mint"
+	"github.com/multica-ai/multica/server/internal/integrations/ghsnapshot"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
 	"github.com/multica-ai/multica/server/internal/middleware"
 	"github.com/multica-ai/multica/server/internal/util"
@@ -31,6 +33,13 @@ type daemonGitHubTokenRequest struct {
 	RepositoryID  int64             `json:"repo_id"`
 	Permissions   map[string]string `json:"permissions"`
 	DaemonSandbox json.RawMessage   `json:"daemon_sandbox"`
+	// ExceptionID and Branch bind a workflows:write token to one protected-path
+	// exception (CHE-13226). Both are empty on every other request.
+	// HeadSHA and Paths name the push the token is for.
+	ExceptionID string   `json:"exception_id,omitempty"`
+	Branch      string   `json:"branch,omitempty"`
+	HeadSHA     string   `json:"head_sha,omitempty"`
+	Paths       []string `json:"paths,omitempty"`
 }
 
 type daemonGitHubToken struct {
@@ -45,6 +54,107 @@ type daemonGitHubTokenMinter interface {
 }
 
 type githubAppDaemonTokenMinter struct{}
+
+// githubTokenAdmitter gates the installation tokens handed to agent runs on
+// the shared App quota (ghsnapshot.Client). It is the one place the push
+// broker, the gh read shim and the read proxy all pass through to get a token.
+type githubTokenAdmitter interface {
+	AdmitBrokerToken(ctx context.Context, installationID int64, kind ghsnapshot.BrokerTokenKind) error
+}
+
+func (h *Handler) githubTokenAdmission() githubTokenAdmitter {
+	if h.githubTokenAdmitter != nil {
+		return h.githubTokenAdmitter
+	}
+	if h.PRRefresh != nil {
+		if c := h.PRRefresh.Client(); c != nil {
+			return c
+		}
+	}
+	return nil
+}
+
+// daemonGitHubTokenKind classifies a token request by its permissions. Only
+// the read-only set is ever shed. A token that can write is never shed, and
+// neither is the metadata-only identity probe: the run's broker mints it at
+// start-up and closes without it, which would cost the run its pushes.
+func daemonGitHubTokenKind(permissions map[string]string) ghsnapshot.BrokerTokenKind {
+	for _, level := range permissions {
+		if level != "read" {
+			return ghsnapshot.BrokerTokenWrite
+		}
+	}
+	if len(permissions) == 1 && permissions["metadata"] == "read" {
+		return ghsnapshot.BrokerTokenIdentity
+	}
+	return ghsnapshot.BrokerTokenRead
+}
+
+// admitDaemonGitHubToken asks the quota gate about one installation. It
+// returns the wait and true when a read token must be refused; any other
+// answer admits, so a quota-read problem never blocks a run.
+func admitDaemonGitHubToken(ctx context.Context, admitter githubTokenAdmitter, installationID int64, permissions map[string]string) (time.Duration, bool) {
+	if admitter == nil {
+		return 0, false
+	}
+	var rl *ghsnapshot.RateLimitError
+	if err := admitter.AdmitBrokerToken(ctx, installationID, daemonGitHubTokenKind(permissions)); errors.As(err, &rl) && rl.Shed {
+		return rl.RetryAfter, true
+	}
+	return 0, false
+}
+
+type daemonTokenMintResult struct {
+	token  daemonGitHubToken
+	minted bool
+	// installationID is the installation that minted token.
+	installationID int64
+	skipped        int
+	attempts       []installationMintAttempt
+	// shedWait is the longest wait among installations whose quota gate
+	// refused the token; no mint was attempted for them.
+	shedWait time.Duration
+}
+
+// mintDaemonGitHubToken tries each allowed installation in turn. An
+// installation below its quota floor is skipped for a read token without
+// calling GitHub.
+func (h *Handler) mintDaemonGitHubToken(ctx context.Context, installations []db.GithubInstallation, configuredRepos []string, repoID int64, permissions map[string]string) daemonTokenMintResult {
+	minter := h.githubDaemonTokenMinter
+	if minter == nil {
+		minter = githubAppDaemonTokenMinter{}
+	}
+	admitter := h.githubTokenAdmission()
+	res := daemonTokenMintResult{attempts: make([]installationMintAttempt, 0, len(installations))}
+	for _, installation := range installations {
+		if !workspaceHasGitHubOwner(configuredRepos, installation.AccountLogin) || !h.githubInstallationAllowed(installation) {
+			res.skipped++
+			continue
+		}
+		if wait, shed := admitDaemonGitHubToken(ctx, admitter, installation.InstallationID, permissions); shed {
+			res.shedWait = max(res.shedWait, wait)
+			continue
+		}
+		candidate, mintErr := minter.Mint(ctx, installation.InstallationID, repoID, mint.Permissions(permissions), configuredRepos)
+		if mintErr == nil {
+			res.token, res.minted, res.installationID = candidate, true, installation.InstallationID
+			return res
+		}
+		res.attempts = append(res.attempts, installationMintAttempt{
+			installationID: installation.InstallationID,
+			err:            classifyDaemonMintError(mintErr),
+		})
+	}
+	return res
+}
+
+// writeDaemonTokenShed answers a refused read token: 429 with Retry-After, so
+// the broker can pass the throttle on to the read shim.
+func writeDaemonTokenShed(w http.ResponseWriter, wait time.Duration) {
+	seconds := int(wait.Seconds() + 0.999)
+	w.Header().Set("Retry-After", strconv.Itoa(seconds))
+	writeError(w, http.StatusTooManyRequests, fmt.Sprintf("GitHub App quota is below the write-headroom floor; read tokens resume in about %ds. Push and PR writes are not affected.", seconds))
+}
 
 const (
 	mintStageNewMinter         = "new_minter"
@@ -324,7 +434,18 @@ func (h *Handler) RequestDaemonGitHubToken(w http.ResponseWriter, r *http.Reques
 		refuse("task id does not match the route; retry using the routed task id")
 		return
 	}
-	if repoID <= 0 || !daemonGitHubTokenPermissionsAllowed(req.Permissions) {
+	// workflows:write is never part of the plain read or push sets: only the
+	// exact exception-bound set passes here, and only with an exception named.
+	workflowsToken := daemonWorkflowsPermissions(req.Permissions)
+	if requestsWorkflows(req.Permissions) && !(workflowsToken && req.ExceptionID != "" && req.Branch != "" && req.HeadSHA != "" && len(req.Paths) > 0) {
+		refuse("workflows:write is minted only as contents:write plus workflows:write for a named, live protected-path exception; request that exact set with exception_id, branch, head_sha and paths")
+		return
+	}
+	if !workflowsToken && (req.ExceptionID != "" || req.Branch != "" || req.HeadSHA != "" || len(req.Paths) > 0) {
+		refuse("exception_id, branch, head_sha and paths apply only to a workflows token request")
+		return
+	}
+	if repoID <= 0 || !(workflowsToken || daemonGitHubTokenPermissionsAllowed(req.Permissions)) {
 		refuse("repository id or permissions are outside the supported read/push scope; request a configured repository and a permission subset")
 		return
 	}
@@ -379,29 +500,27 @@ func (h *Handler) RequestDaemonGitHubToken(w http.ResponseWriter, r *http.Reques
 		refuse("workspace GitHub installation is unavailable; retry after installation state is restored")
 		return
 	}
-	minter := h.githubDaemonTokenMinter
-	if minter == nil {
-		minter = githubAppDaemonTokenMinter{}
+	// One workflows token per exception: the claim holds from here until a token
+	// exists, and is given back when none does.
+	var workflowsGrant db.RunCapabilityGrant
+	workflowsMinted := false
+	if workflowsToken {
+		var ok bool
+		if workflowsGrant, ok = h.consumeWorkflowsToken(w, r, task, workspace, req, refuse); !ok {
+			return
+		}
+		defer func() {
+			if !workflowsMinted {
+				h.releaseWorkflowsClaim(r.Context(), workflowsGrant)
+			}
+		}()
 	}
-	var token daemonGitHubToken
-	var minted bool
-	skippedInstallations = 0
-	attempts := make([]installationMintAttempt, 0, len(installations))
-	for _, installation := range installations {
-		if !workspaceHasGitHubOwner(configuredRepos, installation.AccountLogin) || !h.githubInstallationAllowed(installation) {
-			skippedInstallations++
-			continue
-		}
-		candidate, mintErr := minter.Mint(r.Context(), installation.InstallationID, repoID, mint.Permissions(req.Permissions), configuredRepos)
-		if mintErr == nil {
-			token = candidate
-			minted = true
-			break
-		}
-		attempts = append(attempts, installationMintAttempt{
-			installationID: installation.InstallationID,
-			err:            classifyDaemonMintError(mintErr),
-		})
+	result := h.mintDaemonGitHubToken(r.Context(), installations, configuredRepos, repoID, req.Permissions)
+	token, minted, attempts, skippedInstallations := result.token, result.minted, result.attempts, result.skipped
+	if !minted && len(attempts) == 0 && result.shedWait > 0 {
+		outcome = "shed"
+		writeDaemonTokenShed(w, result.shedWait)
+		return
 	}
 	if !minted {
 		if bestErr := selectBestDaemonMintError(attempts); bestErr != nil {
@@ -423,6 +542,17 @@ func (h *Handler) RequestDaemonGitHubToken(w http.ResponseWriter, r *http.Reques
 	}
 	sum := sha256.Sum256([]byte(token.Value.Reveal()))
 	tokenHash = hex.EncodeToString(sum[:])[:8]
+	if workflowsToken {
+		// A token exists: the exception stays claimed. The success event is
+		// written first; without it the token is revoked and never returned.
+		workflowsMinted = true
+		if err := h.writeWorkflowsTokenAudit(r, task, workspace, workflowsGrant, req.RepositoryID, req.HeadSHA, req.Paths, "issue.protected_path_exception.workflows_token_minted"); err != nil {
+			h.revokeDaemonGitHubToken(r.Context(), result.installationID, token.Value)
+			outcome = "audit_failed"
+			writeAuditFailure(w, r, err, "issue.protected_path_exception.workflows_token_minted")
+			return
+		}
+	}
 	outcome = "minted"
 	writeJSON(w, http.StatusOK, map[string]any{
 		"token": token.Value.Reveal(), "expires_at": token.ExpiresAt.UTC(), "bot_login": token.BotLogin,
@@ -514,7 +644,12 @@ func daemonGitHubTokenPermissionsAllowed(permissions map[string]string) bool {
 		case "pull_requests":
 			pushSet = pushSet && level == "write"
 			readSet = readSet && level == "read"
-		case "issues", "checks", "actions":
+		case "checks":
+			// PR ready checks statusCheckRollup on the same write token it uses
+			// to mark the pull request ready for review.
+			pushSet = pushSet && level == "read"
+			readSet = readSet && level == "read"
+		case "issues", "actions":
 			pushSet = false
 			readSet = readSet && level == "read"
 		case "metadata":

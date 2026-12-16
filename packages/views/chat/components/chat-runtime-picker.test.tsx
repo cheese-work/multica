@@ -81,6 +81,21 @@ describe("ChatRuntimePicker", () => {
     expect(screen.queryByText("override")).not.toBeInTheDocument();
   });
 
+  it("keeps the full runtime label as the tooltip and marks an override with a dot when the label is collapsed", () => {
+    listRuntimes.mockResolvedValue([]);
+    renderPicker(session(true));
+    const trigger = screen.getByRole("button", { name: "Runtime" });
+    expect(trigger).toHaveAttribute("title", "Laptop · alpha-claude");
+    expect(screen.getByText("Laptop · alpha-claude")).toHaveClass("hidden", "@4xl:inline");
+    expect(screen.getByTestId("runtime-override-dot")).toHaveAttribute("aria-hidden", "true");
+  });
+
+  it("shows no override dot on the default runtime", () => {
+    listRuntimes.mockResolvedValue([]);
+    renderPicker(session(false));
+    expect(screen.queryByTestId("runtime-override-dot")).not.toBeInTheDocument();
+  });
+
   it("badges an override, lists same-provider runtimes, switches and resets", async () => {
     listRuntimes.mockResolvedValue([
       rt("r-home", "base-claude", "online"),

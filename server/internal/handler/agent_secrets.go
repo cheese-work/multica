@@ -213,3 +213,14 @@ func (h *Handler) workspaceMcpServerAuditConfig(s db.WorkspaceMcpServer) (transp
 	}
 	return mcpTransportOf(raw), string(raw)
 }
+
+// agentSecretColumnsAreEmpty reports whether custom_env, custom_args and
+// mcp_config hold nothing, sealed or plain. It never opens a sealed value, so a
+// sealed field counts as set. Callers that only need "is anything configured"
+// use this instead of reading the raw columns.
+func agentSecretColumnsAreEmpty(a db.Agent) bool {
+	if len(a.CustomEnvSealed) > 0 || len(a.CustomArgsSealed) > 0 || len(a.McpConfigSealed) > 0 {
+		return false
+	}
+	return jsonIsEmpty(a.CustomEnv) && jsonIsEmpty(a.CustomArgs) && jsonIsEmpty(a.McpConfig)
+}

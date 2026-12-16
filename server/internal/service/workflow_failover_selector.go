@@ -307,7 +307,13 @@ func SelectWorkflowFailover(ctx context.Context, q *db.Queries, in FailoverSelec
 	dec.OriginalProvider = primaryProvider
 	dec.SelectedProvider = primaryProvider
 
-	row, exists, err := providerBreakerRow(ctx, q, in.WorkspaceID, primaryProvider)
+	// The primary's breaker is scoped to its route (CHE-12422); the vendor
+	// stays the provider label and the key for policy holds.
+	primaryKey, scoped := agentBreakerKey(primary)
+	if !scoped {
+		primaryKey = primaryProvider
+	}
+	row, exists, err := providerBreakerRow(ctx, q, in.WorkspaceID, primaryKey)
 	if err != nil {
 		return FailoverDecision{}, err
 	}
@@ -458,13 +464,6 @@ func evaluateFailoverAlternate(
 		}
 		return reject(RejectionRuntimeUnreach)
 	}
-	seen := rt.LastSeenAt
-	if !seen.Valid {
-		seen = rt.UpdatedAt
-	}
-	if !seen.Valid || dbNow.Sub(seen.Time) > time.Duration(RuntimeClaimFreshnessSeconds)*time.Second {
-		return reject(RejectionRuntimeUnreach)
-	}
 	if ws.SchedulingPausedAt.Valid || agent.SchedulingPausedAt.Valid {
 		return reject(RejectionPaused)
 	}
@@ -481,7 +480,12 @@ func evaluateFailoverAlternate(
 	if _, held := findProviderHold(holds, altProvider); held {
 		return reject(RejectionProviderHold)
 	}
-	admit, err := ProviderBreakerAdmit(ctx, q, in.WorkspaceID, altProvider)
+	// The breaker is scoped to the agent's route (CHE-12422); policy holds stay vendor-wide.
+	breakerKey, ok := agentBreakerKey(agent)
+	if !ok {
+		breakerKey = altProvider
+	}
+	admit, err := ProviderBreakerAdmit(ctx, q, in.WorkspaceID, breakerKey)
 	if err != nil {
 		return ev, db.Agent{}, "", false, err
 	}

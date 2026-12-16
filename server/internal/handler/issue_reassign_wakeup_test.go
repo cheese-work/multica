@@ -105,11 +105,13 @@ func TestReassignRepointsWakeupsAndDrainsOldQueuedWork(t *testing.T) {
 	if got := taskStatus(t, wakeTaskA); got != "cancelled" {
 		t.Fatalf("A's queued task from the repointed wakeup must be cancelled, got %q", got)
 	}
-	if got := taskStatus(t, commentTaskA); got != "queued" {
-		t.Fatalf("A's comment-triggered task must survive, got %q", got)
+	// CHE-12534: the reassignment also stops A's other unfinished runs on the
+	// issue, queued from a comment or running.
+	if got := taskStatus(t, commentTaskA); got != "cancelled" {
+		t.Fatalf("A's comment-triggered task must stop, got %q", got)
 	}
-	if got := taskStatus(t, runningA); got != "running" {
-		t.Fatalf("A's running task must survive (MUL-4113), got %q", got)
+	if got := taskStatus(t, runningA); got != "cancelled" {
+		t.Fatalf("A's running task must stop, got %q", got)
 	}
 }
 

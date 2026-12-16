@@ -7,6 +7,11 @@ ORDER BY name;
 SELECT * FROM workspace_preset
 WHERE workspace_id = $1 AND name = $2;
 
+-- name: GetWorkspacePresetByNameForUpdate :one
+SELECT * FROM workspace_preset
+WHERE workspace_id = $1 AND name = $2
+FOR UPDATE;
+
 -- name: CreateWorkspacePreset :one
 INSERT INTO workspace_preset (workspace_id, name, label, targets, required_tags, is_default, user_edited, created_by)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)

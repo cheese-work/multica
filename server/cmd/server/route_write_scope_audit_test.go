@@ -29,9 +29,9 @@ type writeFamily struct {
 // without naming it in an /api/issues path; the middleware resolves each one to
 // its issue (task_token_write_scope_indirect.go). The four human-only,
 // per-user or task-derived ones (comment sub-issues, feed ack,
-// retry-source-context, decision ask) resolve to no issue and are pinned so a
+// retry-source-context, decision ask, jev-answer) resolve to no issue and are pinned so a
 // change is reviewed; decision ask names its issue only through the running
-// task, never a body field. POST /api/decisions/ci names its issue in the body
+// task, never a body field, and jev-answer gates strictly on the registered Jev agent in live mode. POST /api/decisions/ci names its issue in the body
 // but needs a decisions:ci_request PAT (requireScopedPATOwner), which a run
 // token never is, so it resolves to no issue here.
 var scopedWriteRoutes = []string{
@@ -55,6 +55,7 @@ var scopedWriteRoutes = []string{
 	"POST /api/decisions/ask",
 	"POST /api/decisions/ci",
 	"POST /api/decisions/open/archive-stale",
+	"POST /api/decisions/{id}/jev-answer",
 	"POST /api/decisions/{id}/supersede",
 	"POST /api/decisions/{id}/withdraw",
 	"POST /api/plugin-bridge/v1/hooks/{key}",
@@ -101,6 +102,7 @@ const (
 	byPublic    = "public route with its own credential (signature, token, login)"
 	byWorkspace = "workspace or agent configuration; the writes left here change no issue or task of another run"
 	byOwnRow    = "bound to its own row (chat session, inbox item, pin, view, wakeup), not to an issue"
+	byMCP       = "public MCP gateway: MCPAuthWithPublicURL admits only moa_ OAuth and mul_ PAT bearers, never a run token (TestMCPAuth_EnforcesPATOnlyAndStampsMCPActorSource)"
 )
 
 // otherWriteFamilies need no issue check. writes pins the route count so a new
@@ -108,7 +110,7 @@ const (
 var otherWriteFamilies = map[string]writeFamily{
 	"api/agent-builder":            {3, byWorkspace},
 	"api/agent-decisions":          {3, byHuman + "; POST /brief reads metrics with a large jev_ask list in the body instead of an oversized URL"},
-	"api/agents":                   {24, byWorkspace},
+	"api/agents":                   {25, byWorkspace},
 	"api/auth":                     {2, byPublic},
 	"api/autopilots":               {12, byWorkspace},
 	"api/chat":                     {31, byOwnRow},
@@ -120,7 +122,7 @@ var otherWriteFamilies = map[string]writeFamily{
 	"api/cloud-billing":            {2, byHuman},
 	"api/cloud-subscriptions":      {9, byHuman},
 	"api/contact-sales":            {1, byPublic},
-	"api/daemon":                   {49, byDaemon + "; POST /tasks/{taskId}/guard-decisions uploads the daemon's own guard decisions and POST /tasks/{taskId}/github-rate-limit schedules a resume for a task it holds (requireDaemonTaskAccessWithWorkspace)"},
+	"api/daemon":                   {56, byDaemon + "; POST /tasks/{taskId}/github-budget/reservations[/{reservationId}/...] reserve, recheck, complete and release the shared GitHub API budget for a task it holds (requireDaemonTaskAccessWithWorkspace) and only on the task workspace's installations, POST /tasks/{id}/ci-rerun-receipts stores a CI rerun receipt for a running task it holds (requireDaemonTaskAccessWithWorkspace), POST /tasks/{taskId}/protected-path-exceptions/workflows-push records a push the server authorizes for a running task it holds (requireDaemonTaskAccessWithWorkspace and the daemon-token path), POST /tasks/{taskId}/guard-decisions uploads the daemon's own guard decisions, POST /tasks/{taskId}/github-rate-limit schedules a resume for a task it holds (requireDaemonTaskAccessWithWorkspace) and POST /workspaces/{workspaceId}/github/repo-token mints a repository token for the daemon's own checkout"},
 	"api/decision-actions":         {7, byHuman + "; the two run-token routes, POST /proposals (a running task on its issue_id, ProposeDecisionAction) and POST /proposals/batch (a running chat task, ProposeDecisionActionBatch)"},
 	"api/decision-answers":         {1, byHuman},
 	"api/decision-requests":        {7, byHuman + "; POST /{id}/undo is RequireHumanActor and reverts a person's own answer inside the undo grace"},
@@ -136,7 +138,15 @@ var otherWriteFamilies = map[string]writeFamily{
 	"api/issue-workflows":          {9, byWorkspace},
 	"api/labels":                   {2, byWorkspace},
 	"api/lark":                     {1, byPublic},
-	"api/me":                       {11, byOwnRow},
+	"api/me":                       {12, byOwnRow + "; DELETE /github unlinks the caller's own GitHub identity and is RequireHumanActor"},
+	"api/mcp":                      {7, byMCP},
+	"api/w":                        {7, byMCP},
+	"api/oauth":                    {2, byHuman + "; MCP OAuth consent and grant revoke are RequireHumanActor"},
+	"mcp":                          {7, byMCP},
+	"oauth/register":               {1, byPublic + "; MCP OAuth dynamic client registration, rate limited"},
+	"oauth/revoke":                 {1, byPublic + "; MCP OAuth token revocation (RFC 7009) with the token itself"},
+	"oauth/token":                  {1, byPublic + "; MCP OAuth token endpoint (authorization code or refresh token)"},
+	"w/{slug}":                     {7, byMCP},
 	"api/notification-channels":    {1, byOwnRow},
 	"api/notification-preferences": {3, byOwnRow},
 	"api/passkeys":                 {6, byHuman},
@@ -147,7 +157,7 @@ var otherWriteFamilies = map[string]writeFamily{
 	"api/push":                     {2, byHuman},
 	"api/quick-actions":            {3, byWorkspace},
 	"api/project-folders":          {5, byOwnRow + "; folder operations are scoped to project-folder access, not an issue"},
-	"api/runtimes":                 {12, byWorkspace},
+	"api/runtimes":                 {13, byWorkspace},
 	"api/search-index":             {1, byHuman},
 	"api/share-links":              {1, byOwnRow},
 	"api/skills":                   {10, byWorkspace},
@@ -162,7 +172,7 @@ var otherWriteFamilies = map[string]writeFamily{
 	"api/wakeup-definitions":       {4, byWorkspace},
 	"api/webhooks":                 {5, byPublic},
 	"api/wecom":                    {1, byPublic},
-	"api/workspaces":               {84, byWorkspace + "; the browser gateway credential issue and revoke routes are RequireHumanActor, the browser login lease routes (mint, renew, release), the guard-policy and decision-gate passkey edits, provider-breaker reset and workspace preset create, update and delete are RequireHumanActor, and the scheduling pause or resume and browser-lease revoke-all routes refuse agent and machine credentials in the handler"},
+	"api/workspaces":               {93, byWorkspace + "; the browser gateway credential issue and revoke routes and the GitHub repository ID sync are RequireHumanActor, the browser login lease routes (mint, renew, release), the guard-policy, protected-path-policy and decision-gate passkey edits, provider-breaker reset, recovery-claim reconcile and workspace preset create, update and delete are RequireHumanActor, and the scheduling pause or resume and browser-lease revoke-all routes refuse agent and machine credentials in the handler"},
 	"auth/google":                  {1, byPublic},
 	"auth/logout":                  {1, byPublic},
 	"auth/send-code":               {1, byPublic},
@@ -172,6 +182,8 @@ var otherWriteFamilies = map[string]writeFamily{
 }
 
 func TestRouterWriteRoutesAuditedAgainstTaskWriteScope(t *testing.T) {
+	// The MCP/OAuth surface is default-off; this audit must still see it.
+	t.Setenv("MULTICA_MCP_ENABLED", "true")
 	router := NewRouter(testPool, realtime.NewHub(), events.New(), analytics.NoopClient{}, nil)
 	families := map[string][]string{}
 	var scoped, denied []string

@@ -21,6 +21,11 @@ func init() {
 		TargetType: "workspace",
 		Allow:      []string{"name", "patterns"},
 	}
+	// A delete keeps the removed patterns in the before snapshot only.
+	auditKinds["workspace.protected_path_policy.delete"] = auditKindSpec{
+		TargetType: "workspace",
+		Allow:      []string{"name", "patterns"},
+	}
 	split := auditKindSpec{
 		TargetType: "project",
 		Allow:      []string{"arm_b_workflow_id", "starts_at", "ends_at", "excluded_assignee_ids", "excluded_squad_ids"},

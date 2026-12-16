@@ -27,6 +27,7 @@ const STATE_TONE: Record<ProviderBreaker["state"], string> = {
   closed: "text-success",
   open: "text-destructive",
   half_open: "text-warning",
+  draining: "text-warning",
 };
 
 /**
@@ -115,11 +116,13 @@ function BreakerTable({
         <thead className="text-caption text-muted-foreground">
           <tr>
             <th className="px-4 py-2 font-medium">{t(($) => $.provider_breakers.columns.provider)}</th>
+            <th className="px-4 py-2 font-medium">{t(($) => $.provider_breakers.columns.route)}</th>
             <th className="px-4 py-2 font-medium">{t(($) => $.provider_breakers.columns.state)}</th>
             <th className="px-4 py-2 font-medium">{t(($) => $.provider_breakers.columns.reason)}</th>
             <th className="px-4 py-2 font-medium">{t(($) => $.provider_breakers.columns.failures)}</th>
             <th className="px-4 py-2 font-medium">{t(($) => $.provider_breakers.columns.opened)}</th>
             <th className="px-4 py-2 font-medium">{t(($) => $.provider_breakers.columns.next_probe)}</th>
+            <th className="px-4 py-2 font-medium">{t(($) => $.provider_breakers.columns.last_probe)}</th>
             <th className="px-4 py-2 font-medium">{t(($) => $.provider_breakers.columns.last_success)}</th>
             {canReset && (
               <th className="px-4 py-2 font-medium">
@@ -131,12 +134,27 @@ function BreakerTable({
         <tbody className="divide-y divide-surface-border">
           {breakers.map((b) => (
             <tr key={b.provider}>
-              <td className="px-4 py-2 font-medium">{b.provider}</td>
+              <td className="px-4 py-2 font-medium">{b.base_provider}</td>
+              <td className="px-4 py-2">{b.route || t(($) => $.provider_breakers.default_route)}</td>
               <td className={`px-4 py-2 ${STATE_TONE[b.state]}`}>{t(($) => $.provider_breakers.states[b.state])}</td>
               <td className="px-4 py-2">{b.open_reason || t(($) => $.provider_breakers.none)}</td>
               <td className="px-4 py-2 tabular-nums">{b.failure_count}</td>
               <td className="px-4 py-2">{time(b.opened_at)}</td>
               <td className="px-4 py-2">{time(b.next_probe_at)}</td>
+              <td className="px-4 py-2">
+                {b.last_probe_at ? (
+                  <>
+                    {time(b.last_probe_at)}
+                    {b.probe_mode && (
+                      <span className="block text-caption text-muted-foreground">
+                        {t(($) => $.provider_breakers.probe_modes[b.probe_mode as "probe" | "canary"])}
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  t(($) => $.provider_breakers.none)
+                )}
+              </td>
               <td className="px-4 py-2">{time(b.last_success_at)}</td>
               {canReset && (
                 <td className="px-4 py-2 text-right">

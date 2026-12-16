@@ -252,7 +252,17 @@ func (h *Handler) UpdateWorkspacePreset(w http.ResponseWriter, r *http.Request) 
 	}
 	ws := parseUUID(workspaceID)
 	name := chi.URLParam(r, "name")
-	row, err := h.Queries.GetWorkspacePresetByName(r.Context(), db.GetWorkspacePresetByNameParams{WorkspaceID: ws, Name: name})
+
+	// The row is read under FOR UPDATE inside the write transaction, so two
+	// PATCHes to different fields queue up and each applies to the other's result.
+	tx, err := h.TxStarter.Begin(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to update preset")
+		return
+	}
+	defer tx.Rollback(r.Context())
+	qtx := h.Queries.WithTx(tx)
+	row, err := qtx.GetWorkspacePresetByNameForUpdate(r.Context(), db.GetWorkspacePresetByNameForUpdateParams{WorkspaceID: ws, Name: name})
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "preset not found")
 		return
@@ -303,13 +313,6 @@ func (h *Handler) UpdateWorkspacePreset(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	tx, err := h.TxStarter.Begin(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to update preset")
-		return
-	}
-	defer tx.Rollback(r.Context())
-	qtx := h.Queries.WithTx(tx)
 	if p.IsDefault && !row.IsDefault {
 		if err := qtx.ClearWorkspacePresetDefault(r.Context(), ws); err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to update preset")

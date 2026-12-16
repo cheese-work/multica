@@ -158,7 +158,8 @@ func TestWorkflowSquadHandoffPreservesPendingStages(t *testing.T) {
 				dbfx.Exec(t, `UPDATE agent_task_queue SET status=$2 WHERE id=$1`, old[0].ID, oldStatus)
 
 				// Enter the next stage while the old run still occupies the queue.
-				updateIssueForTest(t, fx.IssueID, map[string]any{"status": "in_review"}).Want(http.StatusOK)
+				// The default stops the previous stage's run; this test keeps it.
+				updateIssueForTest(t, fx.IssueID, map[string]any{"status": "in_review", "stop_previous_assignee_runs": false}).Want(http.StatusOK)
 				tasks, err := testHandler.Queries.ListTasksByIssue(t.Context(), parseUUID(fx.IssueID))
 				if err != nil || len(tasks) != 2 {
 					t.Fatalf("second handoff tasks = %+v, %v; want both stages persisted", tasks, err)

@@ -211,6 +211,14 @@ func (s *TaskService) publishChatCompacting(workspaceID string, session db.ChatS
 	})
 }
 
+// compactsItself reports a runtime whose daemon backend already compacts its
+// own idle conversation at the AntigravityCompactEnv limit (CHE-12082). Its
+// context size is reported for the DM meter only; a DM compaction at the
+// server's threshold would be a second, differently timed mechanism.
+func compactsItself(provider string) bool {
+	return provider == "antigravity"
+}
+
 // maybeAutoCompact runs after a task's completion has committed. It queues one
 // compaction task and writes the old-DM notice in a single transaction. A
 // failure only loses the compaction: the completion already stands.
@@ -247,6 +255,13 @@ func (s *TaskService) maybeAutoCompact(ctx context.Context, task db.AgentTaskQue
 		}
 		rule := ResolveAutoCompact(workspace.Settings, agent.RuntimeConfig)
 		if !rule.Reached(runContext.Tokens, runContext.Window) || agent.ArchivedAt.Valid || !agent.RuntimeID.Valid {
+			return nil
+		}
+		runtime, err := qtx.GetAgentRuntime(ctx, agent.RuntimeID)
+		if err != nil {
+			return err
+		}
+		if compactsItself(runtime.Provider) {
 			return nil
 		}
 		active, err := qtx.HasActiveCompactionTaskForSession(ctx, session.ID)

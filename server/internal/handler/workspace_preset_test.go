@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"sync"
 	"testing"
 
 	"github.com/multica-ai/multica/server/internal/testutil"
@@ -247,6 +248,7 @@ func TestAgentPresetWinsOverWorkspacePreset(t *testing.T) {
 
 	t.Run("agent with an own preset of the same name", func(t *testing.T) {
 		agentID, sessionID, runtimeID, daemonID := presetAgent(t, "claude", "claude-opus-5-5", "medium")
+		setPoolMode(t, agentID)
 		addPreset(t, agentID, "deep", presetSpec{thinking: sp("low")})
 		setDMPreset(t, sessionID, "deep")
 		sendDirectChat(t, context.Background(), agentID, sessionID, "hello")
@@ -258,6 +260,7 @@ func TestAgentPresetWinsOverWorkspacePreset(t *testing.T) {
 
 	t.Run("agent without one gets the workspace target", func(t *testing.T) {
 		agentID, sessionID, runtimeID, daemonID := presetAgent(t, "claude", "claude-opus-5-5", "medium")
+		setPoolMode(t, agentID)
 		setDMPreset(t, sessionID, "deep")
 		sendDirectChat(t, context.Background(), agentID, sessionID, "hello")
 		s := readSnapshot(t, claimForkTask(t, runtimeID, daemonID).ID)
@@ -274,6 +277,7 @@ func TestResolverUsesTargetIndex(t *testing.T) {
 	cleanupWorkspacePresets(t)
 	createWSPreset(t, map[string]any{"name": "deep", "targets": deepTargets()}).Want(http.StatusCreated)
 	agentID, sessionID, _, _ := presetAgent(t, "claude", "claude-opus-5-5", "medium")
+	setPoolMode(t, agentID)
 	setDMPreset(t, sessionID, "deep")
 	agent, err := testHandler.Queries.GetAgent(context.Background(), parseUUID(agentID))
 	if err != nil {
@@ -295,6 +299,75 @@ func TestResolverUsesTargetIndex(t *testing.T) {
 		res := testHandler.resolveClaimPreset(context.Background(), task, agent, tc.provider, tc.index)
 		if res.Name != tc.wantName || res.Settings.Model != tc.model {
 			t.Errorf("index %d on %s: name %q model %q, want %q %q (skips %v)", tc.index, tc.provider, res.Name, res.Settings.Model, tc.wantName, tc.model, res.Skips)
+		}
+	}
+}
+
+func setPoolMode(t *testing.T, agentID string) {
+	t.Helper()
+	dbfx.Exec(t, `UPDATE agent SET pool_mode = true WHERE id = $1`, agentID)
+}
+
+// Workspace presets are pool behaviour: an agent with pool_mode off never reads
+// them, so a legacy agent that names one resolves as before (base settings).
+func TestWorkspacePresetNeedsPoolMode(t *testing.T) {
+	requireDB(t)
+	cleanupWorkspacePresets(t)
+	createWSPreset(t, map[string]any{"name": "deep", "targets": []map[string]any{
+		{"provider": "claude", "model": "claude-sonnet-5-5", "thinking_level": "high"},
+	}}).Want(http.StatusCreated)
+
+	for _, tc := range []struct {
+		name      string
+		poolMode  bool
+		wantModel string
+	}{
+		{"pool_mode off keeps base settings", false, "claude-opus-5-5"},
+		{"pool_mode on takes the workspace target", true, "claude-sonnet-5-5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agentID, sessionID, runtimeID, daemonID := presetAgent(t, "claude", "claude-opus-5-5", "medium")
+			if tc.poolMode {
+				setPoolMode(t, agentID)
+			}
+			setDMPreset(t, sessionID, "deep")
+			sendDirectChat(t, context.Background(), agentID, sessionID, "hello")
+			s := readSnapshot(t, claimForkTask(t, runtimeID, daemonID).ID)
+			if str(s.Model) != tc.wantModel {
+				t.Fatalf("model = %q, want %q (snapshot %+v)", str(s.Model), tc.wantModel, s)
+			}
+		})
+	}
+}
+
+// Two PATCHes to different fields at the same time must both land. Each round
+// races a label change against a required_tags change.
+func TestWorkspacePresetConcurrentPatchesKeepBoth(t *testing.T) {
+	requireDB(t)
+	cleanupWorkspacePresets(t)
+	createWSPreset(t, map[string]any{"name": "race", "targets": deepTargets()}).Want(http.StatusCreated)
+
+	for round := 0; round < 25; round++ {
+		label := "label-" + string(rune('a'+round))
+		tag := "tag-" + string(rune('a'+round))
+		var wg sync.WaitGroup
+		wg.Add(2)
+		start := make(chan struct{})
+		go func() {
+			defer wg.Done()
+			<-start
+			patchWSPreset(t, "race", `{"label":"`+label+`"}`).Want(http.StatusOK)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			patchWSPreset(t, "race", `{"required_tags":["`+tag+`"]}`).Want(http.StatusOK)
+		}()
+		close(start)
+		wg.Wait()
+		got := wsPresetByName(t, "race")
+		if got.Label != label || !reflect.DeepEqual(got.RequiredTags, []string{tag}) {
+			t.Fatalf("round %d: label %q tags %v, want %q [%s] (a PATCH overwrote the other)", round, got.Label, got.RequiredTags, label, tag)
 		}
 	}
 }

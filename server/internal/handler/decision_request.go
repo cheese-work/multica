@@ -30,6 +30,9 @@ func (input decisionRequestInput) askIdentity() string {
 	if input.Parsed != nil {
 		return input.Parsed.IdentityWithoutReadTime()
 	}
+	if input.Proposal != nil && input.Proposal.ParamsSHA256 != "" {
+		return proposalAskIdentity(input.Ask, input.Proposal.ParamsSHA256)
+	}
 	return decisiontx.Identity(input.Ask)
 }
 
@@ -131,8 +134,8 @@ type decisionRequestResult struct {
 	BackingLane bool
 	Warnings    []string
 	Replayed    bool
-	// ServedByOpenCard marks a replay of another agent's open card for the same
-	// scope: --recovers clears its event against that card.
+	// ServedByOpenCard marks a replay of the open (or, for --recovers, the
+	// answered) card of the same scope: --recovers clears its event against it.
 	ServedByOpenCard bool
 	Action           *db.DecisionAction
 	// PingItem is set only when the ping was recorded inside the request
@@ -157,10 +160,28 @@ type decisionRequestResult struct {
 // reaches that code, so it validates and clears here. Clearing is idempotent.
 func (handler *Handler) createDecisionRequest(request *http.Request, issue db.Issue, input decisionRequestInput) (decisionRequestResult, error) {
 	result, err := handler.createDecisionRequestOnce(request, issue, input)
+	taskID, _ := util.ParseUUID(request.Header.Get("X-Task-ID")) // createDecisionRequestOnce already required it
+	// CHE-12522: a recovery request refused as a repeat of an ask the person
+	// already has settles the event it recovers. The refusal still goes back to
+	// the caller; only the event closes, so no further repair run is admitted.
+	var duplicate duplicateAskRefusal
+	if errors.As(err, &duplicate) && input.Recovers.Valid {
+		person := input.HumanUserID
+		if !person.Valid && !input.SessionID.Valid {
+			person, _ = defaultAskRecipient(request.Context(), handler.Queries, issue) // the person the request asked
+		}
+		serveErr := errors.New("no person to settle the event for")
+		if person.Valid {
+			serveErr = serveAskGuardEventByOpenCard(request.Context(), handler.Queries, issue, input.Recovers, person, taskID)
+		}
+		if serveErr != nil {
+			slog.Warn("ask recovery event not settled after a duplicate refusal", "event_id", uuidToString(input.Recovers), "error", serveErr)
+		}
+		return result, err
+	}
 	if err != nil || !result.Replayed {
 		return result, err
 	}
-	taskID, _ := util.ParseUUID(request.Header.Get("X-Task-ID")) // createDecisionRequestOnce already required it
 	if result.ServedByOpenCard {
 		return result, serveAskGuardEventByOpenCard(request.Context(), handler.Queries, issue, input.Recovers, result.Request.HumanUserID, taskID)
 	}
@@ -623,10 +644,10 @@ func (handler *Handler) createDecisionRequestTx(request *http.Request, issue db.
 	if err != nil {
 		return empty, err
 	}
-	// Another agent's open card already asks this person this scope: the window
+	// An open card already asks this person this scope: the window
 	// is spent on that card, as a new request would have spent it.
 	if input.Proposal == nil && input.Batch == nil {
-		open, found, err := findOpenSameIssueScopeCard(ctx, queries, issue, intent.AgentID, session.CreatorID, input.EscalationClass, effectiveDecisionScopeKey(input.ScopeKey, input.Kind, input.Parsed))
+		open, found, err := findOpenSameIssueScopeCard(ctx, queries, issue, intent.AgentID, session.CreatorID, input.EscalationClass, effectiveDecisionScopeKey(input.ScopeKey, input.Kind, input.Parsed), input.Recovers.Valid)
 		if err != nil {
 			return empty, err
 		}
@@ -1003,7 +1024,7 @@ func (handler *Handler) singleCallDecisionIn(request *http.Request, queries *db.
 	}
 	if input.Proposal == nil && input.Batch == nil {
 		scopeKey := effectiveDecisionScopeKey(input.ScopeKey, input.Kind, input.Parsed)
-		if open, found, err := findOpenSameIssueScopeCard(ctx, queries, issue, agentID, input.HumanUserID, input.EscalationClass, scopeKey); err != nil || found {
+		if open, found, err := findOpenSameIssueScopeCard(ctx, queries, issue, agentID, input.HumanUserID, input.EscalationClass, scopeKey, input.Recovers.Valid); err != nil || found {
 			return decisionRequestResult{Request: open, Replayed: found, ServedByOpenCard: found}, err
 		}
 	}

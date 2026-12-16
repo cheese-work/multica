@@ -80,6 +80,40 @@ func TestCreateWorkspace_DoesNotMarkOnboarded(t *testing.T) {
 	}
 }
 
+// CHE-12509 D3: the fork keeps the host Git identity as the default for new
+// workspaces. Upstream v0.15.0 writes "bot"; Managed Bot mode stays opt-in.
+func TestCreateWorkspace_DefaultsToHostGitIdentity(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+
+	ctx := context.Background()
+	const slug = "handler-tests-git-identity-host"
+	_, _ = testPool.Exec(ctx, `DELETE FROM workspace WHERE slug = $1`, slug)
+	t.Cleanup(func() {
+		_, _ = testPool.Exec(context.Background(), `DELETE FROM workspace WHERE slug = $1`, slug)
+	})
+
+	req := newRequest("POST", "/api/workspaces", map[string]any{
+		"name": "Git Identity Default Probe",
+		"slug": slug,
+	})
+	testutil.Call(t, testHandler.CreateWorkspace, req).Want(http.StatusCreated)
+
+	var settings []byte
+	dbfx.QueryRow(t, `SELECT settings FROM workspace WHERE slug = $1`, slug).Scan(&settings)
+	if got := workspaceAgentGitIdentityMode(settings); got != AgentGitIdentityModeHost {
+		t.Fatalf("new workspace git identity mode = %q, want %q (settings %s)", got, AgentGitIdentityModeHost, settings)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(settings, &parsed); err != nil {
+		t.Fatalf("settings not JSON: %v (%s)", err, settings)
+	}
+	if parsed[agentGitIdentityModeKey] != AgentGitIdentityModeHost {
+		t.Fatalf("settings[%q] = %v, want explicit %q", agentGitIdentityModeKey, parsed[agentGitIdentityModeKey], AgentGitIdentityModeHost)
+	}
+}
+
 // TestCreateWorkspace_DisabledByConfig guards the self-host gate added by
 // #3433: when DisableWorkspaceCreation is true on the handler config, every
 // caller — even an already-authenticated user — must receive 403 and the

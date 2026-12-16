@@ -40,12 +40,16 @@ func (h *Handler) resolveClaimPreset(ctx context.Context, task *db.AgentTaskQueu
 		in.Presets = append(in.Presets, presetFromRow(row))
 	}
 	in.TargetIndex = targetIndex
-	wsRows, err := h.Queries.ListWorkspacePresets(ctx, agent.WorkspaceID)
-	if err != nil {
-		slog.Warn("daemon claim: could not load workspace presets", "task_id", uuidToString(task.ID), "error", err)
-	}
-	for _, row := range wsRows {
-		in.WorkspacePresets = append(in.WorkspacePresets, workspacePresetFromRow(row))
+	// Workspace presets are pool behaviour: only an agent with pool_mode on reads
+	// them. A legacy agent that names one resolves as before (unknown_preset skip).
+	if agent.PoolMode {
+		wsRows, err := h.Queries.ListWorkspacePresets(ctx, agent.WorkspaceID)
+		if err != nil {
+			slog.Warn("daemon claim: could not load workspace presets", "task_id", uuidToString(task.ID), "error", err)
+		}
+		for _, row := range wsRows {
+			in.WorkspacePresets = append(in.WorkspacePresets, workspacePresetFromRow(row))
+		}
 	}
 
 	if task.ChatSessionID.Valid {

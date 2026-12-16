@@ -5,6 +5,7 @@ import { create } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { createJSONStorage, persist } from "zustand/middleware";
 import type { IssueStatus, IssuePriority, ProjectStatus, PropertyFilterValue } from "../../types";
+import type { WorkspaceIssueActorKind } from "../surface/scope";
 import { PROJECT_STATUS_ORDER } from "../../projects/config";
 import { createWorkspaceAwareStorage, registerForWorkspaceRehydration } from "../../platform/workspace-storage";
 import { defaultStorage } from "../../platform/storage";
@@ -147,6 +148,7 @@ export interface ActorFilterValue {
 /** The query-defining filter fields as one value — what a saved view fixes,
  *  and what resets restore. */
 export interface FilterSnapshot {
+  assigneeTypeFilter: WorkspaceIssueActorKind;
   statusFilters: IssueStatus[];
   priorityFilters: IssuePriority[];
   assigneeFilters: ActorFilterValue[];
@@ -316,6 +318,9 @@ export function normalizeSortForGrouping(
 export interface IssueViewState {
   viewMode: ViewMode;
   grouping: IssueGrouping;
+  /** Coarse assignee-type filter ("all" | "members" | "agents") on workspace
+   *  and project surfaces. Saved views persist this in `scope_variant`. */
+  assigneeTypeFilter: WorkspaceIssueActorKind;
   statusFilters: IssueStatus[];
   priorityFilters: IssuePriority[];
   assigneeFilters: ActorFilterValue[];
@@ -364,6 +369,12 @@ export interface IssueViewState {
   // let users return to an empty list with no obvious cause.
   agentRunningFilter: boolean;
   agentIdleFilter: boolean;
+  /**
+   * Agent id: only the issues holding one of this owner's WIP slots (CHE-12945).
+   * Server-side (`filters.wip_owner`), since the slots live on the server. Not
+   * part of saved-view definitions, so a saved view never pins an owner.
+   */
+  wipOwnerFilter: string | null;
   // When true, the list only shows the viewer's unread issues (the sidebar's
   // unread dot). Saved into views; resolved per viewer.
   unreadFilter: boolean;
@@ -416,6 +427,7 @@ export interface IssueViewState {
   setGanttZoom: (zoom: GanttZoom) => void;
   toggleGanttShowCompleted: () => void;
   setGrouping: (grouping: IssueGrouping) => void;
+  setAssigneeTypeFilter: (value: WorkspaceIssueActorKind) => void;
   toggleStatusFilter: (status: IssueStatus) => void;
   togglePriorityFilter: (priority: IssuePriority) => void;
   toggleAssigneeFilter: (value: ActorFilterValue) => void;
@@ -444,6 +456,7 @@ export interface IssueViewState {
   exitAdvancedFilter: () => void;
   toggleAgentRunningFilter: () => void;
   toggleAgentIdleFilter: () => void;
+  setWipOwnerFilter: (agentId: string | null) => void;
   toggleUnreadFilter: () => void;
   hideStatus: (status: IssueStatus) => void;
   showStatus: (status: IssueStatus) => void;
@@ -481,6 +494,7 @@ export interface IssueViewState {
 export const viewStoreSlice = (set: StoreApi<IssueViewState>["setState"]): IssueViewState => ({
   viewMode: "board",
   grouping: "status",
+  assigneeTypeFilter: "all",
   statusFilters: [],
   priorityFilters: [],
   assigneeFilters: [],
@@ -499,6 +513,7 @@ export const viewStoreSlice = (set: StoreApi<IssueViewState>["setState"]): Issue
   dateFilter: null,
   agentRunningFilter: false,
   agentIdleFilter: false,
+  wipOwnerFilter: null,
   unreadFilter: false,
   sortBy: "updated_at",
   sortDirection: "desc",
@@ -543,6 +558,7 @@ export const viewStoreSlice = (set: StoreApi<IssueViewState>["setState"]): Issue
         state.sortDirection,
       ),
     })),
+  setAssigneeTypeFilter: (assigneeTypeFilter) => set({ assigneeTypeFilter }),
   toggleStatusFilter: (status) =>
     set((state) => ({
       statusFilters: state.statusFilters.includes(status)
@@ -669,6 +685,7 @@ export const viewStoreSlice = (set: StoreApi<IssueViewState>["setState"]): Issue
     set((state) => ({ agentRunningFilter: !state.agentRunningFilter, agentIdleFilter: false })),
   toggleAgentIdleFilter: () =>
     set((state) => ({ agentIdleFilter: !state.agentIdleFilter, agentRunningFilter: false })),
+  setWipOwnerFilter: (agentId) => set({ wipOwnerFilter: agentId }),
   toggleUnreadFilter: () =>
     set((state) => ({ unreadFilter: !state.unreadFilter })),
   hideStatus: (status) =>
@@ -683,6 +700,7 @@ export const viewStoreSlice = (set: StoreApi<IssueViewState>["setState"]): Issue
     })),
   clearFilters: () =>
     set({
+      assigneeTypeFilter: "all",
       statusFilters: [],
       priorityFilters: [],
       assigneeFilters: [],
@@ -701,6 +719,7 @@ export const viewStoreSlice = (set: StoreApi<IssueViewState>["setState"]): Issue
       dateFilter: null,
       agentRunningFilter: false,
       agentIdleFilter: false,
+      wipOwnerFilter: null,
       unreadFilter: false,
     }),
   resetFiltersTo: (snapshot) => set({ ...snapshot }),
@@ -861,6 +880,7 @@ export const viewStorePersistOptions = (name: string) => ({
     // as Today would otherwise become stale after a calendar-day rollover.
     viewMode: state.viewMode,
     grouping: state.grouping,
+    assigneeTypeFilter: state.assigneeTypeFilter,
     statusFilters: state.statusFilters,
     priorityFilters: state.priorityFilters,
     assigneeFilters: state.assigneeFilters,
@@ -877,6 +897,7 @@ export const viewStorePersistOptions = (name: string) => ({
     propertyFilters: state.propertyFilters,
     advancedFilter: state.advancedFilter,
     agentIdleFilter: state.agentIdleFilter,
+    wipOwnerFilter: state.wipOwnerFilter,
     unreadFilter: state.unreadFilter,
     dateFilter: state.dateFilter,
     sortBy: state.sortBy,
@@ -967,6 +988,12 @@ export function mergeViewStatePersisted<T extends IssueViewState>(
     ...current,
     ...p,
     hiddenStatuses: statusesFromStorage(p.hiddenStatuses ?? legacy?.hiddenStatusCategories, current.hiddenStatuses, p.hiddenStatuses === undefined),
+    assigneeTypeFilter:
+      p.assigneeTypeFilter === "members" ||
+      p.assigneeTypeFilter === "agents" ||
+      p.assigneeTypeFilter === "all"
+        ? p.assigneeTypeFilter
+        : current.assigneeTypeFilter,
     listCollapsedStatuses: statusesFromStorage(p.listCollapsedStatuses, current.listCollapsedStatuses, p.hiddenStatuses === undefined),
     cardProperties: {
       ...current.cardProperties,
@@ -1039,6 +1066,11 @@ export function mergeViewStatePersisted<T extends IssueViewState>(
       : p.agentRunningFilter === true,
     agentIdleFilter: (p.agentRunningFilter ?? current.agentRunningFilter) !== true &&
       (p.agentIdleFilter === undefined ? current.agentIdleFilter : p.agentIdleFilter === true),
+    wipOwnerFilter: p.wipOwnerFilter === undefined
+      ? current.wipOwnerFilter
+      : typeof p.wipOwnerFilter === "string" && p.wipOwnerFilter !== ""
+        ? p.wipOwnerFilter
+        : null,
     unreadFilter: p.unreadFilter === undefined
       ? current.unreadFilter
       : p.unreadFilter === true,
