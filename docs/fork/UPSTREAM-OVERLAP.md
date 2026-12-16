@@ -2,6 +2,7 @@
 
 Companion to [FORK-FEATURES.md](FORK-FEATURES.md) and [FORK-MAP.md](FORK-MAP.md) (CHE-11644). Re-check of every ledger row against current upstream `main`.
 
+- Refresh 2026-12-16: upstream tag `v0.16.0` at `122478446817690efd8a94fa4af77927ed048be3` merged on this branch; `UPSTREAM_VERSION` moves to `0.16.0`. Delta dispositions: see the v0.15.1 -> v0.16.0 table below.
 - Refresh 2026-12-14: upstream `main` `05ffe746a8` (2026-12-14 20:10 ICT, 97 commits after `v0.15.0`; `UPSTREAM_VERSION` moves to `0.15.1` (the `0.15.1` release stamp is in that range)) merged into fork `main` in CHE-12848 to adopt upstream `#12670` (`route_by_instructions` and `#Step` references, MUL-11131). Delta dispositions: see the v0.15.0 -> main (2026-12-14) table below.
 - Refresh 2026-12-12: Fork `main` `5f80f2873d5508fb1c5a390c38abdbff0e754421` vs upstream tag **`v0.15.0`** (`2e230d5e40549caa4ccafa71fb444274dfaccfbd`; fork `UPSTREAM_VERSION` updated from `0.14.3` to `0.15.0` in CHE-12509). Delta dispositions: see the v0.14.3 -> v0.15.0 table below.
 - Refresh 2026-12-11: Fork `main` `3db26d54b64c035259d1effb9137131babe70b87` (2026-12-11 ICT) vs upstream tag **`v0.14.3`** (`5258ad93a0001852ce81596c5bafcce2adaec56f`; fork `UPSTREAM_VERSION` updated from `0.14.1` to `0.14.3` in CHE-11951).
@@ -10,6 +11,17 @@ Companion to [FORK-FEATURES.md](FORK-FEATURES.md) and [FORK-MAP.md](FORK-MAP.md)
 - **fork-only**: no upstream code covers the behavior. **overlaps**: upstream covers part; the recommendation says what the fork still adds. **upstreamed**: upstream covers all of it. **removed**: retired from fork `main`.
 - **Changed since v0.7.0**: upstream touched the overlapping code after the tag (matters for the reconcile step).
 - Confidence `high` = direct file or symbol hit or a directory absent upstream; `medium` = absence search; `low` = one weak signal.
+
+## v0.15.1 -> v0.16.0 Overlap Dispositions (CHE-13155)
+
+| # | Area | Disposition |
+| --- | --- | --- |
+| 1 | Migrations `820..831` | Renumber to `99zzzza0..a9` and `99zzzzb0..b1` in `server/cmd/migrate/renumber-map.json`; the migration-order regression test verifies the ordered mapping. |
+| 2 | Remote CLI login (`#12780`) | Adopt the upstream PKCE-backed, expiring login code flow. Redemption consumes the code, and the handler tests cover single use, verifier mismatch, expiry and post-login retirement. |
+| 3 | Lark CLI distribution and warmup (`#12709`, `#12798`) | Adopt the on-demand installer and runtime readiness flow. Installer tests cover checksum mismatch, mirror fallback, host compatibility and path sanitization; handler and UI tests cover capability enforcement and retry states. |
+| 4 | Archived agent names (`#12711`) | Adopt release of active-name uniqueness on archive. Handler tests cover name reuse and reject collisions on rename and restore; fork provenance uniqueness remains in place. |
+| 5 | Codex persistent effort and bounded sleep (`#12754`); IME Enter/Escape guard (`#12766`) | Adopt upstream Codex and editor changes with their regression tests. |
+| 6 | Fork-only behavior | Keep fork-only policy, provenance and migration behavior unless a specific disposition above changes it. This table records the reviewed delta; it does not claim runtime or production verification. |
 
 ## v0.15.0 -> upstream main 2026-12-14 Overlap Dispositions (CHE-12848)
 
