@@ -9,6 +9,7 @@ import (
 
 	"github.com/multica-ai/multica/server/internal/capabilityrouting"
 	"github.com/multica-ai/multica/server/internal/decisionaction"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 // routing_rules: an ordered rule list that routes by project, label, title
@@ -354,5 +355,72 @@ func TestUpdateAgentRefusesPrivateWhileRoutedByRoutingRules(t *testing.T) {
 	}
 	if w = put(free, map[string]any{"visibility": "private"}); w.Code != http.StatusOK {
 		t.Fatalf("private on an agent no rule names: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// applySettingsPatch is the second line of defence: it validates the rules
+// itself, whatever the read step decided. The test calls it directly after a
+// successful read and an eligibility change, so it does not depend on the
+// approval path re-running the read.
+func TestApplySettingsPatchRoutingRulesValidatesItself(t *testing.T) {
+	f := newRoutingRulesFixture(t)
+	setWorkspaceSettings(t, jsonOf(t, map[string]any{"mermaid_orientation": "auto"}))
+	params := json.RawMessage(jsonOf(t, map[string]any{
+		"workspace_id": testWorkspaceID,
+		"settings":     map[string]any{routingRulesKey: f.valid()},
+	}))
+	ctx := t.Context()
+	read, err := readSettingsPatch(ctx, testHandler.Queries, parseUUID(testWorkspaceID), params)
+	if err != nil {
+		t.Fatalf("read refused a valid patch: %v", err)
+	}
+	execution := decisionActionExecution{
+		Queries: testHandler.Queries,
+		Action:  db.DecisionAction{WorkspaceID: parseUUID(testWorkspaceID), Params: params},
+	}
+	before := storedSettings(t)
+
+	// The reviewer turns private after the read and before the apply.
+	dbfx.Exec(t, `UPDATE agent SET visibility = 'private' WHERE id = $1`, f.reviewer)
+	err = applySettingsPatch(ctx, execution, read)
+	if err == nil || !strings.Contains(err.Error(), "visibility must be workspace") || !strings.Contains(err.Error(), "routing_rules[0].action.reviewers[0]") {
+		t.Fatalf("apply after the agent turned private: %v", err)
+	}
+	if after := storedSettings(t); jsonOf(t, after) != jsonOf(t, before) {
+		t.Fatalf("a refused apply changed the settings: %v", after)
+	}
+
+	// A project removed after the read is refused the same way.
+	dbfx.Exec(t, `UPDATE agent SET visibility = 'workspace' WHERE id = $1`, f.reviewer)
+	dbfx.Exec(t, `DELETE FROM project WHERE id = $1`, f.project)
+	err = applySettingsPatch(ctx, execution, read)
+	if err == nil || !strings.Contains(err.Error(), "not a project of this workspace") {
+		t.Fatalf("apply after the project was removed: %v", err)
+	}
+	if _, present := storedSettings(t)[routingRulesKey]; present {
+		t.Fatal("a refused apply stored the rules")
+	}
+}
+
+func TestApplySettingsPatchRoutingRulesStoresAValidSet(t *testing.T) {
+	f := newRoutingRulesFixture(t)
+	setWorkspaceSettings(t, `{}`)
+	params := json.RawMessage(jsonOf(t, map[string]any{
+		"workspace_id": testWorkspaceID,
+		"settings":     map[string]any{routingRulesKey: f.valid()},
+	}))
+	read, err := readSettingsPatch(t.Context(), testHandler.Queries, parseUUID(testWorkspaceID), params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	execution := decisionActionExecution{
+		Queries: testHandler.Queries,
+		Action:  db.DecisionAction{WorkspaceID: parseUUID(testWorkspaceID), Params: params},
+	}
+	if err := applySettingsPatch(t.Context(), execution, read); err != nil {
+		t.Fatalf("apply refused a valid set: %v", err)
+	}
+	if got := storedRoutingRules(t); got == "" {
+		t.Fatal("apply stored nothing")
 	}
 }

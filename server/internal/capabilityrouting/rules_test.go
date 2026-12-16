@@ -74,44 +74,53 @@ func TestParseRulesRefuses(t *testing.T) {
 		return rulesJSON(`{"id":"a","name":"A","enabled":true,"match":` + okMatch + `,"action":` + action + `}`)
 	}
 	for name, tc := range map[string]struct{ raw, want string }{
-		"not an array":        {`{"id":"a"}`, "array"},
-		"null":                {`null`, "array"},
-		"empty list":          {`[]`, "at least one"},
-		"51 rules":            {rulesJSON(fiftyOne...), "50"},
-		"rule not an object":  {`["a"]`, "routing_rules[0]"},
-		"unknown rule field":  {rulesJSON(strings.Replace(ruleJSON("a", okMatch), `"enabled"`, `"extra":1,"enabled"`, 1)), "extra"},
-		"unknown match field": {rulesJSON(ruleJSON("a", `{"types":["feat"],"repo_globs":["x"]}`)), "repo_globs"},
-		"unknown action":      {withAction(`{"author":"` + authorID + `","reviewers":["` + reviewerID + `"],"x":1}`), "x"},
-		"trailing data":       {rulesJSON(ruleJSON("a", okMatch)) + `[]`, "trailing"},
-		"missing enabled":     {rulesJSON(strings.Replace(ruleJSON("a", okMatch), `"enabled":true,`, ``, 1)), "enabled"},
-		"missing id":          {rulesJSON(strings.Replace(ruleJSON("a", okMatch), `"id":"a",`, ``, 1)), "id"},
-		"id upper case":       {rulesJSON(ruleJSON("Web", okMatch)), "slug"},
-		"id with space":       {rulesJSON(ruleJSON("a b", okMatch)), "slug"},
-		"id leading dash":     {rulesJSON(ruleJSON("-a", okMatch)), "slug"},
-		"id 65 characters":    {rulesJSON(ruleJSON(long(65), okMatch)), "64"},
-		"duplicate id":        {rulesJSON(ruleJSON("a", okMatch), ruleJSON("a", `{"types":["fix"]}`)), "twice"},
-		"empty name":          {rulesJSON(strings.Replace(ruleJSON("a", okMatch), `"name":"Rule a"`, `"name":""`, 1)), "name"},
-		"name 101 characters": {rulesJSON(strings.Replace(ruleJSON("a", okMatch), `"name":"Rule a"`, `"name":"`+long(101)+`"`, 1)), "100"},
-		"empty match":         {rulesJSON(ruleJSON("a", `{}`)), "at least one"},
-		"empty match arrays":  {rulesJSON(ruleJSON("a", `{"projects":[],"labels":[],"types":[]}`)), "at least one"},
-		"empty regex":         {rulesJSON(ruleJSON("a", `{"title_regex":""}`)), "at least one"},
-		"project not a uuid":  {rulesJSON(ruleJSON("a", `{"projects":["web"]}`)), "projects"},
-		"label not a uuid":    {rulesJSON(ruleJSON("a", `{"labels":["bug"]}`)), "labels"},
-		"type upper case":     {rulesJSON(ruleJSON("a", `{"types":["Feat"]}`)), "types"},
-		"type with space":     {rulesJSON(ruleJSON("a", `{"types":["my type"]}`)), "types"},
-		"type with colon":     {rulesJSON(ruleJSON("a", `{"types":["feat:"]}`)), "types"},
-		"type empty":          {rulesJSON(ruleJSON("a", `{"types":[""]}`)), "types"},
-		"regex backreference": {rulesJSON(ruleJSON("a", `{"title_regex":"(a+)+\\1"}`)), "title_regex"},
-		"regex 257 chars":     {rulesJSON(ruleJSON("a", `{"title_regex":"`+long(257)+`"}`)), "256"},
-		"author missing":      {withAction(`{"reviewers":["` + reviewerID + `"]}`), "author"},
-		"author not a uuid":   {withAction(`{"author":"sonnet","reviewers":["` + reviewerID + `"]}`), "author"},
-		"no reviewers":        {withAction(`{"author":"` + authorID + `","reviewers":[]}`), "reviewers"},
-		"reviewers missing":   {withAction(`{"author":"` + authorID + `"}`), "reviewers"},
-		"reviewer not a uuid": {withAction(`{"author":"` + authorID + `","reviewers":["terra"]}`), "reviewers"},
-		"author reviews":      {withAction(`{"author":"` + authorID + `","reviewers":["` + authorID + `"]}`), "author"},
-		"duplicate reviewer":  {withAction(`{"author":"` + authorID + `","reviewers":["` + reviewerID + `","` + reviewerID + `"]}`), "twice"},
-		"action missing":      {rulesJSON(`{"id":"a","name":"A","enabled":true,"match":` + okMatch + `}`), "action"},
-		"match missing":       {rulesJSON(`{"id":"a","name":"A","enabled":true,"action":{"author":"` + authorID + `","reviewers":["` + reviewerID + `"]}}`), "match"},
+		"not an array":              {`{"id":"a"}`, "array"},
+		"null":                      {`null`, "array"},
+		"empty list":                {`[]`, "at least one"},
+		"51 rules":                  {rulesJSON(fiftyOne...), "50"},
+		"rule not an object":        {`["a"]`, "routing_rules[0]"},
+		"unknown rule field":        {rulesJSON(strings.Replace(ruleJSON("a", okMatch), `"enabled"`, `"extra":1,"enabled"`, 1)), "extra"},
+		"unknown match field":       {rulesJSON(ruleJSON("a", `{"types":["feat"],"repo_globs":["x"]}`)), "repo_globs"},
+		"unknown action":            {withAction(`{"author":"` + authorID + `","reviewers":["` + reviewerID + `"],"x":1}`), "x"},
+		"trailing data":             {rulesJSON(ruleJSON("a", okMatch)) + `[]`, "trailing"},
+		"missing enabled":           {rulesJSON(strings.Replace(ruleJSON("a", okMatch), `"enabled":true,`, ``, 1)), "enabled"},
+		"missing id":                {rulesJSON(strings.Replace(ruleJSON("a", okMatch), `"id":"a",`, ``, 1)), "id"},
+		"id upper case":             {rulesJSON(ruleJSON("Web", okMatch)), "slug"},
+		"id with space":             {rulesJSON(ruleJSON("a b", okMatch)), "slug"},
+		"id leading dash":           {rulesJSON(ruleJSON("-a", okMatch)), "slug"},
+		"id 65 characters":          {rulesJSON(ruleJSON(long(65), okMatch)), "64"},
+		"duplicate id":              {rulesJSON(ruleJSON("a", okMatch), ruleJSON("a", `{"types":["fix"]}`)), "twice"},
+		"empty name":                {rulesJSON(strings.Replace(ruleJSON("a", okMatch), `"name":"Rule a"`, `"name":""`, 1)), "name"},
+		"name 101 characters":       {rulesJSON(strings.Replace(ruleJSON("a", okMatch), `"name":"Rule a"`, `"name":"`+long(101)+`"`, 1)), "100"},
+		"empty match":               {rulesJSON(ruleJSON("a", `{}`)), "at least one"},
+		"empty projects with types": {rulesJSON(ruleJSON("a", `{"projects":[],"types":["feat"]}`)), "projects must not be empty"},
+		"empty labels with types":   {rulesJSON(ruleJSON("a", `{"labels":[],"types":["feat"]}`)), "labels must not be empty"},
+		"empty types with project":  {rulesJSON(ruleJSON("a", `{"types":[],"projects":["`+projectID+`"]}`)), "types must not be empty"},
+		"all arrays empty":          {rulesJSON(ruleJSON("a", `{"projects":[],"labels":[],"types":[]}`)), "must not be empty"},
+		"null projects with types":  {rulesJSON(ruleJSON("a", `{"projects":null,"types":["feat"]}`)), "projects must be an array"},
+		"null types":                {rulesJSON(ruleJSON("a", `{"types":null,"title_regex":"x"}`)), "types must be an array"},
+		"null label item":           {rulesJSON(ruleJSON("a", `{"labels":[null]}`)), "labels[0]"},
+		"projects not an array":     {rulesJSON(ruleJSON("a", `{"projects":"`+projectID+`"}`)), "projects must be an array"},
+		"empty regex with types":    {rulesJSON(ruleJSON("a", `{"title_regex":"","types":["feat"]}`)), "title_regex must be a non-empty string"},
+		"null regex with types":     {rulesJSON(ruleJSON("a", `{"title_regex":null,"types":["feat"]}`)), "title_regex must be a non-empty string"},
+		"regex not a string":        {rulesJSON(ruleJSON("a", `{"title_regex":1}`)), "title_regex must be a non-empty string"},
+		"project not a uuid":        {rulesJSON(ruleJSON("a", `{"projects":["web"]}`)), "projects"},
+		"label not a uuid":          {rulesJSON(ruleJSON("a", `{"labels":["bug"]}`)), "labels"},
+		"type upper case":           {rulesJSON(ruleJSON("a", `{"types":["Feat"]}`)), "types"},
+		"type with space":           {rulesJSON(ruleJSON("a", `{"types":["my type"]}`)), "types"},
+		"type with colon":           {rulesJSON(ruleJSON("a", `{"types":["feat:"]}`)), "types"},
+		"type empty":                {rulesJSON(ruleJSON("a", `{"types":[""]}`)), "types"},
+		"regex backreference":       {rulesJSON(ruleJSON("a", `{"title_regex":"(a+)+\\1"}`)), "title_regex"},
+		"regex 257 chars":           {rulesJSON(ruleJSON("a", `{"title_regex":"`+long(257)+`"}`)), "256"},
+		"author missing":            {withAction(`{"reviewers":["` + reviewerID + `"]}`), "author"},
+		"author not a uuid":         {withAction(`{"author":"sonnet","reviewers":["` + reviewerID + `"]}`), "author"},
+		"no reviewers":              {withAction(`{"author":"` + authorID + `","reviewers":[]}`), "reviewers"},
+		"reviewers missing":         {withAction(`{"author":"` + authorID + `"}`), "reviewers"},
+		"reviewer not a uuid":       {withAction(`{"author":"` + authorID + `","reviewers":["terra"]}`), "reviewers"},
+		"author reviews":            {withAction(`{"author":"` + authorID + `","reviewers":["` + authorID + `"]}`), "author"},
+		"duplicate reviewer":        {withAction(`{"author":"` + authorID + `","reviewers":["` + reviewerID + `","` + reviewerID + `"]}`), "twice"},
+		"action missing":            {rulesJSON(`{"id":"a","name":"A","enabled":true,"match":` + okMatch + `}`), "action"},
+		"match missing":             {rulesJSON(`{"id":"a","name":"A","enabled":true,"action":{"author":"` + authorID + `","reviewers":["` + reviewerID + `"]}}`), "match"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := ParseRules([]byte(tc.raw))
@@ -122,6 +131,18 @@ func TestParseRulesRefuses(t *testing.T) {
 				t.Fatalf("error %q does not mention %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestParseRulesKeepsOmittedConditionsValid(t *testing.T) {
+	rules, err := ParseRules([]byte(rulesJSON(ruleJSON("a", `{"types":["feat"]}`), ruleJSON("b", `{"projects":["`+projectID+`"],"title_regex":"x"}`))))
+	if err != nil {
+		t.Fatalf("omitted conditions refused: %v", err)
+	}
+	// A rule with only types must match in any project; this is what an
+	// explicitly empty projects array would have wrongly looked like.
+	if _, _, ok := Match(rules[:1], Input{Title: "feat: y", ProjectID: projectTo}); !ok {
+		t.Fatal("types-only rule did not match")
 	}
 }
 

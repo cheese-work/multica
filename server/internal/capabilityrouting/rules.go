@@ -124,11 +124,37 @@ type ruleWire struct {
 	} `json:"action"`
 }
 
+// matchWire keeps the raw bytes of every condition so that an omitted
+// condition (valid: it is not applied) differs from an explicitly empty or null
+// one (refused: an empty array would otherwise read as "any" and widen the rule).
 type matchWire struct {
-	Projects   []string `json:"projects"`
-	Labels     []string `json:"labels"`
-	Types      []string `json:"types"`
-	TitleRegex string   `json:"title_regex"`
+	Projects   json.RawMessage `json:"projects"`
+	Labels     json.RawMessage `json:"labels"`
+	Types      json.RawMessage `json:"types"`
+	TitleRegex json.RawMessage `json:"title_regex"`
+}
+
+// conditionList decodes one match array. An omitted condition is nil, nil.
+// null, a non-array, an empty array and a null item are errors.
+func conditionList(at string, raw json.RawMessage) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var items []*string
+	if err := json.Unmarshal(raw, &items); err != nil || items == nil {
+		return nil, fmt.Errorf("%s must be an array of strings; omit the condition to leave it out", at)
+	}
+	if len(items) == 0 {
+		return nil, fmt.Errorf("%s must not be empty; omit the condition to leave it out", at)
+	}
+	out := make([]string, len(items))
+	for i, item := range items {
+		if item == nil {
+			return nil, fmt.Errorf("%s[%d] must be a string", at, i)
+		}
+		out[i] = *item
+	}
+	return out, nil
 }
 
 func parseRule(i int, body json.RawMessage) (Rule, error) {
@@ -176,28 +202,43 @@ func parseRule(i int, body json.RawMessage) (Rule, error) {
 
 func parseMatch(at string, in matchWire) (RuleMatch, *regexp.Regexp, error) {
 	var out RuleMatch
-	var err error
-	if out.Projects, err = parseIDList(at+".projects", in.Projects); err != nil {
+	projects, err := conditionList(at+".projects", in.Projects)
+	if err != nil {
 		return RuleMatch{}, nil, err
 	}
-	if out.Labels, err = parseIDList(at+".labels", in.Labels); err != nil {
+	labels, err := conditionList(at+".labels", in.Labels)
+	if err != nil {
 		return RuleMatch{}, nil, err
 	}
-	for _, typ := range in.Types {
+	types, err := conditionList(at+".types", in.Types)
+	if err != nil {
+		return RuleMatch{}, nil, err
+	}
+	if out.Projects, err = parseIDList(at+".projects", projects); err != nil {
+		return RuleMatch{}, nil, err
+	}
+	if out.Labels, err = parseIDList(at+".labels", labels); err != nil {
+		return RuleMatch{}, nil, err
+	}
+	for _, typ := range types {
 		if typ == "" || typ != strings.ToLower(typ) || strings.ContainsAny(typ, " \t\r\n(!:") {
 			return RuleMatch{}, nil, fmt.Errorf("%s.types holds %q, which is not a lowercase issue type without spaces", at, typ)
 		}
 	}
-	out.Types = slices.Clone(in.Types)
+	out.Types = types
 	var re *regexp.Regexp
-	if in.TitleRegex != "" {
-		if n := utf8.RuneCountInString(in.TitleRegex); n > MaxTitleRegexLen {
+	if len(in.TitleRegex) > 0 {
+		var pattern string
+		if err := json.Unmarshal(in.TitleRegex, &pattern); err != nil || pattern == "" {
+			return RuleMatch{}, nil, fmt.Errorf("%s.title_regex must be a non-empty string; omit the condition to leave it out", at)
+		}
+		if n := utf8.RuneCountInString(pattern); n > MaxTitleRegexLen {
 			return RuleMatch{}, nil, fmt.Errorf("%s.title_regex is %d characters; the limit is %d", at, n, MaxTitleRegexLen)
 		}
-		if re, err = regexp.Compile(in.TitleRegex); err != nil {
+		if re, err = regexp.Compile(pattern); err != nil {
 			return RuleMatch{}, nil, fmt.Errorf("%s.title_regex is not valid RE2: %w", at, err)
 		}
-		out.TitleRegex = in.TitleRegex
+		out.TitleRegex = pattern
 	}
 	if len(out.Projects) == 0 && len(out.Labels) == 0 && len(out.Types) == 0 && out.TitleRegex == "" {
 		return RuleMatch{}, nil, fmt.Errorf("%s must set at least one of projects, labels, types or title_regex", at)
