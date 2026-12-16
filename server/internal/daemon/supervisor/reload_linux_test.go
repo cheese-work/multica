@@ -396,6 +396,16 @@ func TestShutdownAfterWorkerReloadDrainsBothGenerations(t *testing.T) {
 		if got, ok := live[key]; !ok || got != kind {
 			t.Errorf("fixture field %q is %s, live health has %q (present=%v): update the fixture", key, kind, got, ok)
 		}
+		// A type match is not enough for the fields Desktop decides on: a
+		// blank version would read as "unknown" and skip the version check.
+		if s, isString := health[key].(string); kind == "string" && isString && s == "" {
+			t.Errorf("live health field %q is blank", key)
+		}
+	}
+	// Desktop compares cli_version with its bundled CLI. After a worker reload
+	// it is still the supervisor's own, as configured.
+	if health["cli_version"] != "v-reload" {
+		t.Errorf("live cli_version = %v, want the supervisor's configured version v-reload", health["cli_version"])
 	}
 
 	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}

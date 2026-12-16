@@ -6,10 +6,13 @@ import { decideVersionAction, type VersionCheckHealth } from "./version-decision
 
 // The /health payload of a supervised Linux daemon after a worker asked for a
 // reload: the supervisor process is unchanged, a new worker is active and the
-// old one drains its task. The Go test TestShutdownAfterWorkerReloadDrainsBothGenerations
-// fails when a live payload no longer has these fields and types.
+// old one drains its task. This file mirrors
+// server/internal/daemon/supervisor/testdata/supervisor-health-after-reload.json,
+// which the Go test TestShutdownAfterWorkerReloadDrainsBothGenerations checks
+// against a live payload (a test may only read files its own CI group selects).
+// Change both together.
 const afterReload = JSON.parse(
-  readFileSync(join(__dirname, "../../../../server/internal/daemon/supervisor/testdata/supervisor-health-after-reload.json"), "utf8"),
+  readFileSync(join(__dirname, "__fixtures__", "supervisor-health-after-reload.json"), "utf8"),
 ) as VersionCheckHealth & { generations: { role: string }[]; pid: number; supervisor_mode: boolean };
 
 describe("supervised daemon /health after a worker reload", () => {

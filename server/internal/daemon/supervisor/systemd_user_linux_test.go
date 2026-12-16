@@ -4,6 +4,7 @@ package supervisor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -83,7 +84,14 @@ func runSystemdSupervisorHost(home string) (int, error) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	<-errCh
+	// A supervisor that fails, or stops for any reason but the unit's own
+	// SIGTERM, must make the unit fail instead of ending in a clean exit.
+	if err := <-errCh; err != nil && !errors.Is(err, context.Canceled) {
+		return 1, fmt.Errorf("supervisor run: %w", err)
+	}
+	if ctx.Err() == nil {
+		return 1, errors.New("supervisor stopped before the unit was asked to stop")
+	}
 	return 0, nil
 }
 
