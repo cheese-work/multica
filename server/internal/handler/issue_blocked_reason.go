@@ -228,7 +228,8 @@ func recordBlockedReason(ctx context.Context, q *db.Queries, issue db.Issue, fro
 	had := metadataString(issue.Metadata, blockedReasonMetadataKey) != ""
 	switch {
 	case issue.Status == issuestatus.Blocked && code != "":
-		if _, err := setIssueMetadataValue(ctx, q, issue.WorkspaceID, issue.ID, blockedReasonMetadataKey, code); err != nil {
+		if _, err := setIssueMetadataValue(ctx, q, issue.WorkspaceID, issue.ID, blockedReasonMetadataKey, code); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			// No row: a repeat of the same code changes nothing.
 			return issue, err
 		}
 	case had:

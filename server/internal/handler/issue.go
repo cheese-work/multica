@@ -6443,7 +6443,10 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 			// step again through the guarded handoff instead of a same-status move.
 			reenterStep = prevIssue.Status == statusAgentReview
 		}
-		if plan.route.KeepOwner {
+		// Only the entry to blocked hands the issue off. A repeat of the same move
+		// is a same-status write that refuses an assignee override, and the owner
+		// kept at entry is still the assignee.
+		if plan.route.KeepOwner && prevIssue.Status != issuestatus.Blocked {
 			req.HandoffAssignee = &HandoffAssigneeRequest{Type: "agent", ID: uuidToString(plan.owner)}
 		}
 	}

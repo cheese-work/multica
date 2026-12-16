@@ -399,6 +399,24 @@ func TestBlockedReasonDependency_BoundMoveStartsNoRun(t *testing.T) {
 	}
 }
 
+// Repeating the identical bound move is a same-status write: it must succeed,
+// keep the owner and the wakeup link, and start no run.
+func TestBlockedReasonDependency_RepeatedBoundMoveKeepsOwnerAndStartsNoRun(t *testing.T) {
+	c := newDependencyCase(t)
+	c.wakeup(t, c.owner)
+	c.move(t).Want(http.StatusOK)
+	c.move(t).Want(http.StatusOK)
+	if status, typ, id := issueStatusAndAssignee(t, c.issue); status != "blocked" || typ != "agent" || id != c.owner {
+		t.Fatalf("issue = (%s, %s, %s), want blocked kept by the owner %s", status, typ, id, c.owner)
+	}
+	if n := reasonQueuedRuns(t, c.issue); n != 0 {
+		t.Fatalf("runs = %d, want 0", n)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM activity_log WHERE issue_id = $1 AND action = 'blocked_entry_linked'`, c.issue); n != 1 {
+		t.Fatalf("blocked_entry_linked rows = %d, want 1", n)
+	}
+}
+
 // review_gate from a reviewer who already sits on agent_review re-enters that
 // step through the guarded path and hands the issue to a reviewer of a lab
 // that no head-commit author belongs to.
