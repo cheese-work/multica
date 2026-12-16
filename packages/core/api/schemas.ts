@@ -6291,6 +6291,35 @@ export const GuardStatsSchema = z.lazy(() => z.object({
     daily: z.array(GuardDayCountsSchema).nullish().transform((v) => v ?? []),
   })),
 }));
+// Protected-path policies (CHE-13047). A row with no name drops; an unknown
+// source reads as a stored policy so the editor never offers a reset it cannot do.
+export const ProtectedPathPolicySchema = z.lazy(() => z.object({
+  name: z.string(),
+  patterns: z.array(z.string()).nullish().transform((v) => v ?? []),
+  source: z.enum(["workspace", "initial"]).catch("workspace"),
+  updated_at: z.string().nullish().transform((v) => v ?? null),
+  // The version a passkey write names as its base (CHE-13171). Empty from a server that predates it.
+  sha256: z.string().catch(""),
+}));
+export const ProtectedPathPolicyListSchema = z.lazy(() => z.object({
+  policies: z.array(ProtectedPathPolicySchema).nullish().transform((v) => v ?? []),
+}));
+// One-time exceptions (CHE-13084). A row without id and issue_id cannot be revoked, so it fails the parse and the list shows its error state.
+export const ProtectedPathExceptionListSchema = z.lazy(() => z.object({
+  exceptions: z.array(z.object({
+    id: z.string(),
+    issue_id: z.string(),
+    name: z.string().catch("default"),
+    repo_id: z.string().catch(""),
+    branch: z.string().catch(""),
+    head_sha: z.string().catch(""),
+    paths: z.array(z.string()).nullish().transform((v) => v ?? []),
+    reason: z.string().catch(""),
+    expires_at: z.string().catch(""),
+    revoked_at: z.string().nullish().transform((v) => v ?? null),
+    active: z.boolean().catch(false),
+  })).nullish().transform((v) => v ?? []),
+}));
 export const GuardDecisionListSchema = z.lazy(() => z.object({
   decisions: z.array(z.object({
     id: z.string(),
