@@ -130,7 +130,7 @@ export function IssueHoverCard({
     >
       {/* Rendered as a span, not the trigger's default anchor: the children are
           already an AppLink, and an anchor inside an anchor is invalid. */}
-      <HoverCardTrigger delay={delay} render={<span />}>
+      <HoverCardTrigger delay={delay} render={<span className="self-start" />}>
         {children}
       </HoverCardTrigger>
       <HoverCardContent
