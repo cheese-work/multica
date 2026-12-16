@@ -55,6 +55,37 @@ type serverTokenSource struct {
 }
 
 func (s *serverTokenSource) Mint(ctx context.Context, repoID int64, perms map[string]string) (string, time.Time, broker.GitIdentity, error) {
+	return s.mint(ctx, repoID, perms, nil)
+}
+
+// MintForException asks the server for a push token that also carries
+// workflows:write, bound to one protected-path exception (CHE-13226). The
+// server mints it only for a live exception of this task's issue, repository
+// and branch that names a workflow path.
+func (s *serverTokenSource) MintForException(ctx context.Context, repoID int64, perms map[string]string, ex broker.ExceptionRef) (string, time.Time, broker.GitIdentity, error) {
+	return s.mint(ctx, repoID, perms, &ex)
+}
+
+// AuthorizePush is the first step of a workflows:write token: the server checks
+// the exception against this one push (task, repository, branch, commit and
+// workflow files) and records its approval. It reads no token back.
+func (s *serverTokenSource) AuthorizePush(ctx context.Context, repoID int64, ex broker.ExceptionRef) error {
+	if s.client == nil || s.daemonToken == "" || s.taskID == "" {
+		return errors.New("server token source is missing task credentials")
+	}
+	path := fmt.Sprintf("/api/daemon/tasks/%s/protected-path-exceptions/workflows-push", url.PathEscape(s.taskID))
+	request := map[string]any{"exception_id": ex.ID, "repo_id": repoID, "branch": ex.Branch, "head_sha": ex.HeadSHA, "paths": ex.Paths}
+	if err := s.client.postJSONWithToken(ctx, path, s.daemonToken, request, nil); err != nil {
+		var reqErr *requestError
+		if errors.As(err, &reqErr) {
+			return fmt.Errorf("server refused the workflows push: %s", strings.TrimSpace(reqErr.Body))
+		}
+		return fmt.Errorf("server workflows push authorization: %w", err)
+	}
+	return nil
+}
+
+func (s *serverTokenSource) mint(ctx context.Context, repoID int64, perms map[string]string, ex *broker.ExceptionRef) (string, time.Time, broker.GitIdentity, error) {
 	launchPath, daemonSandbox, err := s.resolveLaunch(repoID)
 	if err != nil {
 		return "", time.Time{}, broker.GitIdentity{}, err
@@ -71,6 +102,9 @@ func (s *serverTokenSource) Mint(ctx context.Context, repoID int64, perms map[st
 	request := map[string]any{
 		"task_id": s.taskID, "launch_path": launchPath, "repo_id": repoID, "permissions": perms,
 		"daemon_sandbox": daemonSandbox,
+	}
+	if ex != nil {
+		request["exception_id"], request["branch"], request["head_sha"], request["paths"] = ex.ID, ex.Branch, ex.HeadSHA, ex.Paths
 	}
 	if err := s.client.postJSONWithToken(ctx, path, s.daemonToken, request, &response); err != nil {
 		if throttled := throttledFromRequestError(err); throttled != nil {
@@ -845,7 +879,7 @@ func upstreamFromTokenRefusal(body string) *broker.UpstreamError {
 			reason = r[1]
 		}
 	}
-	up := &broker.UpstreamError{Status: status, Message: message, Reset: reset, Limited: reason == "rate_limit"}
+	up := &broker.UpstreamError{Status: status, Message: message, Reason: reason, Reset: reset, Limited: reason == "rate_limit"}
 	if up.Message == "" && reason != "" {
 		up.Message = "reason: " + reason
 	}
