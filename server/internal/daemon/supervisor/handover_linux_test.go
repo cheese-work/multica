@@ -33,8 +33,11 @@ const (
 	hoQuiesceEnv   = "H_QUIESCE"  // ok | slow
 	hoActivateEnv  = "H_ACTIVATE" // ok | hang
 	hoHoldTaskEnv  = "H_HOLD_TASK"
+	hoParkTaskEnv  = "H_PARK_TASK"
+	hoPublishEnv   = "H_PUBLISH"
 	hoReleaseEnv   = "H_RELEASE_FILE"
 	hoFloodEnv     = "H_FLOOD"
+	hoSyncCallEnv  = "H_SYNC_CALL"
 	hoSlowForEnv   = "H_SLOW_FOR"
 )
 
@@ -91,6 +94,31 @@ func runHandoverHelperWorker() int {
 			}, nil
 		},
 		OnServiceClient: func(client *ServiceClient) {
+			if os.Getenv(hoSyncCallEnv) != "" {
+				// A worker may call the supervisor from this callback, as the
+				// daemon adapter does to publish ownership before claiming.
+				cctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				_, err := client.OwnershipUnion(cctx)
+				cancel()
+				if err != nil {
+					ev("sync-call-error " + err.Error())
+				} else {
+					ev("sync-call-ok")
+				}
+			}
+			if os.Getenv(hoPublishEnv) != "" {
+				cctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				// A worker that holds a task reports it as a provider session.
+				var running int64
+				if os.Getenv(hoHoldTaskEnv) != "" {
+					running = 1
+				}
+				err := client.PublishOwnership(cctx, OwnershipFacts{Seq: 1, Complete: true, RunningTasks: &running})
+				cancel()
+				if err != nil {
+					ev("publish-error " + err.Error())
+				}
+			}
 			if os.Getenv(hoFloodEnv) != "" {
 				go hoFlood(label)
 			}
@@ -104,6 +132,13 @@ func runHandoverHelperWorker() int {
 					return
 				}
 				ev("task-start " + task)
+				if os.Getenv(hoParkTaskEnv) != "" {
+					if err := client.ParkTask(context.Background(), task); err != nil {
+						ev("task-error " + err.Error())
+						return
+					}
+					ev("task-parked " + task)
+				}
 				release := os.Getenv(hoReleaseEnv)
 				for {
 					if _, err := os.Stat(release); err == nil {
@@ -137,6 +172,9 @@ func runHandoverHelperWorker() int {
 		OnResume: func(ctx context.Context, epoch uint64) error {
 			ev("claim-on " + strconv.FormatUint(epoch, 10))
 			return nil
+		},
+		OnRetire: func() {
+			ev("retire")
 		},
 		OnShutdown: func(ctx context.Context) error {
 			ev("shutdown")
@@ -215,7 +253,7 @@ func (e *hoEnvT) workerEnv(label string, extra ...string) []string {
 // target resets every behaviour knob the incumbent was given, so a candidate
 // only misbehaves when the test says so.
 func (e *hoEnvT) target(label string, extra ...string) Target {
-	reset := []string{hoPrepareEnv + "=", hoQuiesceEnv + "=", hoActivateEnv + "=", hoHoldTaskEnv + "=", hoFloodEnv + "="}
+	reset := []string{hoParkTaskEnv + "=", hoPublishEnv + "=", hoPrepareEnv + "=", hoQuiesceEnv + "=", hoActivateEnv + "=", hoHoldTaskEnv + "=", hoFloodEnv + "=", hoSyncCallEnv + "="}
 	return Target{WorkerBinary: e.exe, ExpectedHash: e.digest, WorkerEnv: e.workerEnv(label, append(reset, extra...)...)}
 }
 
@@ -473,6 +511,11 @@ func TestHandoverPromotesCandidateAndOldTaskSurvives(t *testing.T) {
 		t.Fatalf("old task or old worker ended during the swap: %v", evs)
 	}
 	hoNeverTwoClaimers(t, evs)
+	// The commit tells the old incumbent, and only it, that it is a drainer.
+	hoWait(t, 5*time.Second, "old worker told to retire", func() bool { return hoHas(hoReadEvents(t, e.events), "A", "retire") })
+	if hoHas(evs, "B", "retire") {
+		t.Fatalf("the new active worker was told to retire: %v", evs)
+	}
 
 	hoReleaseTasks(t, e)
 	hoWait(t, 15*time.Second, "drainer retirement", func() bool { return r.sup.Snapshot().Drainer == nil })
@@ -497,6 +540,34 @@ func TestHandoverPromotesCandidateAndOldTaskSurvives(t *testing.T) {
 
 // A candidate that cannot start, hangs, reports not-ready or fails the digest
 // check is reaped alone. The incumbent never hears about it.
+// A worker's reply reader must run before OnServiceClient: the callback may
+// call the supervisor and wait for the answer, for the incumbent after the first
+// activation and for a candidate after a handover.
+func TestHandoverServiceCallInOnServiceClientIsAnswered(t *testing.T) {
+	e := newHoEnv(t)
+	r := startHo(t, e.config("A", hoSyncCallEnv+"=1"))
+	hoWait(t, 5*time.Second, "incumbent service call", func() bool {
+		evs := hoReadEvents(t, e.events)
+		return hoHas(evs, "A", "sync-call-ok") || hoCount(evs, "A", "sync-call-error") > 0
+	})
+	if err := r.sup.RequestHandover(e.target("B", hoSyncCallEnv+"=1")); err != nil {
+		t.Fatal(err)
+	}
+	if rec := r.waitReceipt(1, 20*time.Second); rec.Outcome != HandoverCompleted {
+		t.Fatalf("outcome = %q (%s), want completed", rec.Outcome, rec.Reason)
+	}
+	hoWait(t, 5*time.Second, "candidate service call", func() bool {
+		evs := hoReadEvents(t, e.events)
+		return hoHas(evs, "B", "sync-call-ok") || hoCount(evs, "B", "sync-call-error") > 0
+	})
+	evs := hoReadEvents(t, e.events)
+	for _, label := range []string{"A", "B"} {
+		if !hoHas(evs, label, "sync-call-ok") {
+			t.Fatalf("worker %s's service call from OnServiceClient was not answered: %v", label, evs)
+		}
+	}
+}
+
 func TestHandoverAbortsUnusableCandidateWithoutTouchingIncumbent(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -620,6 +691,9 @@ func TestHandoverMissingActiveAckRevokesCandidateAndResumesIncumbent(t *testing.
 	evs := hoReadEvents(t, e.events)
 	if hoHas(evs, "B", "claim-on") {
 		t.Fatalf("revoked candidate claimed: %v", evs)
+	}
+	if hoHas(evs, "A", "retire") {
+		t.Fatalf("a rolled-back incumbent was told to retire: %v", evs)
 	}
 	hoNeverTwoClaimers(t, evs)
 	hoWait(t, 10*time.Second, "candidate reaped", func() bool { return len(hoWorkerPIDs(t)) == 1 })

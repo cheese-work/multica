@@ -687,6 +687,11 @@ type DaemonHeartbeatRequestPayload struct {
 	// issue claims because a watched filesystem is critically low on space or
 	// inodes. Chat claims, heartbeats and GC continue. Absent when healthy.
 	DiskPressure bool `json:"disk_pressure,omitempty"`
+	// Hygiene is the daemon's host-hygiene readout (effective sandbox, GC and
+	// disk-threshold settings with their source, breaker state, trash failures,
+	// retained roots), so drift between hosts is one JSON diff. Nil from an
+	// older daemon.
+	Hygiene *DaemonHygiene `json:"hygiene,omitempty"`
 	// SupportsQueuedUpdate: the daemon can hold a deferrable update while
 	// busy and install it once idle (see DaemonHeartbeatPendingUpdate).
 	SupportsQueuedUpdate bool `json:"supports_queued_update,omitempty"`
@@ -703,6 +708,27 @@ const HostSampleStaleAfter = 3 * HostSampleInterval
 const MaxHostSampleDisks = 8
 
 // DaemonHostSample is one host reading. SampledAt is truncated to the minute.
+// DaemonHygieneSetting is one effective hygiene value and its source
+// ("env", "config" or "default").
+type DaemonHygieneSetting struct {
+	Value  string `json:"value"`
+	Source string `json:"source"`
+}
+
+// DaemonHygiene mirrors the `hygiene` block of `multica daemon status`.
+type DaemonHygiene struct {
+	SandboxMode        DaemonHygieneSetting `json:"sandbox_mode"`
+	GCMaxBytes         DaemonHygieneSetting `json:"gc_max_bytes"`
+	GCCompletedTaskTTL DaemonHygieneSetting `json:"gc_completed_task_ttl"`
+	DiskMinFreePct     DaemonHygieneSetting `json:"disk_min_free_pct"`
+	Breaker            string               `json:"breaker"`
+	LimitingMount      string               `json:"limiting_mount"`
+	TrashFailed        int                  `json:"trash_failed"`
+	HomeCacheBytes     int64                `json:"home_cache_bytes"`
+	RetainedRoots      int                  `json:"retained_roots"`
+	ScannedAt          string               `json:"scanned_at,omitempty"`
+}
+
 type DaemonHostSample struct {
 	SampledAt  time.Time        `json:"sampled_at"`
 	CPUPercent float64          `json:"cpu_percent"`

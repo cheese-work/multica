@@ -895,6 +895,13 @@ type Daemon struct {
 	// and cleared by trySelfReload, read by /health. Diagnostic only.
 	reloadPendingReason atomic.Pointer[string]
 
+	// startupGate, when set, runs after startup preflight and blocks until the
+	// daemon may start its loops. Set before Run; supervised workers only.
+	startupGate func(ctx context.Context) error
+	// recoveryDeferred makes recoverOrphans a no-op until the supervised worker
+	// commits; recoverTrackedOrphans then runs what was skipped.
+	recoveryDeferred atomic.Bool
+
 	// claimMu guards pauseClaims and claimsInFlight. It is held only for the
 	// microseconds it takes to make a decision; ClaimTask itself runs without
 	// the lock so a slow per-runtime claim cannot stall auto-update or any
@@ -954,6 +961,7 @@ type Daemon struct {
 	// is tripped the claim loop asks for chat tasks only. pressureProbe replaces
 	// the statfs probe in tests; pressureSweeping admits one Tier-0 sweep at a time.
 	pressure         *pressureMonitor
+	hygieneScan      *hygieneScan // cached retained-roots / HOME-cache measurement for the status block
 	pressureProbe    func() []fsSample
 	pressureNow      func() time.Time
 	deferredSyncMu   sync.Mutex
@@ -1117,7 +1125,8 @@ func New(cfg Config, logger *slog.Logger) *Daemon {
 		startedAt:                   time.Now(),
 		sandboxState:                daemonSandboxState(cfg, isolated),
 		hostSampler:                 newHostSampler(newProcHostCollector()),
-		pressure:                    newPressureMonitor(),
+		pressure:                    newPressureMonitorWithMinFree(cfg.DiskMinFreePct),
+		hygieneScan:                 &hygieneScan{},
 		client:                      client,
 		repoCache:                   repoCache,
 		skillCache:                  NewSkillBundleCache(skillCacheRoot),
@@ -2623,6 +2632,14 @@ func (d *Daemon) run(ctx context.Context, healthLn net.Listener) error {
 			d.deregisterRuntimes()
 		}
 	}()
+
+	// A supervised worker holds here until its handover commits, so a candidate
+	// that registered cannot claim, poll or report before it is the active one.
+	if d.startupGate != nil {
+		if err := d.startupGate(controlCtx); err != nil {
+			return err
+		}
+	}
 
 	// Start workspace sync loop to discover newly created workspaces.
 	go d.workspaceSyncLoop(controlCtx)
@@ -12551,7 +12568,11 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 	// This counter intentionally starts at the narrower provider-session
 	// boundary, not at the earlier server-side StartTask transition.
 	d.runningTasks.Add(1)
-	defer d.runningTasks.Add(-1)
+	d.noteRunningChanged()
+	defer func() {
+		d.runningTasks.Add(-1)
+		d.noteRunningChanged()
+	}()
 	phaseRecorder.Mark(taskPhaseRuntimeStarted)
 	outputObserver := taskOutputObserverFromContext(ctx)
 	outputObserver.begin()

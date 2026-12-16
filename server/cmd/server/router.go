@@ -2311,9 +2311,24 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.With(handler.RequireHumanActor).Put("/ci-watch/repos/{repo}", h.PutCIWatchConfig)
 					r.With(handler.RequireHumanActor).Get("/ci-watch/repos/{repo}/events", h.ListCIWatchEvents)
 					// CHE-2490: admin-written protected-path policy for the push broker.
+					// CHE-13171: every write (replace or delete) carries a person's passkey assertion
+					// over the exact change; the challenge route issues it.
+					r.With(handler.RequireHumanActor).Post("/protected-path-policies/{name}/challenge", h.ChallengeProtectedPathPolicy)
 					r.With(handler.RequireHumanActor).Put("/protected-path-policies/{name}", h.SetProtectedPathPolicy)
 					// CHE-13084: live one-time exceptions of the workspace, for the settings screen.
 					r.With(handler.RequireHumanActor).Get("/protected-path-grants", h.ListWorkspaceProtectedPathExceptions)
+					r.With(handler.RequireHumanActor).Get("/protected-path-policies", h.ListProtectedPathPolicies)
+					r.With(handler.RequireHumanActor).Get("/protected-path-policies/{name}", h.GetProtectedPathPolicy)
+					r.With(handler.RequireHumanActor).Delete("/protected-path-policies/{name}", h.DeleteProtectedPathPolicy)
+					// CHE-13172: the CLI cannot sign, so it opens a pending change and polls it;
+					// the owner signs it in the browser (challenge, approve) or says no (reject).
+					r.With(handler.RequireHumanActor).Post("/protected-path-policies/{name}/changes", h.OpenProtectedPathPolicyChange)
+					r.With(handler.RequireHumanActor).Get("/protected-path-policy-changes", h.ListPendingProtectedPathPolicyChanges)
+					r.With(handler.RequireHumanActor).Get("/protected-path-policy-changes/{changeId}", h.GetProtectedPathPolicyChange)
+					r.With(handler.RequireHumanActor).Post("/protected-path-policy-changes/{changeId}/cancel", h.CancelProtectedPathPolicyChange)
+					r.With(handler.RequireHumanActor).Post("/protected-path-policy-changes/{changeId}/challenge", h.ChallengeProtectedPathPolicyChange)
+					r.With(handler.RequireHumanActor).Post("/protected-path-policy-changes/{changeId}/approve", h.ApproveProtectedPathPolicyChange)
+					r.With(handler.RequireHumanActor).Post("/protected-path-policy-changes/{changeId}/reject", h.RejectProtectedPathPolicyChange)
 					// Curating the shared MCP library is an admin action.
 					// Creating an entry binds it to no agent; an agent owner
 					// adds it to their own agent through the agent routes.
@@ -3144,6 +3159,9 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Post("/pause", h.PauseAgentScheduling)
 					r.Post("/resume", h.ResumeAgentScheduling)
 					r.Get("/scheduling-impact", h.GetAgentSchedulingImpact)
+					// Runtime pool (CHE-12242): the runtimes this agent may run on.
+					r.Get("/runtime-pool", h.GetAgentRuntimePool)
+					r.Put("/runtime-pool", h.SetAgentRuntimePool)
 					r.With(denyRunToken).Post("/cancel-tasks", h.CancelAgentTasks)
 					r.Get("/tasks", h.ListAgentTasks)
 					r.Get("/dingtalk/groups", h.ListDingTalkGroupsForAgent)
@@ -3252,6 +3270,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				r.Post("/affected/reopen", h.ReopenAffectedMachines)
 				r.Route("/{runtimeId}", func(r chi.Router) {
 					r.Patch("/", h.UpdateAgentRuntime)
+					r.Put("/tags", h.SetRuntimeTags)
 					r.Get("/usage", h.GetRuntimeUsage)
 					r.Get("/usage/by-agent", h.GetRuntimeUsageByAgent)
 					r.Get("/usage/by-hour", h.GetRuntimeUsageByHour)
@@ -3498,6 +3517,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				r.Get("/{id}/state", h.GetDecisionState)
 				r.Post("/{id}/withdraw", h.WithdrawDecision)
 				r.Post("/{id}/supersede", h.SupersedeDecision)
+				r.Post("/{id}/jev-answer", h.JevAnswerDecisionRequest)
 			})
 			r.With(handler.RequireHumanActor).Post("/api/decision-answers/{id}/disclaim", h.DisclaimDecisionAnswer)
 			r.With(handler.RequireHumanActor).Post("/api/decision-requests/{id}/class", h.RaiseDecisionClass)

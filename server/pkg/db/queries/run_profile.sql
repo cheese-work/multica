@@ -13,3 +13,9 @@ RETURNING *;
 
 -- name: GetProtectedPathPolicy :one
 SELECT * FROM protected_path_policy WHERE workspace_id = $1 AND name = $2;
+
+-- name: ListProtectedPathPolicies :many
+SELECT * FROM protected_path_policy WHERE workspace_id = $1 ORDER BY name;
+
+-- name: DeleteProtectedPathPolicy :one
+DELETE FROM protected_path_policy WHERE workspace_id = $1 AND name = $2 RETURNING *;

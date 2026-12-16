@@ -24,6 +24,8 @@ const reset = vi.mocked(api.resetProviderBreaker);
 
 const open = {
   provider: "openai",
+  base_provider: "openai",
+  route: "",
   state: "open" as const,
   open_reason: "repeated provider 5xx failures",
   failure_count: 3,
@@ -34,7 +36,7 @@ const open = {
   probe_mode: "" as const,
   trip_evidence: ["t1", "t2", "t3"],
 };
-const closed = { ...open, provider: "anthropic", state: "closed" as const, open_reason: "", failure_count: 0, opened_at: null, next_probe_at: null };
+const closed = { ...open, provider: "anthropic", base_provider: "anthropic", state: "closed" as const, open_reason: "", failure_count: 0, opened_at: null, next_probe_at: null };
 
 function mount() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
@@ -131,4 +133,20 @@ it("shows a draining breaker with its last probe time and mode", async () => {
   expect(within(other).getByText("Task canary")).toBeVisible();
   // A draining breaker can still be reset by an admin.
   expect(within(row).getByRole("button", { name: "Reset openai breaker" })).toBeVisible();
+});
+
+// CHE-12422: a route-scoped breaker shows its route and resets by its full key.
+const scoped = { ...open, provider: "anthropic@group-7", base_provider: "anthropic", route: "group-7" };
+
+it("labels a route-scoped breaker with its route and resets by the full key", async () => {
+  list.mockResolvedValue([scoped, { ...closed, provider: "anthropic" }]);
+  mount();
+  const row = (await screen.findByText("group-7")).closest("tr")!;
+  expect(within(row).getByText("anthropic")).toBeVisible();
+  expect(within(row).getByText("Open")).toBeVisible();
+  const plain = screen.getByText("Default route").closest("tr")!;
+  expect(within(plain).getByText("anthropic")).toBeVisible();
+  fireEvent.click(within(row).getByRole("button", { name: "Reset anthropic@group-7 breaker" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Reset breaker" }));
+  await waitFor(() => expect(reset).toHaveBeenCalledWith("ws", "anthropic@group-7"));
 });
