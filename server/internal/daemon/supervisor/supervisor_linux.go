@@ -71,6 +71,12 @@ type Config struct {
 	LogMaxMegabytes int
 	LogMaxBackups   int
 	LogMaxLineBytes int
+
+	// OnExit runs once at the end of Run with its result, after every worker
+	// generation has been stopped and while the profile lock is still held. A
+	// host uses it to record a final shutdown outcome that a waiting stop reads
+	// the moment the lock is released.
+	OnExit func(runErr error)
 }
 
 type WorkerInfo struct {
@@ -181,6 +187,7 @@ type Supervisor struct {
 	nextAttempt  uint64
 	kick         chan struct{}
 	sink         *logSink
+	stopRun      context.CancelFunc
 }
 
 func New(cfg Config) (*Supervisor, error) {
@@ -271,7 +278,12 @@ func (s *Supervisor) setState(st State) {
 // the supervisor PID, launches and validates one active worker over an
 // inherited socketpair, and cleanly shuts down the worker before releasing
 // the profile lock.
-func (s *Supervisor) Run(ctx context.Context) error {
+func (s *Supervisor) Run(ctx context.Context) (runErr error) {
+	ctx, stopRun := context.WithCancel(ctx)
+	defer stopRun()
+	s.mu.Lock()
+	s.stopRun = stopRun
+	s.mu.Unlock()
 	if err := os.MkdirAll(s.cfg.StateDir, 0o700); err != nil {
 		return fmt.Errorf("create supervisor state dir: %w", err)
 	}
@@ -281,6 +293,13 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		return err
 	}
 	defer lockFile.Close()
+	// Registered after the lock release so it runs first: the outcome is
+	// final before any waiter can take the lock.
+	defer func() {
+		if s.cfg.OnExit != nil {
+			s.cfg.OnExit(runErr)
+		}
+	}()
 	if s.cfg.StartServices != nil {
 		stop, err := s.cfg.StartServices(ctx)
 		if err != nil {
@@ -364,6 +383,17 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	}
 	s.setActive(first)
 	return s.runLoop(ctx, first)
+}
+
+// Stop asks Run to stop every worker generation and return. It returns at
+// once and is safe to call before, during or after Run.
+func (s *Supervisor) Stop() {
+	s.mu.RLock()
+	stop := s.stopRun
+	s.mu.RUnlock()
+	if stop != nil {
+		stop()
+	}
 }
 
 func (s *Supervisor) Quiesce(ctx context.Context, reason string) (QuiescedPayload, error) {
@@ -772,8 +802,32 @@ func (s *Supervisor) healthMux() http.Handler {
 			resp["drainer_generation"] = snap.Drainer.GenerationID
 			resp["drain_stalled"] = snap.DrainStalled
 		}
+		// Additive: one entry per worker generation, so a status reader sees
+		// the candidate and the drainer as well as the active worker.
+		gens := make([]WorkerInfo, 0, 3)
+		for _, g := range []*WorkerInfo{snap.ActiveWorker, snap.Candidate, snap.Drainer} {
+			if g != nil {
+				gens = append(gens, *g)
+			}
+		}
+		resp["generations"] = gens
+		resp["generation_count"] = len(gens)
+		if snap.Maintenance {
+			resp["maintenance_held"] = true
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(resp)
+	})
+	// Same contract as the single-process daemon: POST stops it, and the reply
+	// flushes before the stop starts. The listener is loopback only.
+	mux.HandleFunc("/shutdown", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "shutting down"})
+		go s.Stop()
 	})
 	return mux
 }

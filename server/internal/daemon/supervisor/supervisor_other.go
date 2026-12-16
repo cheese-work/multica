@@ -42,6 +42,7 @@ type Config struct {
 	LogMaxMegabytes       int
 	LogMaxBackups         int
 	LogMaxLineBytes       int
+	OnExit                func(error)
 }
 
 type WorkerInfo struct {
@@ -91,6 +92,8 @@ func (s *Supervisor) Snapshot() Snapshot {
 func (s *Supervisor) Run(_ context.Context) error {
 	return ErrUnsupportedPlatform
 }
+
+func (s *Supervisor) Stop() {}
 
 func (s *Supervisor) Quiesce(_ context.Context, _ string) (QuiescedPayload, error) {
 	return QuiescedPayload{}, ErrUnsupportedPlatform
