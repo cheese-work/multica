@@ -153,7 +153,7 @@ func ProviderBreakerAdmit(ctx context.Context, queries *db.Queries, workspaceID 
 }
 
 func providerBreakerVerdict(ctx context.Context, lookup RuntimeLookup, agent db.Agent) (AgentVerdict, error) {
-	provider, ok := ResolveBreakerProvider(agent.Model.String)
+	provider, ok := agentBreakerKey(agent)
 	if !ok || lookup.Queries == nil {
 		return AgentVerdict{}, nil
 	}
@@ -221,7 +221,7 @@ func recordProviderServerFailure(ctx context.Context, queries *db.Queries, task 
 	if err != nil {
 		return fmt.Errorf("load agent for provider breaker: %w", err)
 	}
-	provider, ok := ResolveBreakerProvider(agent.Model.String)
+	provider, ok := agentBreakerKey(agent)
 	if !ok {
 		return nil
 	}
@@ -255,7 +255,7 @@ func recordProviderServerFailure(ctx context.Context, queries *db.Queries, task 
 	var evidence []pgtype.UUID
 	for _, row := range rows {
 		if row.Model.Valid {
-			if failedProvider, found := ResolveBreakerProvider(row.Model.String); found && failedProvider == provider {
+			if failedProvider, found := ResolveAgentBreakerKey(row.Model.String, row.RuntimeConfig); found && failedProvider == provider {
 				failedAt = append(failedAt, row.FailedAt.Time)
 				evidence = append(evidence, row.ID)
 			}
@@ -268,7 +268,7 @@ func recordProviderServerFailure(ctx context.Context, queries *db.Queries, task 
 	var succeededAt []time.Time
 	for _, completion := range completions {
 		if completion.Model.Valid {
-			if completedProvider, found := ResolveBreakerProvider(completion.Model.String); found && completedProvider == provider {
+			if completedProvider, found := ResolveAgentBreakerKey(completion.Model.String, completion.RuntimeConfig); found && completedProvider == provider {
 				succeededAt = append(succeededAt, completion.CompletedAt.Time)
 			}
 		}
@@ -299,7 +299,7 @@ func recordProviderSuccess(ctx context.Context, queries *db.Queries, task db.Age
 	if err != nil {
 		return fmt.Errorf("load agent for provider success: %w", err)
 	}
-	provider, ok := ResolveBreakerProvider(agent.Model.String)
+	provider, ok := agentBreakerKey(agent)
 	if !ok {
 		return nil
 	}
@@ -368,7 +368,7 @@ var errProviderBreakerCanaryTaken = errors.New("provider breaker canary taken")
 // provider-scoped recovery probe, a due breaker stays held: the release
 // controller verifies it with the bounded probe instead of a canary task.
 func providerBreakerClaimGate(ctx context.Context, queries *db.Queries, agent db.Agent, probe ProviderFailureProbe) (provider string, held, canary bool, err error) {
-	provider, ok := ResolveBreakerProvider(agent.Model.String)
+	provider, ok := agentBreakerKey(agent)
 	if !ok {
 		return "", false, false, nil
 	}

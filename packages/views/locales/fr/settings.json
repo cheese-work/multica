@@ -2943,6 +2943,7 @@
     "retry": "Réessayer",
     "columns": {
       "provider": "Fournisseur",
+      "route": "Route",
       "state": "État",
       "reason": "Raison",
       "failures": "Échecs",
@@ -2963,6 +2964,7 @@
       "canary": "Tâche canari"
     },
     "none": "—",
+    "default_route": "Route par défaut",
     "reset": "Réinitialiser",
     "reset_label": "Réinitialiser le disjoncteur {{provider}}",
     "reset_title": "Réinitialiser le disjoncteur {{provider}} ?",
