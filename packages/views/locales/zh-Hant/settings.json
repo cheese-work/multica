@@ -2918,6 +2918,7 @@
     "retry": "重試",
     "columns": {
       "provider": "服務商",
+      "route": "路由",
       "state": "狀態",
       "reason": "原因",
       "failures": "失敗次數",
@@ -2938,6 +2939,7 @@
       "canary": "任務試探"
     },
     "none": "—",
+    "default_route": "預設路由",
     "reset": "重設",
     "reset_label": "重設 {{provider}} 熔斷器",
     "reset_title": "重設 {{provider}} 熔斷器？",

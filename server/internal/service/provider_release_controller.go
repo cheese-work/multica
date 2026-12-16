@@ -89,7 +89,9 @@ func releaseProviderGroup(ctx context.Context, q *db.Queries, probe ProviderFail
 	if err != nil {
 		return err // fails closed
 	}
-	if _, held := findProviderHold(holds, provider); held {
+	// A policy hold names the vendor; the breaker key may carry a route (CHE-12422).
+	vendor, _ := SplitBreakerKey(provider)
+	if _, held := findProviderHold(holds, vendor); held {
 		return nil
 	}
 	rows, err := q.ListProviderHeldRows(ctx, db.ListProviderHeldRowsParams{
