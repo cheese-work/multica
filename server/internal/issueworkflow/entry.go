@@ -191,6 +191,8 @@ func EvaluateEntry(gates []EntryGate, f Facts) []EntryFailure {
 			}
 		case g.Kind == GuardQAProof:
 			fact = f.QA.Refusal()
+		case g.Kind == GuardRedProof:
+			fact = f.RED.Refusal()
 		case g.Kind == GuardIntakePO:
 			fact = f.IntakePO.Refusal()
 		case g.Kind == GuardOutcomeMeasured:
@@ -312,6 +314,8 @@ func fixFor(g Guard) string {
 		return intakeFix()
 	case GuardQAProof:
 		return qaFix()
+	case GuardRedProof:
+		return redFix()
 	case GuardIntakePO:
 		return intakePOFix()
 	case GuardOutcomeMeasured:

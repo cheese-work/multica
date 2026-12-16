@@ -144,6 +144,12 @@
     "entry_only": true
   },
   {
+    "expr": "red_proof",
+    "valid": true,
+    "needs_timeout": false,
+    "entry_only": true
+  },
+  {
     "expr": "intake_po",
     "valid": true,
     "needs_timeout": false,
