@@ -83,6 +83,7 @@ import type {
   RedeemTelegramBindingTokenResponse,
   GitHubConnectResponse,
   IssuePullRequestsResponse,
+  CIRerunReceiptsResponse,
   IssueEnvironmentsResponse,
   IssuePullRequestSummariesResponse,
   InboxItem,
@@ -572,6 +573,30 @@ export const EMPTY_ISSUE_PULL_REQUESTS_RESPONSE: IssuePullRequestsResponse = {
   auto_complete: null,
   auto_link: null,
 };
+
+// A receipt in a state this client does not know reads as `unknown`, the
+// state that tells a person to check GitHub; it is never dropped.
+export const CIRerunReceiptSchema = z.lazy(() => z.object({
+  id: z.string(),
+  issue_id: z.string().optional().default(""),
+  task_id: z.string().nullable().optional().default(null),
+  repo: z.string().optional().default(""),
+  pr: z.number().optional().default(0),
+  head_sha: z.string().optional().default(""),
+  run_id: z.number().optional().default(0),
+  attempt: z.number().optional().default(2),
+  state: z.enum(["started", "completed", "refused", "unknown"]).catch("unknown"),
+  outcome: z.string().optional().default(""),
+  reason: z.string().optional().default(""),
+  started_at: z.string().optional().default(""),
+  closed_at: z.string().nullable().optional().default(null),
+}).loose());
+
+export const CIRerunReceiptsResponseSchema = z.lazy(() => z.object({
+  receipts: z.array(CIRerunReceiptSchema).default([]),
+}).loose());
+
+export const EMPTY_CI_RERUN_RECEIPTS_RESPONSE: CIRerunReceiptsResponse = { receipts: [] };
 
 // An action record from a newer server with an unknown action is dropped;
 // an unknown status reads as failed, which offers a retry.

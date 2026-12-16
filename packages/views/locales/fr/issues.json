@@ -2437,6 +2437,18 @@
       "quota_exceeded": "Limite mensuelle atteinte"
     }
   },
+  "ci_rerun": {
+    "section_title": "Relances CI",
+    "state": {
+      "started": "Relance démarrée",
+      "completed": "Relance terminée",
+      "refused": "Relance refusée",
+      "unknown": "Résultat inconnu"
+    },
+    "detail": "Exécution {{runId}} · tentative {{attempt}}",
+    "reason": "Motif : {{reason}}",
+    "unknown_hint": "La relance a peut-être démarré. Vérifiez l’exécution sur GitHub."
+  },
   "environments": {
     "section_title": "Environnements",
     "running_count_one": "{{count}} en cours",

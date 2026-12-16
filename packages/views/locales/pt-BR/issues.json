@@ -2437,6 +2437,18 @@
       "quota_exceeded": "Limite mensal atingido"
     }
   },
+  "ci_rerun": {
+    "section_title": "Reexecuções de CI",
+    "state": {
+      "started": "Reexecução iniciada",
+      "completed": "Reexecução concluída",
+      "refused": "Reexecução recusada",
+      "unknown": "Resultado desconhecido"
+    },
+    "detail": "Execução {{runId}} · tentativa {{attempt}}",
+    "reason": "Motivo: {{reason}}",
+    "unknown_hint": "A reexecução pode ter começado. Verifique a execução no GitHub."
+  },
   "environments": {
     "section_title": "Ambientes",
     "running_count_one": "{{count}} em execução",

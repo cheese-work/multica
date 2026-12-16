@@ -2504,6 +2504,18 @@
       "quota_exceeded": "Месячный лимит исчерпан"
     }
   },
+  "ci_rerun": {
+    "section_title": "Перезапуски CI",
+    "state": {
+      "started": "Перезапуск начат",
+      "completed": "Перезапуск завершён",
+      "refused": "Перезапуск отклонён",
+      "unknown": "Результат неизвестен"
+    },
+    "detail": "Запуск {{runId}} · попытка {{attempt}}",
+    "reason": "Причина: {{reason}}",
+    "unknown_hint": "Перезапуск мог начаться. Проверьте запуск на GitHub."
+  },
   "environments": {
     "section_title": "Окружения",
     "running_count_one": "{{count}} работает",
