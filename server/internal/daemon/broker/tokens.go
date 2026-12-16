@@ -179,6 +179,38 @@ func (t *Tokens) mint(ctx context.Context, repoID int64, perms map[string]string
 	return grant{token: out.Token, expires: out.ExpiresAt}, nil
 }
 
+// authorizeWorkflowsPush has the server check and record the push that needs a
+// workflows token. It fails closed when the token source cannot do that.
+func (t *Tokens) authorizeWorkflowsPush(ctx context.Context, repoID int64, ex ExceptionRef) error {
+	src, ok := t.Source.(ExceptionTokenSource)
+	if !ok {
+		return errors.New("this run's token source cannot authorize a workflows push: an exception that changes .github/workflows needs the server token source")
+	}
+	return src.AuthorizePush(ctx, repoID, ex)
+}
+
+// mintWorkflows asks the server for a push token that also carries
+// workflows:write, bound to one exception. It fails closed when the token
+// source cannot do that.
+func (t *Tokens) mintWorkflows(ctx context.Context, repoID int64, ex ExceptionRef) (grant, error) {
+	src, ok := t.Source.(ExceptionTokenSource)
+	if !ok {
+		return grant{}, errors.New("this run's token source cannot mint a workflows token: an exception that changes .github/workflows needs the server token source")
+	}
+	perms := map[string]string{}
+	for k, v := range workflowsPerms {
+		perms[k] = v
+	}
+	token, expires, identity, err := src.MintForException(ctx, repoID, perms, ex)
+	if err != nil {
+		return grant{}, err
+	}
+	if token == "" {
+		return grant{}, errors.New("mint token: empty server response")
+	}
+	return grant{token: token, expires: expires, identity: identity}, nil
+}
+
 // identityReadPerms is the minimal read-only permission set accepted by the
 // server token endpoint when resolving the App bot identity.
 var identityReadPerms = map[string]string{"metadata": "read"}
