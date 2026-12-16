@@ -168,6 +168,7 @@ import { WakeupsSection } from "./wakeups-section";
 import { QuickActionsSection } from "./quick-actions-section";
 import { PluginPanelSection } from "../../plugins";
 import { PullRequestsSection } from "./pull-requests-section";
+import { CIRerunReceiptsSection } from "./ci-rerun-receipts-section";
 import { IssueEnvironmentsSection } from "./issue-environments-section";
 import { useGitHubSettings } from "@multica/core/github";
 import { useFeatureEnabled } from "@multica/core/config";
@@ -4546,15 +4547,19 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
     // Pull requests — unavailable when the workspace disables the PR sidebar
     // (or the GitHub master switch is off). Backend data is kept either
     // way so re-enabling restores the section instantly.
+    // The CI reruns agents asked for ride with it; they show once one exists.
     pull_requests: (
-      <PullRequestsSection
-        issueId={id}
-        identifier={issue.identifier}
-        open={pullRequestsOpen}
-        onOpenChange={setPullRequestsOpen}
-        reveal={sidebarReveal === "pull_requests"}
-        onRevealEnd={endSidebarReveal}
-      />
+      <>
+        <PullRequestsSection
+          issueId={id}
+          identifier={issue.identifier}
+          open={pullRequestsOpen}
+          onOpenChange={setPullRequestsOpen}
+          reveal={sidebarReveal === "pull_requests"}
+          onRevealEnd={endSidebarReveal}
+        />
+        <CIRerunReceiptsSection issueId={id} />
+      </>
     ),
     // Environments the issue's runs left running, and the "+" that starts one.
     environments: (

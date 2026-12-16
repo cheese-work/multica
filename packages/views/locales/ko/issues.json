@@ -2327,6 +2327,18 @@
       "quota_exceeded": "월 한도 도달"
     }
   },
+  "ci_rerun": {
+    "section_title": "CI 재실행",
+    "state": {
+      "started": "재실행 시작됨",
+      "completed": "재실행 완료",
+      "refused": "재실행 거부됨",
+      "unknown": "결과 알 수 없음"
+    },
+    "detail": "실행 {{runId}} · {{attempt}}번째 시도",
+    "reason": "사유: {{reason}}",
+    "unknown_hint": "재실행이 시작되었을 수 있습니다. GitHub에서 실행을 확인하세요."
+  },
   "environments": {
     "section_title": "환경",
     "running_count_other": "{{count}}개 실행 중",

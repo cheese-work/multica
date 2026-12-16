@@ -106,6 +106,33 @@ export interface PRAutoLink {
   reason?: PRAutoLinkReason;
 }
 
+/** Where a CI rerun receipt stands. A future server may add states; the
+ *  schema reads those as `unknown`. */
+export type CIRerunReceiptState = "started" | "completed" | "refused" | "unknown";
+
+/** One CI rerun the daemon broker asked GitHub for (CHE-12697). */
+export interface CIRerunReceipt {
+  id: string;
+  issue_id: string;
+  task_id: string | null;
+  repo: string;
+  pr: number;
+  head_sha: string;
+  run_id: number;
+  /** The attempt the rerun starts. */
+  attempt: number;
+  state: CIRerunReceiptState;
+  outcome: string;
+  /** Why the rerun was refused. Empty unless `state` is "refused". */
+  reason: string;
+  started_at: string;
+  closed_at: string | null;
+}
+
+export interface CIRerunReceiptsResponse {
+  receipts: CIRerunReceipt[];
+}
+
 export interface IssuePullRequestsResponse {
   pull_requests: GitHubPullRequest[];
   /** Absent on older backends. */

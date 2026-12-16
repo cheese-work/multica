@@ -2299,6 +2299,18 @@
       "quota_exceeded": "Límite mensual alcanzado"
     }
   },
+  "ci_rerun": {
+    "section_title": "Reejecuciones de CI",
+    "state": {
+      "started": "Reejecución iniciada",
+      "completed": "Reejecución completada",
+      "refused": "Reejecución rechazada",
+      "unknown": "Resultado desconocido"
+    },
+    "detail": "Ejecución {{runId}} · intento {{attempt}}",
+    "reason": "Motivo: {{reason}}",
+    "unknown_hint": "Es posible que la reejecución haya comenzado. Revisa la ejecución en GitHub."
+  },
   "environments": {
     "section_title": "Entornos",
     "running_count_one": "{{count}} en ejecución",

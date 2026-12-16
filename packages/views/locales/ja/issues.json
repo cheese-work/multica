@@ -2327,6 +2327,18 @@
       "quota_exceeded": "月間上限に到達"
     }
   },
+  "ci_rerun": {
+    "section_title": "CI の再実行",
+    "state": {
+      "started": "再実行を開始",
+      "completed": "再実行が完了",
+      "refused": "再実行を拒否",
+      "unknown": "結果不明"
+    },
+    "detail": "実行 {{runId}} · 試行 {{attempt}}",
+    "reason": "理由: {{reason}}",
+    "unknown_hint": "再実行が開始された可能性があります。GitHub で実行を確認してください。"
+  },
   "environments": {
     "section_title": "環境",
     "running_count_other": "{{count}} 件実行中",
