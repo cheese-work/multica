@@ -681,7 +681,11 @@
       "batch_item_show": "Show",
       "batch_item_hide": "Hide",
       "counts": "Characters: {{before}} → {{after}}",
-      "counts_cap": "Characters: {{before}} → {{after}} of {{cap}} allowed"
+      "counts_cap": "Characters: {{before}} → {{after}} of {{cap}} allowed",
+      "technical_details": "Detalles técnicos",
+      "target_id": "ID del destino",
+      "digest": "Huella (SHA256)",
+      "field_agent_skills_trim_batch": "Recorte de habilidades del agente"
     },
     "agent_note": "Agent's note (not verified)",
     "answer_send_passkey": "Send with passkey",
@@ -731,7 +735,12 @@
       "file_missing": "This file was deleted after the ask was sent.",
       "list_failed": "Could not load the files this request approves."
     },
-    "batch_choose_other": "Choose {{count}} more items"
+    "batch_choose_other": "Choose {{count}} more items",
+    "approve_passkey": "Aprobar con passkey",
+    "comment_toggle": "Comentar / Debatir",
+    "comment_send": "Enviar comentario",
+    "issue_fallback": "esta incidencia",
+    "comment_send_hint": "Al enviar, tu mensaje queda como respuesta. Cierra esta solicitud sin aprobarla."
   },
   "wakeup": {
     "panel_title": "Recordatorios",

@@ -79,8 +79,10 @@ type Agent struct {
 	// AES-256-GCM sealed custom_args JSON (agentsecret v1). Authoritative when non-NULL; custom_args then holds '[]'.
 	CustomArgsSealed []byte `json:"custom_args_sealed"`
 	// AES-256-GCM sealed mcp_config JSON (agentsecret v1). Authoritative when non-NULL; mcp_config then holds NULL.
-	McpConfigSealed       []byte `json:"mcp_config_sealed"`
-	ToolDetailsVisibility string `json:"tool_details_visibility"`
+	McpConfigSealed       []byte      `json:"mcp_config_sealed"`
+	ToolDetailsVisibility string      `json:"tool_details_visibility"`
+	PoolMode              bool        `json:"pool_mode"`
+	SeedKey               pgtype.Text `json:"seed_key"`
 }
 
 type AgentApp struct {
@@ -165,6 +167,16 @@ type AgentRuntime struct {
 	CustomName         pgtype.Text        `json:"custom_name"`
 	SharedWith         []pgtype.UUID      `json:"shared_with"`
 	MaxConcurrentTasks pgtype.Int4        `json:"max_concurrent_tasks"`
+	Tags               []string           `json:"tags"`
+}
+
+type AgentRuntimePool struct {
+	AgentID   pgtype.UUID        `json:"agent_id"`
+	RuntimeID pgtype.UUID        `json:"runtime_id"`
+	Rank      int32              `json:"rank"`
+	RemovedAt pgtype.Timestamptz `json:"removed_at"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 }
 
 type AgentSkill struct {
@@ -4420,20 +4432,23 @@ type RunBudgetWindowCutover struct {
 }
 
 type RunCapabilityGrant struct {
-	ID                pgtype.UUID        `json:"id"`
-	WorkspaceID       pgtype.UUID        `json:"workspace_id"`
-	IssueID           pgtype.UUID        `json:"issue_id"`
-	Scopes            []string           `json:"scopes"`
-	GrantedByMemberID pgtype.UUID        `json:"granted_by_member_id"`
-	CreatedAt         pgtype.Timestamptz `json:"created_at"`
-	ExpiresAt         pgtype.Timestamptz `json:"expires_at"`
-	Reason            string             `json:"reason"`
-	RevokedAt         pgtype.Timestamptz `json:"revoked_at"`
-	PinnedBaseSha     pgtype.Text        `json:"pinned_base_sha"`
-	PinnedHeadSha     pgtype.Text        `json:"pinned_head_sha"`
-	PinnedBranch      pgtype.Text        `json:"pinned_branch"`
-	PinnedPaths       []string           `json:"pinned_paths"`
-	PinnedRepoID      pgtype.Text        `json:"pinned_repo_id"`
+	ID                       pgtype.UUID        `json:"id"`
+	WorkspaceID              pgtype.UUID        `json:"workspace_id"`
+	IssueID                  pgtype.UUID        `json:"issue_id"`
+	Scopes                   []string           `json:"scopes"`
+	GrantedByMemberID        pgtype.UUID        `json:"granted_by_member_id"`
+	CreatedAt                pgtype.Timestamptz `json:"created_at"`
+	ExpiresAt                pgtype.Timestamptz `json:"expires_at"`
+	Reason                   string             `json:"reason"`
+	RevokedAt                pgtype.Timestamptz `json:"revoked_at"`
+	PinnedBaseSha            pgtype.Text        `json:"pinned_base_sha"`
+	PinnedHeadSha            pgtype.Text        `json:"pinned_head_sha"`
+	PinnedBranch             pgtype.Text        `json:"pinned_branch"`
+	PinnedPaths              []string           `json:"pinned_paths"`
+	PinnedRepoID             pgtype.Text        `json:"pinned_repo_id"`
+	WorkflowsTokenClaimedAt  pgtype.Timestamptz `json:"workflows_token_claimed_at"`
+	WorkflowsTokenPushSha256 pgtype.Text        `json:"workflows_token_push_sha256"`
+	WorkflowsTokenMintedAt   pgtype.Timestamptz `json:"workflows_token_minted_at"`
 }
 
 type RunGateEvent struct {

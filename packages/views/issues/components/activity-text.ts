@@ -313,6 +313,11 @@ export function formatActivity(
           return t(($) => $.activity.environment_started, { name });
       }
     }
+    // CHE-12944: the stale-WIP sweep parked an idle started issue back to backlog.
+    case "wip_parked":
+      return details.from
+        ? t(($) => $.activity.wip_parked_from, { from: statusLabel(details.from, t, resolveStatusLabel) })
+        : t(($) => $.activity.wip_parked);
     case "stop_not_confirmed":
       return t(($) => $.activity.stop_not_confirmed, { taskId: details.task_id ?? "?" });
     default:

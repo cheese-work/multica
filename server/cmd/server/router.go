@@ -1941,6 +1941,12 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		r.Post("/tasks/{taskId}/wait-local-directory", h.MarkTaskWaitingLocalDirectory)
 		r.Post("/tasks/{taskId}/progress", h.ReportTaskProgress)
 		r.Post("/tasks/{taskId}/github-rate-limit", h.ReportTaskGitHubRateLimit)
+		// Shared GitHub API budget (CHE-12696): reserve, then recheck before the
+		// call, then complete (sent) or release (never sent).
+		r.Post("/tasks/{taskId}/github-budget/reservations", h.ReserveTaskGitHubBudget)
+		r.Post("/tasks/{taskId}/github-budget/reservations/{reservationId}/recheck", h.RecheckTaskGitHubBudget)
+		r.Post("/tasks/{taskId}/github-budget/reservations/{reservationId}/complete", h.CompleteTaskGitHubBudget)
+		r.Post("/tasks/{taskId}/github-budget/reservations/{reservationId}/release", h.ReleaseTaskGitHubBudget)
 		r.Get("/tasks/{taskId}/pr-authors", h.GetDaemonTaskPRAuthors)
 		r.Post("/tasks/{taskId}/external-read", h.MarkTaskExternalRead)
 		r.Post("/tasks/{taskId}/complete", h.CompleteTask)
@@ -1948,6 +1954,8 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		r.Get("/tasks/{taskId}/elevation", h.GetTaskElevation)
 		// CHE-13084: the live one-time protected-path exceptions the push broker enforces.
 		r.Get("/tasks/{taskId}/protected-path-exceptions", h.GetDaemonTaskProtectedPathExceptions)
+		// CHE-13226: the first step of a workflows:write push token for one exception.
+		r.Post("/tasks/{taskId}/protected-path-exceptions/workflows-push", h.AuthorizeDaemonWorkflowsPush)
 		r.Post("/tasks/{taskId}/elevation/launch-scopes-ended", h.EndTaskLaunchScopes)
 		r.Post("/tasks/{taskId}/elevation/authorize", h.AuthorizeElevatedOp)
 		r.Post("/tasks/{taskId}/elevation/ops/{opId}/complete", h.CompleteElevatedOp)
@@ -3159,6 +3167,9 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Post("/pause", h.PauseAgentScheduling)
 					r.Post("/resume", h.ResumeAgentScheduling)
 					r.Get("/scheduling-impact", h.GetAgentSchedulingImpact)
+					// Runtime pool (CHE-12242): the runtimes this agent may run on.
+					r.Get("/runtime-pool", h.GetAgentRuntimePool)
+					r.Put("/runtime-pool", h.SetAgentRuntimePool)
 					r.With(denyRunToken).Post("/cancel-tasks", h.CancelAgentTasks)
 					r.Get("/tasks", h.ListAgentTasks)
 					r.Get("/dingtalk/groups", h.ListDingTalkGroupsForAgent)
@@ -3267,6 +3278,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				r.Post("/affected/reopen", h.ReopenAffectedMachines)
 				r.Route("/{runtimeId}", func(r chi.Router) {
 					r.Patch("/", h.UpdateAgentRuntime)
+					r.Put("/tags", h.SetRuntimeTags)
 					r.Get("/usage", h.GetRuntimeUsage)
 					r.Get("/usage/by-agent", h.GetRuntimeUsageByAgent)
 					r.Get("/usage/by-hour", h.GetRuntimeUsageByHour)

@@ -2,7 +2,7 @@
 SELECT pg_advisory_xact_lock(hashtextextended(@lock_key::text, 0));
 
 -- name: ListRecentProviderServerFailures :many
-SELECT t.id, a.model, COALESCE(t.completed_at, t.created_at) AS failed_at
+SELECT t.id, a.model, a.runtime_config, COALESCE(t.completed_at, t.created_at) AS failed_at
 FROM agent_task_queue t
 JOIN agent a ON a.id = t.agent_id
 WHERE a.workspace_id = @workspace_id
@@ -13,7 +13,7 @@ ORDER BY COALESCE(t.completed_at, t.created_at) DESC;
 
 -- name: ListRecentProviderCompletions :many
 -- Healthy outcomes for the breaker's failure-ratio rule (CHE-12420).
-SELECT a.model, t.completed_at::timestamptz AS completed_at
+SELECT a.model, a.runtime_config, t.completed_at::timestamptz AS completed_at
 FROM agent_task_queue t
 JOIN agent a ON a.id = t.agent_id
 WHERE a.workspace_id = @workspace_id

@@ -107,6 +107,9 @@ type configChangeRead struct {
 	// Meta is stored in the preview, inside its digest (for example the unit
 	// and counts of a text). Nil is omitted.
 	Meta map[string]any
+	// TargetName is the human-readable name of the single target, read from its
+	// live row. Empty lets the preview resolve it from Field and TargetID.
+	TargetName string
 	// ReceiptItems, when set, is the per-target digests list a batch change
 	// writes into its audit row and result.
 	ReceiptItems []map[string]any
@@ -232,6 +235,13 @@ func configChangePreconditions(ctx context.Context, queries *db.Queries, workspa
 		}
 		meta["section"] = section
 	}
+	// The card names the target from the live row, so a raw UUID is never its primary view.
+	if name := configTargetName(ctx, queries, workspaceID, read); name != "" {
+		if meta == nil {
+			meta = map[string]any{}
+		}
+		meta["target_name"] = name
+	}
 	keys := read.Keys
 	if keys == nil {
 		keys = []string{}
@@ -258,6 +268,46 @@ func configChangePreconditions(ctx context.Context, queries *db.Queries, workspa
 		"before_sha256": read.LiveSHA256, "after_sha256": read.AfterSHA256,
 		"preview": json.RawMessage(canonical), "preview_sha256": hex.EncodeToString(digest[:]),
 	}, nil
+}
+
+// configTargetName is the name of a single-target change's target, from its
+// live row in this workspace. A batch names each of its items itself, and a
+// target that cannot be read stays unnamed: the card then shows no target line
+// rather than its id.
+func configTargetName(ctx context.Context, queries *db.Queries, workspaceID pgtype.UUID, read configChangeRead) string {
+	if read.TargetName != "" {
+		return read.TargetName
+	}
+	if queries == nil {
+		return ""
+	}
+	switch read.Field {
+	case decisionaction.ConfigBatchDeleteField, decisionaction.ConfigBatchWriteField, decisionaction.AgentSkillsTrimBatchField:
+		return ""
+	}
+	id, err := parseUUIDString(read.TargetID)
+	if err != nil {
+		return ""
+	}
+	switch {
+	case strings.HasPrefix(read.Field, "agent."):
+		if agent, err := queries.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: id, WorkspaceID: workspaceID}); err == nil {
+			return agent.Name
+		}
+	case strings.HasPrefix(read.Field, "squad."):
+		if squad, err := queries.GetSquadInWorkspace(ctx, db.GetSquadInWorkspaceParams{ID: id, WorkspaceID: workspaceID}); err == nil {
+			return squad.Name
+		}
+	case strings.HasPrefix(read.Field, "workflow."):
+		if workflow, err := queries.GetIssueWorkflow(ctx, db.GetIssueWorkflowParams{ID: id, WorkspaceID: workspaceID}); err == nil {
+			return workflow.Name
+		}
+	case strings.HasPrefix(read.Field, "workspace."):
+		if workspace, err := queries.GetWorkspace(ctx, workspaceID); err == nil {
+			return workspace.Name
+		}
+	}
+	return ""
 }
 
 type configApprovalKey struct{}

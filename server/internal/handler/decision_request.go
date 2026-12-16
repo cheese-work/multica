@@ -30,6 +30,9 @@ func (input decisionRequestInput) askIdentity() string {
 	if input.Parsed != nil {
 		return input.Parsed.IdentityWithoutReadTime()
 	}
+	if input.Proposal != nil && input.Proposal.ParamsSHA256 != "" {
+		return proposalAskIdentity(input.Ask, input.Proposal.ParamsSHA256)
+	}
 	return decisiontx.Identity(input.Ask)
 }
 

@@ -69,7 +69,8 @@ import {
   reconcileIssueFullSnapshotRevision,
   removeReactionFromList,
 } from "./ws-updaters";
-import { flushIssueProjectionRefresh } from "./projection-refresh";
+import { flushIssueProjectionRefresh, refreshIssueQueries } from "./projection-refresh";
+import { workspaceKeys } from "../workspace/queries";
 
 // Shared mutation variable types — used by both mutation hooks and
 // useMutationState consumers to keep the type assertion in sync.
@@ -290,6 +291,28 @@ export function useCreateCommentSubIssue() {
     anchorCommentId: string;
     data: CreateCommentSubIssueManualRequest;
   }) => api.createCommentSubIssue(anchorCommentId, data));
+}
+
+/**
+ * Resumes an issue the stale-WIP sweep parked (CHE-13096). A resume is a start:
+ * the server answers 409 `wip_full` for an owner at the limit and 409
+ * `not_parked` when someone already moved the issue. The detail takes the
+ * server's answer; lists and the agents' WIP counts refetch on settle.
+ */
+export function useResumeWipParkedIssue() {
+  const qc = useQueryClient();
+  const wsId = useWorkspaceId();
+  return useMutation({
+    mutationFn: (id: string) => api.resumeWipParkedIssue(id),
+    onSuccess: (issue, id) => {
+      qc.setQueryData<Issue>(issueKeys.detail(wsId, id), (old) => (old ? { ...old, ...issue } : old));
+    },
+    onSettled: (_issue, _error, id) => {
+      void qc.invalidateQueries({ queryKey: issueKeys.detail(wsId, id) });
+      refreshIssueQueries(qc, wsId);
+      void qc.invalidateQueries({ queryKey: workspaceKeys.agents(wsId) });
+    },
+  });
 }
 
 export function useUpdateIssue() {

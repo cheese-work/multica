@@ -140,7 +140,8 @@ function IssueMentionLink({
   label?: string;
 }) {
   return (
-    <span className="inline align-middle" onClick={(e) => e.stopPropagation()}>
+    // inline-flex w-fit: the chip is as wide as its own text, never stretched to the line (CHE-12841).
+    <span className="inline-flex w-fit max-w-full align-middle" onClick={(e) => e.stopPropagation()}>
       <IssueMentionCard issueId={issueId} fallbackLabel={label} />
     </span>
   );

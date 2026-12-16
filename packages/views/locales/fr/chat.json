@@ -682,7 +682,11 @@
       "batch_item_show": "Afficher",
       "batch_item_hide": "Masquer",
       "counts": "Caractères : {{before}} → {{after}}",
-      "counts_cap": "Caractères : {{before}} → {{after}} sur {{cap}} autorisés"
+      "counts_cap": "Caractères : {{before}} → {{after}} sur {{cap}} autorisés",
+      "technical_details": "Détails techniques",
+      "target_id": "ID de la cible",
+      "digest": "Empreinte (SHA256)",
+      "field_agent_skills_trim_batch": "Réduction des compétences de l’agent"
     },
     "agent_note": "Note de l’agent (non vérifiée)",
     "answer_send_passkey": "Envoyer avec une clé d'accès",
@@ -731,7 +735,12 @@
       "retry": "Réessayer",
       "file_missing": "Ce fichier a été supprimé après l'envoi de la demande.",
       "list_failed": "Impossible de charger les fichiers que cette demande approuve."
-    }
+    },
+    "approve_passkey": "Approuver avec passkey",
+    "comment_toggle": "Commenter / Discuter",
+    "comment_send": "Envoyer le commentaire",
+    "issue_fallback": "ce ticket",
+    "comment_send_hint": "L’envoi enregistre votre message comme réponse. Cela clôt cette demande sans l’approuver."
   },
   "wakeup": {
     "panel_title": "Réveils",

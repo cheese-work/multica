@@ -56,7 +56,7 @@ func (q *Queries) GetProtectedPathPolicy(ctx context.Context, arg GetProtectedPa
 }
 
 const listActiveRunCapabilityGrants = `-- name: ListActiveRunCapabilityGrants :many
-SELECT id, workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, revoked_at, pinned_base_sha, pinned_head_sha, pinned_branch, pinned_paths, pinned_repo_id FROM run_capability_grant
+SELECT id, workspace_id, issue_id, scopes, granted_by_member_id, created_at, expires_at, reason, revoked_at, pinned_base_sha, pinned_head_sha, pinned_branch, pinned_paths, pinned_repo_id, workflows_token_claimed_at, workflows_token_push_sha256, workflows_token_minted_at FROM run_capability_grant
 WHERE workspace_id = $1 AND issue_id = $2 AND revoked_at IS NULL AND expires_at > now() AND pinned_branch IS NULL
 ORDER BY created_at
 `
@@ -91,6 +91,9 @@ func (q *Queries) ListActiveRunCapabilityGrants(ctx context.Context, arg ListAct
 			&i.PinnedBranch,
 			&i.PinnedPaths,
 			&i.PinnedRepoID,
+			&i.WorkflowsTokenClaimedAt,
+			&i.WorkflowsTokenPushSha256,
+			&i.WorkflowsTokenMintedAt,
 		); err != nil {
 			return nil, err
 		}

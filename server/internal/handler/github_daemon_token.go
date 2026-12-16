@@ -33,6 +33,13 @@ type daemonGitHubTokenRequest struct {
 	RepositoryID  int64             `json:"repo_id"`
 	Permissions   map[string]string `json:"permissions"`
 	DaemonSandbox json.RawMessage   `json:"daemon_sandbox"`
+	// ExceptionID and Branch bind a workflows:write token to one protected-path
+	// exception (CHE-13226). Both are empty on every other request.
+	// HeadSHA and Paths name the push the token is for.
+	ExceptionID string   `json:"exception_id,omitempty"`
+	Branch      string   `json:"branch,omitempty"`
+	HeadSHA     string   `json:"head_sha,omitempty"`
+	Paths       []string `json:"paths,omitempty"`
 }
 
 type daemonGitHubToken struct {
@@ -98,10 +105,12 @@ func admitDaemonGitHubToken(ctx context.Context, admitter githubTokenAdmitter, i
 }
 
 type daemonTokenMintResult struct {
-	token    daemonGitHubToken
-	minted   bool
-	skipped  int
-	attempts []installationMintAttempt
+	token  daemonGitHubToken
+	minted bool
+	// installationID is the installation that minted token.
+	installationID int64
+	skipped        int
+	attempts       []installationMintAttempt
 	// shedWait is the longest wait among installations whose quota gate
 	// refused the token; no mint was attempted for them.
 	shedWait time.Duration
@@ -128,7 +137,7 @@ func (h *Handler) mintDaemonGitHubToken(ctx context.Context, installations []db.
 		}
 		candidate, mintErr := minter.Mint(ctx, installation.InstallationID, repoID, mint.Permissions(permissions), configuredRepos)
 		if mintErr == nil {
-			res.token, res.minted = candidate, true
+			res.token, res.minted, res.installationID = candidate, true, installation.InstallationID
 			return res
 		}
 		res.attempts = append(res.attempts, installationMintAttempt{
@@ -425,7 +434,18 @@ func (h *Handler) RequestDaemonGitHubToken(w http.ResponseWriter, r *http.Reques
 		refuse("task id does not match the route; retry using the routed task id")
 		return
 	}
-	if repoID <= 0 || !daemonGitHubTokenPermissionsAllowed(req.Permissions) {
+	// workflows:write is never part of the plain read or push sets: only the
+	// exact exception-bound set passes here, and only with an exception named.
+	workflowsToken := daemonWorkflowsPermissions(req.Permissions)
+	if requestsWorkflows(req.Permissions) && !(workflowsToken && req.ExceptionID != "" && req.Branch != "" && req.HeadSHA != "" && len(req.Paths) > 0) {
+		refuse("workflows:write is minted only as contents:write plus workflows:write for a named, live protected-path exception; request that exact set with exception_id, branch, head_sha and paths")
+		return
+	}
+	if !workflowsToken && (req.ExceptionID != "" || req.Branch != "" || req.HeadSHA != "" || len(req.Paths) > 0) {
+		refuse("exception_id, branch, head_sha and paths apply only to a workflows token request")
+		return
+	}
+	if repoID <= 0 || !(workflowsToken || daemonGitHubTokenPermissionsAllowed(req.Permissions)) {
 		refuse("repository id or permissions are outside the supported read/push scope; request a configured repository and a permission subset")
 		return
 	}
@@ -480,6 +500,21 @@ func (h *Handler) RequestDaemonGitHubToken(w http.ResponseWriter, r *http.Reques
 		refuse("workspace GitHub installation is unavailable; retry after installation state is restored")
 		return
 	}
+	// One workflows token per exception: the claim holds from here until a token
+	// exists, and is given back when none does.
+	var workflowsGrant db.RunCapabilityGrant
+	workflowsMinted := false
+	if workflowsToken {
+		var ok bool
+		if workflowsGrant, ok = h.consumeWorkflowsToken(w, r, task, workspace, req, refuse); !ok {
+			return
+		}
+		defer func() {
+			if !workflowsMinted {
+				h.releaseWorkflowsClaim(r.Context(), workflowsGrant)
+			}
+		}()
+	}
 	result := h.mintDaemonGitHubToken(r.Context(), installations, configuredRepos, repoID, req.Permissions)
 	token, minted, attempts, skippedInstallations := result.token, result.minted, result.attempts, result.skipped
 	if !minted && len(attempts) == 0 && result.shedWait > 0 {
@@ -507,6 +542,17 @@ func (h *Handler) RequestDaemonGitHubToken(w http.ResponseWriter, r *http.Reques
 	}
 	sum := sha256.Sum256([]byte(token.Value.Reveal()))
 	tokenHash = hex.EncodeToString(sum[:])[:8]
+	if workflowsToken {
+		// A token exists: the exception stays claimed. The success event is
+		// written first; without it the token is revoked and never returned.
+		workflowsMinted = true
+		if err := h.writeWorkflowsTokenAudit(r, task, workspace, workflowsGrant, req.RepositoryID, req.HeadSHA, req.Paths, "issue.protected_path_exception.workflows_token_minted"); err != nil {
+			h.revokeDaemonGitHubToken(r.Context(), result.installationID, token.Value)
+			outcome = "audit_failed"
+			writeAuditFailure(w, r, err, "issue.protected_path_exception.workflows_token_minted")
+			return
+		}
+	}
 	outcome = "minted"
 	writeJSON(w, http.StatusOK, map[string]any{
 		"token": token.Value.Reveal(), "expires_at": token.ExpiresAt.UTC(), "bot_login": token.BotLogin,

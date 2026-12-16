@@ -2,7 +2,6 @@ package handler
 
 import (
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/multica-ai/multica/server/internal/testutil"
@@ -28,9 +27,10 @@ func TestProposalRaiseForAnotherIssueOpensACardAndAppliesNothing(test *testing.T
 	if got.Action == nil || got.Action.ActionType != raiseAction {
 		test.Fatalf("action = %+v, want %s", got.Action, raiseAction)
 	}
-	// The card names both numbers: the cap now and the cap asked for.
-	if !strings.Contains(got.Ask, "10") || !strings.Contains(got.Ask, "12") {
-		test.Fatalf("ask must name the cap now (10) and the cap asked (12): %s", got.Ask)
+	// The card's preview names both numbers: the cap now and the cap asked for. The ask no longer repeats them.
+	caps := previewFields(test, pendingAction{requestID: got.ID}.cardAction(test))["Run cap"]
+	if caps[0] != "10" || caps[1] != "12" {
+		test.Fatalf("card preview must name the cap now (10) and the cap asked (12): %v", caps)
 	}
 	var override *int
 	dbfx.QueryRow(test, `SELECT max_runs_override FROM issue WHERE id = $1`, target.issueID).Scan(&override)

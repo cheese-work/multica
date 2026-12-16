@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/decisionaction"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/dbid"
@@ -42,7 +43,12 @@ type batchProposalResponse struct {
 // word and is quoted as such; the item lines are the server's.
 func composeBatchAsk(goal, actionType string, items []batchItem) string {
 	var ask strings.Builder
-	fmt.Fprintf(&ask, "**Proposed batch**\n%d × `%s`\n\n**Goal (agent's words, not verified)**\n> %s\n\n**Items**", len(items), actionType, strings.ReplaceAll(goal, "\n", "\n> "))
+	// The registry title names the action; its slug is for the card's technical details, not for the person.
+	title := actionType
+	if definition, ok := decisionaction.Lookup(actionType, 1); ok && definition.Template.Title != "" {
+		title = definition.Template.Title
+	}
+	fmt.Fprintf(&ask, "**Proposed batch**\n%d × %s\n\n**Goal (agent's words, not verified)**\n> %s\n\n**Items**", len(items), title, strings.ReplaceAll(goal, "\n", "\n> "))
 	for index, item := range items {
 		fmt.Fprintf(&ask, "\n%d. version %d on [Issue](mention://issue/%s)", index+1, item.draft.Version, uuidToString(item.issue.ID))
 	}
@@ -170,10 +176,7 @@ func (handler *Handler) proposeBatchGroup(request *http.Request, group *batchGro
 	card := &batchCard{ID: dbid.NewV7(), MessageID: dbid.NewV7(), Ask: composeBatchAsk(goal, group.actionType, group.items), Lead: true}
 	inputs := make([]decisionRequestInput, len(group.items))
 	for index, item := range group.items {
-		ask, err := composeProposalAsk(uuidToString(item.issue.ID), item.draft, handler.proposalChange(request.Context(), item.issue, agentID, recipient, item.draft), goal)
-		if err != nil {
-			return batchProposalResponse{}, false, err
-		}
+		ask := composeProposalAsk(uuidToString(item.issue.ID), item.draft, goal)
 		if len(ask) > maxCommentContentBytes {
 			return batchProposalResponse{}, false, decisionIntentRefusal{http.StatusBadRequest, "goal is too long"}
 		}
