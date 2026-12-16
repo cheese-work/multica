@@ -20,11 +20,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/multica-ai/multica/server/internal/agentsecret"
 	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/attachmentpreview"
 	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/browserlease"
-	"github.com/multica-ai/multica/server/internal/cloudruntime"
+	"github.com/multica-ai/multica/server/internal/cloudclient"
 	"github.com/multica-ai/multica/server/internal/collab"
 	"github.com/multica-ai/multica/server/internal/connectedapps"
 	"github.com/multica-ai/multica/server/internal/daemonws"
@@ -44,9 +45,11 @@ import (
 	"github.com/multica-ai/multica/server/internal/integrations/telegram"
 	"github.com/multica-ai/multica/server/internal/integrations/wecom"
 	"github.com/multica-ai/multica/server/internal/integrations/weixin"
+	"github.com/multica-ai/multica/server/internal/mcpoauth"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
 	"github.com/multica-ai/multica/server/internal/middleware"
 	"github.com/multica-ai/multica/server/internal/projectaccess"
+	"github.com/multica-ai/multica/server/internal/publicmcp"
 	"github.com/multica-ai/multica/server/internal/realtime"
 	"github.com/multica-ai/multica/server/internal/seatcapacity"
 	"github.com/multica-ai/multica/server/internal/secrets"
@@ -128,6 +131,21 @@ func logSecretboxGateDisabled(label, envVar string, err error) {
 		return
 	}
 	slog.Info(label + " disabled (" + envVar + " not set)")
+}
+
+// newSecretBox seals with key and also opens ciphertext sealed under the
+// optional envVar+"_PREVIOUS" key, so a key can be replaced while existing
+// rows are re-encrypted.
+func newSecretBox(envVar string, key []byte) (*secretbox.Box, error) {
+	previous, err := secretbox.LoadPreviousKey(envVar)
+	if err != nil {
+		return nil, err
+	}
+	if previous == nil {
+		return secretbox.New(key)
+	}
+	slog.Info("secretbox: previous key configured; opening ciphertext sealed under either key", "env", envVar+secretbox.PreviousKeySuffix)
+	return secretbox.New(key, previous)
 }
 
 func registerPluginActionRoutes(r chi.Router, h *handler.Handler) {
@@ -265,6 +283,9 @@ func NewRouter(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus, analytics
 }
 
 type RouterOptions struct {
+	// AgentSecrets seals agent env / args / MCP config at rest. Nil keeps
+	// plaintext storage; main loads it with loadAgentSecrets.
+	AgentSecrets        *agentsecret.Codec
 	InboxReadMetrics    *obsmetrics.InboxReadMetrics
 	HTTPMetrics         *obsmetrics.HTTPMetrics
 	BusinessMetrics     *obsmetrics.BusinessMetrics
@@ -311,6 +332,9 @@ type RouterOptions struct {
 	// than read here, for the same fail-the-boot-in-main-only reason: the raw
 	// value is validated by parseLLMDisableThinking before the router exists.
 	LLMDisableThinking bool
+	// EmailService optionally overrides the default service.NewEmailService()
+	// instance (primarily for integration tests capturing verification codes).
+	EmailService *service.EmailService
 }
 
 func buildChannelSupervisor(
@@ -428,9 +452,10 @@ func strictPositiveDurationEnv(name string, fallback time.Duration) (time.Durati
 	return value, nil
 }
 
-func seatCapacityExecutor(cloudURL string) seatcapacity.Executor {
+func seatCapacityExecutor(cloudURL, serviceToken string) seatcapacity.Executor {
 	executor, err := seatcapacity.New(seatcapacity.Config{
-		BaseURL: cloudURL,
+		BaseURL:      cloudURL,
+		ServiceToken: serviceToken,
 	})
 	if err == nil {
 		return executor
@@ -453,7 +478,10 @@ func seatCapacityExecutor(cloudURL string) seatcapacity.Executor {
 // NewRouter shim) discard the second value.
 func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus, analyticsClient analytics.Client, rdb redis.UniversalClient, opts RouterOptions) (chi.Router, *handler.Handler) {
 	queries := db.New(pool)
-	emailSvc := service.NewEmailService()
+	emailSvc := opts.EmailService
+	if emailSvc == nil {
+		emailSvc = service.NewEmailService()
+	}
 	daemonHub := opts.DaemonHub
 	if daemonHub == nil {
 		daemonHub = daemonws.NewHub()
@@ -487,6 +515,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		AppURL:                         appURLFromEnv(),
 		TrustedProxies:                 parseTrustedProxies(os.Getenv("MULTICA_TRUSTED_PROXIES")),
 		CloudURL:                       strings.TrimSpace(os.Getenv("MULTICA_CLOUD_URL")),
+		CloudServiceToken:              strings.TrimSpace(os.Getenv("MULTICA_CLOUD_SERVICE_TOKEN")),
 		CloudTimeout:                   35 * time.Second,
 		AttachmentDownloadMode:         os.Getenv("ATTACHMENT_DOWNLOAD_MODE"),
 		AttachmentDownloadURLTTL:       envDuration("ATTACHMENT_DOWNLOAD_URL_TTL", 30*time.Minute),
@@ -499,6 +528,8 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		LLMMaxRetries:                  opts.LLMMaxRetries,
 		LLMDisableThinking:             opts.LLMDisableThinking,
 		ProviderRecoveryBaseURL:        strings.TrimSpace(os.Getenv("MULTICA_PROVIDER_RECOVERY_BASE_URL")),
+		ProviderRecoveryProbeModel:     strings.TrimSpace(os.Getenv("MULTICA_PROVIDER_RECOVERY_PROBE_MODEL")),
+		ProviderRecoveryProbeToken:     providerRecoveryProbeToken(),
 		ServerVersion:                  serverVersion,
 		ServerBuild:                    serverBuild,
 		ServerCommit:                   serverCommit,
@@ -528,6 +559,10 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	configureMergeReceiptOIDC(h)
 	h.InboxReads.Metrics = opts.InboxReadMetrics
 	h.FeatureFlags = opts.FeatureFlags
+	h.AgentSecrets = opts.AgentSecrets
+	if h.TaskService != nil {
+		h.TaskService.AgentSecrets = opts.AgentSecrets
+	}
 	collabClient, err := collab.NewClient(os.Getenv("COLLAB_INTERNAL_URL"), os.Getenv("COLLAB_SECRET"))
 	if err != nil {
 		slog.Error("live doc editing disabled", "error", err)
@@ -540,9 +575,15 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	h.TaskService.FeatureFlags = opts.FeatureFlags
 	h.TaskService.Metrics = opts.BusinessMetrics
 	h.IssueService.Metrics = opts.BusinessMetrics
+	if signupConfig.CloudURL != "" && signupConfig.CloudServiceToken == "" {
+		// Cloud rejects unauthenticated calls, so Billing, entitlement policy
+		// and seat capacity would all fail.
+		slog.Warn("MULTICA_CLOUD_URL is set but MULTICA_CLOUD_SERVICE_TOKEN is empty; Cloud will reject these requests")
+	}
 	entitlementClient, entitlementErr := entitlement.New(entitlement.Config{
-		BaseURL:  signupConfig.CloudURL,
-		Observer: opts.BusinessMetrics,
+		BaseURL:      signupConfig.CloudURL,
+		ServiceToken: signupConfig.CloudServiceToken,
+		Observer:     opts.BusinessMetrics,
 	})
 	if entitlementErr != nil {
 		slog.Error("entitlement policy client disabled by malformed Multica Cloud URL", "error", entitlementErr)
@@ -564,10 +605,10 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			storageQuota.RecordStored(ctx, workspaceID, service.StorageSourceChannel)
 		})
 	}
-	// Cloud Runtime and strict seat capacity are one managed deployment. Reuse
+	// Multica Cloud billing and strict seat capacity are one managed deployment. Reuse
 	// the same base URL so Billing cannot be readable while invitation writes
 	// silently skip Cloud's authoritative seat policy.
-	h.SeatCapacity = seatCapacityExecutor(signupConfig.CloudURL)
+	h.SeatCapacity = seatCapacityExecutor(signupConfig.CloudURL, signupConfig.CloudServiceToken)
 	// github.repo.create (CHE-9525): the org-admin tokens live only in this
 	// process's environment; an approved action is the only caller.
 	repoCreator, repoCreatorErr := githubrepo.NewClientFromEnv(os.Getenv)
@@ -581,10 +622,11 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		h.SeatCapacityWorker = seatcapacity.NewWorker(queries, h.SeatCapacity, capacityLocker, seatcapacity.WorkerConfig{})
 	}
 	if opts.BusinessMetrics != nil {
-		// Wire the BusinessMetrics receiver into the cloud runtime client
-		// so every outbound Fleet/Gateway request feeds the
-		// multica_cloudruntime_request_* histograms.
-		if client, ok := h.CloudRuntime.(*cloudruntime.Client); ok {
+		// Wire the BusinessMetrics receiver into the cloud client so every
+		// outbound Multica Cloud request feeds the
+		// multica_cloudruntime_request_* metrics (name kept for dashboard
+		// continuity).
+		if client, ok := h.CloudClient.(*cloudclient.Client); ok {
 			client.SetRecorder(opts.BusinessMetrics)
 		}
 	}
@@ -599,6 +641,9 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		if notifier, ok := opts.DaemonWakeup.(handler.DaemonPendingWorkNotifier); ok {
 			h.DaemonPendingWork = notifier
 		}
+		if notifier, ok := opts.DaemonWakeup.(service.TaskTerminalNotifier); ok {
+			h.TaskService.TerminalWakeup = notifier
+		}
 		if notifier, ok := opts.DaemonWakeup.(handler.DaemonTaskSupplementNotifier); ok {
 			h.DaemonTaskSupplement = notifier
 		}
@@ -610,6 +655,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		h.UpdateStore = handler.NewRedisUpdateStore(rdb)
 		h.ModelListStore = handler.NewRedisModelListStore(rdb)
 		h.ModelCatalogCache = handler.NewRedisModelCatalogCache(rdb)
+		h.TaskSupplementClaimGate = handler.NewRedisTaskSupplementClaimGate(rdb)
 		h.LocalSkillListStore = handler.NewRedisLocalSkillListStore(rdb)
 		h.LocalSkillImportStore = handler.NewRedisLocalSkillImportStore(rdb)
 		h.LivenessStore = handler.NewRedisLivenessStore(rdb)
@@ -654,6 +700,14 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			Logger:  slog.Default(),
 		}
 	}
+	// Both bundled backends delete by prefix; started from main.go.
+	if prefixStore, ok := store.(storage.PrefixStorage); ok {
+		h.WorkspaceObjectPurger = &service.WorkspaceObjectPurger{
+			Queries: queries,
+			Storage: prefixStore,
+			Logger:  slog.Default(),
+		}
+	}
 	installationStore := lark.NewChannelInstallationStore(queries)
 	h.ChannelSupervisor = buildChannelSupervisor(
 		installationStore,
@@ -672,7 +726,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	// in to Lark are unaffected. Feishu registers its Factory + ResolverSet
 	// into the channel engine above.
 	if larkKey, err := secretbox.LoadKey("MULTICA_LARK_SECRET_KEY"); err == nil {
-		box, err := secretbox.New(larkKey)
+		box, err := newSecretBox("MULTICA_LARK_SECRET_KEY", larkKey)
 		if err != nil {
 			slog.Error("lark: secretbox.New failed; lark integration disabled", "error", err)
 		} else {
@@ -890,7 +944,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	// app-level token, so a per-installation Slack Factory is registered and the
 	// Supervisor drives one Socket Mode connection per installation (like Feishu).
 	if slackKey, err := secretbox.LoadKey("MULTICA_SLACK_SECRET_KEY"); err == nil {
-		box, err := secretbox.New(slackKey)
+		box, err := newSecretBox("MULTICA_SLACK_SECRET_KEY", slackKey)
 		if err != nil {
 			slog.Error("slack: secretbox.New failed; slack integration disabled", "error", err)
 		} else {
@@ -978,7 +1032,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	// AppSecret is encrypted at rest and the integration is inert unless its
 	// dedicated deployment key is configured.
 	if dingtalkKey, err := secretbox.LoadKey("MULTICA_DINGTALK_SECRET_KEY"); err == nil {
-		box, err := secretbox.New(dingtalkKey)
+		box, err := newSecretBox("MULTICA_DINGTALK_SECRET_KEY", dingtalkKey)
 		if err != nil {
 			slog.Error("dingtalk: secretbox.New failed; integration disabled", "error", err)
 		} else {
@@ -1035,7 +1089,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	// are unaffected. The smart-bot flow does NOT require any public HTTP
 	// callback, so nothing else needs to be exposed to the internet.
 	if wecomKey, err := secretbox.LoadKey("MULTICA_WECOM_SECRET_KEY"); err == nil {
-		box, err := secretbox.New(wecomKey)
+		box, err := newSecretBox("MULTICA_WECOM_SECRET_KEY", wecomKey)
 		if err != nil {
 			slog.Error("wecom: secretbox.New failed; wecom integration disabled", "error", err)
 		} else {
@@ -1337,12 +1391,13 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 
 	// WeChat iLink needs only an at-rest key; users authorize their bot by QR.
 	if key, err := secretbox.LoadKey("MULTICA_WEIXIN_SECRET_KEY"); err == nil {
-		box, boxErr := secretbox.New(key)
+		box, boxErr := newSecretBox("MULTICA_WEIXIN_SECRET_KEY", key)
 		if boxErr != nil {
 			slog.Error("weixin: encryption setup failed", "error", boxErr)
 		} else if install, installErr := weixin.NewInstallService(queries, pool, box); installErr != nil {
 			slog.Error("weixin: install service setup failed", "error", installErr)
 		} else {
+			install.SetAuditHooks(h.WeixinInstallAuditHook(), h.WeixinRevokeAuditHook())
 			outbound := weixin.NewOutbound(queries, box, slog.Default())
 			media := weixin.NewMediaResolver(nil, nil)
 			if store != nil {
@@ -1368,7 +1423,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	// encryption key); when unset the handlers return 503 and no Factory is
 	// registered.
 	if telegramKey, err := secretbox.LoadKey("MULTICA_TELEGRAM_SECRET_KEY"); err == nil {
-		box, err := secretbox.New(telegramKey)
+		box, err := newSecretBox("MULTICA_TELEGRAM_SECRET_KEY", telegramKey)
 		if err != nil {
 			slog.Error("telegram: secretbox.New failed; telegram integration disabled", "error", err)
 		} else {
@@ -1497,7 +1552,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 						// they need their own at-rest key; without it they
 						// stay off and Composio apps work as before.
 						if appsKey, kerr := secretbox.LoadKey("MULTICA_APPS_SECRET_KEY"); kerr == nil {
-							if box, berr := secretbox.New(appsKey); berr == nil {
+							if box, berr := newSecretBox("MULTICA_APPS_SECRET_KEY", appsKey); berr == nil {
 								appsCfg.SecretBox, appsCfg.DB = box, pool
 							} else {
 								slog.Error("connected apps: secretbox.New failed; remote MCP apps disabled", "error", berr)
@@ -1538,7 +1593,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	// Without it, connect/webhook handlers return 503 (so a misconfigured
 	// self-host never stores plaintext secrets).
 	if vcsKey, err := secretbox.LoadKey("MULTICA_VCS_SECRET_KEY"); err == nil {
-		box, err := secretbox.New(vcsKey)
+		box, err := newSecretBox("MULTICA_VCS_SECRET_KEY", vcsKey)
 		if err != nil {
 			slog.Error("vcs: secretbox.New failed; vcs integration disabled", "error", err)
 		} else {
@@ -1610,17 +1665,6 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	h.PATCache = patCache
 	h.DaemonTokenCache = daemonTokenCache
 	h.MembershipCache = auth.NewMembershipCache(rdb)
-
-	// Cloud PAT verifier: validates mcn_ tokens against Multica Cloud
-	// Fleet. Returns nil when no Cloud URL is configured — the Auth /
-	// DaemonAuth middlewares treat nil as "mcn_ not supported" and
-	// reject with 401, instead of falling through to mul_/JWT paths.
-	// Reuses MULTICA_CLOUD_URL (the same URL the cloud-runtime proxy uses) so a
-	// deployment has one authoritative multica-cloud connection.
-	cloudPATVerifier := auth.NewCloudPATVerifier(auth.CloudPATVerifierConfig{
-		FleetBaseURL: signupConfig.CloudURL,
-		Redis:        rdb,
-	})
 
 	// Empty-claim cache: lets the daemon poll path skip a Postgres
 	// scan when a recent check confirmed the runtime had no queued
@@ -1702,19 +1746,18 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	})
 
 	// Live doc editing. Editors authenticate with a ticket from
-	// POST /api/docs/{id}/collab-ticket; the service calls back with the
-	// shared secret.
+	// POST /api/docs/{id}/collab-ticket. The service calls back on its own
+	// listener (collabCallbackRouter), not this one.
 	if h.Collab != nil {
-		r.Get("/collab", h.Collab.Proxy().ServeHTTP)
-		r.Route("/internal/collab/docs/{id}", func(r chi.Router) {
-			r.Use(h.RequireCollabSecret)
-			r.Get("/", h.GetCollabDoc)
-			r.Post("/store", h.StoreCollabDoc)
-		})
-		r.Route("/internal/collab/issues/{id}", func(r chi.Router) {
-			r.Use(h.RequireCollabSecret)
-			r.Get("/", h.GetCollabIssue)
-			r.Post("/store", h.StoreCollabIssue)
+		collabProxyTrust := middleware.ParseTrustedProxies(os.Getenv("RATE_LIMIT_TRUSTED_PROXIES"))
+		r.Get("/collab", h.Collab.Proxy(
+			envPositiveInt("COLLAB_MAX_SOCKETS_PER_CLIENT", defaultCollabMaxSocketsPerClient),
+			func(r *http.Request) string { return middleware.ClientIP(r, collabProxyTrust) },
+		).ServeHTTP)
+		// A service still pointed at this listener hears why, instead of a
+		// 404 it would take for a deleted doc.
+		r.HandleFunc("/internal/collab/*", func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "collab callbacks are served on COLLAB_CALLBACK_ADDR, not the public listener", http.StatusForbidden)
 		})
 	}
 
@@ -1744,13 +1787,31 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	// version, surface and one bridge challenge.
 	r.Get("/plugin-surfaces/{token}", h.ServePluginSurface)
 
-	// Auth (public) — per-IP rate limiting.
-	if rdb == nil {
-		slog.Warn("auth rate limiting disabled: REDIS_URL not configured")
-	}
+	// Auth (public) — per-IP rate limiting (IPv6 aggregated by /64).
+	// When Redis is configured (or REDIS_URL is set), auth routes fail closed
+	// with 503 if Redis is unavailable so an outage cannot disable brute-force
+	// protection. When REDIS_URL is unset (single-node self-host or local dev),
+	// fall back to a bounded in-memory per-IP limiter instead of a no-op.
 	trustedProxies := middleware.ParseTrustedProxies(os.Getenv("RATE_LIMIT_TRUSTED_PROXIES"))
-	authRL := middleware.RateLimit(rdb, envPositiveInt("RATE_LIMIT_AUTH", 5), time.Minute, trustedProxies)
-	authVerifyRL := middleware.RateLimit(rdb, envPositiveInt("RATE_LIMIT_AUTH_VERIFY", 20), time.Minute, trustedProxies)
+	redisConfigured := strings.TrimSpace(os.Getenv("REDIS_URL")) != ""
+	if rdb == nil {
+		if redisConfigured {
+			slog.Error("auth rate limiting failing closed: REDIS_URL is set but Redis client is unavailable")
+		} else {
+			slog.Info("auth rate limiting using in-memory per-IP limiter: REDIS_URL not configured")
+		}
+	}
+	authRateLimiter := func(limit int, window time.Duration) func(http.Handler) http.Handler {
+		if rdb != nil {
+			return middleware.RateLimitFailClosed(rdb, limit, window, trustedProxies)
+		}
+		if redisConfigured {
+			return middleware.RateLimitFailClosed(nil, limit, window, trustedProxies)
+		}
+		return middleware.MemoryRateLimit(limit, window, trustedProxies)
+	}
+	authRL := authRateLimiter(envPositiveInt("RATE_LIMIT_AUTH", 5), time.Minute)
+	authVerifyRL := authRateLimiter(envPositiveInt("RATE_LIMIT_AUTH_VERIFY", 20), time.Minute)
 	contactSalesRL := middleware.RateLimit(rdb, envPositiveInt("RATE_LIMIT_CONTACT_SALES", 5), time.Hour, trustedProxies)
 	siteStarReadRL := middleware.RateLimit(rdb, envPositiveInt("RATE_LIMIT_SITE_STAR_READ", 30), time.Minute, trustedProxies)
 	siteStarSpinRL := middleware.RateLimit(rdb, envPositiveInt("RATE_LIMIT_SITE_STAR_SPIN", 40), time.Minute, trustedProxies)
@@ -1828,7 +1889,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 
 	// Daemon API routes (require daemon token or valid user token)
 	r.Route("/api/daemon", func(r chi.Router) {
-		r.Use(middleware.DaemonAuth(queries, patCache, daemonTokenCache, cloudPATVerifier))
+		r.Use(middleware.DaemonAuth(queries, patCache, daemonTokenCache))
 
 		r.Post("/register", h.DaemonRegister)
 		r.Post("/deregister", h.DaemonDeregister)
@@ -1845,6 +1906,9 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		// this when an agent picks one of its tools; the server makes the
 		// signed request so the daemon never holds the signing secret.
 		r.Post("/tasks/{id}/plugin-hooks", h.InvokeAgentPluginHook)
+		r.Post("/tasks/{id}/github/token", h.RequestDaemonGitHubToken)
+		// The broker stores the durable receipt of a CI rerun (CHE-12697).
+		r.Post("/tasks/{id}/ci-rerun-receipts", h.WriteCIRerunReceipt)
 		// An agent's task releases one of its Steel browser leases (CHE-4734).
 		r.Post("/tasks/{id}/browser-leases/{leaseId}/release", h.ReleaseBrowserLease)
 		// The broker asks for an mcp hook's credential at connection time, so
@@ -1876,10 +1940,14 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		r.Post("/tasks/{taskId}/pr-events/{eventId}/ack", h.AckTaskPREvent)
 		r.Post("/tasks/{taskId}/wait-local-directory", h.MarkTaskWaitingLocalDirectory)
 		r.Post("/tasks/{taskId}/progress", h.ReportTaskProgress)
+		r.Post("/tasks/{taskId}/github-rate-limit", h.ReportTaskGitHubRateLimit)
+		r.Get("/tasks/{taskId}/pr-authors", h.GetDaemonTaskPRAuthors)
 		r.Post("/tasks/{taskId}/external-read", h.MarkTaskExternalRead)
 		r.Post("/tasks/{taskId}/complete", h.CompleteTask)
 		r.Post("/tasks/{taskId}/fail", h.FailTask)
 		r.Get("/tasks/{taskId}/elevation", h.GetTaskElevation)
+		// CHE-13084: the live one-time protected-path exceptions the push broker enforces.
+		r.Get("/tasks/{taskId}/protected-path-exceptions", h.GetDaemonTaskProtectedPathExceptions)
 		r.Post("/tasks/{taskId}/elevation/launch-scopes-ended", h.EndTaskLaunchScopes)
 		r.Post("/tasks/{taskId}/elevation/authorize", h.AuthorizeElevatedOp)
 		r.Post("/tasks/{taskId}/elevation/ops/{opId}/complete", h.CompleteElevatedOp)
@@ -1903,6 +1971,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		r.Get("/tasks/{id}/browser-leases/{leaseId}", h.StatusBrowserLease)
 
 		r.Post("/workspaces/{workspaceId}/issues/gc-check", h.BatchIssueGCCheck)
+		r.Post("/workspaces/{workspaceId}/github/repo-token", h.IssueDaemonGitHubRepoToken)
 		r.Get("/issues/{issueId}/gc-check", h.GetIssueGCCheck)
 		r.Get("/chat-sessions/{sessionId}/gc-check", h.GetChatSessionGCCheck)
 		r.Get("/autopilot-runs/{runId}/gc-check", h.GetAutopilotRunGCCheck)
@@ -1911,6 +1980,58 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		r.Post("/runtimes/{runtimeId}/recover-orphans", h.RecoverOrphanedTasks)
 		r.Post("/tasks/{taskId}/session", h.PinTaskSession)
 	})
+
+	// Public Multica MCP Gateway (Streamable HTTP JSON-RPC 2.0, MUL-10911)
+	// and OAuth 2.1 Authorization Server (MUL-10948).
+	// Accepts Bearer OAuth 2.1 access tokens (moa_) and personal access tokens
+	// (mul_) — never cookies or mat_ task tokens — and dispatches solely to the
+	// curated internal domain router below with X-Actor-Source: mcp stamped server-side.
+	mcpPublicURL := strings.TrimRight(strings.TrimSpace(os.Getenv("MULTICA_PUBLIC_URL")), "/")
+	mcpOAuthService := mcpoauth.New(mcpoauth.Config{
+		Queries:      queries,
+		Pool:         pool,
+		AppURL:       appURLFromEnv(),
+		PublicAPIURL: mcpPublicURL,
+	})
+	// MULTICA_MCP_ENABLED is the kill switch (default off, CHE-12511): when
+	// unset or false none of /mcp, /api/mcp, /.well-known/oauth-*, /oauth/*
+	// or /api/oauth/mcp/* is mounted, so each answers 404.
+	if mcpPublicEnabled() {
+		mcpOAuthDCRRL := middleware.RateLimit(rdb, envPositiveInt("RATE_LIMIT_MCP_OAUTH_DCR", 20), time.Hour, trustedProxies)
+		r.Group(func(r chi.Router) {
+			r.Use(mcpoauth.PublicCORS)
+			r.Get("/.well-known/oauth-protected-resource", mcpOAuthService.HandleProtectedResourceMetadata)
+			r.Get("/.well-known/oauth-protected-resource/*", mcpOAuthService.HandleProtectedResourceMetadata)
+			r.Get("/.well-known/oauth-authorization-server", mcpOAuthService.HandleAuthorizationServerMetadata)
+			r.Get("/.well-known/openid-configuration", mcpOAuthService.HandleAuthorizationServerMetadata)
+			r.Options("/.well-known/oauth-protected-resource", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+			r.Options("/.well-known/oauth-protected-resource/*", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+			r.Options("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+			r.Options("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+			r.Get("/oauth/authorize", mcpOAuthService.HandleAuthorizeRedirect)
+			r.With(mcpOAuthDCRRL).Post("/oauth/register", mcpOAuthService.HandleRegister)
+			r.Options("/oauth/register", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+			r.Post("/oauth/token", mcpOAuthService.HandleToken)
+			r.Options("/oauth/token", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+			r.Post("/oauth/revoke", mcpOAuthService.HandleRevoke)
+			r.Options("/oauth/revoke", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+		})
+
+		mcpService := publicmcp.New(publicmcp.Config{
+			Backend: newPublicMCPBackendRouter(h, queries),
+			AppURL:  appURLFromEnv(),
+			Queries: queries,
+		})
+		r.Group(func(r chi.Router) {
+			r.Use(mcpoauth.PublicCORS)
+			r.Use(middleware.MCPAuthWithPublicURL(queries, patCache, mcpPublicURL))
+			r.Use(middleware.MCPRateLimit(rdb, envPositiveInt("RATE_LIMIT_PUBLIC_MCP", 120), time.Minute))
+			r.Handle("/mcp", mcpService)
+			r.Handle("/w/{slug}/mcp", mcpService)
+			r.Handle("/api/mcp", mcpService)
+			r.Handle("/api/w/{slug}/mcp", mcpService)
+		})
+	}
 
 	// Public Plugin Action API. This is the stable, globally versioned contract
 	// exposed on the Plugin API origin. It accepts only mpi_/mpc_ bearer tokens;
@@ -1926,7 +2047,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		})
 	})
 
-	registerSearchSuggestionsRoutes(r, h, middleware.Auth(queries, patCache, cloudPATVerifier, cfSigner), middleware.RequireWorkspaceMember(queries))
+	registerSearchSuggestionsRoutes(r, h, middleware.Auth(queries, patCache, cfSigner), middleware.RequireWorkspaceMember(queries))
 
 	// Browser-session relay for sandboxed plugin surfaces. The iframe talks to
 	// the host over MessagePort; the host calls this internal route with the
@@ -1941,7 +2062,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	denyTaskToken := h.DenyTaskTokenWrites(handler.TaskWriteScopeOn)
 	humanOnly := func(next http.Handler) http.Handler { return handler.RequireHumanActor(denyTaskToken(next)) }
 	r.Group(func(r chi.Router) {
-		r.Use(middleware.Auth(queries, patCache, cloudPATVerifier, cfSigner))
+		r.Use(middleware.Auth(queries, patCache, cfSigner))
 		r.Use(handler.RejectRecoveryWrites)
 		// A5b: a run token reaches this relay too, so it gets the write scope.
 		r.Use(h.TaskTokenWriteScope(taskWriteScopeMode()))
@@ -1954,7 +2075,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	})
 
 	r.Group(func(r chi.Router) {
-		r.Use(middleware.Auth(queries, patCache, cloudPATVerifier, cfSigner))
+		r.Use(middleware.Auth(queries, patCache, cfSigner))
 		r.Use(middleware.RefreshCloudFrontCookies(cfSigner))
 		r.Use(handler.RejectRecoveryWrites)
 
@@ -1971,10 +2092,17 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		r.Get("/api/theme-store/themes/{themeId}/package", h.GetStoreThemePackage)
 		r.Get("/api/theme-store/themes/{themeId}/screenshots/{mode}", h.GetStoreThemeScreenshot)
 		r.Get("/api/me", h.GetMe)
-		r.Patch("/api/me", h.UpdateMe)
-		r.Patch("/api/me/onboarding", h.PatchOnboarding)
-		r.Post("/api/me/onboarding/complete", h.CompleteOnboarding)
-		r.Post("/api/me/onboarding/cloud-waitlist", h.JoinCloudWaitlist)
+		// A task token authenticates as its runtime owner whoever triggered
+		// the run. The profile is who the person is, so changing it needs that
+		// owner behind the run (RequireSelf) or a human credential; the other
+		// account records follow the person who started a run of their own
+		// agent (RequireTrigger).
+		r.With(h.RequireSelf).Patch("/api/me", h.UpdateMe)
+		r.With(handler.RequireHumanActor).Get("/api/me/github/connect", h.MyGitHubConnect)
+		r.With(handler.RequireHumanActor).Delete("/api/me/github", h.DisconnectMyGitHub)
+		r.With(h.RequireTrigger).Patch("/api/me/onboarding", h.PatchOnboarding)
+		r.With(h.RequireTrigger).Post("/api/me/onboarding/complete", h.CompleteOnboarding)
+		r.With(h.RequireTrigger).Post("/api/me/onboarding/cloud-waitlist", h.JoinCloudWaitlist)
 		// DEPRECATED — shim routes for desktop < v3 during the rollout
 		// window. v3 frontend creates the Helper agent + starter issue
 		// via generic CreateAgent / CreateIssue and only calls /complete
@@ -1983,11 +2111,16 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		// server/internal/handler/onboarding_shim.go.
 		r.Post("/api/me/onboarding/runtime-bootstrap", h.BootstrapOnboardingRuntime)
 		r.Post("/api/me/onboarding/no-runtime-bootstrap", h.BootstrapOnboardingNoRuntime)
-		r.Post("/api/me/whats-new/seen", h.MarkWhatsNewSeen)
+		r.With(h.RequireTrigger).Post("/api/me/whats-new/seen", h.MarkWhatsNewSeen)
 		r.With(handler.RequireHumanActor).Post("/api/me/star-prompt/claim", h.ClaimStarPromptShowing)
 		r.With(handler.RequireHumanActor).Post("/api/me/star-prompt/starred", h.MarkStarPromptStarred)
+		// Account deletion (MUL-10578) is for the person themselves, signed in
+		// through a session: the handlers also refuse personal access tokens.
+		r.With(handler.RequireHumanActor).Get("/api/me/deletion/preflight", h.GetAccountDeletionPreflight)
+		r.With(handler.RequireHumanActor).Post("/api/me/deletion/code", h.SendAccountDeletionCode)
+		r.With(handler.RequireHumanActor).Post("/api/me/deletion", h.DeleteAccount)
 		// Credential minting is human-only (MUL-8154): an agent task token
-		// (mat_) or cloud-node PAT (mcn_) authenticates as its owner, so
+		// (mat_) authenticates as its owner, so
 		// without this guard a prompt-injected agent could trade its scoped,
 		// short-lived credential for a 30-day session JWT.
 		r.With(handler.RequireHumanActor).Post("/api/cli-token", h.IssueCliToken)
@@ -2038,15 +2171,16 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 
 		r.Route("/api/workspaces", func(r chi.Router) {
 			r.Get("/", h.ListWorkspaces)
-			r.Post("/", h.CreateWorkspace)
+			r.With(h.RequireSelf).Post("/", h.CreateWorkspace)
 			r.Route("/{id}", func(r chi.Router) {
 				// Member-level access
 				r.Group(func(r chi.Router) {
 					r.Use(middleware.RequireWorkspaceMemberFromURL(queries, "id"))
 					r.Get("/", h.GetWorkspace)
-					r.Put("/pin", h.SetWorkspacePinned)
+					r.With(h.RequireTrigger).Put("/pin", h.SetWorkspacePinned)
 					r.Get("/members", h.ListMembersWithUser)
 					r.Get("/provider-breakers", h.ListProviderBreakers)
+					r.Get("/load-smoothing/rollups", h.ListLoadSmoothingRollups)
 					// Class H login lease for the calling member (CHE-5989); the handlers refuse
 					// daemon credentials, agents and another member's lease.
 					r.With(handler.RequireHumanActor).Post("/browser-login-leases", h.MintBrowserLoginLease)
@@ -2055,18 +2189,21 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					// Paid-feature states for read-only and upgrade UI; the
 					// server enforces on every write regardless.
 					r.Get("/features", h.GetWorkspaceFeatures)
-					// The plan's member limit for upgrade UI; every admission
+					// The plan's member and guest limits for upgrade UI; every admission
 					// is checked on the server regardless.
 					r.Get("/member-limit", h.GetMemberLimit)
+					r.Get("/guest-limit", h.GetGuestLimit)
 					r.Get("/storage-usage", h.GetStorageUsage)
 					r.Get("/app-call-usage", h.GetAppCallUsage)
-					r.With(denyRunToken).Post("/leave", h.LeaveWorkspace)
+					r.With(handler.RequireHumanActor).Post("/leave", h.LeaveWorkspace)
 					r.Get("/invitations", h.ListWorkspaceInvitations)
 					// Listing GitHub installations is member-visible so the
 					// integrations tab no longer renders blank for non-admins;
 					// the handler strips the management handle and adds a
 					// can_manage hint so the UI can gate connect/disconnect.
 					r.Get("/github/installations", h.ListGitHubInstallations)
+					// Per-repository GitHub repository ID binding state (CHE-12428).
+					r.Get("/github/repo-bindings", h.ListWorkspaceGitHubRepoBindings)
 					// VCS connections (Forgejo / Gitea / GitLab) — member-visible
 					// for the same reason as GitHub installations; connect /
 					// disconnect are admin-gated in the group below.
@@ -2117,6 +2254,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				// Admin-level access
 				r.Group(func(r chi.Router) {
 					r.Use(middleware.RequireWorkspaceRoleFromURL(queries, "id", "owner", "admin"))
+					// Field-level actor checks (CHE-455, CHE-764, CHE-3482) live in UpdateWorkspace.
 					r.Put("/", h.UpdateWorkspace)
 					r.Patch("/", h.UpdateWorkspace)
 					// Scheduling pause: the handler also refuses agent credentials.
@@ -2131,13 +2269,21 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Delete("/browser-profiles/{profileId}/agents/{agentId}", h.RevokeBrowserProfileAgent)
 					r.Post("/resume", h.ResumeWorkspaceScheduling)
 					r.With(handler.RequireHumanActor).Post("/provider-breakers/{provider}/reset", h.ResetProviderBreaker)
-					r.Post("/members", h.CreateInvitation)
+					// Open recovery claims and a reconcile that frees the stale ones;
+					// the handler refuses machine credentials and audits the write.
+					r.With(handler.RequireHumanActor).Get("/recovery-claims", h.ListRecoveryClaims)
+					r.With(handler.RequireHumanActor).Post("/recovery-claims/reconcile", h.ReconcileRecoveryClaims)
+					// Who belongs to the workspace, and with what role, is decided by a
+					// human: an agent run would otherwise manage members with its
+					// runtime owner's authority.
+					r.With(handler.RequireHumanActor).Post("/members", h.CreateInvitation)
 					r.Route("/members/{memberId}", func(r chi.Router) {
+						r.Use(handler.RequireHumanActor)
 						r.Patch("/", h.UpdateMember)
 						r.With(denyRunToken).Delete("/", h.DeleteMember)
 						r.Put("/projects", h.SetMemberProjects)
 					})
-					r.Delete("/invitations/{invitationId}", h.RevokeInvitation)
+					r.With(handler.RequireHumanActor).Delete("/invitations/{invitationId}", h.RevokeInvitation)
 					// CHE-766: export privacy policy (CHE-755 redaction mode +
 					// audit-manifest retention). Human owners/admins only — layered
 					// on top of the admin-role group with RequireHumanActor so an
@@ -2165,26 +2311,43 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.With(handler.RequireHumanActor).Put("/ci-watch/repos/{repo}", h.PutCIWatchConfig)
 					r.With(handler.RequireHumanActor).Get("/ci-watch/repos/{repo}/events", h.ListCIWatchEvents)
 					// CHE-2490: admin-written protected-path policy for the push broker.
+					// CHE-13171: every write (replace or delete) carries a person's passkey assertion
+					// over the exact change; the challenge route issues it.
+					r.With(handler.RequireHumanActor).Post("/protected-path-policies/{name}/challenge", h.ChallengeProtectedPathPolicy)
 					r.With(handler.RequireHumanActor).Put("/protected-path-policies/{name}", h.SetProtectedPathPolicy)
+					// CHE-13084: live one-time exceptions of the workspace, for the settings screen.
+					r.With(handler.RequireHumanActor).Get("/protected-path-grants", h.ListWorkspaceProtectedPathExceptions)
+					r.With(handler.RequireHumanActor).Get("/protected-path-policies", h.ListProtectedPathPolicies)
+					r.With(handler.RequireHumanActor).Get("/protected-path-policies/{name}", h.GetProtectedPathPolicy)
+					r.With(handler.RequireHumanActor).Delete("/protected-path-policies/{name}", h.DeleteProtectedPathPolicy)
+					// CHE-13172: the CLI cannot sign, so it opens a pending change and polls it;
+					// the owner signs it in the browser (challenge, approve) or says no (reject).
+					r.With(handler.RequireHumanActor).Post("/protected-path-policies/{name}/changes", h.OpenProtectedPathPolicyChange)
+					r.With(handler.RequireHumanActor).Get("/protected-path-policy-changes", h.ListPendingProtectedPathPolicyChanges)
+					r.With(handler.RequireHumanActor).Get("/protected-path-policy-changes/{changeId}", h.GetProtectedPathPolicyChange)
+					r.With(handler.RequireHumanActor).Post("/protected-path-policy-changes/{changeId}/cancel", h.CancelProtectedPathPolicyChange)
+					r.With(handler.RequireHumanActor).Post("/protected-path-policy-changes/{changeId}/challenge", h.ChallengeProtectedPathPolicyChange)
+					r.With(handler.RequireHumanActor).Post("/protected-path-policy-changes/{changeId}/approve", h.ApproveProtectedPathPolicyChange)
+					r.With(handler.RequireHumanActor).Post("/protected-path-policy-changes/{changeId}/reject", h.RejectProtectedPathPolicyChange)
 					// Curating the shared MCP library is an admin action.
 					// Creating an entry binds it to no agent; an agent owner
 					// adds it to their own agent through the agent routes.
-					r.Post("/mcp-servers", h.CreateWorkspaceMcpServer)
-					r.Put("/mcp-servers/{serverId}", h.UpdateWorkspaceMcpServer)
-					r.Delete("/mcp-servers/{serverId}", h.DeleteWorkspaceMcpServer)
-					r.Post("/share-links", h.CreateShareLink)
-					r.Delete("/share-links/{linkId}", h.RevokeShareLink)
-					r.Get("/share-links", h.ListShareLinks)
+					r.With(handler.RequireHumanActor).Post("/mcp-servers", h.CreateWorkspaceMcpServer)
+					r.With(handler.RequireHumanActor).Put("/mcp-servers/{serverId}", h.UpdateWorkspaceMcpServer)
+					r.With(handler.RequireHumanActor).Delete("/mcp-servers/{serverId}", h.DeleteWorkspaceMcpServer)
+					r.With(handler.RequireHumanActor).Post("/share-links", h.CreateShareLink)
+					r.With(handler.RequireHumanActor).Delete("/share-links/{linkId}", h.RevokeShareLink)
+					r.With(handler.RequireHumanActor).Get("/share-links", h.ListShareLinks)
 					// Custom runtime profile mutations (admin-only).
-					r.Post("/runtime-profiles", h.CreateRuntimeProfile)
-					r.Patch("/runtime-profiles/{profileId}", h.UpdateRuntimeProfile)
-					r.Put("/runtime-profiles/{profileId}", h.UpdateRuntimeProfile)
-					r.Delete("/runtime-profiles/{profileId}", h.DeleteRuntimeProfile)
+					r.With(handler.RequireHumanActor).Post("/runtime-profiles", h.CreateRuntimeProfile)
+					r.With(handler.RequireHumanActor).Patch("/runtime-profiles/{profileId}", h.UpdateRuntimeProfile)
+					r.With(handler.RequireHumanActor).Put("/runtime-profiles/{profileId}", h.UpdateRuntimeProfile)
+					r.With(handler.RequireHumanActor).Delete("/runtime-profiles/{profileId}", h.DeleteRuntimeProfile)
 					// Publishing. The author uploads an artifact bundle and we
 					// store it; a version is immutable once published, so
 					// there is no update route here by design.
 					r.Get("/plugins/packages", h.ListPluginPackages)
-					// Machine credentials inherit their owner's role, but
+					// A run keeps the role of the people behind it, but
 					// plugin consent also requires a human credential.
 					r.With(handler.RequireHumanActor).Post("/plugins/packages", h.PublishPluginPackage)
 					r.With(handler.RequireHumanActor).Post("/plugins/packages/local", h.PublishLocalPluginPackage)
@@ -2218,7 +2381,11 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				// above so non-admins can see the workspace's connection state.
 				r.Group(func(r chi.Router) {
 					r.Use(middleware.RequireWorkspaceRoleFromURL(queries, "id", "owner", "admin"))
+					// Connecting a code host hands the workspace its credentials
+					// and webhooks; only a human does that.
+					r.Use(handler.RequireHumanActor)
 					r.Get("/github/connect", h.GitHubConnect)
+					r.Post("/github/repo-bindings/sync", h.SyncWorkspaceGitHubRepoBindings)
 					r.Get("/github/installations/{installationId}/repositories", h.ListGitHubInstallationRepositories)
 					r.Delete("/github/installations/{installationId}", h.DeleteGitHubInstallation)
 					// VCS connect / disconnect / webhook regeneration (admin-only).
@@ -2233,6 +2400,9 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Delete("/vcs/connections/{connectionId}", h.DeleteVCSConnection)
 				})
 
+				// Chat-platform bots (Lark through Telegram) are installed, bound and
+				// revoked by people in the browser; agent runs never manage them.
+				//
 				// Lark integration. Every endpoint here only requires
 				// workspace membership at the router; the real authorization
 				// is per-agent and enforced inside each handler via
@@ -2250,6 +2420,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				//     initiator or an admin) before doing anything.
 				r.Group(func(r chi.Router) {
 					r.Use(middleware.RequireWorkspaceMemberFromURL(queries, "id"))
+					r.Use(handler.RequireHumanActor)
 					r.Get("/lark/installations", h.ListLarkInstallations)
 					r.Delete("/lark/installations/{installationId}", h.RevokeLarkInstallation)
 					// Device-flow scan-to-install. Begin opens a new
@@ -2261,20 +2432,21 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Get("/lark/install/{sessionId}/status", h.GetLarkInstallStatus)
 				})
 
-				// Slack integration (MUL-3666). Same admin/member split as
-				// Lark: listing is member-visible; OAuth begin + revoke are
-				// admin-only. The OAuth callback itself is a public route (it is
-				// hit by Slack's browser redirect with no workspace in the path)
-				// and is registered outside this workspace group.
+				// Slack integration (MUL-3666). Like Lark, DingTalk and WeChat,
+				// every endpoint here requires workspace membership at the router;
+				// install and revoke enforce per-agent canManageAgent (with an
+				// owner/admin fallback for orphaned installations).
 				r.Group(func(r chi.Router) {
 					r.Use(middleware.RequireWorkspaceMemberFromURL(queries, "id"))
+					r.Use(handler.RequireHumanActor)
 					r.Get("/slack/installations", h.ListSlackInstallations)
+					r.Delete("/slack/installations/{installationId}", h.RevokeSlackInstallation)
+					r.Post("/slack/install/byo", h.RegisterSlackBYO)
 					r.Get("/wecom/installations", h.ListWecomInstallations)
 				})
 				r.Group(func(r chi.Router) {
 					r.Use(middleware.RequireWorkspaceRoleFromURL(queries, "id", "owner", "admin"))
-					r.Delete("/slack/installations/{installationId}", h.RevokeSlackInstallation)
-					r.Post("/slack/install/byo", h.RegisterSlackBYO)
+					r.Use(handler.RequireHumanActor)
 					r.Delete("/wecom/installations/{installationId}", h.RevokeWecomInstallation)
 					r.Post("/wecom/install/byo", h.RegisterWecomBYO)
 					// Scan-code install creates and binds a bot, so it sits with
@@ -2286,6 +2458,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 
 				r.Group(func(r chi.Router) {
 					r.Use(middleware.RequireWorkspaceMemberFromURL(queries, "id"))
+					r.Use(handler.RequireHumanActor)
 					r.Get("/dingtalk/installations", h.ListDingTalkInstallations)
 					r.Get("/dingtalk/groups", h.ListDingTalkGroups)
 					r.Delete("/dingtalk/installations/{installationId}/groups/{conversationId}", h.ForgetDingTalkGroup)
@@ -2295,6 +2468,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 
 				r.Group(func(r chi.Router) {
 					r.Use(middleware.RequireWorkspaceMemberFromURL(queries, "id"))
+					r.Use(handler.RequireHumanActor)
 					r.Get("/weixin/installations", h.ListWeixinInstallations)
 					r.Post("/weixin/logins", h.BeginWeixinLogin)
 					r.Post("/weixin/logins/{loginId}/poll", h.PollWeixinLogin)
@@ -2306,40 +2480,45 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				// listing is member-visible; install + revoke are admin-only.
 				r.Group(func(r chi.Router) {
 					r.Use(middleware.RequireWorkspaceMemberFromURL(queries, "id"))
+					r.Use(handler.RequireHumanActor)
 					r.Get("/telegram/installations", h.ListTelegramInstallations)
 				})
 				r.Group(func(r chi.Router) {
 					r.Use(middleware.RequireWorkspaceRoleFromURL(queries, "id", "owner", "admin"))
+					r.Use(handler.RequireHumanActor)
 					r.Delete("/telegram/installations/{installationId}", h.RevokeTelegramInstallation)
 					r.Post("/telegram/install", h.RegisterTelegramBot)
 				})
 			})
 		})
 
+		// Binding redemption ties a chat-platform account to the caller, so only
+		// the person may redeem; an agent run would bind it to its runtime owner.
+		//
 		// Lark binding-token redemption. NOT workspace-scoped because
 		// the redeemer hits this BEFORE they have any workspace
 		// context — the redemption itself is what mints their
 		// lark_user_binding row. Identity comes from the session;
 		// the token only proves "this open_id requested binding," and
 		// is combined with the logged-in user to create the mapping.
-		r.Post("/api/lark/binding/redeem", h.RedeemLarkBindingToken)
+		r.With(handler.RequireHumanActor).Post("/api/lark/binding/redeem", h.RedeemLarkBindingToken)
 		// Slack binding-token redemption. Same rationale as Lark: NOT
 		// workspace-scoped because the redeemer hits this before they have any
 		// workspace context — the redemption itself mints their binding row. The
 		// logged-in user (from the session) is bound to the Slack id the token
 		// carries.
-		r.Post("/api/slack/binding/redeem", h.RedeemSlackBindingToken)
+		r.With(handler.RequireHumanActor).Post("/api/slack/binding/redeem", h.RedeemSlackBindingToken)
 		// DingTalk binding redemption is user-scoped for the same reason as
 		// Slack: the token is redeemed before workspace context is selected.
-		r.Post("/api/dingtalk/binding/redeem", h.RedeemDingTalkBindingToken)
+		r.With(handler.RequireHumanActor).Post("/api/dingtalk/binding/redeem", h.RedeemDingTalkBindingToken)
 		// WeCom smart-bot binding-token redemption. Same rationale as
 		// Lark/Slack: the session is the source of truth for the redeemer's
 		// Multica identity; the token only carries the WeCom userid to bind.
-		r.Post("/api/wecom/binding/redeem", h.RedeemWecomBindingToken)
+		r.With(handler.RequireHumanActor).Post("/api/wecom/binding/redeem", h.RedeemWecomBindingToken)
 		// Telegram binding-token redemption. Same rationale: not
 		// workspace-scoped, identity from the session, token proves only
 		// "this Telegram user id requested binding".
-		r.Post("/api/telegram/binding/redeem", h.RedeemTelegramBindingToken)
+		r.With(handler.RequireHumanActor).Post("/api/telegram/binding/redeem", h.RedeemTelegramBindingToken)
 
 		// Composio integration (MUL-3720). User-scoped (no workspace context):
 		// a connection belongs to a user. These four require a logged-in
@@ -2347,6 +2526,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		// group (registered above with the other public OAuth/webhook routes —
 		// see MUL-3843). All return 503 when COMPOSIO_API_KEY is unset.
 		r.Route("/api/integrations/composio", func(r chi.Router) {
+			r.Use(handler.RequireHumanActor)
 			r.Post("/connect/init", h.ComposioConnectInit)
 			r.Get("/toolkits", h.ListComposioToolkits)
 			r.Get("/connections", h.ListComposioConnections)
@@ -2354,12 +2534,17 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			r.Get("/connections/{id}/impact", h.GetComposioConnectionImpact)
 		})
 
-		// User-scoped invitation routes (no workspace context required)
-		r.Get("/api/invitations", h.ListMyInvitations)
-		r.Get("/api/invitations/{id}", h.GetMyInvitation)
-		r.Post("/api/invitations/{id}/accept", h.AcceptInvitation)
-		r.Post("/api/invitations/{id}/decline", h.DeclineInvitation)
-		r.Post("/api/share-links/join", h.JoinByShareLink)
+		// User-scoped invitation routes (no workspace context required).
+		// Joining a workspace is the person's own decision, never an agent
+		// run's: a task token is not bound to the workspace it would join.
+		r.Group(func(r chi.Router) {
+			r.Use(handler.RequireHumanActor)
+			r.Get("/api/invitations", h.ListMyInvitations)
+			r.Get("/api/invitations/{id}", h.GetMyInvitation)
+			r.Post("/api/invitations/{id}/accept", h.AcceptInvitation)
+			r.Post("/api/invitations/{id}/decline", h.DeclineInvitation)
+			r.Post("/api/share-links/join", h.JoinByShareLink)
+		})
 
 		// PAT management is human-only (MUL-8154): a machine credential must
 		// not mint a non-expiring PAT, enumerate the owner's PATs, or revoke
@@ -2373,9 +2558,24 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			r.Delete("/{id}", h.RevokePersonalAccessToken)
 		})
 
-		// Cloud Billing proxy. Same upstream service / port as
-		// cloud-runtime — multica-cloud's Fleet and Billing share
-		// :8080 and the same chi router. All routes here forward
+		// Public MCP OAuth 2.1 consent & grant management is human-only:
+		// machine credentials (agents, PATs with X-Actor-Source, MCP tokens)
+		// must never approve OAuth clients or list/revoke a user's grants.
+		// Approving consent additionally requires an interactive browser
+		// session (CHE-12511): a full PAT or cli_jwt passes RequireHumanActor
+		// but must not mint an OAuth grant for a third-party client.
+		if mcpPublicEnabled() {
+			r.Route("/api/oauth/mcp", func(r chi.Router) {
+				r.Use(handler.RequireHumanActor)
+				r.Get("/client", mcpOAuthService.HandleGetClientInfo)
+				r.With(handler.RequireInteractiveSession).Post("/authorize", mcpOAuthService.HandleAuthorize)
+				r.Get("/grants", mcpOAuthService.HandleListGrants)
+				r.Delete("/grants/{id}", mcpOAuthService.HandleRevokeGrant)
+			})
+		}
+
+		// Cloud Billing proxy. multica-cloud serves billing on its
+		// shared :8080 /api/v1 listener. All routes here forward
 		// to /api/v1/billing/* with X-User-ID stamped from the
 		// authenticated context.
 		//
@@ -2433,6 +2633,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				r.Post("/plan-changes/preview", h.PreviewCloudWorkspaceSubscriptionPlanChange)
 				r.Post("/plan-changes", h.ChangeCloudWorkspaceSubscriptionPlan)
 				r.Post("/portal-sessions", h.CreateCloudWorkspaceSubscriptionPortal)
+				r.Post("/trial", h.StartCloudWorkspaceSubscriptionTrial)
 				r.Post("/autopilot-addon/checkout-sessions", h.CreateCloudWorkspaceAutopilotAddonCheckout)
 				r.Get("/autopilot-addon/checkout-sessions/{sessionId}", h.GetCloudWorkspaceAutopilotAddonCheckout)
 			})
@@ -2456,6 +2657,8 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 
 			// GitHub dispatch kill switch (CHE-2220): any member reads; owner/admin writes.
 			r.Get("/api/github/dispatch-halt", h.GetGitHubDispatchHalt)
+			// Live GitHub App quota and per-caller request counts (CHE-12230): any member reads.
+			r.Get("/api/github/rate-limit", h.GetGitHubRateLimit)
 			r.With(middleware.RequireWorkspaceRole(queries, "owner", "admin")).Put("/api/github/dispatch-halt", h.SetGitHubDispatchHalt)
 			// Stack auto-link mode (CHE-4165, CHE-4143 step 5): any member reads; owner/admin writes.
 			r.Get("/api/github/stack-autolink", h.GetGitHubStackAutolink)
@@ -2467,6 +2670,10 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			r.With(humanOnly, middleware.RequireWorkspaceRole(queries, "owner", "admin")).Delete("/api/github/merge-vetoes", h.DeleteMergeVeto)
 			// GitHub intake delivery metadata (CHE-2669): read-only, any member.
 			r.Get("/api/github/intake", h.ListGitHubIntake)
+			// Verified PR signers (CHE-10268): facts only, any member or agent token reads.
+			r.Get("/api/github/pull-requests/signers", h.GetPullRequestSigners)
+			// External Multica MCP call logs (member's own invocations in this workspace, MUL-10961).
+			r.With(handler.RequireHumanActor).Get("/api/mcp/logs", h.ListMCPCallLogs)
 
 			// Local search index sync for Web/Desktop (MUL-7754). Human clients
 			// only: agents search through /api/issues/search.
@@ -2482,6 +2689,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			// token carries the owner's user id, so the setting needs a human.
 			r.Route("/api/agent-decisions", func(r chi.Router) {
 				r.Get("/brief", h.GetAgentDecisionBrief)
+				r.Post("/brief", h.PostAgentDecisionBrief)
 				r.With(handler.RequireHumanActor).Put("/setting", h.SetAgentDecisionSetting)
 				r.With(handler.RequireHumanActor).Put("/jev", h.SetAgentDecisionJev)
 			})
@@ -2535,12 +2743,14 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Post("/description/edits", h.EditIssueDescription)
 					r.Post("/collab-ticket", h.CreateIssueCollabTicket)
 					r.Post("/move", h.MoveIssue)
+					r.Post("/wip/resume", h.ResumeWIPParkedIssue)
 					r.Post("/route", h.RouteIssue)
 					r.Delete("/", h.DeleteIssue)
 					r.Post("/comments/trigger-preview", h.PreviewCommentTriggers)
 					r.Post("/comments", h.CreateComment)
 					r.Get("/comments/idempotent", h.LookupIdempotentComment)
 					r.Get("/comments", h.ListComments)
+					r.Get("/pinned-comments", h.ListPinnedComments)
 					r.Get("/timeline", h.ListTimeline)
 					r.Get("/description/history", h.ListIssueDescriptionRevisions)
 					r.Get("/description/diff", h.DiffIssueDescription)
@@ -2555,6 +2765,10 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.With(handler.RequireHumanActor).Post("/run-budget/requests", h.RequestIssueRunBudgetAction)
 					// CHE-2489: a person widens one issue's runs; machine credentials never reach the handler.
 					r.With(handler.RequireHumanActor).Post("/capability-grants", h.CreateRunCapabilityGrant)
+					// CHE-13084: a person lets one exact branch and commit change named protected paths.
+					r.With(handler.RequireHumanActor).Post("/protected-path-grants", h.CreateProtectedPathException)
+					r.With(handler.RequireHumanActor).Get("/protected-path-grants", h.ListIssueProtectedPathExceptions)
+					r.With(handler.RequireHumanActor).Delete("/protected-path-grants/{grantId}", h.RevokeProtectedPathException)
 					// CHE-2514: a person clears the taint that keeps one issue's runs restricted.
 					r.With(handler.RequireHumanActor).Post("/taint/clear", h.ClearIssueTaint)
 					r.With(handler.RequireHumanActor).Post("/read-approvals", h.ApproveReadSnapshot)
@@ -2622,6 +2836,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Post("/environments/{environmentId}/logs", h.ReadIssueEnvironmentLogs)
 					r.Get("/environment-commands/{commandId}", h.GetIssueEnvironmentCommand)
 					r.Get("/pull-requests", h.ListPullRequestsForIssue)
+					r.Get("/ci-rerun-receipts", h.ListCIRerunReceipts)
 					r.Post("/pull-requests", h.LinkIssuePullRequest)
 					r.Delete("/pull-requests/{prId}", h.UnlinkIssuePullRequest)
 					r.Put("/pr-auto-complete", h.SetIssuePRAutoComplete)
@@ -2630,7 +2845,9 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 
 			// Task messages (user-facing, not daemon auth)
 			r.Get("/api/tasks/{taskId}/messages", h.ListTaskMessagesByUser)
+			r.With(handler.RequireHumanActor).Delete("/api/tasks/{taskId}/messages", h.PurgeTaskTranscript)
 			r.Get("/api/tasks/{taskId}/context-receipt", h.GetTaskContextReceipt)
+			r.Get("/api/tasks/{taskId}/usage", h.GetTaskUsageByUser)
 			r.With(handler.RequireHumanActor).Post("/api/tasks/{taskId}/retry-source-context", h.RetrySourceContextQuickCreate)
 
 			// CHE-755 read-only provenance export. Human owners/admins only; the
@@ -2695,9 +2912,11 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				r.Get("/", h.ListIssueWorkflows)
 				r.Post("/", h.CreateIssueWorkflow)
 				r.Get("/lint", h.LintIssueWorkflows)
+				r.Get("/drift", h.LintConfigDrift)
 				r.Route("/{id}", func(r chi.Router) {
 					r.Get("/", h.GetIssueWorkflow)
 					r.Get("/lint", h.LintIssueWorkflow)
+					r.Post("/lint", h.LintIssueWorkflowCandidate)
 					r.With(handler.RequireHumanOrTaskToken).Patch("/", h.UpdateIssueWorkflow)
 					r.With(handler.RequireHumanActor).Delete("/", h.DeleteIssueWorkflow)
 					r.With(handler.RequireHumanOrTaskToken).Put("/handoffs/{status}", h.SetIssueWorkflowHandoff)
@@ -2706,18 +2925,23 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Post("/webhooks", h.CreateWorkflowWebhook)
 					r.Post("/webhooks/{endpointId}/rotate", h.RotateWorkflowWebhook)
 					r.Post("/webhooks/{endpointId}/disable", h.DisableWorkflowWebhook)
+					r.Get("/gate-evaluations", h.ListWorkflowGateEvaluations)
 				})
 			})
+			// The same read under the name CHE-9779 gave it.
+			r.Get("/api/workflows/{id}/gate-evaluations", h.ListWorkflowGateEvaluations)
 
 			// Commercial (server/ee) workspace routes; none in an open-source build.
 			extension.MountWorkspaceRoutes(r, h)
 
-			// Docs, behind the docs_v1 flag until launch.
+			// Docs (PreferTrigger lets a run of someone's own agent access that
+			// person's private docs when requested; other runs see workspace docs only).
 			r.Route("/api/docs", func(r chi.Router) {
-				r.Use(h.RequireDocsV1)
+				r.Use(h.PreferTrigger)
 				r.Get("/", h.ListDocTree)
 				r.Post("/", h.CreateDoc)
 				r.Get("/search", h.SearchDocs)
+				r.Post("/reorder", h.ReorderDocTree)
 				r.Route("/{id}", func(r chi.Router) {
 					r.Get("/", h.GetDoc)
 					r.Patch("/", h.UpdateDoc)
@@ -2742,7 +2966,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				})
 			})
 			r.Route("/api/doc-folders", func(r chi.Router) {
-				r.Use(h.RequireDocsV1)
+				r.Use(h.PreferTrigger)
 				r.Post("/", h.CreateDocFolder)
 				r.Route("/{id}", func(r chi.Router) {
 					r.Patch("/", h.UpdateDocFolder)
@@ -2852,18 +3076,22 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 
 			// Pins
 			r.Route("/api/pins", func(r chi.Router) {
+				r.Use(h.RequireTrigger)
 				r.Get("/", h.ListPins)
 				r.Post("/", h.CreatePin)
 				r.Put("/reorder", h.ReorderPins)
 				r.Delete("/{itemType}/{itemId}", h.DeletePin)
 			})
 
-			// Saved issue views (MUL-4796).
-			r.Get("/api/issue-view-preferences", h.GetIssueViewPreference)
-			r.Put("/api/issue-view-preferences", h.PutIssueViewPreference)
+			// Saved issue views (MUL-4796). A run of someone's own agent reads
+			// and manages that person's views (PreferTrigger); other runs see
+			// shared views only.
+			r.With(h.RequireTrigger).Get("/api/issue-view-preferences", h.GetIssueViewPreference)
+			r.With(h.RequireTrigger).Put("/api/issue-view-preferences", h.PutIssueViewPreference)
 			r.Route("/api/issue-views", func(r chi.Router) {
+				r.Use(h.PreferTrigger)
 				r.Get("/", h.ListIssueViews)
-				r.Post("/", h.CreateIssueView)
+				r.With(h.RequireTrigger).Post("/", h.CreateIssueView)
 				r.Route("/{id}", func(r chi.Router) {
 					r.Get("/", h.GetIssueViewByID)
 					r.Get("/issues", h.ListIssueViewIssues)
@@ -2899,6 +3127,8 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				r.Delete("/keep-replies", h.DeleteComment)
 				r.Post("/resolve", h.ResolveComment)
 				r.Delete("/resolve", h.UnresolveComment)
+				r.Post("/pin", h.PinComment)
+				r.Delete("/pin", h.UnpinComment)
 				r.Post("/reactions", h.AddReaction)
 				r.Delete("/reactions", h.RemoveReaction)
 			})
@@ -2912,6 +3142,11 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				// cannot mint an agent carrying `system_key` and thereby claim
 				// the system instruction layer. Idempotent per workspace.
 				r.Post("/mika", h.CreateMikaAgent)
+				// Set or remove env keys on many agents at once from the
+				// agents list. Same access rule as /{id}/env below, applied
+				// per agent; never returns values. See
+				// internal/handler/agent_env_batch.go (GH #8765).
+				r.Post("/env/batch", h.BatchUpdateAgentEnv)
 				r.Route("/{id}", func(r chi.Router) {
 					r.Get("/", h.GetAgent)
 					r.Put("/", h.UpdateAgent)
@@ -3076,30 +3311,16 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				})
 			})
 
-			// Cloud Runtime fleet proxy. The remote service URL is configured
-			// on SaaS API nodes only; self-hosted deployments return 503.
-			r.Route("/api/cloud-runtime", func(r chi.Router) {
-				r.Get("/", h.GetCloudRuntimeService)
-				r.Get("/healthz", h.GetCloudRuntimeHealth)
-				r.Get("/readyz", h.GetCloudRuntimeReady)
-				r.Get("/nodes", h.ListCloudRuntimeNodes)
-				r.Post("/nodes", h.CreateCloudRuntimeNode)
-				r.Delete("/nodes", h.DeleteCloudRuntimeNode)
-				r.Post("/nodes/start", h.StartCloudRuntimeNode)
-				r.Post("/nodes/stop", h.StopCloudRuntimeNode)
-				r.Post("/nodes/reboot", h.RebootCloudRuntimeNode)
-				r.Post("/nodes/status", h.GetCloudRuntimeNodeStatus)
-				r.Post("/nodes/exec", h.ExecCloudRuntimeNode)
-			})
-
 			// Tasks (user-facing, with ownership check)
 			r.Post("/api/tasks/{taskId}/cancel", h.CancelTaskByUser)
 			r.Post("/api/tasks/{taskId}/rerun", h.RerunTaskByUser)
+			r.Post("/api/tasks/{taskId}/reassign", h.ReassignTaskByUser)
 
 			// Workspace-wide agent task snapshot for presence derivation:
 			// every active task + each agent's most recent terminal task.
 			r.Get("/api/agent-task-snapshot", h.ListWorkspaceAgentTaskSnapshot)
 			r.Get("/api/issue-wakeup-summaries", h.ListWorkspaceWakeupSummaries)
+			r.Get("/api/github-rate-limit-resumes", h.ListGitHubRateLimitResumes)
 			r.Get("/api/issue-wakeups", h.ListWorkspaceWakeups)
 			r.Get("/api/issue-wakeup-paused", h.ListPausedWakeups)
 			r.Get("/api/system-wakeups", h.ListWorkspaceSystemWakeups)
@@ -3135,6 +3356,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Get("/", h.GetChatSession)
 					r.Patch("/", h.UpdateChatSession)
 					r.Patch("/pin", h.SetChatSessionPinned)
+					r.With(denyRunToken).Patch("/runtime", h.SetChatSessionRuntime)
 					r.With(denyRunToken).Patch("/archive", h.SetChatSessionArchived)
 					r.Get("/usage", h.GetChatSessionUsage)
 					r.Get("/wakeups", h.ListChatSessionWakeups)
@@ -3178,9 +3400,9 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			r.Get("/api/chat/my-wakeups", h.ListMyChatWakeups)
 
 			// Quick-agent bar: per-user pinned agents for one-tap new chats.
-			r.Get("/api/chat/pinned-agents", h.ListChatPinnedAgents)
-			r.Post("/api/chat/pinned-agents", h.PinChatAgent)
-			r.Delete("/api/chat/pinned-agents/{agentId}", h.UnpinChatAgent)
+			r.With(h.RequireTrigger).Get("/api/chat/pinned-agents", h.ListChatPinnedAgents)
+			r.With(h.RequireTrigger).Post("/api/chat/pinned-agents", h.PinChatAgent)
+			r.With(h.RequireTrigger).Delete("/api/chat/pinned-agents/{agentId}", h.UnpinChatAgent)
 
 			// Agent-facing channel reads (MUL-3871). The caller's task-scoped token
 			// resolves to its own chat session; no session/channel id is passed, so
@@ -3278,7 +3500,10 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				r.Post("/ci", h.CreateCIDecision)
 				r.Get("/", h.ListDecisions)
 				r.With(handler.RequireHumanActor).Get("/open", h.ListOpenDecisions)
+				r.With(handler.RequireHumanActor).Get("/open/counts", h.CountOpenDecisions)
+				r.With(handler.RequireHumanActor).Post("/open/archive-stale", h.ArchiveStaleDecisions)
 				r.With(handler.RequireHumanActor).Get("/issue-cards", h.ListIssueDecisionCards)
+				r.With(handler.RequireHumanActor).Get("/delegated", h.ListDecisionDelegations)
 				r.Get("/feed", h.ListDecisionFeed)
 				r.Get("/shadow-report", h.GetSystem1Report)
 				r.Post("/feed/{id}/ack", h.AckDecisionFeed)
@@ -3287,6 +3512,8 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				r.Get("/{id}/artifacts", h.ListDecisionArtifacts)
 				r.Get("/{id}/state", h.GetDecisionState)
 				r.Post("/{id}/withdraw", h.WithdrawDecision)
+				r.Post("/{id}/supersede", h.SupersedeDecision)
+				r.Post("/{id}/jev-answer", h.JevAnswerDecisionRequest)
 			})
 			r.With(handler.RequireHumanActor).Post("/api/decision-answers/{id}/disclaim", h.DisclaimDecisionAnswer)
 			r.With(handler.RequireHumanActor).Post("/api/decision-requests/{id}/class", h.RaiseDecisionClass)
@@ -3307,6 +3534,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			r.With(handler.RequireHumanActor).Get("/api/decision-actions/{id}", h.GetDecisionAction)
 			r.With(handler.RequireHumanActor).Get("/api/decision-actions/{id}/outcome", h.GetDecisionActionOutcome)
 			r.With(handler.RequireHumanActor).Post("/api/decision-requests/{id}/answer", h.AnswerDecisionRequest)
+			r.Get("/api/decision-requests/{id}/preview", h.GetDecisionRequestPreview)
 			r.With(handler.RequireHumanActor).Post("/api/decision-requests/{id}/discuss", h.DiscussDecisionRequest)
 			r.With(handler.RequireHumanActor).Post("/api/decision-requests/{id}/undo", h.UndoDecisionRequest)
 			r.With(handler.RequireHumanActor).Post("/api/decision-requests/{id}/revoke", h.RevokeDecisionAction)
@@ -3315,6 +3543,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 
 			// Notification preferences
 			r.Route("/api/notification-preferences", func(r chi.Router) {
+				r.Use(h.RequireTrigger)
 				r.Get("/", h.GetNotificationPreferences)
 				r.Patch("/", h.PatchNotificationPreferences)
 				r.Put("/", h.UpdateNotificationPreferences)
@@ -3463,6 +3692,57 @@ func (mc *membershipChecker) Members(ctx context.Context, identities []realtime.
 }
 
 // patResolver implements realtime.PATResolver using database queries.
+// newPublicMCPBackendRouter builds the strictly allowlisted in-process router
+// invoked by the public MCP gateway. Sensitive routes (billing, PAT minting,
+// agent secrets, member admin, destructive deletes) are intentionally absent.
+func newPublicMCPBackendRouter(h *handler.Handler, queries *db.Queries) http.Handler {
+	r := chi.NewRouter()
+	r.Get("/api/workspaces", h.ListWorkspaces)
+
+	r.Group(func(r chi.Router) {
+		r.Use(middleware.RequireWorkspaceMember(queries))
+
+		r.Route("/api/issues", func(r chi.Router) {
+			r.Get("/search", h.SearchIssues)
+			r.Get("/", h.ListIssues)
+			r.Post("/", h.CreateIssue)
+			r.Route("/{id}", func(r chi.Router) {
+				r.Get("/", h.GetIssue)
+				r.Put("/", h.UpdateIssue)
+				r.Post("/description/edits", h.EditIssueDescription)
+				r.Get("/comments", h.ListComments)
+				r.Get("/pinned-comments", h.ListPinnedComments)
+				r.Post("/comments", h.CreateComment)
+			})
+		})
+
+		r.Route("/api/docs", func(r chi.Router) {
+			r.Use(h.PreferTrigger)
+			r.Get("/", h.ListDocTree)
+			r.Get("/search", h.SearchDocs)
+			r.Post("/", h.CreateDoc)
+			r.Route("/{id}", func(r chi.Router) {
+				r.Get("/", h.GetDoc)
+				r.Patch("/", h.UpdateDoc)
+				r.Post("/edits", h.EditDoc)
+			})
+		})
+
+		r.Route("/api/projects", func(r chi.Router) {
+			r.Get("/search", h.SearchProjects)
+			r.Get("/", h.ListProjects)
+			r.Route("/{id}", func(r chi.Router) {
+				r.Get("/", h.GetProject)
+				r.Get("/resources", h.ListProjectResources)
+			})
+		})
+
+		r.Get("/api/agents", h.ListAgents)
+		r.Get("/api/squads", h.ListSquads)
+	})
+	return r
+}
+
 // patCache is shared with the Auth and DaemonAuth middlewares so a token
 // revoke through any path invalidates the cache for all of them. Nil
 // cache is supported and degrades to direct DB lookups.
@@ -3472,29 +3752,58 @@ type patResolver struct {
 }
 
 func (pr *patResolver) ResolveToken(ctx context.Context, token string) (string, bool) {
+	return pr.ResolveTokenForWorkspace(ctx, token, "")
+}
+
+func (pr *patResolver) ResolveTokenForWorkspace(ctx context.Context, token, workspaceID string) (string, bool) {
 	hash := auth.HashToken(token)
 
-	if userID, ok := pr.cache.Get(ctx, hash); ok {
-		return userID, true
+	if entry, ok := pr.cache.GetEntry(ctx, hash); ok {
+		if !auth.PATAllowsREST(entry.Scopes) {
+			return "", false
+		}
+		if entry.WorkspaceID != "" && (workspaceID == "" || entry.WorkspaceID != workspaceID) {
+			return "", false
+		}
+		return entry.UserID, true
 	}
 
+	fence := pr.cache.Begin() // before the read: a revoke in between must win
 	pat, err := pr.queries.GetPersonalAccessTokenByHash(ctx, hash)
 	if err != nil {
 		return "", false
 	}
 
-	// A scoped PAT never opens a realtime connection.
-	if len(pat.Scopes) > 0 {
+	// A scoped PAT (fork decisions:* or upstream mcp:*) never opens a
+	// realtime connection, and is not cached from this path. Full-access
+	// ("full" or legacy empty) PATs pass, subject to workspace binding.
+	if !auth.PATAllowsREST(pat.Scopes) {
 		return "", false
 	}
 
 	userID := util.UUIDToString(pat.UserID)
+	wsID := ""
+	if pat.WorkspaceID.Valid {
+		wsID = util.UUIDToString(pat.WorkspaceID)
+	}
+	entry := auth.CachedPAT{
+		UserID:      userID,
+		TokenID:     util.UUIDToString(pat.ID),
+		TokenName:   pat.Name,
+		TokenPrefix: pat.TokenPrefix,
+		Scopes:      pat.Scopes,
+		WorkspaceID: wsID,
+	}
 
 	var expiresAt time.Time
 	if pat.ExpiresAt.Valid {
 		expiresAt = pat.ExpiresAt.Time
 	}
-	pr.cache.Set(ctx, hash, userID, auth.TTLForExpiry(time.Now(), expiresAt))
+	pr.cache.SetEntryIfNotInvalidated(ctx, fence, hash, entry, auth.TTLForExpiry(time.Now(), expiresAt))
+
+	if wsID != "" && (workspaceID == "" || wsID != workspaceID) {
+		return "", false
+	}
 
 	// Cache miss = first WS auth in this TTL window. Refresh last_used_at;
 	// subsequent connects within the window skip the write.
@@ -3617,4 +3926,17 @@ func loadBrowserClass3Deny() *browserlease.Class3Deny {
 		return nil
 	}
 	return d
+}
+
+// providerRecoveryProbeToken reads the credential for the provider-scoped
+// recovery probe (the same MULTICA_PROVIDER_PROBE_CREDENTIAL[_FILE] the
+// heartbeat monitor uses). An unreadable credential leaves the probe off, so
+// the single-task canary stays in force.
+func providerRecoveryProbeToken() string {
+	token, err := service.LoadProviderProbeCredential(os.Getenv("MULTICA_PROVIDER_PROBE_CREDENTIAL"), os.Getenv("MULTICA_PROVIDER_PROBE_CREDENTIAL_FILE"))
+	if err != nil {
+		slog.Error("provider recovery probe credential is unreadable; keeping the canary", "error", err)
+		return ""
+	}
+	return token
 }

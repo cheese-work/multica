@@ -155,8 +155,13 @@ rm -f "$work/unrelated/docker-compose.yml"
 fixture_dir="$root_dir/deploy/cd/fixtures/contract"
 up=("$fixture_dir"/*.up.sql)
 [ "${#up[@]}" = 1 ] && [ -f "${up[0]}" ] || fail "want exactly one contract fixture migration"
-grep -q '^-- rehearsal:contract$' "${up[0]}" || fail "fixture is not marked '-- rehearsal:contract'"
 version="$(basename "${up[0]}" .up.sql)"
+# The first line must be the real contract marker (server/internal/migrations/contract.go),
+# else schema_contracts stays empty and the controller's contract guards never fire (CHE-10169).
+[ "$(head -n1 "${up[0]}")" = "-- multica:contract snapshot=rehearsal_contract_probe restore=server/migrations/$version.down.sql" ] ||
+  fail "fixture first line is not the real contract marker with its own down file as restore"
+grep -q 'fixture_dir="\$script_dir/fixtures/contract"' "$root_dir/deploy/cd/rehearse-cutover.sh" ||
+  fail "the runner must read the fixture from its own tree, not --tree"
 [ -f "$fixture_dir/$version.down.sql" ] || fail "fixture has no down file"
 newest="$(ls "$root_dir/server/migrations" | grep '\.up\.sql$' | sed 's/\.up\.sql$//' | LC_ALL=C sort | tail -1)"
 [ "$(printf '%s\n%s\n' "$newest" "$version" | LC_ALL=C sort | tail -1)" = "$version" ] || fail "fixture $version does not sort after $newest"

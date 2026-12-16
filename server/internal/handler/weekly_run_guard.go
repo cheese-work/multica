@@ -92,17 +92,20 @@ func (h *Handler) weeklyRunGuardBrief(ctx context.Context, workspaceID pgtype.UU
 		return "", err
 	}
 	prefix := h.getIssuePrefix(ctx, workspaceID)
-	var stopped, warned, stopWarned []string
+	var stopped, warned, stopWarned, overdue []string
 	for _, r := range rows {
 		var d struct {
 			Runs     int64    `json:"runs"`
 			Outcomes []string `json:"outcomes"`
+			DueDate  string   `json:"due_date"`
 		}
 		if err := json.Unmarshal(r.Details, &d); err != nil {
 			continue
 		}
 		item := fmt.Sprintf("%s-%d %d runs in 7 days, last 3: %s", prefix, r.Number, d.Runs, strings.Join(d.Outcomes, ", "))
-		if r.Action == stopLossWarnedAction {
+		if r.Action == "overdue_run" {
+			overdue = append(overdue, fmt.Sprintf("%s-%d due %s", prefix, r.Number, d.DueDate))
+		} else if r.Action == stopLossWarnedAction {
 			var tokens struct {
 				Tokens int64 `json:"tokens"`
 			}
@@ -123,6 +126,9 @@ func (h *Handler) weeklyRunGuardBrief(ctx context.Context, workspaceID pgtype.UU
 	}
 	if len(stopWarned) > 0 {
 		lines = append(lines, "Stop-loss (warn mode) would have stopped runs on: "+strings.Join(stopWarned, "; ")+".")
+	}
+	if len(overdue) > 0 {
+		lines = append(lines, "Overdue issues admitted runs: "+strings.Join(overdue, "; ")+".")
 	}
 	return strings.Join(lines, " "), nil
 }

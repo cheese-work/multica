@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/decisionaction"
 	"github.com/multica-ai/multica/server/internal/issueworkflow"
+	"github.com/multica-ai/multica/server/internal/service"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -30,6 +31,12 @@ type budgetBinding struct {
 // the budget is dropped, the cap is higher, or the window starts later.
 func budgetWidens(before, after budgetBinding) bool {
 	return before.budgeted && (!after.budgeted || after.cap > before.cap || after.start.After(before.start))
+}
+
+// A failed workspace read keeps the existing blocking behavior.
+func budgetRebindingBlocks(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID) bool {
+	workspace, err := q.GetWorkspace(ctx, workspaceID)
+	return err != nil || service.RunBudgetModeFromSettings(workspace.Settings) == service.RunBudgetModeBlock
 }
 
 const budgetRebindingCode = "budget_rebinding_requires_interactive"
@@ -171,6 +178,9 @@ func guardIssueProjectRebinding(ctx context.Context, q *db.Queries, params db.Up
 		}
 		return errBudgetRebinding
 	}
+	if !budgetRebindingBlocks(ctx, q, current.WorkspaceID) {
+		return nil
+	}
 	before, err := issueBinding(ctx, q, current.WorkspaceID, current.WorkflowID, current.ProjectID, current.MaxRunsOverride)
 	if err != nil {
 		return err
@@ -224,7 +234,7 @@ func projectSwitchWidensBudget(ctx context.Context, q *db.Queries, project db.Pr
 	if err != nil {
 		return projectSwitchVerdict{}, err
 	}
-	verdict := projectSwitchVerdict{widens: budgetWidens(workflowBinding(current, override), workflowBinding(next, override))}
+	verdict := projectSwitchVerdict{}
 	// Switching a project to Quick binds every issue that follows it into Quick:
 	// the same owner-confirmed de-escalation as an issue override (CHE-7682).
 	workspace, err := q.GetWorkspace(ctx, project.WorkspaceID)
@@ -232,6 +242,7 @@ func projectSwitchWidensBudget(ctx context.Context, q *db.Queries, project db.Pr
 		return projectSwitchVerdict{}, err
 	}
 	qf := issueworkflow.DecodeQuickFirst(workspace.Settings)
+	verdict.widens = service.RunBudgetModeFromSettings(workspace.Settings) == service.RunBudgetModeBlock && budgetWidens(workflowBinding(current, override), workflowBinding(next, override))
 	verdict.intoQuick = !issueworkflow.IsQuick(current, qf) && issueworkflow.IsQuick(next, qf)
 	return verdict, nil
 }
@@ -263,6 +274,9 @@ func projectSwitchBindings(ctx context.Context, q *db.Queries, project db.Projec
 // still refuses a referenced workflow, so this decides only the status code a
 // non-interactive caller sees.
 func workflowDeleteWidensBudget(ctx context.Context, q *db.Queries, row db.IssueWorkflow, usedByProject bool) (bool, error) {
+	if !budgetRebindingBlocks(ctx, q, row.WorkspaceID) {
+		return false, nil
+	}
 	def, err := issueworkflow.Decode(row)
 	if err != nil {
 		return false, err

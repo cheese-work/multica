@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -19,15 +19,15 @@ const read = (name) => {
 const rules = read("pr-guard-rules.yml");
 const guards = read("pr-guards.yml");
 const edits = read("pr-guard-rules-edit.yml");
-const queue = read("pr-guard-rules-queue.yml");
 
 test("pr-guard-rules.yml is a reusable workflow with one job named PR guard rules", () => {
   assert.match(rules, /^on:\n {2}workflow_call:/m);
   assert.match(rules, /^ {2}guard-check:\n {4}name: PR guard rules$/m);
 });
 
-test("the check builds the CLI from the trusted workflow commit and never runs the PR head", () => {
-  assert.match(rules, /ref: \$\{\{ github\.event\.merge_group\.base_sha \|\| github\.workflow_sha \}\}/);
+test("the check builds the CLI from the trusted workflow commit and never runs the PR head or merge_group", () => {
+  assert.match(rules, /ref: \$\{\{ github\.workflow_sha \}\}/);
+  assert.doesNotMatch(rules, /merge_group/);
   assert.match(rules, /persist-credentials: false/);
   assert.match(rules, /go build -o "\$RUNNER_TEMP\/multica" \.\/cmd\/multica/);
   assert.doesNotMatch(rules, /pull_request\.head\.(sha|ref)|refs\/pull/);
@@ -57,12 +57,12 @@ const callerJob = (wf) => {
   return m[1];
 };
 
-for (const [label, wf] of [["pr-guards.yml", guards], ["pr-guard-rules-edit.yml", edits], ["pr-guard-rules-queue.yml", queue]]) {
+for (const [label, wf] of [["pr-guards.yml", guards], ["pr-guard-rules-edit.yml", edits]]) {
   test(`${label} calls the reusable check as job guard-check with read-only permissions, skipping closed PRs`, () => {
     const job = callerJob(wf);
     assert.match(job, /uses: \.\/\.github\/workflows\/pr-guard-rules\.yml/);
     assert.match(job, /permissions:\n {6}contents: read\n {6}pull-requests: read/);
-    if (wf !== queue) assert.match(job, /if: github\.event\.pull_request\.state != 'closed'/);
+    assert.match(job, /if: github\.event\.pull_request\.state != 'closed'/);
     assert.match(job, /secrets:\n {6}GUARD_POLICY_READ_TOKEN: \$\{\{ secrets\.GUARD_POLICY_READ_TOKEN \}\}\n?$/);
   });
 }
@@ -74,19 +74,8 @@ test("a title, body or base edit and a removed reviewer re-run the check, in the
   assert.match(guards, /types: \[opened, synchronize, reopened, ready_for_review\]/);
 });
 
-// A merge-queue build re-judges the PR at merge time, so a stored-policy, variable or base-rule change since
-// the last green PR run cannot let a stale success merge. The queue event runs the merged tree, so the CLI is
-// built from the queue's base commit, never from the PR code in it.
-test("a merge-queue build runs the same check as job guard-check, with no concurrency cancel", () => {
-  assert.match(queue, /^on:\n {2}merge_group:\n {4}types: \[checks_requested\]$/m);
-  assert.doesNotMatch(queue, /pull_request/);
-  assert.doesNotMatch(queue, /cancel-in-progress/);
-});
-
-test("the check builds from the queue's base commit on a merge-queue build", () => {
-  assert.match(rules, /ref: \$\{\{ github\.event\.merge_group\.base_sha \|\| github\.workflow_sha \}\}/);
-  assert.match(rules, /MERGE_GROUP_HEAD_REF: \$\{\{ github\.event\.merge_group\.head_ref \}\}/);
-  assert.doesNotMatch(rules, /merge_group\.head_sha/);
+test("pr-guard-rules-queue.yml is deleted when merge queue is retired", () => {
+  assert.equal(existsSync(new URL("../.github/workflows/pr-guard-rules-queue.yml", import.meta.url)), false);
 });
 
 // The step logic lives in scripts/pr-guard-rules.sh so it can be run against a fake CLI.

@@ -154,7 +154,17 @@ SELECT
     SUM(COALESCE(uncosted_output_tokens, output_tokens))::bigint         AS uncosted_output_tokens,
     SUM(COALESCE(uncosted_cache_read_tokens, cache_read_tokens))::bigint AS uncosted_cache_read_tokens,
     SUM(COALESCE(uncosted_cache_write_tokens, cache_write_tokens))::bigint AS uncosted_cache_write_tokens,
-    SUM(COALESCE(uncosted_cache_write_1h_tokens, 0))::bigint AS uncosted_cache_write_1h_tokens
+    SUM(COALESCE(uncosted_cache_write_1h_tokens, 0))::bigint AS uncosted_cache_write_1h_tokens,
+    COALESCE(SUM(cost_usd_est_ticks), 0)::bigint AS cost_usd_est_ticks,
+    COUNT(*) FILTER (
+        WHERE COALESCE(uncosted_input_tokens, input_tokens)
+            + COALESCE(uncosted_output_tokens, output_tokens)
+            + COALESCE(uncosted_cache_read_tokens, cache_read_tokens)
+            + COALESCE(uncosted_cache_write_tokens, cache_write_tokens) > 0
+          AND cost_usd_est_ticks IS NULL
+    )::bigint AS missing_est_bucket_count,
+    SUM(COALESCE(incomplete_event_count, 0))::bigint AS incomplete_event_count,
+    COUNT(*) FILTER (WHERE incomplete_event_count IS NULL)::bigint AS legacy_bucket_count
 FROM task_usage_hourly
 WHERE runtime_id = $1
   AND bucket_hour >= $3::timestamptz
@@ -182,6 +192,10 @@ type ListRuntimeUsageRow struct {
 	UncostedCacheReadTokens    int64       `json:"uncosted_cache_read_tokens"`
 	UncostedCacheWriteTokens   int64       `json:"uncosted_cache_write_tokens"`
 	UncostedCacheWrite1hTokens int64       `json:"uncosted_cache_write_1h_tokens"`
+	CostUsdEstTicks            int64       `json:"cost_usd_est_ticks"`
+	MissingEstBucketCount      int64       `json:"missing_est_bucket_count"`
+	IncompleteEventCount       int64       `json:"incomplete_event_count"`
+	LegacyBucketCount          int64       `json:"legacy_bucket_count"`
 }
 
 // Reads from the UTC-bucketed `task_usage_hourly` rollup table,
@@ -218,6 +232,10 @@ func (q *Queries) ListRuntimeUsage(ctx context.Context, arg ListRuntimeUsagePara
 			&i.UncostedCacheReadTokens,
 			&i.UncostedCacheWriteTokens,
 			&i.UncostedCacheWrite1hTokens,
+			&i.CostUsdEstTicks,
+			&i.MissingEstBucketCount,
+			&i.IncompleteEventCount,
+			&i.LegacyBucketCount,
 		); err != nil {
 			return nil, err
 		}

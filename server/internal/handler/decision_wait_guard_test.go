@@ -74,8 +74,7 @@ func TestDecisionWaitGuardScanSkipsInactiveWaits(test *testing.T) {
 			if status == "custom_done" {
 				dbfx.Insert(test, "issue_status", testutil.Cols{"workspace_id": testWorkspaceID, "key": status, "name": "Custom Done", "category": "done", "color": "#112233"})
 			}
-			property := dbfx.Insert(test, "issue_property", testutil.Cols{"workspace_id": testWorkspaceID, "name": "Readiness", "type": "select", "config": `{"options":[{"id":"gate","name":"gated-human"}]}`})
-			dbfx.Exec(test, `UPDATE issue SET status = $1, properties = jsonb_build_object($2::text, 'gate') WHERE id = $3`, status, property, fixture.issueID)
+			dbfx.Exec(test, `UPDATE issue SET status = $1 WHERE id = $2`, status, fixture.issueID)
 			if err := testHandler.checkDecisionWaits(context.Background()); err != nil {
 				test.Fatal(err)
 			}
@@ -96,13 +95,10 @@ func TestDecisionWaitGuardScanSkipsInactiveWaits(test *testing.T) {
 }
 
 func TestDecisionWaitGuardHonorsAdmissionGates(test *testing.T) {
-	for _, gate := range []string{"project_paused", "run_budget", "triage", "pending_task"} {
+	for _, gate := range []string{"run_budget", "triage", "pending_task"} {
 		test.Run(gate, func(test *testing.T) {
 			fixture, squad, leader := decisionWaitFixture(test)
 			switch gate {
-			case "project_paused":
-				project := dbfx.Project(test, "guard paused project", testutil.Cols{"status": "paused"})
-				dbfx.Exec(test, `UPDATE issue SET project_id = $1 WHERE id = $2`, project, fixture.issueID)
 			case "run_budget":
 				workflow := dbfx.Insert(test, "issue_workflow", testutil.Cols{"workspace_id": testWorkspaceID, "name": "guard budget", "initial_status_key": "need_decision", "steps": `[{"status_key":"need_decision"}]`, "max_runs_per_issue": 1, "run_budget_since": testutil.Raw("clock_timestamp() - interval '1 hour'")})
 				dbfx.Exec(test, `UPDATE issue SET workflow_id = $1 WHERE id = $2`, workflow, fixture.issueID)
@@ -126,7 +122,7 @@ func TestDecisionWaitGuardHonorsAdmissionGates(test *testing.T) {
 }
 
 func TestDecisionWaitGuardBoundaries(test *testing.T) {
-	for _, scenario := range []string{"fresh", "before_threshold", "after_threshold", "resolved", "terminal", "disabled", "custom_threshold", "readiness_option", "archived_property", "merge_wait"} {
+	for _, scenario := range []string{"fresh", "before_threshold", "after_threshold", "resolved", "terminal", "disabled", "custom_threshold", "readiness_property_ignored", "merge_wait"} {
 		test.Run(scenario, func(test *testing.T) {
 			fixture, _, _ := decisionWaitFixture(test)
 			want := 0
@@ -153,18 +149,13 @@ func TestDecisionWaitGuardBoundaries(test *testing.T) {
 				test.Cleanup(func() {
 					dbfx.Exec(test, `UPDATE workspace SET settings = settings - 'decision_wait_guard' WHERE id = $1`, testWorkspaceID)
 				})
-			case "readiness_option", "archived_property", "merge_wait":
+			case "readiness_property_ignored":
 				property := dbfx.Insert(test, "issue_property", testutil.Cols{"workspace_id": testWorkspaceID, "name": "Readiness", "type": "select", "config": `{"options":[{"id":"gate","name":"gated-human"}]}`})
 				dbfx.Exec(test, `UPDATE issue SET status = 'in_progress', properties = jsonb_build_object($1::text, 'gate') WHERE id = $2`, property, fixture.issueID)
-				want = 1
-				if scenario == "merge_wait" {
-					dbfx.Exec(test, `UPDATE issue SET status = 'in_review' WHERE id = $1`, fixture.issueID)
-					want = 0
-				}
-				if scenario == "archived_property" {
-					dbfx.Exec(test, `UPDATE issue_property SET archived_at = clock_timestamp() WHERE id = $1`, property)
-					want = 0
-				}
+				want = 0
+			case "merge_wait":
+				dbfx.Exec(test, `UPDATE issue SET status = 'in_review' WHERE id = $1`, fixture.issueID)
+				want = 0
 			}
 			if err := testHandler.checkDecisionWaits(context.Background()); err != nil {
 				test.Fatal(err)
@@ -172,7 +163,7 @@ func TestDecisionWaitGuardBoundaries(test *testing.T) {
 			if got := dbfx.Count(test, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND handoff_note LIKE 'Decision wait guard:%'`, fixture.issueID); got != want {
 				test.Fatalf("alerts = %d, want %d", got, want)
 			}
-			if scenario == "resolved" || scenario == "terminal" || scenario == "disabled" || scenario == "archived_property" {
+			if scenario == "resolved" || scenario == "terminal" || scenario == "disabled" || scenario == "readiness_property_ignored" {
 				if got := dbfx.Count(test, `SELECT count(*) FROM issue WHERE id = $1 AND metadata ? 'decision_wait_started_at'`, fixture.issueID); got != 0 {
 					test.Fatal("ineligible episode was not cleared")
 				}
@@ -234,14 +225,13 @@ func TestDecisionWaitGuardOwnership(test *testing.T) {
 }
 
 func TestDecisionWaitGuardOpenRequest(test *testing.T) {
+	ensureParkCatalog(test)
 	fixture := newRequestCoreFixture(test, false)
+	dbfx.Exec(test, `UPDATE issue SET status = 'in_progress' WHERE id = $1`, fixture.issueID)
+	fixture.issue, _ = testHandler.Queries.GetIssue(context.Background(), parseUUID(fixture.issueID))
 	if _, err := testHandler.createDecisionRequest(fixture.request(), fixture.issue, fixture.input()); err != nil {
 		test.Fatal(err)
 	}
-	dbfx.Exec(test, `UPDATE issue SET status = 'in_progress' WHERE id = $1`, fixture.issueID)
-	// Readiness supplies the wait independently of the status catalog.
-	property := dbfx.Insert(test, "issue_property", testutil.Cols{"workspace_id": testWorkspaceID, "name": "Readiness", "type": "select", "config": `{"options":[{"id":"gate","name":"gated-human"}]}`})
-	dbfx.Exec(test, `UPDATE issue SET properties = jsonb_build_object($1::text, 'gate') WHERE id = $2`, property, fixture.issueID)
 	setWaitAge(test, fixture.issueID, 660)
 	if err := testHandler.checkDecisionWaits(context.Background()); err != nil {
 		test.Fatal(err)
@@ -518,6 +508,33 @@ func TestDecisionWaitGuardProjectSquadFallback(test *testing.T) {
 			}
 			if dbfx.Count(test, `SELECT count(*) FROM issue WHERE id = $1 AND metadata ? 'decision_wait_route_error'`, fixture.issueID) != 0 {
 				test.Fatal("route error recorded despite a project squad")
+			}
+		})
+	}
+}
+
+// A paused project or a Readiness=parked issue waits for its project: the guard
+// clears the episode and admits no leader task, so no new card is opened.
+func TestDecisionWaitGuardLeavesPausedAndParkedIssuesAlone(test *testing.T) {
+	for _, kind := range []string{"paused_project", "parked_readiness"} {
+		test.Run(kind, func(test *testing.T) {
+			fixture, _, _ := decisionWaitFixture(test)
+			if kind == "paused_project" {
+				project := dbfx.Project(test, "guard paused project", testutil.Cols{"status": "paused"})
+				dbfx.Exec(test, `UPDATE issue SET project_id = $1 WHERE id = $2`, project, fixture.issueID)
+			} else {
+				propertyID := dbfx.Insert(test, "issue_property", testutil.Cols{"workspace_id": testWorkspaceID, "name": "Readiness", "type": "select", "config": `{"options":[{"id":"opt-parked","name":"parked"}]}`})
+				test.Cleanup(func() { dbfx.Exec(test, `DELETE FROM issue_property WHERE id = $1`, propertyID) })
+				dbfx.Exec(test, `UPDATE issue SET properties = jsonb_build_object($1::text, 'opt-parked') WHERE id = $2`, propertyID, fixture.issueID)
+			}
+			if err := testHandler.checkDecisionWaits(context.Background()); err != nil {
+				test.Fatal(err)
+			}
+			if dbfx.Count(test, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND handoff_note LIKE 'Decision wait guard:%'`, fixture.issueID) != 0 {
+				test.Fatal("guard admitted a leader task on a paused or parked issue")
+			}
+			if dbfx.Count(test, `SELECT count(*) FROM issue WHERE id = $1 AND metadata ?| ARRAY['decision_wait_started_at','decision_wait_alert_id','decision_wait_missing_request','decision_wait_route_error']`, fixture.issueID) != 0 {
+				test.Fatal("guard kept a wait episode on a paused or parked issue")
 			}
 		})
 	}

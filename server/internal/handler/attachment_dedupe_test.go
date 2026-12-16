@@ -28,6 +28,10 @@ func TestAttachmentIdenticalReuploadReturnsExisting(t *testing.T) {
 	if third.Revision != 2 || third.RevisionOf == nil || *third.RevisionOf != first.ID {
 		t.Fatalf("changed upload = %+v, want revision 2 of %s", third, first.ID)
 	}
+	_, repeated := uploadRev(t, issueID, "plan-r1.md", "other bytes\n", "")
+	if repeated.ID != third.ID || repeated.Revision != 2 {
+		t.Fatalf("re-upload of revision 2 = %+v, want %s at revision 2", repeated, third.ID)
+	}
 }
 
 // A file already linked to a comment is not the target: the next comment needs

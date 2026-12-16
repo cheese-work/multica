@@ -5,6 +5,7 @@ import { create } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { createJSONStorage, persist } from "zustand/middleware";
 import type { IssueStatus, IssuePriority, ProjectStatus, PropertyFilterValue } from "../../types";
+import type { WorkspaceIssueActorKind } from "../surface/scope";
 import { PROJECT_STATUS_ORDER } from "../../projects/config";
 import { createWorkspaceAwareStorage, registerForWorkspaceRehydration } from "../../platform/workspace-storage";
 import { defaultStorage } from "../../platform/storage";
@@ -23,6 +24,9 @@ import {
   type IssueRelationFilter,
   type NegatableFilterDimension,
 } from "./filter-tree";
+import { sanitizeIssueDateFilter, type IssueDateFilter } from "./date-filter";
+
+export type { IssueDateField, IssueDateFilter, IssueDatePreset } from "./date-filter";
 
 export {
   DUE_DATE_FILTERS,
@@ -67,7 +71,6 @@ export type SortField =
   | "title"
   | `property:${string}`;
 export type SortDirection = "asc" | "desc";
-export type IssueDateField = "created_at" | "updated_at";
 
 export type TableSystemColumnKey =
   | "title"
@@ -123,12 +126,6 @@ export const DEFAULT_TABLE_COLUMNS: readonly TableColumnConfig[] = [
   { key: "labels", width: 220 },
 ];
 
-export interface IssueDateFilter {
-  field: IssueDateField;
-  from: string;
-  to: string;
-}
-
 export const SWIMLANE_GROUPINGS: SwimlaneGrouping[] = ["parent", "project", "assignee"];
 
 export interface CardProperties {
@@ -151,6 +148,7 @@ export interface ActorFilterValue {
 /** The query-defining filter fields as one value — what a saved view fixes,
  *  and what resets restore. */
 export interface FilterSnapshot {
+  assigneeTypeFilter: WorkspaceIssueActorKind;
   statusFilters: IssueStatus[];
   priorityFilters: IssuePriority[];
   assigneeFilters: ActorFilterValue[];
@@ -172,10 +170,13 @@ export interface FilterSnapshot {
   agentIdleFilter: boolean;
   /** Only issues with an agent result the viewer has not seen yet. */
   unreadFilter: boolean;
+  /** Created/updated date condition, outside advanced mode like the agent
+   *  flags. */
+  dateFilter: IssueDateFilter | null;
 }
 
-/** Filter-bar chip dimensions. Date is excluded: `dateFilter` lives outside
- *  the persisted slice and clears through `setDateFilter(null)`. */
+/** Filter-bar chip dimensions. Date is excluded: its chip clears through
+ *  `setDateFilter`. */
 // `workflow` is a fork dimension: it filters on an issue's own override and
 // is not negatable.
 export type FilterDimension = NegatableFilterDimension | "workflow" | `property:${string}`;
@@ -317,6 +318,9 @@ export function normalizeSortForGrouping(
 export interface IssueViewState {
   viewMode: ViewMode;
   grouping: IssueGrouping;
+  /** Coarse assignee-type filter ("all" | "members" | "agents") on workspace
+   *  and project surfaces. Saved views persist this in `scope_variant`. */
+  assigneeTypeFilter: WorkspaceIssueActorKind;
   statusFilters: IssueStatus[];
   priorityFilters: IssuePriority[];
   assigneeFilters: ActorFilterValue[];
@@ -417,6 +421,7 @@ export interface IssueViewState {
   setGanttZoom: (zoom: GanttZoom) => void;
   toggleGanttShowCompleted: () => void;
   setGrouping: (grouping: IssueGrouping) => void;
+  setAssigneeTypeFilter: (value: WorkspaceIssueActorKind) => void;
   toggleStatusFilter: (status: IssueStatus) => void;
   togglePriorityFilter: (priority: IssuePriority) => void;
   toggleAssigneeFilter: (value: ActorFilterValue) => void;
@@ -482,6 +487,7 @@ export interface IssueViewState {
 export const viewStoreSlice = (set: StoreApi<IssueViewState>["setState"]): IssueViewState => ({
   viewMode: "board",
   grouping: "status",
+  assigneeTypeFilter: "all",
   statusFilters: [],
   priorityFilters: [],
   assigneeFilters: [],
@@ -544,6 +550,7 @@ export const viewStoreSlice = (set: StoreApi<IssueViewState>["setState"]): Issue
         state.sortDirection,
       ),
     })),
+  setAssigneeTypeFilter: (assigneeTypeFilter) => set({ assigneeTypeFilter }),
   toggleStatusFilter: (status) =>
     set((state) => ({
       statusFilters: state.statusFilters.includes(status)
@@ -684,6 +691,7 @@ export const viewStoreSlice = (set: StoreApi<IssueViewState>["setState"]): Issue
     })),
   clearFilters: () =>
     set({
+      assigneeTypeFilter: "all",
       statusFilters: [],
       priorityFilters: [],
       assigneeFilters: [],
@@ -862,6 +870,7 @@ export const viewStorePersistOptions = (name: string) => ({
     // as Today would otherwise become stale after a calendar-day rollover.
     viewMode: state.viewMode,
     grouping: state.grouping,
+    assigneeTypeFilter: state.assigneeTypeFilter,
     statusFilters: state.statusFilters,
     priorityFilters: state.priorityFilters,
     assigneeFilters: state.assigneeFilters,
@@ -879,6 +888,7 @@ export const viewStorePersistOptions = (name: string) => ({
     advancedFilter: state.advancedFilter,
     agentIdleFilter: state.agentIdleFilter,
     unreadFilter: state.unreadFilter,
+    dateFilter: state.dateFilter,
     sortBy: state.sortBy,
     sortDirection: state.sortDirection,
     sortDirections: state.sortDirections,
@@ -967,6 +977,12 @@ export function mergeViewStatePersisted<T extends IssueViewState>(
     ...current,
     ...p,
     hiddenStatuses: statusesFromStorage(p.hiddenStatuses ?? legacy?.hiddenStatusCategories, current.hiddenStatuses, p.hiddenStatuses === undefined),
+    assigneeTypeFilter:
+      p.assigneeTypeFilter === "members" ||
+      p.assigneeTypeFilter === "agents" ||
+      p.assigneeTypeFilter === "all"
+        ? p.assigneeTypeFilter
+        : current.assigneeTypeFilter,
     listCollapsedStatuses: statusesFromStorage(p.listCollapsedStatuses, current.listCollapsedStatuses, p.hiddenStatuses === undefined),
     cardProperties: {
       ...current.cardProperties,
@@ -1042,6 +1058,9 @@ export function mergeViewStatePersisted<T extends IssueViewState>(
     unreadFilter: p.unreadFilter === undefined
       ? current.unreadFilter
       : p.unreadFilter === true,
+    dateFilter: p.dateFilter === undefined
+      ? current.dateFilter
+      : sanitizeIssueDateFilter(p.dateFilter),
     negatedFilters: Array.isArray(p.negatedFilters)
       ? [...new Set(p.negatedFilters.filter((dimension): dimension is NegatableFilterDimension =>
           (NEGATABLE_FILTER_DIMENSIONS as readonly unknown[]).includes(dimension),

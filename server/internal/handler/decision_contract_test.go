@@ -73,10 +73,19 @@ func TestDecisionStructuredAskSourceBoundary(test *testing.T) {
 func TestDecisionStructuredAskRetryKeepsOriginalProvenance(test *testing.T) {
 	fixture := newRequestCoreFixture(test, false)
 	dbfx.Cleanup(test, `DELETE FROM inbox_item WHERE issue_id = $1`, fixture.issueID)
+	body := mustDecisionJSON(test, map[string]any{
+		"issue_id": fixture.issueID, "session_id": fixture.sessionID,
+		"ask": fixture.structuredAsk(), "escalation_class": fixture.input().EscalationClass,
+	})
+	req := func() *http.Request {
+		r := fixture.apiRequest()
+		r.Body = ioBody(body)
+		return r
+	}
 	var first, replay db.DecisionRequest
-	testutil.Call(test, testHandler.RequestDecision, fixture.apiRequest()).Want(http.StatusCreated).JSON(&first)
+	testutil.Call(test, testHandler.RequestDecision, req()).Want(http.StatusCreated).JSON(&first)
 	dbfx.Exec(test, `UPDATE comment SET content = 'Changed later.' WHERE id = $1`, fixture.tagID)
-	testutil.Call(test, testHandler.RequestDecision, fixture.apiRequest()).Want(http.StatusOK).JSON(&replay)
+	testutil.Call(test, testHandler.RequestDecision, req()).Want(http.StatusOK).JSON(&replay)
 	if replay.ID != first.ID || replay.SourceContentSnapshot != fixture.mention() || replay.SourceCommentID != parseUUID(fixture.tagID) || replay.Ask != first.Ask {
 		test.Fatalf("retry changed immutable provenance: first=%+v replay=%+v", first, replay)
 	}

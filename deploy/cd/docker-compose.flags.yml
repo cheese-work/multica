@@ -19,6 +19,9 @@ services:
       # empty leaves the route off, as before.
       MULTICA_MERGE_RECEIPT_OIDC_POLICY: ${MULTICA_MERGE_RECEIPT_OIDC_POLICY:-}
       MULTICA_MERGE_RECEIPT_WORKSPACE_ID: ${MULTICA_MERGE_RECEIPT_WORKSPACE_ID:-}
+      # Non-Claude stale-session TTL canary map (CHE-11938, CHE-11990). Same reason:
+      # cutover drops keys the released overlay does not forward. Unset = off.
+      MULTICA_STALE_SESSION_MODEL_TTL_MINUTES: ${MULTICA_STALE_SESSION_MODEL_TTL_MINUTES:-}
     volumes:
       - type: bind
         source: ${MULTICA_FEATURE_FLAGS_FILE:-${MULTICA_JEV_FLAGS_FILE:?set the absolute path of the feature-flag file}}

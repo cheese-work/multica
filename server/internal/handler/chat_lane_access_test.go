@@ -78,7 +78,6 @@ func TestChatLaneAuthCannotBeForged(test *testing.T) {
 		"workspace_id": testWorkspaceID, "user_id": testUserID, "expires_at": time.Now().Add(time.Hour),
 	})
 	credentials["own_chat"] = chatToken
-	verifier := provenanceCloudVerifier(test)
 	for _, endpoint := range []struct {
 		name, method string
 		handler      http.HandlerFunc
@@ -97,13 +96,15 @@ func TestChatLaneAuthCannotBeForged(test *testing.T) {
 				req.Header.Set("X-Task-ID", taskID)
 				req.Header.Set("X-Agent-ID", agentID)
 				want := http.StatusForbidden
-				if caller == "interactive_jwt" || caller == "own_chat" {
+				if caller == "cloud_pat" {
+					want = http.StatusUnauthorized
+				} else if caller == "interactive_jwt" || caller == "own_chat" {
 					want = http.StatusOK
 				}
 				if endpoint.name == "list" && listsOwnChats(caller) {
 					want = http.StatusOK
 				}
-				protected := middleware.Auth(testHandler.Queries, nil, verifier, nil)(endpoint.handler)
+				protected := middleware.Auth(testHandler.Queries, nil, nil)(endpoint.handler)
 				response := testutil.Call(test, protected.ServeHTTP, req).Want(want)
 				if endpoint.name != "list" && (caller == "cli_jwt" || caller == "legacy_jwt" || caller == "unknown_jwt") {
 					var refusal map[string]string

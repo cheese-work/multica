@@ -202,9 +202,21 @@ func TestAgentDecisionBriefCommandUsesShadowLog(t *testing.T) {
 	if err := os.WriteFile(logPath, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	var gotMethod string
 	var gotIDs []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotIDs = r.URL.Query()["jev_ask"]
+		gotMethod = r.Method
+		if r.Method == http.MethodPost {
+			var body struct {
+				JevAsk []string `json:"jev_ask"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatalf("decode brief post body: %v", err)
+			}
+			gotIDs = body.JevAsk
+		} else {
+			gotIDs = r.URL.Query()["jev_ask"]
+		}
 		feed := jevFeed()
 		feed["jev_asks"] = asks
 		json.NewEncoder(w).Encode(feed)
@@ -225,11 +237,65 @@ func TestAgentDecisionBriefCommandUsesShadowLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if gotMethod != http.MethodPost {
+		t.Fatalf("method = %s, want POST when shadow log has Jev ids", gotMethod)
+	}
 	if len(gotIDs) != 20 {
 		t.Fatalf("server asked about %d ids, want the 20 Jev-decided ones (not the Cheese-routed one): %v", len(gotIDs), gotIDs)
 	}
 	if !strings.Contains(out, "Shadow agreement with Cheese: 95% (19 of 20 asks)") || !strings.Contains(out, "Live-mode gate: HOLDS") {
 		t.Errorf("output:\n%s", out)
+	}
+}
+
+func TestAgentDecisionMarkdownListsJevCardDecisions(t *testing.T) {
+	feed := map[string]any{
+		"enabled":   true,
+		"decisions": []any{},
+		"jev_decisions": []any{
+			map[string]any{
+				"answer_id":        "a1",
+				"request_id":       "r1",
+				"identifier":       "CHE-101",
+				"option":           "Option B",
+				"confidence":       0.85,
+				"state":            "effective",
+				"review_target_at": "2026-10-31T10:00:00Z",
+				"link":             "/acme/issues/CHE-101#comment-c1",
+				"decider":          "Jev for owner",
+				"decider_display":  "Jev for owner",
+			},
+			map[string]any{
+				"answer_id":        "a2",
+				"request_id":       "r2",
+				"identifier":       "CHE-102",
+				"option":           "Option A",
+				"confidence":       0.9,
+				"state":            "disclaimed",
+				"disclaim_reason":  "human",
+				"review_target_at": "2026-10-31T10:00:00Z",
+				"link":             "/acme/issues/CHE-102#comment-c2",
+				"decider":          "Jev for owner",
+			},
+		},
+		"waivers": []any{},
+		"jev":     map[string]any{"decisions": 2, "vetoed": 1, "veto_rate": 0.5, "excluded_class_decisions": 0},
+	}
+	var b strings.Builder
+	if err := writeAgentDecisionMarkdown(&b, feed, nil); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	for _, want := range []string{
+		"Jev decisions:",
+		"CHE-101 · Option B · effective",
+		"Decided by Jev for owner (agent decision, confidence 0.85).",
+		"CHE-102 · Option A · disclaimed",
+		"Disclaimed: human",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("markdown lacks %q:\n%s", want, out)
+		}
 	}
 }
 
@@ -286,9 +352,18 @@ func TestAgentDecisionBriefReadsDefaultShadowLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("JEV_STATE_DIR", dir)
-	var gotSince string
+	var gotMethod, gotSince string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotSince = r.URL.Query().Get("since")
+		gotMethod = r.Method
+		if r.Method == http.MethodPost {
+			var body struct {
+				Since string `json:"since"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			gotSince = body.Since
+		} else {
+			gotSince = r.URL.Query().Get("since")
+		}
 		feed := jevFeed()
 		feed["jev_asks"] = asks
 		feed["jev_in_scope"] = 25
@@ -300,8 +375,8 @@ func TestAgentDecisionBriefReadsDefaultShadowLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotSince == "" {
-		t.Error("the command sent no since for the log's window")
+	if gotMethod != http.MethodPost || gotSince == "" {
+		t.Errorf("gotMethod=%s gotSince=%q, want POST with since", gotMethod, gotSince)
 	}
 	for _, want := range []string{"Live-mode gate: HOLDS", "(20 of 25 in-scope asks)"} {
 		if !strings.Contains(out, want) {
@@ -320,5 +395,119 @@ func TestAgentDecisionBriefSaysWhenDefaultShadowLogIsMissing(t *testing.T) {
 	}
 	if !strings.Contains(out, "Shadow log not found") || !strings.Contains(out, "Live-mode gate: NOT MET") {
 		t.Errorf("missing log not stated as an unmet gate:\n%s", out)
+	}
+}
+
+func TestAgentDecisionBriefPosts1000UUIDsWithoutHTTP414(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "shadow.jsonl")
+	var lines []string
+	var asks []jevAsk
+	created := jevAskedAt.UTC().Format(time.RFC3339)
+	for i := 0; i < 1000; i++ {
+		id := fmt.Sprintf("11111111-1111-4111-8111-%012d", i)
+		row := jevShadowRow{At: jevAskedAt.Add(time.Minute).Format(time.RFC3339), ID: id, Class: "reversible", Route: "jev", Reason: "decided", Pick: "Proceed"}
+		raw, _ := json.Marshal(row)
+		lines = append(lines, string(raw))
+		asks = append(asks, jevAsk{ID: id, CreatedAt: created, Answer: "Proceed"})
+	}
+	if err := os.WriteFile(logPath, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var postCount int
+	var gotIDs int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && len(r.URL.RawQuery) > 8192 {
+			http.Error(w, "414 Request-URI Too Large", http.StatusRequestURITooLong)
+			return
+		}
+		if r.Method != http.MethodPost {
+			t.Fatalf("unexpected method %s (query bytes=%d)", r.Method, len(r.URL.RawQuery))
+		}
+		postCount++
+		var body struct {
+			JevAsk []string `json:"jev_ask"`
+			Since  string   `json:"since"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		gotIDs = len(body.JevAsk)
+		feed := jevFeed()
+		feed["jev_asks"] = asks
+		feed["jev_in_scope"] = 1000
+		feed["jev_since"] = body.Since
+		json.NewEncoder(w).Encode(feed)
+	}))
+	defer server.Close()
+
+	out, err := runBriefCommand(t, server, map[string]string{"jev-shadow-log": logPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if postCount != 1 || gotIDs != 1000 {
+		t.Fatalf("postCount=%d gotIDs=%d, want 1 and 1000", postCount, gotIDs)
+	}
+	if !strings.Contains(out, "100% (1000 of 1000 asks)") || !strings.Contains(out, "Live-mode gate: HOLDS") {
+		t.Errorf("unexpected output:\n%s", out)
+	}
+}
+
+func TestAgentDecisionBriefFallsBackToChunkedGetOnRollingUpgrade(t *testing.T) {
+	for _, status := range []int{http.StatusNotFound, http.StatusMethodNotAllowed} {
+		t.Run(fmt.Sprintf("status_%d", status), func(t *testing.T) {
+			dir := t.TempDir()
+			logPath := filepath.Join(dir, "shadow.jsonl")
+			var lines []string
+			asksByID := map[string]jevAsk{}
+			created := jevAskedAt.UTC().Format(time.RFC3339)
+			for i := 0; i < 250; i++ {
+				id := fmt.Sprintf("22222222-2222-4222-8222-%012d", i)
+				row := jevShadowRow{At: jevAskedAt.Add(time.Minute).Format(time.RFC3339), ID: id, Class: "reversible", Route: "jev", Reason: "decided", Pick: "Proceed"}
+				raw, _ := json.Marshal(row)
+				lines = append(lines, string(raw))
+				asksByID[id] = jevAsk{ID: id, CreatedAt: created, Answer: "Proceed"}
+			}
+			if err := os.WriteFile(logPath, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			var getChunks int
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					http.Error(w, "not available", status)
+					return
+				}
+				getChunks++
+				ids := r.URL.Query()["jev_ask"]
+				if len(ids) > 100 {
+					t.Fatalf("chunk size %d > 100", len(ids))
+				}
+				var chunkAsks []jevAsk
+				for _, id := range ids {
+					if a, ok := asksByID[id]; ok {
+						chunkAsks = append(chunkAsks, a)
+					}
+				}
+				feed := jevFeed()
+				feed["jev_asks"] = chunkAsks
+				feed["jev_in_scope"] = 250
+				feed["jev_since"] = r.URL.Query().Get("since")
+				json.NewEncoder(w).Encode(feed)
+			}))
+			defer server.Close()
+
+			out, err := runBriefCommand(t, server, map[string]string{"jev-shadow-log": logPath})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if getChunks != 3 {
+				t.Fatalf("getChunks = %d, want 3 chunks for 250 asks", getChunks)
+			}
+			if !strings.Contains(out, "100% (250 of 250 asks)") || !strings.Contains(out, "Live-mode gate: HOLDS") {
+				t.Errorf("unexpected output:\n%s", out)
+			}
+		})
 	}
 }

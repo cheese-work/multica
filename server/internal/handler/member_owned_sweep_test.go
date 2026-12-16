@@ -21,9 +21,17 @@ type memberSweepFixture struct{ agent, issue string }
 
 func newMemberOwnedIssue(t *testing.T, status, tag string) memberSweepFixture {
 	t.Helper()
+	workspace, err := testHandler.Queries.GetWorkspace(context.Background(), parseUUID(testWorkspaceID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		dbfx.Exec(t, `UPDATE workspace SET settings = $1 WHERE id = $2`, workspace.Settings, testWorkspaceID)
+	})
+	dbfx.Exec(t, `UPDATE workspace SET settings = jsonb_set(settings, '{member_owned_sweep}', '{"mode":"on"}') WHERE id = $1`, testWorkspaceID)
 	agent := createHandlerTestAgent(t, "member sweep "+t.Name()+tag, nil)
 	issue := dbfx.Issue(t, "member-owned "+t.Name(), testutil.Cols{
-		"status": status, "assignee_type": "member", "assignee_id": testUserID,
+		"status": status, "assignee_type": "member", "assignee_id": testUserID, "creator_type": "agent", "creator_id": agent,
 	})
 	// The agent's earlier, finished run is how the sweep finds the last agent.
 	dbfx.Task(t, agent, testutil.Cols{
@@ -33,6 +41,29 @@ func newMemberOwnedIssue(t *testing.T, status, tag string) memberSweepFixture {
 	dbfx.Cleanup(t, "DELETE FROM agent_task_queue WHERE issue_id = $1", issue)
 	dbfx.Cleanup(t, "DELETE FROM comment WHERE issue_id = $1", issue)
 	return memberSweepFixture{agent: agent, issue: issue}
+}
+
+func TestMemberOwnedSweepDefaultsOffAndProtectsRequesterReview(t *testing.T) {
+	f := newMemberOwnedIssue(t, "in_review", " requester")
+	dbfx.Exec(t, `UPDATE workspace SET settings = settings - 'member_owned_sweep' WHERE id = $1`, testWorkspaceID)
+	f.sweep(t)
+	if _, kind, _ := issueStatusAndAssignee(t, f.issue); kind != "member" || f.queuedRuns(t) != 0 {
+		t.Fatal("missing setting must leave the issue with its member")
+	}
+	dbfx.Exec(t, `UPDATE workspace SET settings = jsonb_set(settings, '{member_owned_sweep}', '{"mode":"on"}') WHERE id = $1`, testWorkspaceID)
+	for _, column := range []string{"requester_user_id", "requested_by_id"} {
+		dbfx.Exec(t, `UPDATE issue SET `+column+` = $1 WHERE id = $2`, testUserID, f.issue)
+		f.sweep(t)
+		if _, kind, _ := issueStatusAndAssignee(t, f.issue); kind != "member" || f.queuedRuns(t) != 0 || f.notes(t) != 0 {
+			t.Fatalf("requester-owned review (%s) must remain with the requester", column)
+		}
+		dbfx.Exec(t, `UPDATE issue SET `+column+` = NULL WHERE id = $1`, f.issue)
+	}
+	dbfx.Exec(t, `UPDATE issue SET creator_type = 'member', creator_id = $1 WHERE id = $2`, testUserID, f.issue)
+	f.sweep(t)
+	if _, kind, _ := issueStatusAndAssignee(t, f.issue); kind != "member" || f.queuedRuns(t) != 0 || f.notes(t) != 0 {
+		t.Fatal("creator-owned review must remain with the creator")
+	}
 }
 
 func (f memberSweepFixture) sweep(t *testing.T) {

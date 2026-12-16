@@ -50,8 +50,8 @@ import { useNavigation } from "../../navigation";
 import { useT } from "../../i18n";
 import { ChatContextMeter } from "./chat-context-meter";
 import { ChatPresetPicker } from "./chat-preset-picker";
+import { ChatRuntimePicker } from "./chat-runtime-picker";
 import { OpenDecisionsBadge } from "./open-decisions-badge";
-import { ScheduledWakeupsChip } from "./scheduled-wakeups-chip";
 import { TooltipHint } from "@multica/ui/components/common/tooltip-hint";
 import { ChatWakeupHeaderButton, useChatWakeups } from "./chat-wakeups";
 
@@ -289,7 +289,8 @@ export function ChatSessionHeader({
                         profileLink={false}
                         showStatusDot
                       />
-                      <span className="truncate">{agent.name}</span>
+                      {/* Below @lg the avatar alone names the link (the name stays for screen readers) so the DM title keeps the row. */}
+                      <span className="sr-only @lg:not-sr-only @lg:truncate">{agent.name}</span>
                     </>
                   ),
                   className: "flex min-w-0 max-w-48 shrink items-center gap-1.5",
@@ -298,31 +299,39 @@ export function ChatSessionHeader({
             : []
         }
         leaf={leaf}
+        // Below @lg the header grows a second row: identity + the ⋯ menu on
+        // top, the status chips beneath. Wider, it is one 48px row as before.
+        className="@max-lg:h-auto @max-lg:min-h-12 @max-lg:flex-wrap @max-lg:gap-y-1 @max-lg:py-1.5"
+        actionsClassName="@max-lg:contents"
         actions={
           <>
-            <OpenDecisionsBadge />
-            {isArchived ? null : (
-              <ScheduledWakeupsChip sessionId={session.id} agentName={agent?.name} />
-            )}
+            <div
+              data-testid="chat-header-chips"
+              className="flex min-w-0 items-center gap-1 empty:hidden @max-lg:order-last @max-lg:basis-full @max-lg:flex-wrap"
+            >
+              <OpenDecisionsBadge />
 
-            {isArchived ? null : (
-              <ChatContextMeter
-                tokens={session.context_tokens}
-                window={session.context_window}
-                thresholdTokens={autoCompactThresholdTokens}
-                lastTurnTokens={lastTurnTokens}
-              />
-            )}
+              {isArchived ? null : (
+                <ChatContextMeter
+                  tokens={session.context_tokens}
+                  window={session.context_window}
+                  thresholdTokens={autoCompactThresholdTokens}
+                  lastTurnTokens={lastTurnTokens}
+                />
+              )}
 
-            {isArchived || !agent || !onSetPreset ? null : (
-              <ChatPresetPicker
-                agentId={agent.id}
-                current={session.preset_name ?? null}
-                onSelect={onSetPreset}
-              />
-            )}
+              {isArchived ? null : <ChatRuntimePicker session={session} />}
 
-            <ChatWakeupHeaderButton sessionId={session.id} wakeups={wakeups} />
+              {isArchived || !agent || !onSetPreset ? null : (
+                <ChatPresetPicker
+                  agentId={agent.id}
+                  current={session.preset_name ?? null}
+                  onSelect={onSetPreset}
+                />
+              )}
+
+              <ChatWakeupHeaderButton sessionId={session.id} wakeups={wakeups} />
+            </div>
 
             <DropdownMenu>
               <DropdownMenuTrigger

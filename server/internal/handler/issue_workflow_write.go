@@ -65,7 +65,8 @@ type workflowWrite struct {
 	caller                                   workflowCaller
 	// preview is what the person confirmed, when the client sent it.
 	preview *HandoffPreviewBinding
-	// stopPrevious is the caller's request to stop the previous assignee's runs.
+	// stopPrevious is whether the write stops the previous assignee's runs (the
+	// default; a caller opts out with stop_previous_assignee_runs false).
 	// verify then records, under the issue lock, the runs that existed and who
 	// held the issue, so the cancellation after the commit reaches those runs
 	// and no later ones.
@@ -79,6 +80,13 @@ type workflowWrite struct {
 	// Step entry gates bind explicit status writes only.
 	system bool
 	entry  entryWrite
+	// guard holds the verdicts of the step's plugin gates, got before the
+	// transaction and consumed by checkEntry only when their fingerprint holds.
+	guard *pluginGuardState
+	// attemptID names this write for the gate evaluation evidence; evidence is
+	// what the last checkEntry saw, flushed once the write has ended (CHE-10255).
+	attemptID pgtype.UUID
+	evidence  *gateEvidence
 	// capped is set when the write moved the issue to need_decision because its
 	// review rounds ran out; the card opens after the commit (CHE-6192).
 	capped *roundsCap
@@ -99,14 +107,22 @@ func (h *Handler) decideIssueWorkflow(ctx context.Context, prev db.Issue, params
 // decideIssueWorkflowWith is decideIssueWorkflow reading through q, the
 // queries of a transaction the caller has open.
 func (h *Handler) decideIssueWorkflowWith(ctx context.Context, q *db.Queries, prev db.Issue, params *db.UpdateIssueParams, statusExplicit, assigneeTouched, enterOnMove bool, caller workflowCaller) (*workflowHandoff, *workflowWrite, error) {
+	var captured *service.ExternalPREvidenceSnapshot
+	if caller.prSnapshot == nil && !caller.prSnapshotOnly && caller.prSnapshotOut == nil {
+		caller.prSnapshotOut = &captured
+	}
 	write := &workflowWrite{prev: prev, pre: *params, statusExplicit: statusExplicit, assigneeTouched: assigneeTouched, enterOn: enterOnMove, caller: caller}
 	handoff, err := h.applyIssueWorkflow(ctx, q, prev, params, statusExplicit, assigneeTouched, enterOnMove, caller)
 	if err != nil {
 		return handoff, nil, err
 	}
+	if captured != nil {
+		write.caller.prSnapshot = captured
+	}
+	write.caller.prSnapshotOut = nil
 	write.got, write.handoff = *params, handoff
 	pre := write.pre
-	if write.park, err = manualParkMove(ctx, q, prev, &pre, statusExplicit, assigneeTouched, caller); err != nil {
+	if write.park, err = manualParkMove(ctx, q, prev, &pre, statusExplicit, assigneeTouched, write.caller); err != nil {
 		return handoff, nil, err
 	}
 	return handoff, write, nil
@@ -166,13 +182,28 @@ func (w *workflowWrite) verify(ctx context.Context, h *Handler, q *db.Queries, l
 		return errWorkflowChanged
 	}
 	params := w.pre
-	handoff, err := h.applyIssueWorkflow(ctx, q, locked, &params, w.statusExplicit, w.assigneeTouched, w.enterOn, w.caller)
+	verifyCaller := w.caller
+	verifyCaller.prSnapshotOnly = true
+	verifyCaller.prSnapshotOut = nil
+	handoff, err := h.applyIssueWorkflow(ctx, q, locked, &params, w.statusExplicit, w.assigneeTouched, w.enterOn, verifyCaller)
 	if err != nil {
 		return err
 	}
 	if params.Status != w.got.Status || params.AssigneeType != w.got.AssigneeType || params.AssigneeID != w.got.AssigneeID ||
 		(handoff == nil) != (w.handoff == nil) {
 		return errWorkflowChanged
+	}
+	// The full selection fingerprint (config digest, identities, runtime,
+	// providers, head evidence, health outcome) must reproduce under the locks.
+	if handoff != nil && handoff.failoverState() != w.handoff.failoverState() {
+		return errWorkflowChanged
+	}
+	if handoff != nil {
+		// Persist what the locks observed, not the unlocked read.
+		w.handoff.failover = handoff.failover
+		if w.handoff.diversityBlocked != nil && handoff.diversityBlocked != nil {
+			w.handoff.diversityBlocked.failover = handoff.diversityBlocked.failover
+		}
 	}
 	pre := w.pre
 	park, err := manualParkMove(ctx, q, locked, &pre, w.statusExplicit, w.assigneeTouched, w.caller)
@@ -202,7 +233,7 @@ func (w *workflowWrite) verify(ctx context.Context, h *Handler, q *db.Queries, l
 		return err
 	}
 	w.stopRuns, w.stopFrom = nil, service.TaskAssignee{}
-	if w.stopPrevious && handoff != nil &&
+	if w.stopPrevious &&
 		(locked.AssigneeType != params.AssigneeType || locked.AssigneeID != params.AssigneeID) {
 		w.stopRuns = h.assigneeActiveRuns(ctx, q, locked)
 		w.stopFrom = service.TaskAssignee{Type: locked.AssigneeType.String, ID: locked.AssigneeID}

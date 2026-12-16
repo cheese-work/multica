@@ -1,6 +1,7 @@
 -- name: ListActiveRunCapabilityGrants :many
 SELECT * FROM run_capability_grant
-WHERE workspace_id = $1 AND issue_id = $2 AND revoked_at IS NULL AND expires_at > now()
+-- A protected-path exception (pinned_branch set) is read by the push broker only; it never elevates a run.
+WHERE workspace_id = $1 AND issue_id = $2 AND revoked_at IS NULL AND expires_at > now() AND pinned_branch IS NULL
 ORDER BY created_at;
 
 -- name: UpsertProtectedPathPolicy :one
@@ -12,3 +13,9 @@ RETURNING *;
 
 -- name: GetProtectedPathPolicy :one
 SELECT * FROM protected_path_policy WHERE workspace_id = $1 AND name = $2;
+
+-- name: ListProtectedPathPolicies :many
+SELECT * FROM protected_path_policy WHERE workspace_id = $1 ORDER BY name;
+
+-- name: DeleteProtectedPathPolicy :one
+DELETE FROM protected_path_policy WHERE workspace_id = $1 AND name = $2 RETURNING *;

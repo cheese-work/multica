@@ -89,6 +89,30 @@ func (g ghRunFixture) note(t *testing.T, w db.IssueWakeup) string {
 	return note
 }
 
+func TestWakeupConditionGitHubRunRerunBaseline(t *testing.T) {
+	g := newGHRunFixture(t)
+	g.run(t, 901, "ci.yml", ghDeploySHA)
+	g.setRun(t, 901, 1, 2, "completed", "cancelled", 0)
+	w := g.rule(t, map[string]any{"run_id": 901, "state": "completed"}, WakeupInput{})
+	wakeTick(t, g.f, g.s, w.ID)
+	g.expectRuns(t, w, 0, "old completed attempt")
+	g.setRun(t, 901, 2, 0, "queued", "", 0)
+	wakeTick(t, g.f, g.s, w.ID)
+	g.expectRuns(t, w, 0, "rerun queued")
+	g.setRun(t, 901, 2, 2, "completed", "success", 0)
+	wakeTick(t, g.f, g.s, w.ID)
+	g.expectRuns(t, w, 1, "rerun completed")
+}
+
+func TestGitHubRunCompletedBaselinesAtRegistration(t *testing.T) {
+	if !conditionFiresOnChange(condition(t, map[string]any{"type": "github_run", "state": "completed"})) {
+		t.Fatal("completed run must baseline the prior episode")
+	}
+	if conditionFiresOnChange(condition(t, map[string]any{"type": "github_run", "state": "waiting"})) {
+		t.Fatal("waiting gate must retain immediate delivery")
+	}
+}
+
 func TestWakeupConditionGitHubRunValidation(t *testing.T) {
 	g := newGHRunFixture(t)
 	ctx := context.Background()
@@ -152,13 +176,13 @@ func TestWakeupConditionGitHubRunCompletedSelectors(t *testing.T) {
 		"run_id": 77, "run_attempt": 1, "status_rank": 2, "status": "completed", "conclusion": "success",
 		"workflow_path": ".github/workflows/cd-qualification.yml", "head_sha": ghQualSHA,
 	})
-	g.setRun(t, 40339614920, 1, 2, "completed", "success", 0)
 
 	// The deploy run carries head_sha of the merge, not of the deployed commit.
 	wrong := g.rule(t, map[string]any{"workflow": "cd-deploy.yml", "head_sha": ghQualSHA, "state": "completed"}, WakeupInput{})
 	byRun := g.rule(t, map[string]any{"run_id": 40343069164, "state": "completed"}, WakeupInput{})
 	bySHA := g.rule(t, map[string]any{"workflow": "cd-qualification.yml", "head_sha": ghQualSHA, "state": "completed"}, WakeupInput{})
 	crossWS := g.rule(t, map[string]any{"run_id": 77, "state": "completed"}, WakeupInput{})
+	g.setRun(t, 40339614920, 1, 2, "completed", "success", 0)
 	for _, w := range []db.IssueWakeup{wrong, byRun, bySHA, crossWS} {
 		wakeTick(t, g.f, g.s, w.ID)
 	}
@@ -238,9 +262,9 @@ func TestWakeupConditionGitHubRunWaitingEpisodes(t *testing.T) {
 func TestWakeupConditionGitHubRunAttemptPollBoundary(t *testing.T) {
 	g := newGHRunFixture(t)
 	g.run(t, 200, "cd-deploy.yml", ghDeploySHA)
-	g.setRun(t, 200, 1, 2, "completed", "failure", 0)
 	waiting := g.rule(t, map[string]any{"run_id": 200, "state": "waiting"}, WakeupInput{})
 	completed := g.rule(t, map[string]any{"run_id": 200, "state": "completed"}, WakeupInput{Mode: "continuous"})
+	g.setRun(t, 200, 1, 2, "completed", "failure", 0)
 	wakeTick(t, g.f, g.s, completed.ID)
 	g.expectRuns(t, completed, 1, "attempt 1 completed")
 	g.finishRuns(t, completed)
@@ -296,8 +320,8 @@ func TestWakeupConditionGitHubRunLostTerminalEvent(t *testing.T) {
 func TestWakeupConditionGitHubRunAgedOutRow(t *testing.T) {
 	g := newGHRunFixture(t)
 	g.run(t, 400, "cd-deploy.yml", ghDeploySHA)
-	g.setRun(t, 400, 1, 2, "completed", "success", 0)
 	w := g.rule(t, map[string]any{"run_id": 400, "state": "completed"}, WakeupInput{Mode: "continuous"})
+	g.setRun(t, 400, 1, 2, "completed", "success", 0)
 	got := wakeTick(t, g.f, g.s, w.ID)
 	g.expectRuns(t, w, 1, "completed")
 	g.finishRuns(t, w)
@@ -361,9 +385,11 @@ func TestWakeupConditionGitHubRunPartialEvictionKeepsSeenEpisodes(t *testing.T) 
 	review := newGHRunFixture(t)
 	for _, runID := range []int64{701, 702} {
 		review.run(t, runID, "cd-deploy.yml", ghDeploySHA)
-		review.setRun(t, runID, 1, 2, "completed", "success", 0)
 	}
 	rule := review.rule(t, map[string]any{"workflow": "cd-deploy.yml", "head_sha": ghDeploySHA, "state": "completed"}, WakeupInput{Mode: "continuous"})
+	for _, runID := range []int64{701, 702} {
+		review.setRun(t, runID, 1, 2, "completed", "success", 0)
+	}
 	first := wakeTick(t, review.f, review.s, rule.ID)
 	review.expectRuns(t, rule, 1, "two completed runs observed together")
 	review.finishRuns(t, rule)

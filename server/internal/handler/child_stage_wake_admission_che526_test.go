@@ -185,12 +185,8 @@ func TestChildDoneRepeatedCompletionOnlyWakesOnce(t *testing.T) {
 	}
 }
 
-// TestChildDoneStageGatePreservedAcrossOpenLaterStage proves the stage
-// barrier still gates the wake dispatch after the CHE-526 routing change:
-// completing an early-stage child while a LATER stage still has open
-// siblings must not fire the parent-assignee wake at all — the barrier
-// belongs to notifyParentOfChildDone, upstream of dispatchParentAssigneeTrigger,
-// and this change must not have widened it.
+// TestChildDoneStageGatePreservedAcrossOpenLaterStage checks that closing a
+// stage wakes the parent to promote a later stage waiting in backlog.
 func TestChildDoneStageGatePreservedAcrossOpenLaterStage(t *testing.T) {
 	if testHandler == nil || testPool == nil {
 		t.Skip("database not available")
@@ -202,7 +198,7 @@ func TestChildDoneStageGatePreservedAcrossOpenLaterStage(t *testing.T) {
 		testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE issue_id = $1`, fx.parent.ID)
 	})
 
-	// fx.child becomes stage 1; add a stage 2 sibling that stays open.
+	// fx.child becomes stage 1; stage 2 waits for promotion in backlog.
 	if _, err := testPool.Exec(context.Background(),
 		`UPDATE issue SET stage = 1 WHERE id = $1`, fx.child.ID,
 	); err != nil {
@@ -211,7 +207,7 @@ func TestChildDoneStageGatePreservedAcrossOpenLaterStage(t *testing.T) {
 	var laterStageChildID string
 	if err := testPool.QueryRow(context.Background(), `
 		INSERT INTO issue (workspace_id, creator_type, creator_id, title, status, priority, number, position, parent_issue_id, stage)
-		VALUES ($1, 'member', $2, 'CHE-526 later stage sibling', 'in_progress', 'none',
+		VALUES ($1, 'member', $2, 'CHE-526 later stage sibling', 'backlog', 'none',
 		        (SELECT COALESCE(MAX(number), 0) + 1 FROM issue WHERE workspace_id = $1), 0, $3, 2)
 		RETURNING id
 	`, testWorkspaceID, testUserID, fx.parent.ID).Scan(&laterStageChildID); err != nil {

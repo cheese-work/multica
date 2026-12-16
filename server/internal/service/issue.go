@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/events"
+	"github.com/multica-ai/multica/server/internal/fieldlimit"
 	"github.com/multica-ai/multica/server/internal/intakehold"
 	"github.com/multica-ai/multica/server/internal/issueguard"
 	"github.com/multica-ai/multica/server/internal/issueposition"
@@ -128,6 +129,13 @@ type IssueCreateParams struct {
 	// handler read of an unlocked workflow filled in. Only the latter is
 	// cleared before the locked handoff decision.
 	AssigneeNamed bool
+	// KeepNamedAuthor, when set, lets an agent the caller named keep an issue
+	// that lands on an author step, instead of the author the step resolves
+	// (CHE-12527). It reports whether that agent may take the step: the caller
+	// names who does the work, so resolving another author would only queue a
+	// run for an agent that must hand the issue back. Other handlers still
+	// replace a named assignee.
+	KeepNamedAuthor func(ctx context.Context, assigneeType pgtype.Text, assigneeID pgtype.UUID, workflowScope string) bool
 	// EntryGate, when set, checks the entry gates of the step the issue lands
 	// on, under the same locks. Platform spawns leave it nil and are not gated.
 	EntryGate CreateEntryGate
@@ -144,10 +152,30 @@ type IssueCreateParams struct {
 	SourceContext *SourceContextCapture
 }
 
+// keepsNamedAuthor reports whether the agent the caller named stays on an issue
+// created into an author step. Only the author step defers to the caller; the
+// issue then records the named agent as its author like any first assignee.
+func (p IssueCreateParams) keepsNamedAuthor(ctx context.Context, def *issueworkflow.Definition, step issueworkflow.Step) bool {
+	return p.AssigneeNamed && p.KeepNamedAuthor != nil && step.Handler.Type == issueworkflow.HandlerAuthor &&
+		p.AssigneeType.String == "agent" && p.KeepNamedAuthor(ctx, p.AssigneeType, p.AssigneeID, util.UUIDToString(def.ID))
+}
+
 // CreateHandoffResolver resolves, and checks the caller may use, the handler of
 // the workflow step a new issue enters. It returns no assignee when the step
 // resolves to nobody.
-type CreateHandoffResolver func(ctx context.Context, step issueworkflow.Step, project db.Project) (assigneeType pgtype.Text, assigneeID pgtype.UUID, err error)
+//
+// q is the create transaction's queries: the resolution, the failover selector
+// it runs and every read in them see the same locks as the insert (CHE-11539).
+type CreateHandoffResolver func(ctx context.Context, q *db.Queries, step issueworkflow.Step, project db.Project) (CreateHandoff, error)
+
+// CreateHandoff is a resolved create handoff: the handler, and the typed
+// failover decision behind it when the selector rerouted or retained a held
+// handler. Failover is nil when the baseline stands.
+type CreateHandoff struct {
+	AssigneeType pgtype.Text
+	AssigneeID   pgtype.UUID
+	Failover     *FailoverDecision
+}
 
 // CreatePropertyGate refuses a create whose properties the workflow's gates
 // cannot accept. properties is the canonical JSONB bag, keyed by property id.
@@ -158,7 +186,7 @@ type CreatePropertyGate func(ctx context.Context, q *db.Queries, def *issueworkf
 // CreateEntryGate refuses a create the landing step's block entry gates stop.
 // It may return a recorder for the new row (warn gates), which Create runs in
 // the same transaction right after the insert.
-type CreateEntryGate func(ctx context.Context, q *db.Queries, step issueworkflow.Step, hasParent bool) (RecordCreateEntry, error)
+type CreateEntryGate func(ctx context.Context, q *db.Queries, step issueworkflow.Step, hasParent bool, title, description string, projectID pgtype.UUID) (RecordCreateEntry, error)
 
 // RecordCreateEntry writes what an entry gate leaves on a created issue.
 type RecordCreateEntry func(ctx context.Context, q *db.Queries, issue db.Issue) error
@@ -306,6 +334,9 @@ func (s *IssueService) Create(ctx context.Context, p IssueCreateParams, opts Iss
 	// here so every create entry stores the same text.
 	p.Title = util.SanitizeTextForPostgres(p.Title)
 	p.Description.String = util.SanitizeTextForPostgres(p.Description.String)
+	if err := fieldlimit.CheckIssueDescription(p.Description.String, ""); err != nil {
+		return IssueCreateResult{}, err
+	}
 	res, err := s.createOnce(ctx, p, opts)
 	if err == nil {
 		return res, nil
@@ -598,21 +629,38 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 			return IssueCreateResult{}, err
 		}
 	}
+	// Validate labels before status bypass / counter decisions so a stale or
+	// wrong-scope selection fails the create cheaply. The de-duplicated rows
+	// are attached to the issue below, inside this same transaction, and
+	// echoed back as the authoritative snapshot in the result.
+	labels, err := validateIssueLabels(ctx, qtx, p.WorkspaceID, p.LabelIDs)
+	if err != nil {
+		return IssueCreateResult{}, err
+	}
+
+	if skip, err := shouldSkipTodoOnCreate(ctx, qtx, p, workflowProject, def, properties, labels); err != nil {
+		return IssueCreateResult{}, err
+	} else if skip {
+		p.Status = issuestatus.InProgress
+	}
+
 	// The handler of the step the issue lands on comes from the workflow as it
 	// stands under the locks. An earlier unlocked read can name the former
 	// workflow's handler, or none, after a switch.
+	var createFailover *FailoverDecision
 	if p.HandoffResolver != nil {
 		if !p.AssigneeNamed {
 			p.AssigneeType, p.AssigneeID = pgtype.Text{}, pgtype.UUID{}
 		}
 		if def != nil {
-			if step, ok := def.Step(p.Status); ok && step.HandsOff() {
-				assigneeType, assigneeID, err := p.HandoffResolver(ctx, step, workflowProject)
+			if step, ok := def.Step(p.Status); ok && step.HandsOff() && !p.keepsNamedAuthor(ctx, def, step) {
+				handoff, err := p.HandoffResolver(ctx, qtx, step, workflowProject)
 				if err != nil {
 					return IssueCreateResult{}, err
 				}
-				if assigneeID.Valid {
-					p.AssigneeType, p.AssigneeID = assigneeType, assigneeID
+				if handoff.AssigneeID.Valid {
+					p.AssigneeType, p.AssigneeID = handoff.AssigneeType, handoff.AssigneeID
+					createFailover = handoff.Failover
 				}
 			}
 		}
@@ -621,7 +669,7 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 	if p.EntryGate != nil && def != nil {
 		if step, ok := def.Step(p.Status); ok {
 			var err error
-			if recordEntry, err = p.EntryGate(ctx, qtx, step, p.ParentIssueID.Valid); err != nil {
+			if recordEntry, err = p.EntryGate(ctx, qtx, step, p.ParentIssueID.Valid, p.Title, p.Description.String, projectID); err != nil {
 				return IssueCreateResult{}, err
 			}
 		}
@@ -640,15 +688,6 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 			}
 			return IssueCreateResult{}, err
 		}
-	}
-
-	// Validate labels before we increment the issue counter so a stale or
-	// wrong-scope selection fails the create cheaply. The de-duplicated rows
-	// are attached to the issue below, inside this same transaction, and
-	// echoed back as the authoritative snapshot in the result.
-	labels, err := validateIssueLabels(ctx, qtx, p.WorkspaceID, p.LabelIDs)
-	if err != nil {
-		return IssueCreateResult{}, err
 	}
 
 	duplicate, found, err := issueguard.LockAndFindActiveDuplicate(ctx, qtx, p.WorkspaceID, projectID, p.ParentIssueID, p.Title, p.AllowDuplicate)
@@ -784,6 +823,21 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 			return IssueCreateResult{}, fmt.Errorf("record workflow split: %w", err)
 		}
 	}
+	if p.WorkflowID.Valid && p.WorkflowSource == issueworkflow.WorkflowSourceCaller && p.CreatorType == "agent" {
+		details, _ := json.Marshal(map[string]string{
+			"from_workflow_id": "",
+			"to_workflow_id":   util.UUIDToString(p.WorkflowID),
+			"acting_agent_id":  util.UUIDToString(p.CreatorID),
+			"source":           "create",
+		})
+		if _, err := qtx.CreateActivity(ctx, db.CreateActivityParams{
+			WorkspaceID: issue.WorkspaceID, IssueID: issue.ID,
+			ActorType: pgtype.Text{String: "agent", Valid: true}, ActorID: p.CreatorID,
+			Action: "issue_workflow_changed", Details: details,
+		}); err != nil {
+			return IssueCreateResult{}, fmt.Errorf("record issue workflow change: %w", err)
+		}
+	}
 	// An issue created into an author step keeps its first assignee as its
 	// author, so a later capability_routing change does not move it (CHE-7677).
 	if def != nil && issue.AssigneeID.Valid && issue.AssigneeType.Valid {
@@ -897,6 +951,18 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 		return IssueCreateResult{}, fmt.Errorf("follow new issue: %w", err)
 	}
 
+	// The durable failover decision commits with the issue, before any task is
+	// prepared: the deferred task below and the post-commit enqueue both read it
+	// by the committed revision and selected identity.
+	if createFailover != nil && FailoverDecisionRecordable(*createFailover) && issue.AssigneeID.Valid && issue.AssigneeID == createFailover.SelectedAgentID {
+		if issue, err = qtx.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{ID: issue.ID, WorkspaceID: p.WorkspaceID}); err != nil {
+			return IssueCreateResult{}, fmt.Errorf("reload issue: %w", err)
+		}
+		if _, err := PersistWorkflowFailoverDecision(ctx, qtx, issue, *createFailover, issue.Status, FailoverRefusalEvidence{}, p.CreatorType, p.CreatorID); err != nil {
+			return IssueCreateResult{}, err
+		}
+	}
+
 	if !opts.AssignedAgentRunFireAt.IsZero() && s.shouldEnqueueAgentTaskWithQueries(ctx, qtx, issue) {
 		// The issue must never become visible without its media-gated assigned
 		// task. Inserting both rows through qtx makes the unique-index winner
@@ -957,6 +1023,49 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 	}
 
 	return IssueCreateResult{Issue: issue, Attachments: attachments, Labels: labels, AssignedTaskID: assignedTaskID}, nil
+}
+
+func shouldSkipTodoOnCreate(ctx context.Context, qtx *db.Queries, p IssueCreateParams, project db.Project, def *issueworkflow.Definition, properties []byte, labels []db.IssueLabel) (bool, error) {
+	if p.Status != issuestatus.Todo || !project.ID.Valid || project.ArchivedAt.Valid || ProjectInactive(project.Status) ||
+		def == nil || !def.Has(issuestatus.InProgress) || len(p.BlockedBy) > 0 {
+		return false, nil
+	}
+	todoStep, ok := def.Step(issuestatus.Todo)
+	inProgressStep, inProgOK := def.Step(issuestatus.InProgress)
+	if !ok || !inProgOK || (todoStep.Handler.Type != issueworkflow.HandlerAgent && todoStep.Handler.Type != issueworkflow.HandlerSquad) || len(todoStep.Entry) > 0 || len(inProgressStep.Entry) > 0 {
+		return false, nil
+	}
+	policy, err := TodoSkipPolicyForWorkspace(ctx, qtx, p.WorkspaceID)
+	if err != nil {
+		return false, err
+	}
+	if HasTodoBypassBlockerLabel(labels, policy) {
+		return false, nil
+	}
+	ready, err := HasIssueReadinessReady(ctx, qtx, p.WorkspaceID, properties)
+	if err != nil || !ready {
+		return false, err
+	}
+	var resolvedType pgtype.Text
+	var resolvedID pgtype.UUID
+	if inProgressStep.HandsOff() {
+		if p.HandoffResolver == nil {
+			return false, nil
+		}
+		handoff, err := p.HandoffResolver(ctx, qtx, inProgressStep, project)
+		if err != nil {
+			return false, err
+		}
+		resolvedType, resolvedID = handoff.AssigneeType, handoff.AssigneeID
+	}
+	hasExpectedAgent := resolvedID.Valid && resolvedType.String == "agent"
+	if p.AssigneeNamed {
+		return EligibleTodoSkipAssignee(ctx, qtx, p.WorkspaceID, p.AssigneeType.String, p.AssigneeID, resolvedID, hasExpectedAgent, policy)
+	}
+	if !resolvedID.Valid {
+		return false, nil
+	}
+	return EligibleTodoSkipAssignee(ctx, qtx, p.WorkspaceID, resolvedType.String, resolvedID, resolvedID, hasExpectedAgent, policy)
 }
 
 // validateIssueCreateProperties returns the canonical JSONB bag to put on the

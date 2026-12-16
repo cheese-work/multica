@@ -6,7 +6,14 @@ import {
 } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
 import { chatKeys } from "./queries";
-import { upsertChatMessageToCaches } from "./message-cache";
+import {
+  ingestChatMessagesPage,
+  selectChatMessagePageRows,
+  patchChatMessageInCaches,
+  upsertChatMessageToCaches,
+  type ChatMessageIds,
+} from "./message-cache";
+import type { EntityTable } from "../normalized/entity-table";
 import type { ChatMessage, ChatMessagesPage } from "../types";
 
 const sessionId = "session-1";
@@ -45,13 +52,115 @@ function flatIds(qc: QueryClient) {
   return qc.getQueryData<ChatMessage[]>(flatKey)?.map((m) => m.id);
 }
 
+/** Row ids per page as a reader resolves them: from the store, in the page order of the query. */
 function pageIds(qc: QueryClient) {
-  return qc
-    .getQueryData<InfiniteData<ChatMessagesPage>>(pageKey)
-    ?.pages.map((p) => p.messages.map((m) => m.id));
+  const params = qc.getQueryData<InfiniteData<ChatMessagesPage>>(pageKey)?.pageParams;
+  if (!params) return undefined;
+  return selectChatMessagePageRows(
+    qc.getQueryData<EntityTable<ChatMessage>>(chatKeys.messageEntities()),
+    qc.getQueryData<ChatMessageIds>(chatKeys.messageIds(sessionId)),
+    params,
+  ).map((rows) => rows.map((m) => m.id));
 }
 
 describe("upsertChatMessageToCaches", () => {
+  it("keeps an inactive invalidated page stale through a message and a patch, then heals on mount", async () => {
+    const old = message({ id: "old" });
+    const missed = message({ id: "missed" });
+    const latest = message({ id: "latest" });
+    const qc = qcWith([old], [page([old])]);
+    await qc.invalidateQueries({ queryKey: flatKey, refetchType: "none" });
+    await qc.invalidateQueries({ queryKey: pageKey, refetchType: "none" });
+    upsertChatMessageToCaches(qc, sessionId, latest);
+    patchChatMessageInCaches(qc, sessionId, latest.id, (m) => ({ ...m, elapsed_ms: 1 }));
+    expect(qc.getQueryState(flatKey)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(pageKey)?.isInvalidated).toBe(true);
+    expect(pageIds(qc)).not.toEqual([["old", "latest"]]);
+    const observer = new InfiniteQueryObserver(qc, {
+      queryKey: pageKey, initialPageParam: null, staleTime: Infinity,
+      queryFn: ({ signal }) => Promise.resolve(ingestChatMessagesPage(qc, sessionId, null, page([old, missed, latest]), signal)),
+      getNextPageParam: () => undefined,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    await observer.refetch();
+    expect(pageIds(qc)).toEqual([["old", "missed", "latest"]]);
+    unsubscribe();
+  });
+
+  it.each([
+    { first: ["m4", "m5"], second: ["m2", "m3"] },
+    { first: ["m9", "m10"], second: ["m7", "m8"] },
+  ])("keeps loaded pages visible while rebuilding cursor windows: $first", async ({ first, second }) => {
+    const rows = (names: string[]) => names.map((id) => message({ id }));
+    const oldCursor = { created_at: "x", id: "x" };
+    const newCursor = { created_at: "x", id: first[0]! };
+    const qc = qcWith(null, [
+      { ...page(rows(["m3", "m4"])), has_more: true, next_cursor: oldCursor },
+      page(rows(["m1", "m2"])),
+    ]);
+    let releaseSecond!: () => void;
+    let startedSecond!: () => void;
+    const secondStarted = new Promise<void>((resolve) => { startedSecond = resolve; });
+    const secondReady = new Promise<void>((resolve) => { releaseSecond = resolve; });
+    const notifications: number[] = [];
+    const observer = new InfiniteQueryObserver(qc, {
+      queryKey: pageKey,
+      initialPageParam: null as typeof newCursor | null,
+      staleTime: Infinity,
+      queryFn: async ({ pageParam, signal }) => {
+        if (pageParam) {
+          startedSecond();
+          await secondReady;
+          return ingestChatMessagesPage(qc, sessionId, pageParam, page(rows(second)), signal);
+        }
+        return ingestChatMessagesPage(qc, sessionId, null, {
+          ...page(rows(first)), has_more: true, next_cursor: newCursor,
+        }, signal);
+      },
+      getNextPageParam: (lastPage) => lastPage.has_more ? lastPage.next_cursor ?? undefined : undefined,
+    });
+    const unsubscribe = observer.subscribe((result) => {
+      if (result.data) notifications.push(result.data.pages.length);
+    });
+    const refetch = observer.refetch();
+    await secondStarted;
+    releaseSecond();
+    await refetch;
+    expect(notifications).not.toContain(1);
+    expect(pageIds(qc)).toEqual([first, second]);
+    expect(qc.getQueryData<InfiniteData<ChatMessagesPage>>(pageKey)?.pageParams).toEqual([null, newCursor]);
+    unsubscribe();
+  });
+
+  it("leaves both caches invalidated after cancelling an inactive prefetch", async () => {
+    const old = message({ id: "old" });
+    const qc = qcWith([old], [page([old])]);
+    const fetching = qc.prefetchInfiniteQuery({
+      queryKey: pageKey, initialPageParam: null, staleTime: 0,
+      queryFn: () => new Promise<ChatMessagesPage>(() => {}),
+      getNextPageParam: () => undefined,
+    });
+    expect(qc.getQueryState(pageKey)?.fetchStatus).toBe("fetching");
+    upsertChatMessageToCaches(qc, sessionId, message({ id: "latest" }));
+    await fetching;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(qc.getQueryState(flatKey)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(pageKey)?.isInvalidated).toBe(true);
+    expect(pageIds(qc)).toEqual([["old"]]);
+  });
+
+  it("seeds the first page when a new session's flat query is fetching", async () => {
+    const qc = qcWith(null);
+    const fetching = qc.prefetchQuery({
+      queryKey: flatKey,
+      queryFn: () => new Promise<ChatMessage[]>(() => {}),
+    });
+    upsertChatMessageToCaches(qc, sessionId, message(), { seedIfMissing: true });
+    await fetching;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(pageIds(qc)).toEqual([["msg-1"]]);
+    expect(qc.getQueryState(pageKey)?.isInvalidated).toBe(true);
+  });
   it("writes into both caches in one call", () => {
     const existing = message({ id: "msg-0" });
     const qc = qcWith([existing], [page([existing])]);
@@ -82,7 +191,7 @@ describe("upsertChatMessageToCaches", () => {
 
     expect(pageIds(qc)).toEqual([[], ["msg-old"]]);
     expect(
-      qc.getQueryData<InfiniteData<ChatMessagesPage>>(pageKey)?.pages[1]?.messages[0]
+      qc.getQueryData<EntityTable<ChatMessage>>(chatKeys.messageEntities())?.byId["msg-old"]
         ?.elapsed_ms,
     ).toBe(42);
   });
@@ -131,9 +240,17 @@ describe("upsertChatMessageToCaches", () => {
     const pageObserver = new InfiniteQueryObserver(qc, {
       queryKey: pageKey,
       initialPageParam: null,
-      queryFn: () => pageCalls++ === 0
-        ? new Promise<ChatMessagesPage>((resolve) => { resolvePage = resolve; })
-        : Promise.resolve(page([old, missed, incoming])),
+      // Like the real query function: every fetched page goes through the message door.
+      queryFn: async ({ client, pageParam, signal }) =>
+        ingestChatMessagesPage(
+          client,
+          sessionId,
+          pageParam,
+          await (pageCalls++ === 0
+            ? new Promise<ChatMessagesPage>((resolve) => { resolvePage = resolve; })
+            : Promise.resolve(page([old, missed, incoming]))),
+          signal,
+        ),
       getNextPageParam: () => undefined,
       staleTime: Infinity,
     });

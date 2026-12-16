@@ -20,8 +20,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/agentsecret"
 	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/attribution"
+	"github.com/multica-ai/multica/server/internal/dbreader"
 	"github.com/multica-ai/multica/server/internal/entitlement"
 	"github.com/multica-ai/multica/server/internal/logger"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
@@ -107,10 +109,13 @@ type AgentResponse struct {
 	// across the API surface. Reading values requires the dedicated, audited
 	// `GET /api/agents/{id}/env` endpoint; writing requires `PUT` to the
 	// same path. agent-actor tokens are denied there. See MUL-2600.
-	HasCustomEnv      bool   `json:"has_custom_env"`
-	CustomEnvKeyCount int    `json:"custom_env_key_count"`
-	McpConfigRedacted bool   `json:"mcp_config_redacted"`
-	Visibility        string `json:"visibility"`
+	HasCustomEnv      bool `json:"has_custom_env"`
+	CustomEnvKeyCount int  `json:"custom_env_key_count"`
+	McpConfigRedacted bool `json:"mcp_config_redacted"`
+	// CustomArgsRedacted reports that credential values in custom_args were
+	// replaced by "****" for this caller (same gate as mcp_config).
+	CustomArgsRedacted bool   `json:"custom_args_redacted,omitempty"`
+	Visibility         string `json:"visibility"`
 	// PermissionMode is the invocation-permission mode (MUL-3963):
 	// "private" (owner only) or "public_to" (allow-list in InvocationTargets).
 	// Replaces Visibility as the authorization source; Visibility is kept as a
@@ -141,15 +146,19 @@ type AgentResponse struct {
 	// members infer another member's integration footprint. Redacted to
 	// `nil` + `composio_toolkit_allowlist_redacted=true` for non-owners,
 	// mirroring the existing mcp_config redaction contract.
-	ComposioToolkitAllowlist         []string               `json:"composio_toolkit_allowlist,omitempty"`
-	ComposioToolkitAllowlistRedacted bool                   `json:"composio_toolkit_allowlist_redacted,omitempty"`
-	OwnerID                          *string                `json:"owner_id"`
-	Skills                           []AgentSkillSummary    `json:"skills"`
-	DisabledRuntimeSkills            []DisabledRuntimeSkill `json:"disabled_runtime_skills"`
-	CreatedAt                        string                 `json:"created_at"`
-	UpdatedAt                        string                 `json:"updated_at"`
-	ArchivedAt                       *string                `json:"archived_at"`
-	ArchivedBy                       *string                `json:"archived_by"`
+	ComposioToolkitAllowlist         []string `json:"composio_toolkit_allowlist,omitempty"`
+	ComposioToolkitAllowlistRedacted bool     `json:"composio_toolkit_allowlist_redacted,omitempty"`
+	// ToolDetailsVisibility is who can read the inputs and outputs of the
+	// agent's tool calls in its run logs: "everyone" who can see the run, or
+	// "restricted" to the agent's owner and workspace owners/admins.
+	ToolDetailsVisibility string                 `json:"tool_details_visibility"`
+	OwnerID               *string                `json:"owner_id"`
+	Skills                []AgentSkillSummary    `json:"skills"`
+	DisabledRuntimeSkills []DisabledRuntimeSkill `json:"disabled_runtime_skills"`
+	CreatedAt             string                 `json:"created_at"`
+	UpdatedAt             string                 `json:"updated_at"`
+	ArchivedAt            *string                `json:"archived_at"`
+	ArchivedBy            *string                `json:"archived_by"`
 	// SchedulingPausedAt / SchedulingPausedBy are set while an owner or admin
 	// holds this agent's claims. Both null when scheduling runs.
 	// BackgroundUse lists the background jobs this agent serves (CHE-5439),
@@ -161,6 +170,9 @@ type AgentResponse struct {
 	SchedulingPausedBy *string `json:"scheduling_paused_by"`
 	// SchedulingPausedReason is the optional note given when the agent was paused.
 	SchedulingPausedReason *string `json:"scheduling_paused_reason"`
+	// WIP is the owner's WIP slots in use against the workspace limit
+	// (CHE-13096). Set on the list and the single-agent read; absent elsewhere.
+	WIP *AgentWIPResponse `json:"wip,omitempty"`
 }
 
 // runtimeConfigGatewayTokenMask is the placeholder the API substitutes for
@@ -187,29 +199,17 @@ func (h *Handler) agentToResponse(a db.Agent) AgentResponse {
 	// has_custom_env / key_count is what the UI gets — to read the values
 	// the caller must hit GET /api/agents/{id}/env (agent owner or
 	// workspace owner/admin, audited).
+	// A sealed value that cannot be opened renders as absent (already logged
+	// without its contents) rather than failing every list that includes it.
 	envKeyCount := 0
-	if a.CustomEnv != nil {
-		var customEnv map[string]string
-		if err := json.Unmarshal(a.CustomEnv, &customEnv); err != nil {
-			slog.Warn("failed to unmarshal agent custom_env", "agent_id", uuidToString(a.ID), "error", err)
-		}
+	if customEnv, err := h.agentCustomEnv(a); err == nil {
 		envKeyCount = len(customEnv)
 	}
-
-	var customArgs []string
-	if a.CustomArgs != nil {
-		if err := json.Unmarshal(a.CustomArgs, &customArgs); err != nil {
-			slog.Warn("failed to unmarshal agent custom_args", "agent_id", uuidToString(a.ID), "error", err)
-		}
-	}
-	if customArgs == nil {
+	customArgs, err := h.agentCustomArgs(a)
+	if err != nil {
 		customArgs = []string{}
 	}
-
-	var mcpConfig json.RawMessage
-	if a.McpConfig != nil {
-		mcpConfig = json.RawMessage(a.McpConfig)
-	}
+	mcpConfig, _ := h.agentMcpConfig(a)
 
 	conversationStarters := []AgentConversationStarter{}
 	if len(a.ConversationStarters) > 0 {
@@ -255,6 +255,7 @@ func (h *Handler) agentToResponse(a db.Agent) AgentResponse {
 		ThinkingLevel:            a.ThinkingLevel.String,
 		ServiceTier:              a.ServiceTier.String,
 		ComposioToolkitAllowlist: composioAllowlist,
+		ToolDetailsVisibility:    a.ToolDetailsVisibility,
 		OwnerID:                  uuidToPtr(a.OwnerID),
 		Skills:                   []AgentSkillSummary{},
 		DisabledRuntimeSkills:    decodeDisabledRuntimeSkills(a.DisabledRuntimeSkills),
@@ -344,9 +345,10 @@ func openclawModelOverride(raw []byte) string {
 // RepoData holds repository information included in claim responses so the
 // daemon can set up worktrees for each workspace repo.
 type RepoData struct {
-	URL         string `json:"url"`
-	Description string `json:"description,omitempty"`
-	Ref         string `json:"ref,omitempty"`
+	URL         string   `json:"url"`
+	Description string   `json:"description,omitempty"`
+	Ref         string   `json:"ref,omitempty"`
+	SparsePaths []string `json:"sparse_paths,omitempty"`
 }
 
 // ProjectResourceData is the wire shape for a project resource included in a
@@ -463,6 +465,8 @@ type AgentTaskResponse struct {
 	StartClaimSupported        bool                    `json:"start_claim_supported,omitempty"`
 	AppliedSettingsSupported   bool                    `json:"applied_settings_supported,omitempty"`
 	CancelledByCommentChange   bool                    `json:"cancelled_by_comment_change,omitempty"`
+	ReassignedToTaskID         string                  `json:"reassigned_to_task_id,omitempty"`
+	ReassignedToAgentID        string                  `json:"reassigned_to_agent_id,omitempty"`
 	CancelledBy                *TaskCancellationActor  `json:"cancelled_by,omitempty"`
 	// ClaimedModel is the model the daemon was told to run when it claimed this
 	// task (CHE-1862), read from the stored column, never from the agent's
@@ -473,6 +477,10 @@ type AgentTaskResponse struct {
 	ClaimedModel *string `json:"claimed_model"`
 	// PresetRun is present only when the claim recorded a preset selection.
 	PresetRun *TaskPresetRun `json:"preset_run,omitempty"`
+	// Provenance is the flat runtime/host/model/preset/thinking record
+	// (CHE-12126). Hydrated on run-history reads; absent on claim and
+	// lifecycle responses, and withheld on restricted runs.
+	Provenance *TaskProvenance `json:"provenance,omitempty"`
 
 	ID                   string                 `json:"id"`
 	AgentID              string                 `json:"agent_id"`
@@ -536,15 +544,23 @@ type AgentTaskResponse struct {
 	DispatchedAt       *string                  `json:"dispatched_at"`
 	StartedAt          *string                  `json:"started_at"`
 	CompletedAt        *string                  `json:"completed_at"`
+	FireAt             *string                  `json:"fire_at,omitempty"`
+	WaitReason         string                   `json:"wait_reason,omitempty"`
+	HoldProvider       string                   `json:"hold_provider,omitempty"`
+	HoldSince          *string                  `json:"hold_since,omitempty"`
+	MaxHoldUntil       *string                  `json:"max_hold_until,omitempty"`
+	TranscriptPurgedAt *string                  `json:"transcript_purged_at,omitempty"`
+	TranscriptPurgedBy string                   `json:"transcript_purged_by,omitempty"`
 	Result             any                      `json:"result"`
 	Error              *string                  `json:"error"`
 	FailureReason      string                   `json:"failure_reason,omitempty"` // see TaskService.MaybeRetryFailedTask
+	ReasonCode         string                   `json:"reason_code,omitempty"`    // CHE-11108: machine-readable reason for synthetic non-task entries (e.g. stage_queue_full)
 	Attempt            int32                    `json:"attempt"`
 	MaxAttempts        int32                    `json:"max_attempts"`
 	ParentTaskID       *string                  `json:"parent_task_id,omitempty"`
 	IsLeaderTask       bool                     `json:"is_leader_task,omitempty"`
 	LeaderRoleResolved bool                     `json:"leader_role_resolved,omitempty"` // claim-only capability, always true here: IsLeaderTask/SquadID authoritatively answer "is this a leader run", so the daemon must not infer the role from briefing text. Servers predating it make no such promise — before #4951 they sent no is_leader_task at all, after it they sent the flag without guaranteeing a briefing — so a daemon seeing no capability keeps the legacy inference. Never rendered into a prompt; see daemon.taskIsSquadLeader (MUL-5811). Mirror field: internal/daemon/types.go, same JSON name
-	DocsEnabled        bool                     `json:"docs_enabled,omitempty"`         // the docs_v1 flag at claim time. The daemon writes the `multica doc` and mention://doc lines into the agent brief only when true, so agents are not pointed at an API that answers 403 docs_disabled. Mirror field: internal/daemon/types.go, same JSON name
+	DocsEnabled        bool                     `json:"docs_enabled,omitempty"`         // always true: this server serves Docs. The daemon writes the `multica doc` and mention://doc lines into the agent brief only when true, so agents of an older server that gated Docs are not pointed at an API that answers 403. Mirror field: internal/daemon/types.go, same JSON name
 	Agent              *TaskAgentData           `json:"agent,omitempty"`
 	ConnectedApps      []ConnectedAppData       `json:"connected_apps,omitempty"` // daemon-claim only: per-run app capabilities mounted through runtime MCP overlays
 	Repos              []RepoData               `json:"repos,omitempty"`
@@ -604,6 +620,8 @@ type AgentTaskResponse struct {
 	SupplementCommentIDs  []string               `json:"supplement_comment_ids,omitempty"`
 	CanSupplement         bool                   `json:"can_supplement,omitempty"`
 	TriggerThreadID       string                 `json:"trigger_thread_id,omitempty"`       // root comment ID for the triggering thread
+	TriggerReplyOverride  bool                   `json:"trigger_reply_override,omitempty"`  // when true, the daemon routes replies to TriggerReplyParentID (or top-level when empty) instead of nesting under TriggerCommentID
+	TriggerReplyParentID  string                 `json:"trigger_reply_parent_id,omitempty"` // explicit --parent target when TriggerReplyOverride is true; empty means post a top-level comment
 	TriggerCommentContent string                 `json:"trigger_comment_content,omitempty"` // content of the triggering comment
 	TriggerThreadContext  string                 `json:"trigger_thread_context,omitempty"`  // CHE-2070: bounded transcript of the triggering thread (root + last replies), excluding the trigger
 	TriggerSummary        *string                `json:"trigger_summary,omitempty"`         // canonical short description snapshot — comment text / autopilot title — taken at task creation; survives source edits/deletes
@@ -763,10 +781,24 @@ type AgentTaskResponse struct {
 	IntakeRun    bool   `json:"intake_run,omitempty"`
 	PinnedBranch string `json:"pinned_branch,omitempty"`
 	PinnedRepo   string `json:"pinned_repo,omitempty"`
+	// ContinuePR is claim-only (CHE-12232): PinnedBranch and PinnedRepo are the
+	// open PR the issue's assignee continues, not an intake pin.
+	ContinuePR bool `json:"continue_pr,omitempty"`
 
 	// ChatFeishuSource is the Feishu ids of the message this task answers,
 	// from its frozen delivery. Absent for other surfaces.
 	ChatFeishuSource *protocol.FeishuSource `json:"chat_feishu_source,omitempty"`
+
+	// Agent Git identity fields (MUL-10855). Omitted on legacy payloads and safe
+	// for older daemons to ignore.
+	RuntimeOwnerID       string `json:"runtime_owner_id,omitempty"`
+	AccountableUserID    string `json:"accountable_user_id,omitempty"`
+	InitiatorGitHubLogin string `json:"initiator_github_login,omitempty"`
+	InitiatorGitName     string `json:"initiator_git_name,omitempty"`
+	InitiatorGitEmail    string `json:"initiator_git_email,omitempty"`
+	AgentGitIdentityMode string `json:"agent_git_identity_mode,omitempty"`
+	GitHubBotName        string `json:"github_bot_name,omitempty"`
+	GitHubBotEmail       string `json:"github_bot_email,omitempty"`
 }
 
 // TaskAttribution is the wire shape of a run's accountable-human provenance
@@ -797,10 +829,13 @@ type TaskAttribution struct {
 // AttributionUser is a departed-member-safe user ref, resolved from the global user
 // table. Name/Email/AvatarURL are empty until hydrated.
 type AttributionUser struct {
-	ID        string `json:"id"`
-	Name      string `json:"name,omitempty"`
-	Email     string `json:"email,omitempty"`
-	AvatarURL string `json:"avatar_url,omitempty"`
+	ID          string `json:"id"`
+	Name        string `json:"name,omitempty"`
+	Email       string `json:"email,omitempty"`
+	AvatarURL   string `json:"avatar_url,omitempty"`
+	GitHubLogin string `json:"github_login,omitempty"`
+	GitName     string `json:"git_name,omitempty"`
+	GitEmail    string `json:"git_email,omitempty"`
 }
 
 // TaskEvidence is the kind-tagged handle to a run's direct cause (a comment,
@@ -882,6 +917,10 @@ func (h *Handler) hydrateTaskAttributions(ctx context.Context, attrs []*TaskAttr
 			if u.AvatarUrl.Valid {
 				ref.AvatarURL = h.resolveAvatarURL(u.AvatarUrl.String)
 			}
+			if u.GithubLogin.Valid {
+				ref.GitHubLogin = strings.TrimSpace(u.GithubLogin.String)
+			}
+			ref.GitName, ref.GitEmail = effectiveUserGitIdentity(u.Name, u.GithubUserID, u.GithubLogin, u.GitName, u.GitEmail)
 		}
 	}
 	for _, a := range attrs {
@@ -937,8 +976,10 @@ type CoalescedCommentData struct {
 	// MUL-8218: set when this comment was edited after the run whose session
 	// this claim resumes had started (see triggerCommentEditedSince). omitempty
 	// so old daemons ignore both.
-	EditedAt string `json:"edited_at,omitempty"`
-	Revision int64  `json:"revision,omitempty"`
+	EditedAt            string `json:"edited_at,omitempty"`
+	Revision            int64  `json:"revision,omitempty"`
+	ReplyParentOverride bool   `json:"reply_parent_override,omitempty"`
+	ReplyParentID       string `json:"reply_parent_id,omitempty"`
 
 	// source is the row this entry was read from, kept so the claim can run
 	// the edit check once the resumed session is known. Never serialized.
@@ -971,6 +1012,8 @@ type TaskUsageData struct {
 	// "all 5-minute".
 	CacheWrite1hTokens *int64 `json:"cache_write_1h_tokens,omitempty"`
 	CostUsdTicks       *int64 `json:"cost_usd_ticks,omitempty"`
+	CostUsdEstTicks    *int64 `json:"cost_usd_est_ticks,omitempty"`
+	CostBasis          string `json:"cost_basis,omitempty"`
 	CreditsMicros      *int64 `json:"credits_micros,omitempty"`
 }
 
@@ -1028,9 +1071,16 @@ func effectiveTaskSquadID(t db.AgentTaskQueue) pgtype.UUID {
 
 func taskToResponse(t db.AgentTaskQueue, workspaceID string) AgentTaskResponse {
 	var cancellation struct {
-		TaskID string `json:"comment_change_cancelled_task_id"`
+		TaskID                  string `json:"comment_change_cancelled_task_id"`
+		ReassignedCancelledTask string `json:"reassigned_cancelled_task_id"`
+		ReassignedToTaskID      string `json:"reassigned_to_task_id"`
+		ReassignedToAgentID     string `json:"reassigned_to_agent_id"`
 	}
 	_ = json.Unmarshal(t.Context, &cancellation)
+	taskIDStr := uuidToString(t.ID)
+	reassignedMatch := t.Status == "cancelled" &&
+		cancellation.ReassignedCancelledTask != "" &&
+		cancellation.ReassignedCancelledTask == taskIDStr
 	var result any
 	if t.Result != nil {
 		json.Unmarshal(t.Result, &result)
@@ -1056,14 +1106,69 @@ func taskToResponse(t db.AgentTaskQueue, workspaceID string) AgentTaskResponse {
 		SystemRule string `json:"wakeup_system"`
 	}
 	_ = json.Unmarshal(t.Context, &wakeupContext)
+	var holdContext struct {
+		ProviderHold *struct {
+			Provider     string `json:"provider"`
+			Since        string `json:"since"`
+			MaxHoldUntil string `json:"max_hold_until"`
+		} `json:"provider_hold"`
+		ChannelMediaPending bool `json:"channel_issue_media_pending"`
+	}
+	_ = json.Unmarshal(t.Context, &holdContext)
+	var fireAtPtr, holdSincePtr, maxHoldUntilPtr *string
+	var waitReason, holdProvider string
+	if t.Status == "waiting_local_directory" && t.WaitReason.Valid {
+		waitReason = strings.TrimSpace(t.WaitReason.String)
+	} else if t.Status == "deferred" {
+		fireAtPtr = timestampToPtr(t.FireAt)
+		if t.WaitReason.Valid {
+			waitReason = strings.TrimSpace(t.WaitReason.String)
+		}
+		if holdContext.ProviderHold != nil {
+			holdProvider = holdContext.ProviderHold.Provider
+			if holdContext.ProviderHold.Since != "" {
+				s := holdContext.ProviderHold.Since
+				holdSincePtr = &s
+			}
+			if holdContext.ProviderHold.MaxHoldUntil != "" {
+				s := holdContext.ProviderHold.MaxHoldUntil
+				maxHoldUntilPtr = &s
+			}
+			if waitReason == "" {
+				if holdProvider != "" {
+					waitReason = "provider_breaker:" + holdProvider
+				} else {
+					waitReason = "provider_hold"
+				}
+			}
+		} else if waitReason == "" {
+			if holdContext.ChannelMediaPending {
+				waitReason = "channel_issue_media_pending"
+			} else if t.FireAt.Valid {
+				waitReason = "scheduled_deferral"
+			}
+		}
+	}
 	handoffNote := ""
 	if t.HandoffNote.Valid {
 		handoffNote = t.HandoffNote.String
 	}
 	return AgentTaskResponse{
 		// Task-scoped provenance must not transfer through copied retry context.
-		CancelledByCommentChange: t.Status == "cancelled" && cancellation.TaskID != "" && cancellation.TaskID == uuidToString(t.ID),
-		CancelledBy:              taskCancellationActorToResponse(t),
+		CancelledByCommentChange: t.Status == "cancelled" && cancellation.TaskID != "" && cancellation.TaskID == taskIDStr,
+		ReassignedToTaskID: func() string {
+			if reassignedMatch {
+				return cancellation.ReassignedToTaskID
+			}
+			return ""
+		}(),
+		ReassignedToAgentID: func() string {
+			if reassignedMatch {
+				return cancellation.ReassignedToAgentID
+			}
+			return ""
+		}(),
+		CancelledBy: taskCancellationActorToResponse(t),
 
 		ID:                     uuidToString(t.ID),
 		AgentID:                uuidToString(t.AgentID),
@@ -1077,6 +1182,13 @@ func taskToResponse(t db.AgentTaskQueue, workspaceID string) AgentTaskResponse {
 		DispatchedAt:           timestampToPtr(t.DispatchedAt),
 		StartedAt:              timestampToPtr(t.StartedAt),
 		CompletedAt:            timestampToPtr(t.CompletedAt),
+		FireAt:                 fireAtPtr,
+		WaitReason:             waitReason,
+		HoldProvider:           holdProvider,
+		HoldSince:              holdSincePtr,
+		MaxHoldUntil:           maxHoldUntilPtr,
+		TranscriptPurgedAt:     timestampToPtr(t.TranscriptPurgedAt),
+		TranscriptPurgedBy:     uuidToString(t.TranscriptPurgedBy),
 		Result:                 result,
 		Error:                  textToPtr(t.Error),
 		FailureReason:          failureReason,
@@ -1459,7 +1571,7 @@ func (h *Handler) ListAgents(w http.ResponseWriter, r *http.Request) {
 		// agent running under an owner's daemon could read other agents'
 		// MCP configs (which routinely embed third-party API tokens) — the
 		// same lateral-movement vector MUL-2600 closed for custom_env.
-		if actorType == "agent" || alwaysRedact || !canViewAgentSecrets(a, userID, member.Role) {
+		if actsAsAgent(r, actorType) || alwaysRedact || !canViewAgentSecrets(a, userID, member.Role) {
 			redactMcpConfig(&resp)
 		}
 		// composio_toolkit_allowlist is owner-only — not because the slugs
@@ -1473,11 +1585,16 @@ func (h *Handler) ListAgents(w http.ResponseWriter, r *http.Request) {
 		// lateral-movement reasoning as mcp_config).
 		if !h.composioMCPAppsEnabled(r.Context()) {
 			suppressComposioToolkitAllowlist(&resp)
-		} else if actorType == "agent" || uuidToString(a.OwnerID) != userID {
+		} else if actsAsAgent(r, actorType) || uuidToString(a.OwnerID) != userID {
 			redactComposioToolkitAllowlist(&resp)
 		}
 		visible = append(visible, resp)
 	}
+	wipRefs := make([]*AgentResponse, len(visible))
+	for i := range visible {
+		wipRefs[i] = &visible[i]
+	}
+	h.fillAgentsWIP(r.Context(), parseUUID(workspaceID), ws.Settings, wipRefs...)
 
 	writeJSON(w, http.StatusOK, visible)
 }
@@ -1529,34 +1646,65 @@ func (h *Handler) GetAgent(w http.ResponseWriter, r *http.Request) {
 
 	// mcp_config redaction (custom_env was removed from this response shape
 	// in MUL-2600; secrets are now fetched via GET /api/agents/{id}/env).
-	ws, err := h.Queries.GetWorkspace(r.Context(), agent.WorkspaceID)
-	if err != nil {
+	if err := h.redactAgentSecretsForViewer(r, agent, actorType, userID, &resp); err != nil {
 		slog.Warn("GetWorkspace failed for redact check", "workspace_id", uuidToString(agent.WorkspaceID), "error", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+		return
+	}
+	ws, err := h.Queries.GetWorkspace(r.Context(), agent.WorkspaceID)
+	if err != nil {
+		slog.Warn("GetWorkspace failed for background use check", "workspace_id", uuidToString(agent.WorkspaceID), "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to load background agent use")
 		return
 	}
 	if resp.BackgroundUse, err = h.agentBackgroundUse(r.Context(), agent, ws.Settings, actorType, userID); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to load background agent use")
 		return
 	}
+	h.fillAgentsWIP(r.Context(), agent.WorkspaceID, ws.Settings, &resp)
+
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// redactAgentSecretsForViewer applies the single-agent read rules for
+// mcp_config and composio_toolkit_allowlist to resp.
+func (h *Handler) redactAgentSecretsForViewer(r *http.Request, agent db.Agent, actorType, userID string, resp *AgentResponse) error {
+	ctx := r.Context()
+	ws, err := h.Queries.GetWorkspace(ctx, agent.WorkspaceID)
+	if err != nil {
+		return err
+	}
 	alwaysRedact := workspaceAlwaysRedactSecrets(ws.Settings)
 	// Agent actors NEVER see mcp_config (see ListAgents for the rationale).
-	if actorType == "agent" || alwaysRedact {
-		redactMcpConfig(&resp)
-	} else if member, ok := ctxMember(r.Context()); ok {
+	if actsAsAgent(r, actorType) || alwaysRedact {
+		redactMcpConfig(resp)
+	} else if member, ok := ctxMember(ctx); ok {
 		if !canViewAgentSecrets(agent, userID, member.Role) {
-			redactMcpConfig(&resp)
+			redactMcpConfig(resp)
 		}
 	}
 	// composio_toolkit_allowlist visibility is strictly owner-only (see
 	// ListAgents for the rationale). No workspace owner/admin bypass.
-	if !h.composioMCPAppsEnabled(r.Context()) {
-		suppressComposioToolkitAllowlist(&resp)
-	} else if actorType == "agent" || uuidToString(agent.OwnerID) != userID {
-		redactComposioToolkitAllowlist(&resp)
+	if !h.composioMCPAppsEnabled(ctx) {
+		suppressComposioToolkitAllowlist(resp)
+	} else if actsAsAgent(r, actorType) || uuidToString(agent.OwnerID) != userID {
+		redactComposioToolkitAllowlist(resp)
 	}
+	return nil
+}
 
-	writeJSON(w, http.StatusOK, resp)
+// redactAgentMutationResponse applies the GET /api/agents/{id} read rules to
+// the response of a mutation the caller is allowed to make (update, archive,
+// restore). Managing an agent does not widen what the caller may read: the
+// workspace's always-redact setting and the owner-only Composio allowlist
+// still apply. The mutation has already committed, so a failed workspace
+// lookup redacts everything instead of failing the request.
+func (h *Handler) redactAgentMutationResponse(r *http.Request, agent db.Agent, actorType, userID string, resp *AgentResponse) {
+	if err := h.redactAgentSecretsForViewer(r, agent, actorType, userID, resp); err != nil {
+		slog.Warn("agent response: redact check failed; redacting secrets", append(logger.RequestAttrs(r), "error", err, "agent_id", uuidToString(agent.ID))...)
+		redactMcpConfig(resp)
+		redactComposioToolkitAllowlist(resp)
+	}
 }
 
 type CreateAgentRequest struct {
@@ -1675,7 +1823,18 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	// decoding — a plain rawFields[...] map lookup here would reintroduce
 	// the exact case-variant bypass this file's other fix already closed.
 	actorType, _ := h.resolveActor(r, ownerID, workspaceID)
-	if refuseMachineCoveredWrite(w, r, actorType, rawFieldsHasKeyFold(rawFields, "instructions"), agentInstructionsAction) {
+	if isGovernedFieldMachineActor(r, actorType) {
+		actionType := "agent.create"
+		if string(rawFields["_multica_action_type"]) == `"agent.copy"` {
+			actionType = "agent.copy"
+		}
+		command := fmt.Sprintf("multica decision propose %s --issue <issue-id> --version 1 --params-file <path>", actionType)
+		if taskID, err := util.ParseUUID(r.Header.Get("X-Task-ID")); err == nil {
+			if task, err := h.Queries.GetAgentTask(r.Context(), taskID); err == nil && task.IssueID.Valid {
+				command = fmt.Sprintf("multica decision propose %s --issue %s --version 1 --params-file <path>", actionType, uuidToString(task.IssueID))
+			}
+		}
+		writePasskeyActionRequiredWithCommand(w, actionType, command)
 		return
 	}
 
@@ -1744,13 +1903,17 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !canUseRuntimeForAgent(member, runtime) {
+	if !h.canUseRuntimeForAgent(r, member, runtime) {
 		writeError(w, http.StatusForbidden, "this runtime is private; ask its owner to grant you access before creating agents")
 		return
 	}
 
 	if err := agent.ValidateCustomArgs(runtime.Provider, req.CustomArgs); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if agentsecret.HasMaskedValue(req.CustomArgs) {
+		writeError(w, http.StatusBadRequest, maskedCustomArgsError)
 		return
 	}
 	if runtime.Provider == "qoder_cloud" {
@@ -1840,6 +2003,21 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	if rawMcpConfig, ok := rawFields["mcp_config"]; ok && !bytes.Equal(bytes.TrimSpace(rawMcpConfig), []byte("null")) {
 		mc = append([]byte(nil), rawMcpConfig...)
 	}
+	ce, ceSealed, err := h.sealAgentCustomEnv(wsUUID, ce)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to encrypt agent settings")
+		return
+	}
+	ca, caSealed, err := h.sealAgentCustomArgs(wsUUID, ca)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to encrypt agent settings")
+		return
+	}
+	mc, mcSealed, err := h.sealAgentMcpConfig(wsUUID, mc)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to encrypt agent settings")
+		return
+	}
 
 	// composio_toolkit_allowlist: the JSON field is a list-of-slugs that gets
 	// stored as TEXT[]. We normalise here (lowercase + trim + dedupe) so the
@@ -1904,7 +2082,7 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid runtime_id")
 		return
 	}
-	if !canUseRuntimeForAgent(member, runtime) {
+	if !h.canUseRuntimeForAgent(r, member, runtime) {
 		writeError(w, http.StatusForbidden, "this runtime is private; ask its owner to grant you access before creating agents")
 		return
 	}
@@ -1925,6 +2103,9 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		CustomEnv:                ce,
 		CustomArgs:               ca,
 		McpConfig:                mc,
+		CustomEnvSealed:          ceSealed,
+		CustomArgsSealed:         caSealed,
+		McpConfigSealed:          mcSealed,
 		Model:                    pgtype.Text{String: req.Model, Valid: req.Model != ""},
 		ThinkingLevel:            pgtype.Text{String: req.ThinkingLevel, Valid: req.ThinkingLevel != ""},
 		ServiceTier:              pgtype.Text{String: req.ServiceTier, Valid: req.ServiceTier != ""},
@@ -1969,7 +2150,7 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.writeAudit(r.Context(), qtx, r, auditInput{
 		Kind: "agent.create", WorkspaceID: wsUUID, TargetID: created.ID,
-		After: agentAuditFields(created, createdTargets),
+		After: h.agentAuditFields(created, createdTargets),
 	}); err != nil {
 		writeAuditFailure(w, r, err, "agent.create")
 		return
@@ -2006,7 +2187,7 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		isFirstAgent,
 	))
 
-	redactAgentResponseForActor(&resp, actorType)
+	redactAgentResponseForActor(&resp, r, actorType)
 	if !h.composioMCPAppsEnabled(r.Context()) {
 		suppressComposioToolkitAllowlist(&resp)
 	}
@@ -2065,6 +2246,10 @@ type UpdateAgentRequest struct {
 	// null" (a *[]string can't, because a nil pointer is the same wire
 	// representation as both). MUL-3869.
 	ComposioToolkitAllowlist *[]string `json:"composio_toolkit_allowlist"`
+	// ToolDetailsVisibility is "everyone" or "restricted". Only a person may
+	// change it: it decides who reads the agent's tool calls, so neither the
+	// agent itself nor any other machine credential gets to widen that.
+	ToolDetailsVisibility *string `json:"tool_details_visibility"`
 }
 
 // workspaceAlwaysRedactSecrets reports whether the workspace has opted
@@ -2133,13 +2318,24 @@ func broadcastAgentResponse(resp AgentResponse) AgentResponse {
 	return out
 }
 
-// redactMcpConfig removes the mcp_config value from the response when the caller is not
-// authorised to view it. The field is set to null; McpConfigRedacted is set to true so
-// callers know a config exists without seeing its contents (which may contain secrets).
+// maskedCustomArgsError rejects a custom_args list that still carries the mask
+// placeholder, so a redacted copy can never be persisted as the real value.
+const maskedCustomArgsError = "custom_args contains a masked value (****); provide the real value or remove the argument"
+
+// redactMcpConfig removes the agent's secret-bearing fields from the response when the
+// caller is not authorised to view them. mcp_config is set to null with McpConfigRedacted
+// so callers know a config exists without seeing its contents; credential values inside
+// custom_args are replaced by agentsecret.ArgMask with CustomArgsRedacted. The flags and
+// the rest of the args stay visible, and an update that echoes the masked list back
+// keeps the stored values (see UpdateAgent).
 func redactMcpConfig(resp *AgentResponse) {
 	if resp.McpConfig != nil {
 		resp.McpConfig = nil
 		resp.McpConfigRedacted = true
+	}
+	if masked, changed := agentsecret.MaskArgs(resp.CustomArgs); changed {
+		resp.CustomArgs = masked
+		resp.CustomArgsRedacted = true
 	}
 }
 
@@ -2214,8 +2410,8 @@ func normaliseComposioToolkitAllowlist(in []string) []string {
 // composio_toolkit_allowlist is redacted under the same logic: an agent
 // runs with its host owner's PAT, so a mutation against a sibling agent
 // could otherwise return the sibling owner's allowlist in the response.
-func redactAgentResponseForActor(resp *AgentResponse, actorType string) {
-	if actorType == "agent" {
+func redactAgentResponseForActor(resp *AgentResponse, r *http.Request, actorType string) {
+	if actsAsAgent(r, actorType) {
 		redactMcpConfig(resp)
 		redactComposioToolkitAllowlist(resp)
 	}
@@ -2231,7 +2427,7 @@ func (h *Handler) canManageAgent(w http.ResponseWriter, r *http.Request, agent d
 		return false
 	}
 	isAdmin := roleAllowed(member.Role, "owner", "admin")
-	isAgentOwner := uuidToString(agent.OwnerID) == requestUserID(r)
+	isAgentOwner := h.requestIsUser(r, agent.OwnerID)
 	if !isAdmin && !isAgentOwner {
 		writeError(w, http.StatusForbidden, "only the agent owner can manage this agent")
 		return false
@@ -2266,6 +2462,24 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 	// audit row.
 	if _, ok := rawFields["custom_env"]; ok {
 		writeError(w, http.StatusBadRequest, "custom_env is no longer accepted on this endpoint; use PUT /api/agents/{id}/env (or `multica agent env set`)")
+		return
+	}
+	// What an agent executes is set by a person. An agent run, even one its
+	// owner started, may be steered by the content it works on.
+	// encoding/json matches keys case-insensitively, so a field counts as sent
+	// under any casing of its name.
+	if isMachineCredentialActor(r) {
+		sent := req.McpConfig != nil || req.CustomArgs != nil
+		for key := range rawFields {
+			sent = sent || strings.EqualFold(key, "mcp_config") || strings.EqualFold(key, "custom_args")
+		}
+		if sent {
+			writeError(w, http.StatusForbidden, "mcp_config and custom_args can only be changed by a person, not by an agent run")
+			return
+		}
+	}
+	if req.Name != nil && *req.Name == "" {
+		writeError(w, http.StatusBadRequest, "name is required")
 		return
 	}
 
@@ -2314,6 +2528,17 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 	params := db.UpdateAgentParams{
 		ID: existing.ID,
 	}
+	if req.ToolDetailsVisibility != nil {
+		if !validToolDetailsVisibility(*req.ToolDetailsVisibility) {
+			writeError(w, http.StatusBadRequest, `tool_details_visibility must be "everyone" or "restricted"`)
+			return
+		}
+		if actorType, _ := h.resolveActor(r, requestUserID(r), uuidToString(existing.WorkspaceID)); isMachineCredentialActor(r) || actorType != "member" {
+			writeError(w, http.StatusForbidden, "only a person can change who sees this agent's tool details")
+			return
+		}
+		params.ToolDetailsVisibility = pgtype.Text{String: *req.ToolDetailsVisibility, Valid: true}
+	}
 	if req.Name != nil {
 		params.Name = pgtype.Text{String: *req.Name, Valid: true}
 	}
@@ -2357,13 +2582,35 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 		params.RuntimeConfig = rc
 	}
 	if req.CustomArgs != nil {
-		ca, _ := json.Marshal(*req.CustomArgs)
-		params.CustomArgs = ca
+		// A caller that was shown masked args and echoes them back keeps the
+		// stored credentials; anything still masked after that is refused.
+		stored, err := h.agentCustomArgs(existing)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to read existing custom_args")
+			return
+		}
+		restored := agentsecret.RestoreMaskedArgs(*req.CustomArgs, stored)
+		if agentsecret.HasMaskedValue(restored) {
+			writeError(w, http.StatusBadRequest, maskedCustomArgsError)
+			return
+		}
+		req.CustomArgs = &restored
+		ca, _ := json.Marshal(restored)
+		params.CustomArgs, params.CustomArgsSealed, err = h.sealAgentCustomArgs(existing.WorkspaceID, ca)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to encrypt agent settings")
+			return
+		}
 	}
 	rawMcpConfig, hasMcpConfig := rawFields["mcp_config"]
 	shouldClearMcpConfig := hasMcpConfig && bytes.Equal(bytes.TrimSpace(rawMcpConfig), []byte("null"))
 	if hasMcpConfig && !shouldClearMcpConfig {
-		params.McpConfig = append([]byte(nil), rawMcpConfig...)
+		params.SetMcpConfig = pgtype.Bool{Bool: true, Valid: true}
+		params.McpConfig, params.McpConfigSealed, err = h.sealAgentMcpConfig(existing.WorkspaceID, append([]byte(nil), rawMcpConfig...))
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to encrypt agent settings")
+			return
+		}
 	}
 
 	// Resolve the runtime that will be in force after this update so the
@@ -2392,7 +2639,7 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		if !canUseRuntimeForAgent(member, runtime) {
+		if !h.canUseRuntimeForAgent(r, member, runtime) {
 			writeError(w, http.StatusForbidden, "this runtime is private; ask its owner to grant you access before moving agents onto it")
 			return
 		}
@@ -2426,11 +2673,13 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 			var customArgs []string
 			if req.CustomArgs != nil {
 				customArgs = *req.CustomArgs
-			} else if len(existing.CustomArgs) > 0 {
-				if err := json.Unmarshal(existing.CustomArgs, &customArgs); err != nil {
+			} else {
+				stored, err := h.agentCustomArgs(existing)
+				if err != nil {
 					writeError(w, http.StatusInternalServerError, "failed to read existing custom_args")
 					return
 				}
+				customArgs = stored
 			}
 			if err := agent.ValidateCustomArgs(provider, customArgs); err != nil {
 				writeError(w, http.StatusBadRequest, err.Error())
@@ -2448,7 +2697,11 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-			overrides := storedQoderOverrides(existing)
+			overrides, err := h.storedQoderOverrides(existing)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "failed to read agent settings")
+				return
+			}
 			if req.RuntimeID != nil {
 				skills, err := h.Queries.ListAgentSkills(r.Context(), existing.ID)
 				if err != nil {
@@ -2495,11 +2748,16 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 	invocationAddition := false
 	var resolvedPerm resolvedPermission
 	if permissionTouched {
-		isAgentOwner := uuidToString(existing.OwnerID) == requestUserID(r)
-		if !isAgentOwner {
+		isAgentOwner := h.requestIsUser(r, existing.OwnerID)
+		machine := isMachineCredentialActor(r)
+		if !isAgentOwner || machine {
 			changed, permErr := h.permissionInputChangesAgent(r.Context(), existing, req, hasPermissionMode, hasTargets)
 			if permErr != nil {
 				writeError(w, http.StatusInternalServerError, "failed to evaluate invocation permission change")
+				return
+			}
+			if changed && machine {
+				writeError(w, http.StatusForbidden, "access (permission_mode / invocation_targets) can only be changed by a person, not by an agent run")
 				return
 			}
 			if changed {
@@ -2703,7 +2961,7 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 	// the same one mcp_config takes for the broader admin pattern.
 	shouldClearComposioAllowlist := false
 	if _, hasAllowlist := rawFields["composio_toolkit_allowlist"]; hasAllowlist {
-		isAgentOwner := uuidToString(existing.OwnerID) == requestUserID(r)
+		isAgentOwner := h.requestIsUser(r, existing.OwnerID)
 		if !h.composioMCPAppsEnabled(r.Context()) {
 			slog.Debug("update agent: composio_toolkit_allowlist write dropped because feature flag is disabled",
 				append(logger.RequestAttrs(r), "agent_id", id)...)
@@ -2764,7 +3022,7 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid runtime_id")
 			return
 		}
-		if !canUseRuntimeForAgent(member, runtime) {
+		if !h.canUseRuntimeForAgent(r, member, runtime) {
 			writeError(w, http.StatusForbidden, "this runtime is private; ask its owner to grant you access before moving agents onto it")
 			return
 		}
@@ -2897,7 +3155,7 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.writeAudit(r.Context(), updateQueries, r, auditInput{
 		Kind: "agent.update", WorkspaceID: updated.WorkspaceID, TargetID: updated.ID,
-		Before: agentAuditFields(before, beforeTargets), After: agentAuditFields(updated, afterTargets),
+		Before: h.agentAuditFields(before, beforeTargets), After: h.agentAuditFields(updated, afterTargets),
 	}); err != nil {
 		writeAuditFailure(w, r, err, "agent.update")
 		return
@@ -2954,14 +3212,12 @@ func (h *Handler) updatedAgentResponse(w http.ResponseWriter, r *http.Request, u
 	h.publish(protocol.EventAgentStatus, uuidToString(updated.WorkspaceID), actorType, actorID, map[string]any{"agent": broadcastAgentResponse(resp)})
 	// After the broadcast: subscribers get the agent, not this one caller's warning.
 	resp.StalePresets = stale
-	redactAgentResponseForActor(&resp, actorType)
 	// Workspace admins / non-owner members pass canManageAgent for legitimate
 	// admin actions (e.g. bulk reassigning agents off a leaving member's
-	// runtime), but they must not learn the agent owner's composio allowlist
-	// from the mutation response. See ListAgents/GetAgent for the same gate.
-	if !h.composioMCPAppsEnabled(r.Context()) {
-		suppressComposioToolkitAllowlist(&resp)
-	} else if uuidToString(updated.OwnerID) != userID {
+	// runtime), but they must not learn more from the mutation response than
+	// GET /api/agents/{id} shows them.
+	h.redactAgentMutationResponse(r, updated, actorType, userID, &resp)
+	if h.composioMCPAppsEnabled(r.Context()) && !h.requestIsUser(r, updated.OwnerID) {
 		redactComposioToolkitAllowlist(&resp)
 	}
 	return resp, true
@@ -3209,12 +3465,10 @@ func (h *Handler) ArchiveAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A system agent belongs to the product, not to the workspace, and the
-	// workspace's whole entry point runs through it. Archiving it would hide
-	// it from every list while leaving the row in place — which also strands
-	// the bootstrap endpoint, since its lookup skips archived rows but the
-	// unique index does not.
-	if agent.SystemKey.Valid && agent.SystemKey.String != "" {
+	// Mika is the one product-defined agent a workspace may archive; the Mika
+	// bootstrap refuses to provision past an archived one. Other system agents
+	// are runtime infrastructure with no lifecycle of their own.
+	if agent.SystemKey.Valid && agent.SystemKey.String != "" && agent.SystemKey.String != service.MikaSystemKey {
 		writeError(w, http.StatusBadRequest, "this agent is built into Multica and cannot be archived")
 		return
 	}
@@ -3251,7 +3505,7 @@ func (h *Handler) ArchiveAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	actorType, actorID := h.resolveActor(r, userID, wsID)
 	h.publish(protocol.EventAgentArchived, wsID, actorType, actorID, map[string]any{"agent": broadcastAgentResponse(resp)})
-	redactAgentResponseForActor(&resp, actorType)
+	h.redactAgentMutationResponse(r, archived, actorType, userID, &resp)
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -3292,7 +3546,7 @@ func (h *Handler) RestoreAgent(w http.ResponseWriter, r *http.Request) {
 	userID := requestUserID(r)
 	actorType, actorID := h.resolveActor(r, userID, wsID)
 	h.publish(protocol.EventAgentRestored, wsID, actorType, actorID, map[string]any{"agent": broadcastAgentResponse(resp)})
-	redactAgentResponseForActor(&resp, actorType)
+	h.redactAgentMutationResponse(r, restored, actorType, userID, &resp)
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -3395,10 +3649,17 @@ func (h *Handler) ListAgentTasks(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	tasks, err := h.Queries.ListAgentTasks(r.Context(), db.ListAgentTasksParams{
-		AgentID: agent.ID, BeforeCreatedAt: beforeCreatedAt, BeforeID: beforeID,
-		PageLimit: int32(limit + 1),
-	})
+	// Run history is a display read the client refetches after task events, so
+	// it reads the replica when one is configured; the access checks above and
+	// the redaction below still read primary. A lagging replica can show a run's
+	// previous state until the next task event refetches it.
+	tasks, err := dbreader.Read(r.Context(), h.ReadSelector, dbreader.BusinessAgentTasks, dbreader.EventualConsistency,
+		func(ctx context.Context, q *db.Queries) ([]db.AgentTaskQueue, error) {
+			return q.ListAgentTasks(ctx, db.ListAgentTasksParams{
+				AgentID: agent.ID, BeforeCreatedAt: beforeCreatedAt, BeforeID: beforeID,
+				PageLimit: int32(limit + 1),
+			})
+		})
 	if err != nil {
 		if writeQueryCancellation(w, r, err) {
 			return
@@ -3424,7 +3685,7 @@ func (h *Handler) ListAgentTasks(w http.ResponseWriter, r *http.Request) {
 			taskIDs[i] = t.ID
 		}
 	}
-	if err := h.redactForeignChatTaskContent(r.Context(), requestUserID(r), tasks, resp); err != nil {
+	if err := h.redactForeignChatTaskContent(r.Context(), h.privateViewerID(r), tasks, resp); err != nil {
 		if writeQueryCancellation(w, r, err) {
 			return
 		}
@@ -3432,7 +3693,16 @@ func (h *Handler) ListAgentTasks(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to list agent tasks")
 		return
 	}
+	if err := h.redactHiddenDocTasks(r.Context(), agent.WorkspaceID, h.privateViewerID(r), tasks, resp); err != nil {
+		if writeQueryCancellation(w, r, err) {
+			return
+		}
+		slog.Warn("list agent tasks: resolve doc visibility failed", append(logger.RequestAttrs(r), "error", err, "agent_id", id)...)
+		writeError(w, http.StatusInternalServerError, "failed to list agent tasks")
+		return
+	}
 	h.hydrateTaskSupplementMetadata(r.Context(), r, agent.WorkspaceID, tasks, resp)
+	h.hydrateTaskProvenance(r.Context(), r, tasks, resp)
 	if err := h.redactHiddenProjectTasks(r, workspaceID, tasks, resp); err != nil {
 		if writeQueryCancellation(w, r, err) {
 			return
@@ -3595,29 +3865,48 @@ func (h *Handler) ListWorkspaceWorkingAgents(w http.ResponseWriter, r *http.Requ
 		if !ok {
 			return
 		}
-		// A private project the caller cannot see (MUL-8472) is answered like
-		// one with nobody working, so its agents and run count stay hidden.
-		hidden, ok := h.requestHiddenProjects(w, r, workspaceID)
-		if !ok {
+	}
+
+	// A project, or a parent issue's project, that is private and that the
+	// caller cannot see (MUL-8472) is answered like one with nobody working,
+	// so its agents and run count stay hidden.
+	hidden, ok := h.requestHiddenProjects(w, r, workspaceID)
+	if !ok {
+		return
+	}
+	if projectID.Valid && !hidden.CanSeeProject(projectID) {
+		writeJSON(w, http.StatusOK, []WorkspaceWorkingAgent{})
+		return
+	}
+	if parentIssueID.Valid && !hidden.Empty() {
+		parentProjectID, err := h.Queries.GetIssueProjectID(r.Context(), parentIssueID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			writeProjectAccessError(w, r, workspaceID, err)
 			return
 		}
-		if !hidden.CanSeeProject(projectID) {
+		// A parent primary no longer has answers empty too: a lagging replica
+		// can still list its children.
+		if err != nil || !hidden.CanSeeProject(parentProjectID) {
 			writeJSON(w, http.StatusOK, []WorkspaceWorkingAgent{})
 			return
 		}
 	}
 
-	rows, err := h.Queries.ListWorkspaceWorkingAgents(
-		r.Context(),
-		db.ListWorkspaceWorkingAgentsParams{
-			WorkspaceID:   parseUUID(workspaceID),
-			WorkType:      workType,
-			MineRelation:  mineRelation,
-			MemberID:      memberID,
-			ParentIssueID: parentIssueID,
-			ProjectID:     projectID,
-		},
-	)
+	// Working-agent presence is a display read that clients refetch after task
+	// lifecycle events, so it reads the replica when one is configured. Agent
+	// access and hidden projects are still resolved on primary below. A lagging
+	// replica can show the previous membership until the next task event.
+	rows, err := dbreader.Read(r.Context(), h.ReadSelector, dbreader.BusinessWorkingAgents, dbreader.EventualConsistency,
+		func(ctx context.Context, q *db.Queries) ([]db.ListWorkspaceWorkingAgentsRow, error) {
+			return q.ListWorkspaceWorkingAgents(ctx, db.ListWorkspaceWorkingAgentsParams{
+				WorkspaceID:   parseUUID(workspaceID),
+				WorkType:      workType,
+				MineRelation:  mineRelation,
+				MemberID:      memberID,
+				ParentIssueID: parentIssueID,
+				ProjectID:     projectID,
+			})
+		})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list workspace working agents")
 		return
@@ -3633,10 +3922,6 @@ func (h *Handler) ListWorkspaceWorkingAgents(w http.ResponseWriter, r *http.Requ
 	// Issues in private projects the caller cannot see (MUL-8472) are left
 	// out of issue_ids; the agent and its running count stay, as on the
 	// redacted run list.
-	hidden, ok := h.requestHiddenProjects(w, r, workspaceID)
-	if !ok {
-		return
-	}
 	var issueIDs []pgtype.UUID
 	for _, row := range rows {
 		issueIDs = append(issueIDs, row.IssueIds...)
@@ -3778,6 +4063,9 @@ func (h *Handler) ListWorkspaceAgentTaskSnapshot(w http.ResponseWriter, r *http.
 		return
 	}
 
+	// Stays on primary: the rows carry each agent's latest run output, which a
+	// lagging replica could still return after an admin purged that run's log,
+	// and the issue menu's Stop action picks its tasks from this snapshot.
 	tasks, err := h.Queries.ListWorkspaceAgentTaskSnapshot(r.Context(), parseUUID(workspaceID))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list agent task snapshot")
@@ -3800,8 +4088,13 @@ func (h *Handler) ListWorkspaceAgentTaskSnapshot(w http.ResponseWriter, r *http.
 		resp = append(resp, taskToResponse(t, workspaceID))
 		kept = append(kept, t)
 	}
-	if err := h.redactForeignChatTaskContent(r.Context(), requestUserID(r), kept, resp); err != nil {
+	if err := h.redactForeignChatTaskContent(r.Context(), h.privateViewerID(r), kept, resp); err != nil {
 		slog.Warn("agent task snapshot: resolve chat owners failed", append(logger.RequestAttrs(r), "error", err)...)
+		writeError(w, http.StatusInternalServerError, "failed to list agent task snapshot")
+		return
+	}
+	if err := h.redactHiddenDocTasks(r.Context(), parseUUID(workspaceID), h.privateViewerID(r), kept, resp); err != nil {
+		slog.Warn("agent task snapshot: resolve doc visibility failed", append(logger.RequestAttrs(r), "error", err)...)
 		writeError(w, http.StatusInternalServerError, "failed to list agent task snapshot")
 		return
 	}
@@ -3810,6 +4103,8 @@ func (h *Handler) ListWorkspaceAgentTaskSnapshot(w http.ResponseWriter, r *http.
 		writeError(w, http.StatusInternalServerError, "failed to list agent task snapshot")
 		return
 	}
+	h.hydrateTaskProvenance(r.Context(), r, kept, resp)
+	h.hydrateSnapshotIssueMetadata(r.Context(), workspaceID, resp)
 	h.hydrateTaskAttributions(r.Context(), attributionsOf(resp))
 
 	writeJSON(w, http.StatusOK, resp)
@@ -3852,4 +4147,60 @@ func taskPresetRun(t db.AgentTaskQueue) *TaskPresetRun {
 		}
 	}
 	return run
+}
+
+// hydrateSnapshotIssueMetadata populates issue_identifier and issue_title on
+// non-restricted issue tasks in one batch read. Called after
+// redactHiddenProjectTasks so restricted private-project tasks never receive
+// issue titles or identifiers.
+func (h *Handler) hydrateSnapshotIssueMetadata(ctx context.Context, workspaceID string, resp []AgentTaskResponse) {
+	seen := make(map[string]struct{})
+	issueIDs := make([]pgtype.UUID, 0)
+	for i := range resp {
+		if resp[i].Restricted || resp[i].IssueID == "" {
+			continue
+		}
+		if _, dup := seen[resp[i].IssueID]; dup {
+			continue
+		}
+		seen[resp[i].IssueID] = struct{}{}
+		issueIDs = append(issueIDs, parseUUID(resp[i].IssueID))
+	}
+	if len(issueIDs) == 0 {
+		return
+	}
+	wsUUID := parseUUID(workspaceID)
+	ws, err := h.Queries.GetWorkspace(ctx, wsUUID)
+	if err != nil {
+		slog.Warn("agent task snapshot: get workspace for issue metadata failed", "workspace_id", workspaceID, "error", err)
+		return
+	}
+	refs, err := h.Queries.ListIssueRefsInWorkspace(ctx, db.ListIssueRefsInWorkspaceParams{
+		WorkspaceID: wsUUID,
+		Ids:         issueIDs,
+	})
+	if err != nil {
+		slog.Warn("agent task snapshot: list issue refs failed", "workspace_id", workspaceID, "error", err)
+		return
+	}
+	type issueMeta struct {
+		identifier string
+		title      string
+	}
+	byID := make(map[string]issueMeta, len(refs))
+	for _, ref := range refs {
+		byID[uuidToString(ref.ID)] = issueMeta{
+			identifier: service.IssueIdentifier(ws.IssuePrefix, ref.Number),
+			title:      ref.Title,
+		}
+	}
+	for i := range resp {
+		if resp[i].Restricted || resp[i].IssueID == "" {
+			continue
+		}
+		if meta, ok := byID[resp[i].IssueID]; ok {
+			resp[i].IssueIdentifier = meta.identifier
+			resp[i].IssueTitle = meta.title
+		}
+	}
 }

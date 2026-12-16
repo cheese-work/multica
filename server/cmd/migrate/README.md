@@ -41,6 +41,68 @@ The down migration restores capture of marker changes; reapplying the up
 migration suppresses them again. Application rollback alone does not require
 rolling back this function. Production deployment remains gated on Cheese.
 
+## Prebuild the per-agent active task index
+
+Migration `99zzzz58` (upstream 789) builds `idx_agent_task_queue_agent_active`, a partial index on
+the in-flight task statuses. The index itself is small, but a concurrent build
+still scans the whole `agent_task_queue` heap twice and waits for every
+transaction that started before it. Migration `99zzzz59` (upstream 790) then raises the `status`
+column's statistics target to 1000 and runs `ANALYZE agent_task_queue`, which
+reads a sample of up to 300k rows.
+
+Both run during backend startup, whose Helm startup probe allows ten minutes.
+On a large production table, check for long-running transactions and run the
+steps in a low-traffic window before deploying. Run each statement by itself
+and outside a transaction:
+
+```sql
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_agent_task_queue_agent_active
+    ON agent_task_queue (agent_id) INCLUDE (status)
+    WHERE status IN ('dispatched', 'running', 'waiting_local_directory');
+```
+
+```sql
+ALTER TABLE agent_task_queue ALTER COLUMN status SET STATISTICS 1000;
+```
+
+```sql
+ANALYZE agent_task_queue;
+```
+
+Confirm the index is usable and the planner sees rows in both active-status
+partial indexes. `reltuples` should be close to the current number of
+in-flight tasks; a value of `0` means the sample missed them and the planner
+cannot tell the two indexes apart:
+
+```sql
+SELECT c.relname, c.reltuples, i.indisvalid, i.indisready, i.indislive
+FROM pg_class c
+JOIN pg_index i ON i.indexrelid = c.oid
+WHERE c.oid IN (
+    to_regclass('idx_agent_task_queue_agent_active'),
+    to_regclass('idx_agent_task_queue_runtime_active')
+);
+```
+
+A per-agent lookup should then use the new index with `agent_id` in its index
+condition:
+
+```sql
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT count(*) FROM agent_task_queue
+WHERE agent_id = '<agent-id>'
+  AND status IN ('dispatched', 'running', 'waiting_local_directory');
+```
+
+Migration `99zzzz58` then becomes a fast no-op, and `99zzzz59` repeats the idempotent
+`ALTER` and one more `ANALYZE`. If an interrupted manual build leaves the index
+invalid, drop it with `DROP INDEX CONCURRENTLY` and retry the standalone build
+before deploying; the migration runner also registers invalid-index cleanup
+for an interrupted startup build.
+
+Application rollback is compatible with the extra index and the statistics
+target, so leave both in place.
+
 ## Prebuild the chat-session delete lookup index
 
 Migration 472 builds `idx_agent_task_queue_chat_session`, which keeps the
@@ -371,9 +433,11 @@ Irreversible down files: `99zz04_connected_apps` (drops 7 tables) and `99zz46_is
 
 ## Upstream-merge renumber map and parity checks
 
-CI job `migration-checks` (required through `backend-tests`, on `pull_request` and `merge_group`) runs two checks (CHE-6210 A2c):
+CI job `migration-checks` (required through `backend-tests`, on `pull_request`) runs two checks (CHE-6210 A2c):
 
 - **Order.** Runs only when the change adds `server/cmd/migrate/renumber-map.json`: a JSON array of `{"from": "<upstream stem>", "to": "<stem on this tree>"}` in upstream order. It fails when a `to` stem does not sort after every unmapped `up` file (byte order of the file name, as the runner sorts), when the `to` stems leave array order, when a `down` file is missing, or when a stem in this file's registries names no migration. Use a letter-suffix prefix after `999j_`: the numeric suggestion of `scripts/migration-prefix-check.mjs` sorts before it. Run locally: `node scripts/migration-order-check.mjs`.
+
+- **Next prefix after `99zzzz99` (CHE-12621).** The two-digit slots `99zzzz00`–`99zzzz99` are the original range. The next range is `99zzzza0`–`99zzzzz9` (one letter, one digit): a digit sorts before a letter, so `99zzzza0` sorts after `99zzzz99`, and each slot sorts after the one before it. The range ends at `99zzzzz9`; after that a new scheme needs its own decision. `scripts/migration-prefix-check.mjs` suggests slots in this order once a `99zzzz` file exists, warns at 20 or fewer free slots, and fails a PR that needs a slot when none is left. Both checkers fail a prefix that claims `99zzzz` but is not a slot (for example `99zzzz9`, `99zzzz100`, `99zzzzA1`). Shared rules: `scripts/migration-slots.mjs`.
 - **Parity.** Runs when the change touches `server/migrations` or this directory. `scripts/migration-parity.sh <base>` applies the tree to an empty database, applies the base commit and then the tree to a second one, and fails on any difference in normalized `pg_dump --schema-only`. When the map exists it also rolls back the `down` files of every stem the change adds over the base (the PR's own migrations, plus the mapped set when the base predates the map), rolls the same stems back on a copy of the base, and lists schema differences between the two (CHE-10205). A base that already holds the mapped stems is not rolled back past them. `scripts/migration-parity.test.sh` covers a clean and a leaking `down` file. Schema parity does not prove data preservation.
 
 ## Contract migrations

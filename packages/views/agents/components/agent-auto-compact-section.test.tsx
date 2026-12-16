@@ -10,12 +10,13 @@ vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 afterEach(cleanup);
 
-function mount(runtimeConfig: Record<string, unknown>, canEdit = true) {
+function mount(runtimeConfig: Record<string, unknown>, canEdit = true, provider?: string) {
   const onUpdate = vi.fn().mockResolvedValue(undefined);
   render(
     <I18nProvider locale="en" resources={{ en: { agents: enAgents, settings: enSettings } }}>
       <AgentAutoCompactSection
         agent={{ id: "agent-1", runtime_config: runtimeConfig } as unknown as Agent}
+        provider={provider}
         canEdit={canEdit}
         onUpdate={onUpdate}
       />
@@ -76,4 +77,27 @@ it("a saved token limit replaces a percent saved earlier at this level", async (
       runtime_config: { auto_compact: { enabled: true, threshold_tokens_1m: 300000 } },
     }),
   );
+});
+
+// CHE-12082: an Antigravity agent has one limit (default 400k), saved as the
+// same threshold_tokens_1m field the API already validates.
+it("shows a single limit with the 400k default for an Antigravity agent", async () => {
+  const onUpdate = mount({}, true, "antigravity");
+  expect(screen.queryByLabelText("Threshold, 200k models (tokens)")).toBeNull();
+  const field = screen.getByLabelText("Compaction limit (tokens)");
+  expect(field).toHaveAttribute("placeholder", "400000");
+  expect(screen.getByText(/compacts an idle conversation/i)).toBeTruthy();
+  fireEvent.change(field, { target: { value: "300000" } });
+  fireEvent.blur(field);
+  await waitFor(() =>
+    expect(onUpdate).toHaveBeenCalledWith("agent-1", {
+      runtime_config: { auto_compact: { threshold_tokens_1m: 300000 } },
+    }),
+  );
+});
+
+it("keeps both fields for a non-Antigravity agent", () => {
+  mount({}, true, "claude");
+  expect(small()).toBeTruthy();
+  expect(oneM()).toBeTruthy();
 });

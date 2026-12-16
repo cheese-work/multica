@@ -3,11 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,6 +20,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/cli"
 	"github.com/multica-ai/multica/server/internal/decisionaction"
 	"github.com/multica-ai/multica/server/internal/issueworkflow"
+	"github.com/multica-ai/multica/server/pkg/skillbundle"
 )
 
 // configProposeCmd builds the action file for a workspace config change. It
@@ -37,6 +41,17 @@ Fields:
   workflow.step.instructions    <workflow-id>  --status-key <key> --file <text>
   workflow.budget               <workflow-id>  --max-runs N (0 clears) and/or --include-child-prs=true|false
   workspace.settings                           --set key=value | key:=<json> (repeatable)
+  agent.skills_trim_batch                      --file <skill-trim manifest JSON array>
+  config.batch_delete                          --file <deletion manifest JSON array>
+  config.batch_write (alias batch-write)       --file <manifest JSON array of the writes above>
+
+config.batch_write puts up to 25 of the writes above (agent.instructions,
+squad.instructions, workspace.context, workflow.steps, workflow.step.instructions,
+workspace.settings) on one decision card with one approval, all or none. Each
+manifest item names a field, a target_id, and the new value as after, file or
+(workflow.steps) steps; workflow.step.instructions adds status_key, and
+workspace.settings takes a settings object. Any invalid item stops the whole
+manifest before anything is written.
 
 Any other field, and any settings key off the allow table, is refused before
 anything is read. Use --dry-run to print both digests and the action.`,
@@ -59,16 +74,21 @@ func init() {
 var uuidShape = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 // objectMergeKeys mirrors the server: these settings are merged field by field.
-var objectMergeKeys = []string{"auto_compact", "idle_started_guard"}
+var objectMergeKeys = []string{"auto_compact", "idle_started_guard", "step_watchdog"}
 
 // proposal is the action file plus the digests shown to the person.
 type proposal struct {
 	Type, BaseSHA256, AfterSHA256 string
 	Params                        map[string]any
+	// Summary lists the writes of a batch, one line each.
+	Summary []string
 }
 
 func runConfigPropose(cmd *cobra.Command, args []string) error {
 	field := args[0]
+	if field == batchWriteAliasField {
+		field = decisionaction.ConfigBatchWriteField
+	}
 	file, _ := cmd.Flags().GetString("file")
 	out, _ := cmd.Flags().GetString("out")
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
@@ -113,7 +133,7 @@ func runConfigPropose(cmd *cobra.Command, args []string) error {
 	if len(args) == 2 {
 		target = args[1]
 	}
-	wantsTarget := field != "workspace.context" && field != decisionaction.SettingsField
+	wantsTarget := field != "workspace.context" && field != decisionaction.SettingsField && field != decisionaction.ConfigBatchDeleteField && field != decisionaction.AgentSkillsTrimBatchField && field != decisionaction.ConfigBatchWriteField
 	if wantsTarget != (target != "") {
 		return fmt.Errorf("%s: target id %s", field, map[bool]string{true: "is required", false: "is not accepted"}[wantsTarget])
 	}
@@ -129,6 +149,24 @@ func runConfigPropose(cmd *cobra.Command, args []string) error {
 			return errors.New("input must not contain a NUL byte")
 		}
 	}
+	var batchEntries []batchManifestEntry
+	if field == decisionaction.ConfigBatchDeleteField {
+		if batchEntries, err = parseBatchDeleteManifest(file, text); err != nil {
+			return err
+		}
+	}
+	var batchWriteEntries []batchWriteManifestEntry
+	if field == decisionaction.ConfigBatchWriteField {
+		if batchWriteEntries, err = parseBatchWriteManifest(file, text); err != nil {
+			return err
+		}
+	}
+	var skillTrimEntries []skillTrimManifestEntry
+	if field == decisionaction.AgentSkillsTrimBatchField {
+		if skillTrimEntries, err = parseSkillTrimBatchManifest(text); err != nil {
+			return err
+		}
+	}
 
 	client, err := newAPIClient(cmd)
 	if err != nil {
@@ -137,7 +175,8 @@ func runConfigPropose(cmd *cobra.Command, args []string) error {
 	ctx, cancel := cli.APIContext(context.Background())
 	defer cancel()
 	var p *proposal
-	if field == workflowBudgetField {
+	switch field {
+	case workflowBudgetField:
 		var maxRuns *int
 		var includeChildPRs *bool
 		if cmd.Flags().Changed("max-runs") {
@@ -149,7 +188,13 @@ func runConfigPropose(cmd *cobra.Command, args []string) error {
 			includeChildPRs = &b
 		}
 		p, err = workflowBudgetProposal(ctx, client, target, maxRuns, includeChildPRs)
-	} else {
+	case decisionaction.ConfigBatchDeleteField:
+		p, err = batchDeleteProposal(ctx, client, batchEntries)
+	case decisionaction.ConfigBatchWriteField:
+		p, err = batchWriteProposal(ctx, client, batchWriteEntries)
+	case decisionaction.AgentSkillsTrimBatchField:
+		p, err = skillTrimBatchProposal(ctx, client, skillTrimEntries)
+	default:
 		p, err = buildProposal(ctx, client, field, target, text, statusKey, settings)
 	}
 	if err != nil {
@@ -170,6 +215,9 @@ func emitProposal(p *proposal, expires int, out string, dryRun bool) error {
 		return err
 	}
 	fmt.Printf("before_sha256: %s\nafter_sha256:  %s\n", p.BaseSHA256, p.AfterSHA256)
+	for _, line := range p.Summary {
+		fmt.Println(line)
+	}
 	if dryRun {
 		fmt.Printf("%s\n", encoded)
 		return nil
@@ -186,7 +234,7 @@ func emitProposal(p *proposal, expires int, out string, dryRun bool) error {
 func checkProposeField(field string, settings map[string]json.RawMessage) error {
 	gateField := field
 	switch field {
-	case "agent.instructions", "squad.instructions", "workspace.context", "workflow.steps", workflowBudgetField, decisionaction.SettingsField:
+	case "agent.instructions", "squad.instructions", "workspace.context", "workflow.steps", workflowBudgetField, decisionaction.SettingsField, decisionaction.ConfigBatchDeleteField, decisionaction.AgentSkillsTrimBatchField, decisionaction.ConfigBatchWriteField:
 	case "workflow.step.instructions":
 		gateField = "workflow.instructions"
 	default:
@@ -318,6 +366,312 @@ func liveText(live map[string]json.RawMessage, key string) (string, error) {
 	return *value, nil
 }
 
+type batchManifestEntry struct {
+	Field      string  `json:"field"`
+	TargetID   string  `json:"target_id"`
+	After      *string `json:"after"`
+	File       string  `json:"file"`
+	BaseSHA256 string  `json:"base_sha256"`
+	afterText  string
+}
+
+func parseBatchDeleteManifest(manifestPath, raw string) ([]batchManifestEntry, error) {
+	var entries []batchManifestEntry
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&entries); err != nil {
+		return nil, errors.New("config.batch_delete manifest must be a JSON array of targets")
+	}
+	if dec.More() {
+		return nil, errors.New("config.batch_delete manifest has trailing content")
+	}
+	if len(entries) == 0 || len(entries) > decisionaction.MaxBatchDeleteItems {
+		return nil, fmt.Errorf("config.batch_delete manifest must contain 1 to %d targets", decisionaction.MaxBatchDeleteItems)
+	}
+	baseDir := filepath.Dir(manifestPath)
+	seen := make(map[string]bool, len(entries))
+	for i := range entries {
+		e := &entries[i]
+		if !slices.Contains(decisionaction.BatchDeleteAllowedFields, e.Field) {
+			return nil, fmt.Errorf("%s: unsupported batch delete field %q", decisionaction.CodeDenylisted, e.Field)
+		}
+		if e.Field == "workspace.context" {
+			if e.TargetID != "" && !uuidShape.MatchString(e.TargetID) {
+				return nil, fmt.Errorf("target id %q is not a UUID", e.TargetID)
+			}
+			e.TargetID = strings.ToLower(e.TargetID)
+			if seen["workspace.context"] {
+				return nil, errors.New("duplicate target in batch: workspace.context")
+			}
+			seen["workspace.context"] = true
+		} else {
+			if !uuidShape.MatchString(e.TargetID) {
+				return nil, fmt.Errorf("%s target id %q is not a UUID", e.Field, e.TargetID)
+			}
+			e.TargetID = strings.ToLower(e.TargetID)
+			key := e.Field + ":" + e.TargetID
+			if seen[key] {
+				return nil, fmt.Errorf("duplicate target in batch: %s", key)
+			}
+			seen[key] = true
+		}
+		if (e.After == nil) == (e.File == "") {
+			return nil, fmt.Errorf("item %s must set exactly one of after or file", e.Field)
+		}
+		if e.After != nil {
+			e.afterText = *e.After
+		} else {
+			p := e.File
+			if !filepath.IsAbs(p) {
+				p = filepath.Join(baseDir, p)
+			}
+			loaded, err := readDecisionText(p, "item file")
+			if err != nil {
+				return nil, err
+			}
+			e.afterText = loaded
+		}
+		if strings.ContainsRune(e.afterText, 0) {
+			return nil, errors.New("item text must not contain a NUL byte")
+		}
+	}
+	return entries, nil
+}
+
+func batchDeleteProposal(ctx context.Context, client *cli.APIClient, entries []batchManifestEntry) (*proposal, error) {
+	items := make([]decisionaction.ConfigBatchDeleteItem, 0, len(entries))
+	for _, e := range entries {
+		targetID := e.TargetID
+		var path, key string
+		switch e.Field {
+		case "agent.instructions":
+			path, key = "/api/agents/"+url.PathEscape(targetID), "instructions"
+		case "squad.instructions":
+			path, key = "/api/squads/"+url.PathEscape(targetID), "instructions"
+		case "workspace.context":
+			if targetID == "" {
+				targetID = strings.ToLower(client.WorkspaceID)
+			} else if targetID != strings.ToLower(client.WorkspaceID) {
+				return nil, fmt.Errorf("workspace.context target_id %q must match workspace %q", targetID, client.WorkspaceID)
+			}
+			path, key = "/api/workspaces/"+url.PathEscape(client.WorkspaceID), "context"
+		}
+		live, err := getLive(ctx, client, path)
+		if err != nil {
+			return nil, err
+		}
+		before, err := liveText(live, key)
+		if err != nil {
+			return nil, err
+		}
+		beforeDigest := decisionaction.TextDigest(before)
+		if e.BaseSHA256 != "" && e.BaseSHA256 != beforeDigest {
+			return nil, fmt.Errorf("precondition_drift: %s:%s live digest %s != manifest base_sha256 %s", e.Field, targetID, beforeDigest, e.BaseSHA256)
+		}
+		if !decisionaction.IsStrictDeletionOnly(before, e.afterText) {
+			return nil, fmt.Errorf("not_deletion_only: %s:%s must strictly delete text with zero added bytes", e.Field, targetID)
+		}
+		items = append(items, decisionaction.ConfigBatchDeleteItem{
+			Field:       e.Field,
+			TargetID:    targetID,
+			After:       e.afterText,
+			BaseSHA256:  beforeDigest,
+			AfterSHA256: decisionaction.TextDigest(e.afterText),
+		})
+	}
+	slices.SortFunc(items, func(a, b decisionaction.ConfigBatchDeleteItem) int {
+		if c := strings.Compare(a.Field, b.Field); c != 0 {
+			return c
+		}
+		return strings.Compare(a.TargetID, b.TargetID)
+	})
+	baseDigest := decisionaction.BatchDeleteDigest(strings.ToLower(client.WorkspaceID), items, false)
+	afterDigest := decisionaction.BatchDeleteDigest(strings.ToLower(client.WorkspaceID), items, true)
+	return &proposal{
+		Type:        decisionaction.ConfigBatchDelete,
+		BaseSHA256:  baseDigest,
+		AfterSHA256: afterDigest,
+		Params: map[string]any{
+			"workspace_id": strings.ToLower(client.WorkspaceID),
+			"items":        items,
+			"base_sha256":  baseDigest,
+			"after_sha256": afterDigest,
+		},
+	}, nil
+}
+
+type skillTrimManifestEntry struct {
+	AgentID    string   `json:"agent_id"`
+	SkillIDs   []string `json:"skill_ids"`
+	BaseSHA256 string   `json:"base_sha256"`
+}
+
+var digestHexPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+func parseSkillTrimBatchManifest(raw string) ([]skillTrimManifestEntry, error) {
+	var entries []skillTrimManifestEntry
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&entries); err != nil {
+		return nil, errors.New("agent.skills_trim_batch manifest must be a JSON array of targets")
+	}
+	if dec.More() {
+		return nil, errors.New("agent.skills_trim_batch manifest has trailing content")
+	}
+	if len(entries) == 0 || len(entries) > decisionaction.MaxAgentSkillsTrimTargets {
+		return nil, fmt.Errorf("agent.skills_trim_batch manifest must contain 1 to %d targets", decisionaction.MaxAgentSkillsTrimTargets)
+	}
+	seen := make(map[string]bool, len(entries))
+	for i := range entries {
+		e := &entries[i]
+		if !uuidShape.MatchString(e.AgentID) {
+			return nil, fmt.Errorf("agent_id %q is not a UUID", e.AgentID)
+		}
+		e.AgentID = strings.ToLower(e.AgentID)
+		if seen[e.AgentID] {
+			return nil, fmt.Errorf("duplicate target in batch: %s", e.AgentID)
+		}
+		seen[e.AgentID] = true
+		if e.SkillIDs == nil {
+			return nil, fmt.Errorf("target %s skill_ids is required; use [] to trim all skills", e.AgentID)
+		}
+		cleanIDs := make([]string, 0, len(e.SkillIDs))
+		for _, id := range e.SkillIDs {
+			if !uuidShape.MatchString(id) {
+				return nil, fmt.Errorf("target %s skill_id %q is not a UUID", e.AgentID, id)
+			}
+			cleanIDs = append(cleanIDs, strings.ToLower(id))
+		}
+		slices.Sort(cleanIDs)
+		cleanIDs = slices.Compact(cleanIDs)
+		if len(cleanIDs) > 50 {
+			return nil, fmt.Errorf("target %s skill_ids holds at most 50 distinct skills", e.AgentID)
+		}
+		e.SkillIDs = cleanIDs
+		if e.BaseSHA256 != "" && !digestHexPattern.MatchString(e.BaseSHA256) {
+			return nil, fmt.Errorf("target %s base_sha256 must be a lowercase hex sha256 digest", e.AgentID)
+		}
+	}
+	return entries, nil
+}
+
+type liveAgentSkillSummary struct {
+	ID      string `json:"id"`
+	Enabled *bool  `json:"enabled"`
+}
+
+type liveSkillBundle struct {
+	ID          string             `json:"id"`
+	Name        string             `json:"name"`
+	Description string             `json:"description"`
+	Content     string             `json:"content"`
+	Files       []skillbundle.File `json:"files"`
+}
+
+func skillTrimBatchProposal(ctx context.Context, client *cli.APIClient, entries []skillTrimManifestEntry) (*proposal, error) {
+	manifests := map[string]string{}
+	loadManifest := func(skillID string) (string, error) {
+		if hash, ok := manifests[skillID]; ok {
+			return hash, nil
+		}
+		var detail liveSkillBundle
+		if err := client.GetJSON(ctx, "/api/skills/"+url.PathEscape(skillID)+"?include=content", &detail); err != nil {
+			return "", fmt.Errorf("read live skill %s: %w", skillID, err)
+		}
+		id := detail.ID
+		if id == "" {
+			id = skillID
+		}
+		hash := skillbundle.BuildManifest(skillbundle.Skill{
+			ID:          strings.ToLower(id),
+			Source:      skillbundle.SourceWorkspace,
+			Name:        detail.Name,
+			Description: detail.Description,
+			Content:     detail.Content,
+			Files:       detail.Files,
+		}).Hash
+		manifests[skillID] = hash
+		return hash, nil
+	}
+
+	targets := make([]decisionaction.AgentSkillsTrimBatchTarget, 0, len(entries))
+	for _, e := range entries {
+		var live []liveAgentSkillSummary
+		if err := client.GetJSON(ctx, "/api/agents/"+url.PathEscape(e.AgentID)+"/skills", &live); err != nil {
+			return nil, fmt.Errorf("read live agent skills for %s: %w", e.AgentID, err)
+		}
+		liveEnabled := make(map[string]bool, len(live))
+		enabledCount := 0
+		for _, item := range live {
+			if item.Enabled == nil {
+				return nil, fmt.Errorf("live skill %s on agent %s is missing enabled state", item.ID, e.AgentID)
+			}
+			id := strings.ToLower(item.ID)
+			liveEnabled[id] = *item.Enabled
+			if *item.Enabled {
+				enabledCount++
+			}
+		}
+		if len(e.SkillIDs) >= enabledCount {
+			return nil, fmt.Errorf("not_subset_only: agent %s skill_ids must be a strict subset of currently enabled skills", e.AgentID)
+		}
+		afterEnabled := make(map[string]bool, len(e.SkillIDs))
+		for _, id := range e.SkillIDs {
+			if !liveEnabled[id] {
+				return nil, fmt.Errorf("not_subset_only: agent %s skill_ids must be a strict subset of currently enabled skills", e.AgentID)
+			}
+			afterEnabled[id] = true
+		}
+		for id := range liveEnabled {
+			if _, err := loadManifest(id); err != nil {
+				return nil, err
+			}
+		}
+		baseDigest := computeSkillSetDigest(liveEnabled, manifests)
+		if e.BaseSHA256 != "" && e.BaseSHA256 != baseDigest {
+			return nil, fmt.Errorf("precondition_drift: agent %s live skill digest %s != manifest base_sha256 %s", e.AgentID, baseDigest, e.BaseSHA256)
+		}
+		afterDigest := computeSkillSetDigest(afterEnabled, manifests)
+		targets = append(targets, decisionaction.AgentSkillsTrimBatchTarget{
+			AgentID:     e.AgentID,
+			SkillIDs:    e.SkillIDs,
+			BaseSHA256:  baseDigest,
+			AfterSHA256: afterDigest,
+		})
+	}
+	slices.SortFunc(targets, func(a, b decisionaction.AgentSkillsTrimBatchTarget) int {
+		return strings.Compare(a.AgentID, b.AgentID)
+	})
+	wsID := strings.ToLower(client.WorkspaceID)
+	baseAggregate := decisionaction.AgentSkillsTrimBatchDigest(wsID, targets, false)
+	afterAggregate := decisionaction.AgentSkillsTrimBatchDigest(wsID, targets, true)
+	return &proposal{
+		Type:        decisionaction.AgentSkillsTrimBatch,
+		BaseSHA256:  baseAggregate,
+		AfterSHA256: afterAggregate,
+		Params: map[string]any{
+			"workspace_id": wsID,
+			"targets":      targets,
+			"base_sha256":  baseAggregate,
+			"after_sha256": afterAggregate,
+		},
+	}, nil
+}
+
+func computeSkillSetDigest(enabled map[string]bool, manifests map[string]string) string {
+	ids := make([]string, 0, len(enabled))
+	for id := range enabled {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	h := sha256.New()
+	fmt.Fprint(h, "skill-set/v1\n")
+	for _, id := range ids {
+		fmt.Fprintf(h, "%s:%t:%s\n", id, enabled[id], manifests[id])
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 func textProposal(ctx context.Context, client *cli.APIClient, path, key, actionType, idKey, id, text string) (*proposal, error) {
 	live, err := getLive(ctx, client, path)
 	if err != nil {
@@ -442,6 +796,9 @@ func settingsProposal(ctx context.Context, client *cli.APIClient, patch map[stri
 		}
 		after[key] = settingAfter(key, value, stored[key])
 	}
+	for _, w := range runawayBlockWarnings(stored, after) {
+		fmt.Fprintln(os.Stderr, "warning: "+w)
+	}
 	p := &proposal{Type: "workspace.settings.patch"}
 	if p.BaseSHA256, err = decisionaction.SettingsDigest(client.WorkspaceID, before); err != nil {
 		return nil, err
@@ -451,6 +808,62 @@ func settingsProposal(ctx context.Context, client *cli.APIClient, patch map[stri
 	}
 	p.Params = map[string]any{"workspace_id": client.WorkspaceID, "settings": patch, "base_sha256": p.BaseSHA256, "after_sha256": p.AfterSHA256}
 	return p, nil
+}
+
+// runawayBlockWarnings (CHE-12636) names what `run_guards.runaway=block` will
+// not do, or will do by default, once the patch is applied. The umbrella only
+// lowers a sub-guard: an explicit off stays off, so the operator may expect a
+// protection that stays disabled; an unset sub-guard keeps its default (a
+// weekly run limit, a run budget) and starts to count once the settings change.
+// `after` holds the patched keys; every other key comes from `stored`.
+func runawayBlockWarnings(stored, after map[string]json.RawMessage) []string {
+	merged := make(map[string]json.RawMessage, len(stored)+len(after))
+	for k, v := range stored {
+		merged[k] = v
+	}
+	for k, v := range after {
+		if isJSONNull(v) {
+			delete(merged, k)
+			continue
+		}
+		merged[k] = v
+	}
+	var umbrella struct {
+		Runaway string `json:"runaway"`
+	}
+	if json.Unmarshal(merged["run_guards"], &umbrella) != nil || umbrella.Runaway != "block" {
+		return nil
+	}
+	modeOf := func(raw json.RawMessage, path ...string) string {
+		for _, key := range path {
+			var obj map[string]json.RawMessage
+			if json.Unmarshal(raw, &obj) != nil {
+				return ""
+			}
+			raw = obj[key]
+		}
+		var mode string
+		_ = json.Unmarshal(raw, &mode)
+		return mode
+	}
+	guards := []struct {
+		name string
+		mode string
+	}{
+		{"run_budget.mode", modeOf(merged["run_budget"], "mode")},
+		{"run_guard.mode (weekly run limit)", modeOf(merged["run_guard"], "mode")},
+		{"run_guard.stop_loss.mode", modeOf(merged["run_guard"], "stop_loss", "mode")},
+	}
+	var out []string
+	for _, g := range guards {
+		switch g.mode {
+		case "off":
+			out = append(out, fmt.Sprintf("run_guards.runaway=block does not enable %s: it is explicitly off and stays off.", g.name))
+		case "":
+			out = append(out, fmt.Sprintf("%s is unset: its default applies (see `multica workspace get` effective_run_guards for the limits). Set it explicitly if you want a different mode.", g.name))
+		}
+	}
+	return out
 }
 
 func isJSONNull(raw json.RawMessage) bool {

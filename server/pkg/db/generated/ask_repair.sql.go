@@ -11,6 +11,24 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const clearSupersededAskGuardEvent = `-- name: ClearSupersededAskGuardEvent :exec
+UPDATE ask_guard_event SET cleared_at = clock_timestamp()
+WHERE id = $1 AND workspace_id = $2 AND cleared_at IS NULL
+`
+
+type ClearSupersededAskGuardEventParams struct {
+	ID          pgtype.UUID `json:"id"`
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+}
+
+// CHE-11131: the server clears an ask that a newer answered card superseded.
+// No request id is recorded: the unique index on the clearing request is for
+// --recovers only, and one card can supersede several asks.
+func (q *Queries) ClearSupersededAskGuardEvent(ctx context.Context, arg ClearSupersededAskGuardEventParams) error {
+	_, err := q.db.Exec(ctx, clearSupersededAskGuardEvent, arg.ID, arg.WorkspaceID)
+	return err
+}
+
 const countOpenAskRepairRootEvents = `-- name: CountOpenAskRepairRootEvents :one
 SELECT count(*) FROM ask_guard_event
 WHERE root_id = $1 AND workspace_id = $2 AND id <> $1 AND mode = 'block' AND cleared_at IS NULL
@@ -67,8 +85,41 @@ func (q *Queries) FailAskRepairRoot(ctx context.Context, arg FailAskRepairRootPa
 	return i, err
 }
 
+const getAnsweredRecoveryCardSince = `-- name: GetAnsweredRecoveryCardSince :one
+SELECT request.id FROM decision_request request
+WHERE request.workspace_id = $1 AND request.issue_id = $2 AND request.human_user_id = $3
+  AND request.authority = 'human' AND request.status = 'answered' AND request.created_at > $4
+  AND EXISTS (SELECT 1 FROM ask_guard_event cleared WHERE cleared.cleared_by_request_id = request.id AND cleared.workspace_id = request.workspace_id)
+ORDER BY request.created_at, request.id
+LIMIT 1
+`
+
+type GetAnsweredRecoveryCardSinceParams struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	IssueID     pgtype.UUID        `json:"issue_id"`
+	HumanUserID pgtype.UUID        `json:"human_user_id"`
+	AskedAt     pgtype.Timestamptz `json:"asked_at"`
+}
+
+// CHE-11131: a card a repair run opened to recover an ask (an ask guard event
+// names it as the request that cleared it), for the person on the issue,
+// opened after this ask and answered. Repair runs merge the stale asks of one
+// person into one card, so that answer serves the later asks too. A plain
+// answered card for another question never matches (CHE-12522).
+func (q *Queries) GetAnsweredRecoveryCardSince(ctx context.Context, arg GetAnsweredRecoveryCardSinceParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, getAnsweredRecoveryCardSince,
+		arg.WorkspaceID,
+		arg.IssueID,
+		arg.HumanUserID,
+		arg.AskedAt,
+	)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const getAskGuardEventInWorkspace = `-- name: GetAskGuardEventInWorkspace :one
-SELECT id, workspace_id, issue_id, task_id, operation_kind, payload_sha256, mode, created_at, intent_id, member_id, cleared_at, cleared_by_request_id, source_text, delivered_at, repair_reason, root_id, repair_handled_at, cleared_by_comment_id FROM ask_guard_event WHERE id = $1 AND workspace_id = $2
+SELECT id, workspace_id, issue_id, task_id, operation_kind, payload_sha256, mode, created_at, intent_id, member_id, cleared_at, cleared_by_request_id, source_text, delivered_at, repair_reason, root_id, repair_handled_at, cleared_by_comment_id, comment_id FROM ask_guard_event WHERE id = $1 AND workspace_id = $2
 `
 
 type GetAskGuardEventInWorkspaceParams struct {
@@ -98,8 +149,73 @@ func (q *Queries) GetAskGuardEventInWorkspace(ctx context.Context, arg GetAskGua
 		&i.RootID,
 		&i.RepairHandledAt,
 		&i.ClearedByCommentID,
+		&i.CommentID,
 	)
 	return i, err
+}
+
+const getRelatedAskCard = `-- name: GetRelatedAskCard :one
+SELECT request.id FROM decision_request request
+JOIN decision_intent intent ON intent.id = request.decision_intent_id AND intent.workspace_id = request.workspace_id
+WHERE request.workspace_id = $1 AND request.issue_id = $2 AND request.human_user_id = $3
+  AND request.authority = 'human' AND request.status = $4::text
+  AND (request.status = 'open' OR request.created_at > $5)
+  AND (intent.id = $6 OR intent.comment_id = $7)
+ORDER BY request.created_at, request.id
+LIMIT 1
+`
+
+type GetRelatedAskCardParams struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	IssueID     pgtype.UUID        `json:"issue_id"`
+	HumanUserID pgtype.UUID        `json:"human_user_id"`
+	Status      string             `json:"status"`
+	Since       pgtype.Timestamptz `json:"since"`
+	IntentID    pgtype.UUID        `json:"intent_id"`
+	CommentID   pgtype.UUID        `json:"comment_id"`
+}
+
+// CHE-12522: a card to the person on the issue that carries this very ask: it
+// came from the ask's own intent, or from the comment the ask was refused on.
+// A card on the same issue for another question, even from the same run, does
+// not match, so it never settles an ask it did not carry. The re-ask window
+// bounds only an answered card: an open card carries the ask however old it is.
+func (q *Queries) GetRelatedAskCard(ctx context.Context, arg GetRelatedAskCardParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, getRelatedAskCard,
+		arg.WorkspaceID,
+		arg.IssueID,
+		arg.HumanUserID,
+		arg.Status,
+		arg.Since,
+		arg.IntentID,
+		arg.CommentID,
+	)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const hasOpenAskCard = `-- name: HasOpenAskCard :one
+SELECT EXISTS (
+  SELECT 1 FROM decision_request request
+  WHERE request.workspace_id = $1 AND request.issue_id = $2 AND request.human_user_id = $3
+    AND request.authority = 'human' AND request.status = 'open'
+)::bool
+`
+
+type HasOpenAskCardParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	IssueID     pgtype.UUID `json:"issue_id"`
+	HumanUserID pgtype.UUID `json:"human_user_id"`
+}
+
+// CHE-11131: the person already has an open card on the issue. A repair run
+// now would send a second card; the ask waits for that card's answer.
+func (q *Queries) HasOpenAskCard(ctx context.Context, arg HasOpenAskCardParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasOpenAskCard, arg.WorkspaceID, arg.IssueID, arg.HumanUserID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const insertAskRepairRoot = `-- name: InsertAskRepairRoot :one
@@ -142,19 +258,66 @@ func (q *Queries) InsertAskRepairRoot(ctx context.Context, arg InsertAskRepairRo
 	return i, err
 }
 
+const listAdmittedAskRepairRootAsks = `-- name: ListAdmittedAskRepairRootAsks :many
+SELECT event.member_id, COALESCE(event.source_text, '')::text AS source
+FROM ask_repair_root root
+JOIN ask_guard_event event ON event.id = root.id AND event.workspace_id = root.workspace_id
+WHERE root.workspace_id = $1 AND root.issue_id = $2 AND root.state = 'admitted' AND root.id <> $3
+`
+
+type ListAdmittedAskRepairRootAsksParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	IssueID     pgtype.UUID `json:"issue_id"`
+	RootID      pgtype.UUID `json:"root_id"`
+}
+
+type ListAdmittedAskRepairRootAsksRow struct {
+	MemberID pgtype.UUID `json:"member_id"`
+	Source   string      `json:"source"`
+}
+
+// CHE-11131: the asks behind the other admitted roots on an issue. The caller
+// finds each ask's person (member, or the one member its source mentions).
+func (q *Queries) ListAdmittedAskRepairRootAsks(ctx context.Context, arg ListAdmittedAskRepairRootAsksParams) ([]ListAdmittedAskRepairRootAsksRow, error) {
+	rows, err := q.db.Query(ctx, listAdmittedAskRepairRootAsks, arg.WorkspaceID, arg.IssueID, arg.RootID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAdmittedAskRepairRootAsksRow{}
+	for rows.Next() {
+		var i ListAdmittedAskRepairRootAsksRow
+		if err := rows.Scan(&i.MemberID, &i.Source); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAskRepairEvents = `-- name: ListAskRepairEvents :many
-SELECT event.id, event.workspace_id, event.issue_id, event.task_id, event.operation_kind, event.payload_sha256, event.mode, event.created_at, event.intent_id, event.member_id, event.cleared_at, event.cleared_by_request_id, event.source_text, event.delivered_at, event.repair_reason, event.root_id, event.repair_handled_at, event.cleared_by_comment_id FROM ask_guard_event event
+SELECT event.id, event.workspace_id, event.issue_id, event.task_id, event.operation_kind, event.payload_sha256, event.mode, event.created_at, event.intent_id, event.member_id, event.cleared_at, event.cleared_by_request_id, event.source_text, event.delivered_at, event.repair_reason, event.root_id, event.repair_handled_at, event.cleared_by_comment_id, event.comment_id FROM ask_guard_event event
 JOIN agent_task_queue task ON task.id = event.task_id AND task.status IN ('completed', 'failed', 'cancelled')
 WHERE event.mode = 'block' AND event.cleared_at IS NULL AND event.repair_reason IS NOT NULL AND event.repair_handled_at IS NULL
   AND task.chat_session_id IS NULL
+  AND ($1::uuid IS NULL OR event.id > $1::uuid)
 ORDER BY event.id
-LIMIT LEAST(GREATEST($1::int, 0), 100)
+LIMIT LEAST(GREATEST($2::int, 0), 100)
 `
 
+type ListAskRepairEventsParams struct {
+	AfterID   pgtype.UUID `json:"after_id"`
+	BatchSize int32       `json:"batch_size"`
+}
+
 // Open block events of an ended, non-chat run that the recovery notice sent to
-// repair and no repair pass has handled yet.
-func (q *Queries) ListAskRepairEvents(ctx context.Context, batchSize int32) ([]AskGuardEvent, error) {
-	rows, err := q.db.Query(ctx, listAskRepairEvents, batchSize)
+// repair and no repair pass has handled yet. after_id pages past events that
+// a pass held (CHE-11131), so held events never fill every batch.
+func (q *Queries) ListAskRepairEvents(ctx context.Context, arg ListAskRepairEventsParams) ([]AskGuardEvent, error) {
+	rows, err := q.db.Query(ctx, listAskRepairEvents, arg.AfterID, arg.BatchSize)
 	if err != nil {
 		return nil, err
 	}
@@ -181,6 +344,7 @@ func (q *Queries) ListAskRepairEvents(ctx context.Context, batchSize int32) ([]A
 			&i.RootID,
 			&i.RepairHandledAt,
 			&i.ClearedByCommentID,
+			&i.CommentID,
 		); err != nil {
 			return nil, err
 		}

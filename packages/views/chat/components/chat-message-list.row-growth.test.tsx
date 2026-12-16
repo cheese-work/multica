@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { I18nProvider } from "@multica/core/i18n/react";
 import type { ChatMessage } from "@multica/core/types";
@@ -78,6 +78,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
   delete (Range.prototype as { getBoundingClientRect?: unknown }).getBoundingClientRect;
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -104,7 +105,17 @@ function setup() {
   const root = view.container.querySelector<HTMLElement>("[data-tab-scroll-root]")!;
   const heights = IDS.map(() => ROW);
   root.getBoundingClientRect = () => ({ top: VIEWPORT_TOP }) as DOMRect;
-  Object.defineProperty(root, "scrollTop", { value: START, writable: true });
+  // Every write to scrollTop is a correction (or the reader); `writes` counts them.
+  let scrollTop = START;
+  const writes: number[] = [];
+  Object.defineProperty(root, "scrollTop", {
+    configurable: true,
+    get: () => scrollTop,
+    set: (v: number) => {
+      scrollTop = v;
+      writes.push(v);
+    },
+  });
   const rows = IDS.map((id) => observed.find((el) => el.getAttribute("data-message-id") === id)!);
   const rowTop = (i: number) =>
     VIEWPORT_TOP - root.scrollTop + heights.slice(0, i).reduce((a, b) => a + b, 0);
@@ -123,7 +134,7 @@ function setup() {
   const text = document.createTextNode("visible text");
   const strong = document.createElement("strong");
   marker.append(text, strong);
-  rows[2]!.append(above, marker);
+  rows[2]!.replaceChildren(above, marker);
   // jsdom has no Range geometry: the text node's box starts at the marker top.
   (Range.prototype as { getBoundingClientRect?: unknown }).getBoundingClientRect = function (this: Range) {
     const top = rowTop(2) + aboveH;
@@ -153,6 +164,20 @@ function setup() {
       for (const cb of callbacks)
         cb([{ target: rows[2]!, borderBoxSize: [{ blockSize: heights[2]! }] }]);
     });
+  const replaceVisibleTextAndGrowAbove = (px: number) => {
+    const chip = document.createElement("span");
+    chip.textContent = "hydrated issue chip";
+    chip.getBoundingClientRect = () =>
+      ({ top: rowTop(2) + aboveH, bottom: rowTop(2) + aboveH + 20, height: 20 }) as DOMRect;
+    act(() => {
+      aboveH += px;
+      heights[2]! += px;
+      text.replaceWith(chip);
+      for (const cb of callbacks)
+        cb([{ target: rows[2]!, borderBoxSize: [{ blockSize: heights[2]! }] }]);
+    });
+    return chip;
+  };
   const markerOffset = () => marker.getBoundingClientRect().top - VIEWPORT_TOP;
   // Rows grow in place; the observers then report every resized row in one batch.
   const grow = (...by: [number, number][]) =>
@@ -168,8 +193,12 @@ function setup() {
   });
   // Distance of m3, the row at the viewport top, from the viewport top.
   const readingOffset = () => rowTop(2) - VIEWPORT_TOP;
-  return { root, grow, growAbove, growText, markerOffset, readingOffset };
+  return { root, grow, growAbove, growText, replaceVisibleTextAndGrowAbove, markerOffset, readingOffset, writes };
 }
+
+// jsdom has no TouchEvent: a plain event carrying the lists the handlers read.
+const touch = (type: string, touches: { identifier: number; clientY: number }[]) =>
+  Object.assign(new Event(type), { touches, changedTouches: touches });
 
 describe("ChatMessageList holds the reading point as rows resize", () => {
   it("moves back for a row wholly above the viewport that grows", () => {
@@ -199,6 +228,24 @@ describe("ChatMessageList holds the reading point as rows resize", () => {
     growAbove(60);
     expect(markerOffset()).toBe(-20);
     expect(root.scrollTop).toBe(START + 60);
+  });
+
+  it("keeps the reading point when async hydration replaces its text node", () => {
+    const { root, replaceVisibleTextAndGrowAbove } = setup();
+    const chip = replaceVisibleTextAndGrowAbove(60);
+
+    expect(chip.getBoundingClientRect().top - VIEWPORT_TOP).toBe(-20);
+    expect(root.scrollTop).toBe(START + 60);
+  });
+
+  it("falls back to the row when the whole message subtree was replaced", () => {
+    const { root, grow, readingOffset } = setup();
+    // Every anchored node (text and its ancestors) leaves the DOM; the row stays mounted.
+    const row = [...root.querySelectorAll("[data-message-id]")][2]!;
+    act(() => row.replaceChildren(document.createElement("div")));
+    grow([0, 80]);
+    expect(readingOffset()).toBe(-50);
+    expect(root.scrollTop).toBe(START + 80);
   });
 
   it("ignores growth of the visible text when a later inline element sits below the viewport", () => {
@@ -234,6 +281,39 @@ describe("ChatMessageList holds the reading point as rows resize", () => {
     grow([0, 80]);
     expect(root.scrollTop).toBe(480); // m5's offset held, m3 is not chased
     expect(readingOffset()).toBe(-200); // m3 only moved with the growth
+  });
+
+  // CHE-11028: Virtuoso re-measuring against our own write made the correction
+  // flip sign every frame on iPhone Safari — the list shook around one offset.
+  it("stops chasing a row that Virtuoso keeps resizing against the correction", () => {
+    const { grow, writes } = setup();
+    for (let i = 0; i < 8; i++) {
+      grow([0, i % 2 ? -80 : 80]);
+      act(() => {
+        vi.advanceTimersByTime(16);
+      });
+    }
+    expect(writes.length).toBeLessThanOrEqual(2);
+  });
+
+  it("does not write scrollTop under the reader's finger or the momentum after it", () => {
+    const { root, grow, writes } = setup();
+    act(() => {
+      root.dispatchEvent(touch("touchstart", [{ identifier: 1, clientY: 300 }]));
+    });
+    grow([0, 80]);
+    expect(writes).toEqual([]);
+    act(() => {
+      root.dispatchEvent(touch("touchend", []));
+      vi.advanceTimersByTime(100);
+    });
+    grow([0, 40]); // momentum may still be running
+    expect(writes).toEqual([]);
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    grow([0, 30]); // settled: the hold works again from the position the reader reached
+    expect(writes).toEqual([START + 30]);
   });
 
   it("does not move a list that is following the live end", () => {

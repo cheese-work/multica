@@ -106,6 +106,38 @@ func (q *Queries) DeleteTaskTokensByAgent(ctx context.Context, agentID pgtype.UU
 	return err
 }
 
+const deleteUnlockedWorkspaceUsageRollups = `-- name: DeleteUnlockedWorkspaceUsageRollups :exec
+WITH deleted_dirty AS (
+    DELETE FROM task_usage_hourly_dirty
+    WHERE ctid = ANY(ARRAY(
+        SELECT dirty.ctid FROM task_usage_hourly_dirty dirty
+        WHERE dirty.workspace_id = $1
+        FOR UPDATE SKIP LOCKED
+    ))
+)
+DELETE FROM task_usage_hourly
+WHERE ctid = ANY(ARRAY(
+    SELECT hourly.ctid FROM task_usage_hourly hourly
+    WHERE hourly.workspace_id = $1
+    FOR UPDATE SKIP LOCKED
+))
+`
+
+// Removes the workspace's hourly usage rollup rows without waiting on the
+// rollup. A rollup tick holds global advisory lock 4246 and the rows it is
+// recomputing for as long as the tick runs, which can be minutes, so the
+// teardown takes neither: rows a tick holds right now are skipped. Those rows,
+// and any a tick that overlapped this delete writes back after it commits, are
+// removed by the final workspace object purge pass
+// (DeleteWorkspaceUsageRollupLeftovers).
+//
+// ctid is stable here: every row the subqueries return is locked FOR UPDATE by
+// this transaction until it commits.
+func (q *Queries) DeleteUnlockedWorkspaceUsageRollups(ctx context.Context, workspaceID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteUnlockedWorkspaceUsageRollups, workspaceID)
+	return err
+}
+
 const deleteWorkspaceAdministration = `-- name: DeleteWorkspaceAdministration :exec
 WITH
 deleted_members AS (
@@ -411,6 +443,32 @@ func (q *Queries) DeleteWorkspaceEntitlementLimitOverages(ctx context.Context, w
 	return err
 }
 
+const deleteWorkspaceIssueFeedBatch = `-- name: DeleteWorkspaceIssueFeedBatch :exec
+WITH deleted_activity AS (
+    DELETE FROM activity_log
+    WHERE activity_log.issue_id = ANY($1::uuid[])
+      AND activity_log.workspace_id = $2
+)
+DELETE FROM inbox_item
+WHERE inbox_item.issue_id = ANY($1::uuid[])
+  AND inbox_item.workspace_id = $2
+`
+
+type DeleteWorkspaceIssueFeedBatchParams struct {
+	IssueIds    []pgtype.UUID `json:"issue_ids"`
+	WorkspaceID pgtype.UUID   `json:"workspace_id"`
+}
+
+// One page of the workspace's issue activity and inbox rows, deleted before the
+// teardown transaction (see purgeWorkspaceBulkData). Both tables are leaves —
+// nothing references their rows — so a page can go on its own, and each uses its
+// issue_id index; neither has one on workspace_id. Rows without an issue are
+// left to DeleteWorkspaceLeafData.
+func (q *Queries) DeleteWorkspaceIssueFeedBatch(ctx context.Context, arg DeleteWorkspaceIssueFeedBatchParams) error {
+	_, err := q.db.Exec(ctx, deleteWorkspaceIssueFeedBatch, arg.IssueIds, arg.WorkspaceID)
+	return err
+}
+
 const deleteWorkspaceIssueRoots = `-- name: DeleteWorkspaceIssueRoots :exec
 WITH deleted_wakeup_pr_events AS (
  DELETE FROM issue_wakeup_pr_event WHERE wakeup_id IN (SELECT id FROM issue_wakeup WHERE workspace_id=$1)
@@ -442,6 +500,9 @@ deleted_child_events AS (
 ),
 deleted_unread AS (
  DELETE FROM issue_unread WHERE workspace_id=$1
+),
+deleted_notify_cursors AS (
+ DELETE FROM issue_notify_cursor WHERE workspace_id=$1
 ),
 deleted_description_collab_state AS (
  DELETE FROM issue_description_collab_state WHERE workspace_id=$1
@@ -541,12 +602,6 @@ deleted_orphan_task_pr_event_capabilities AS (
 deleted_orphan_task_context_receipts AS (
     DELETE FROM task_context_receipt WHERE workspace_id = $1
 ),
-deleted_hourly_dirty AS (
-    DELETE FROM task_usage_hourly_dirty WHERE workspace_id = $1
-),
-deleted_hourly AS (
-    DELETE FROM task_usage_hourly WHERE workspace_id = $1
-),
 deleted_attachments AS (
     DELETE FROM attachment WHERE workspace_id = $1
 ),
@@ -567,6 +622,9 @@ deleted_draft_restores AS (
 ),
 deleted_chat_wakeups AS (
     DELETE FROM chat_wakeup WHERE workspace_id = $1
+),
+deleted_chat_wakeup_fork_saved AS (
+    DELETE FROM chat_wakeup_fork_saved WHERE workspace_id = $1
 ),
 deleted_agent_builder_drafts AS (
     DELETE FROM agent_builder_draft WHERE workspace_id = $1
@@ -622,6 +680,12 @@ deleted_ci_flake_increments AS (
 deleted_ci_watch_events AS (
     DELETE FROM ci_watch_event WHERE workspace_id = $1
 ),
+deleted_ci_events AS (
+    DELETE FROM ci_event WHERE workspace_id = $1
+),
+deleted_load_smoothing_hourly_rollups AS (
+    DELETE FROM load_smoothing_hourly_rollup WHERE workspace_id = $1
+),
 deleted_comment_reactions AS (
     DELETE FROM comment_reaction WHERE workspace_id = $1
 ),
@@ -661,6 +725,9 @@ deleted_read_snapshot_approvals AS (
 deleted_protected_path_policies AS (
     DELETE FROM protected_path_policy WHERE workspace_id = $1
 ),
+deleted_protected_path_policy_changes AS (
+    DELETE FROM protected_path_policy_change WHERE workspace_id = $1
+),
 deleted_task_elevations AS (
     DELETE FROM task_elevation WHERE workspace_id = $1
 ),
@@ -675,6 +742,18 @@ deleted_issue_taint_clears AS (
 ),
 deleted_issue_run_taints AS (
     DELETE FROM issue_run_taint WHERE workspace_id = $1
+),
+deleted_runtime_recovery_wakes AS (
+    DELETE FROM runtime_recovery_wake WHERE workspace_id = $1
+),
+deleted_github_rate_limit_resumes AS (
+    DELETE FROM github_rate_limit_resume WHERE workspace_id = $1
+),
+deleted_workspace_github_repos AS (
+    DELETE FROM workspace_github_repo WHERE workspace_id = $1
+),
+deleted_liveness_reconciles AS (
+    DELETE FROM liveness_reconcile WHERE workspace_id = $1
 ),
 deleted_issue_checkpoints AS (
     DELETE FROM issue_checkpoint WHERE workspace_id = $1
@@ -849,6 +928,12 @@ deleted_workflow_webhook_events AS (
 deleted_workflow_webhook_endpoints AS (
     DELETE FROM workflow_webhook_endpoint WHERE workspace_id = $1
 ),
+deleted_workflow_gate_evaluations AS (
+    DELETE FROM workflow_gate_evaluation WHERE workspace_id = $1
+),
+deleted_workflow_dispatch_decisions AS (
+    DELETE FROM workflow_dispatch_decision WHERE workspace_id = $1
+),
 deleted_github_check_runs AS (
     DELETE FROM github_pull_request_check_run
     WHERE pr_id IN (SELECT id FROM ws_github_prs)
@@ -991,6 +1076,8 @@ WHERE channel_media_pending_object.workspace_id = $1
 // task_token (MUL-5999); split, each path is an index scan.
 // CHE-7278 S1: migration 99zzz00 keeps the fork's table for restore. No FK, so
 // only this delete removes a torn-down workspace's rows from it.
+// The reversible fork conversion keeps a full copy for the migration's down
+// path. Workspace teardown still erases that copy with the source workspace.
 // Same no-FK chore as chat_draft_restore above. Matched on workspace_id rather
 // than the session set because that column exists precisely so this statement
 // does not have to join through chat_session, which it deletes in this same CTE.
@@ -1005,6 +1092,8 @@ WHERE channel_media_pending_object.workspace_id = $1
 // CHE-4273 CI failure watcher: workspace-owned leaves, no FK. The two gh_*
 // budget tables are per App installation, have no workspace_id, and stay.
 // CHE-4279 storm-breaker event log: workspace-owned leaf, no FK.
+// CHE-11685 ciwatch decoupled observation store: workspace-owned leaf, no FK.
+// CHE-11903 load-smoothing hourly rollups: workspace-owned leaf, no FK.
 // CHE-488 durable stage-completion-wake bookkeeping (stage_generation,
 // stage_completion_wake). Deleted before the parent issues below so neither
 // statement depends on FK cascade ordering.
@@ -1016,8 +1105,13 @@ WHERE channel_media_pending_object.workspace_id = $1
 // CHE-2489 run capability grants: workspace-owned leaf, no FK.
 // CHE-2509 elevated-read snapshot approvals: workspace-owned leaf, no FK.
 // CHE-2490 protected-path policies: workspace-owned leaf, no FK.
+// CHE-13172 pending protected-path policy changes: workspace-owned leaf, no FK.
 // CHE-2510 elevation state and authorized operations: workspace-owned leaves, no FK.
 // CHE-2514 issue taint and its clear audit: workspace-owned leaves, no FK.
+// CHE-12141 runtime-recovery wake claims: workspace-owned leaf, no FK.
+// CHE-12263 GitHub rate-limit resume rows: workspace-owned leaf, no FK.
+// CHE-12428 GitHub repository ID bindings: workspace-owned leaf, no FK.
+// CHE-12196 liveness reconcile counters: workspace-owned leaf, no FK.
 // CHE-1862 vote-gate ledger: workspace-owned, a leaf with no dependents.
 // CHE-3490 single-use PASS receipts: workspace-owned leaf, no dependents.
 // CHE-1918 run-gate shadow ledger: workspace-owned, a leaf with no dependents
@@ -1035,6 +1129,8 @@ WHERE channel_media_pending_object.workspace_id = $1
 // CHE-755 provenance export audit rows: workspace-owned leaf, no dependents.
 // CHE-2031 inbound workflow webhook guard: workspace-owned leaves with no FK.
 // Nonces carry no workspace_id, so they go through their endpoint.
+// CHE-10255 gate evaluation evidence: workspace-owned, no FK.
+// CHE-11539 workflow failover decisions: workspace-owned, no FK.
 // Keep the two-system cleanup ledger until object storage has been settled.
 // Moving every row out of pending also prevents a concurrent media bind from
 // attaching an object after the workspace teardown commits. The reconciler
@@ -1042,6 +1138,64 @@ WHERE channel_media_pending_object.workspace_id = $1
 func (q *Queries) DeleteWorkspaceLeafData(ctx context.Context, workspaceID pgtype.UUID) error {
 	_, err := q.db.Exec(ctx, deleteWorkspaceLeafData, workspaceID)
 	return err
+}
+
+const deleteWorkspaceMCPCallLogs = `-- name: DeleteWorkspaceMCPCallLogs :exec
+DELETE FROM mcp_call_log
+WHERE workspace_id = $1
+`
+
+func (q *Queries) DeleteWorkspaceMCPCallLogs(ctx context.Context, workspaceID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteWorkspaceMCPCallLogs, workspaceID)
+	return err
+}
+
+const deleteWorkspaceMCPOAuthData = `-- name: DeleteWorkspaceMCPOAuthData :exec
+WITH
+    deleted_codes AS (
+        DELETE FROM mcp_oauth_auth_code
+        WHERE mcp_oauth_auth_code.workspace_id = $1
+    ),
+    deleted_tokens AS (
+        DELETE FROM mcp_oauth_token
+        WHERE mcp_oauth_token.workspace_id = $1
+    )
+DELETE FROM mcp_oauth_grant
+WHERE mcp_oauth_grant.workspace_id = $1
+`
+
+// Delete workspace-bound MCP OAuth auth codes, tokens, and grants.
+func (q *Queries) DeleteWorkspaceMCPOAuthData(ctx context.Context, workspaceID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, deleteWorkspaceMCPOAuthData, workspaceID)
+	return err
+}
+
+const deleteWorkspacePersonalAccessTokens = `-- name: DeleteWorkspacePersonalAccessTokens :many
+DELETE FROM personal_access_token
+WHERE workspace_id = $1
+RETURNING token_hash
+`
+
+// Delete PATs pinned to the deleted workspace (leaving global PATs with
+// workspace_id IS NULL untouched) and return their hashes for cache eviction.
+func (q *Queries) DeleteWorkspacePersonalAccessTokens(ctx context.Context, workspaceID pgtype.UUID) ([]string, error) {
+	rows, err := q.db.Query(ctx, deleteWorkspacePersonalAccessTokens, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var token_hash string
+		if err := rows.Scan(&token_hash); err != nil {
+			return nil, err
+		}
+		items = append(items, token_hash)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const deleteWorkspacePluginData = `-- name: DeleteWorkspacePluginData :exec
@@ -1219,6 +1373,39 @@ ORDER BY t.issue_id
 // child's issue FOR NO KEY UPDATE. Ascending, so callers can lock in this order.
 func (q *Queries) ListIssueIDsOfTaskBatch(ctx context.Context, taskIds []pgtype.UUID) ([]pgtype.UUID, error) {
 	rows, err := q.db.Query(ctx, listIssueIDsOfTaskBatch, taskIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []pgtype.UUID{}
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listIssueOwnersWithTasks = `-- name: ListIssueOwnersWithTasks :many
+SELECT owner.id::uuid AS id
+FROM unnest($1::uuid[]) AS owner(id)
+CROSS JOIN LATERAL (
+    SELECT 1 FROM agent_task_queue WHERE issue_id = owner.id LIMIT 1
+) AS task
+ORDER BY owner.id
+`
+
+// Screen a bounded, already-fenced owner page on the server. The lateral
+// limit keeps each probe a single issue_id lookup instead of estimating a
+// join over all tasks. This is a hint only: the sweep still rechecks and locks
+// tasks before deletion, so a task that moved away is never deleted here.
+func (q *Queries) ListIssueOwnersWithTasks(ctx context.Context, issueIds []pgtype.UUID) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, listIssueOwnersWithTasks, issueIds)
 	if err != nil {
 		return nil, err
 	}
@@ -1752,21 +1939,6 @@ func (q *Queries) LockTaskBatch(ctx context.Context, arg LockTaskBatchParams) ([
 		return nil, err
 	}
 	return items, nil
-}
-
-const lockTaskUsageRollupForWorkspaceDelete = `-- name: LockTaskUsageRollupForWorkspaceDelete :exec
-SELECT pg_advisory_xact_lock(4246)
-`
-
-// Advisory lock 4246 is the hourly rollup family's key: the rollup function
-// takes it per transaction (migration 272) and the backfill commands take it
-// per session. An in-flight rollup finishes first, then no new rollup can
-// write the workspace's aggregates until this delete commits. The caller
-// bounds this wait with SET LOCAL lock_timeout — batch jobs hold 4246 for
-// minutes, and an unbounded wait here hangs the delete request (MUL-5983).
-func (q *Queries) LockTaskUsageRollupForWorkspaceDelete(ctx context.Context) error {
-	_, err := q.db.Exec(ctx, lockTaskUsageRollupForWorkspaceDelete)
-	return err
 }
 
 const lockWorkspaceTaskOwnerAgents = `-- name: LockWorkspaceTaskOwnerAgents :exec

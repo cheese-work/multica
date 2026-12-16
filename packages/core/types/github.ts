@@ -87,12 +87,31 @@ export interface PRAutoComplete {
   /** Status key a merge moves the issue to, or "none". Older backends omit
    * it; they only ever moved issues to Done. */
   target_status?: string;
+  /** Set when `state` is `all_merged` but the move cannot happen, for example
+   * `no_edge_to_target` (the issue's workflow has no edge into the target).
+   * Older backends omit it. */
+  blocked_reason?: string;
+  /** The server's sentence for `blocked_reason`. */
+  blocked_message?: string;
+}
+
+/** Why PRs cannot link to the workspace's issues: no GitHub App or Git host
+ * is connected, or GitHub auto-linking is off in workspace settings. Unknown
+ * future reasons are kept as strings. */
+export type PRAutoLinkReason = "no_integration" | "disabled" | (string & {});
+
+export interface PRAutoLink {
+  active: boolean;
+  /** Set only when `active` is false. */
+  reason?: PRAutoLinkReason;
 }
 
 export interface IssuePullRequestsResponse {
   pull_requests: GitHubPullRequest[];
   /** Absent on older backends. */
   auto_complete: PRAutoComplete | null;
+  /** Absent on older backends. */
+  auto_link?: PRAutoLink | null;
 }
 
 export interface GitHubPullRequest {
@@ -218,4 +237,70 @@ export interface ListGitHubRepositoriesResponse {
   repositories: GitHubRepository[];
   total_count: number;
   next_page: number | null;
+}
+
+/** One workspace GitHub App installation's live API quota (GET /api/github/rate-limit). */
+export interface GitHubRateLimitInstallation {
+  /** Only managers receive the numeric installation id. */
+  installation_id?: number;
+  account_login: string;
+  /** False until the server made a GitHub call for it since its last restart. */
+  observed: boolean;
+  remaining: number;
+  limit: number;
+  /** RFC 3339; null while not observed. */
+  reset_at: string | null;
+  /** Write-headroom floor: below it the server stops background reads. */
+  floor: number;
+  throttled: boolean;
+  /** The separate GraphQL bucket; absent until the server has observed it. */
+  graphql?: GitHubRateLimitBucket;
+}
+
+/** One GraphQL quota window of an installation. */
+export interface GitHubRateLimitBucket {
+  remaining: number;
+  limit: number;
+  reset_at: string;
+  floor: number;
+  throttled: boolean;
+}
+
+/** Server GitHub requests of one API family since the server started. */
+export interface GitHubRateLimitCaller {
+  class: string;
+  /** Requests that reached GitHub and spent quota. */
+  network: number;
+  /** Conditional requests answered 304 (no quota). */
+  not_modified: number;
+  deduped: number;
+  shed: number;
+}
+
+/** One workspace GitHub repository and its GitHub repository ID binding (CHE-12428). */
+export interface GitHubRepoBinding {
+  url: string;
+  full_name: string;
+  /** Null while no GitHub App installation reports the repository. */
+  github_repo_id: number | null;
+  bound: boolean;
+  synced_at: string | null;
+}
+
+/** GET /api/workspaces/:id/github/repo-bindings and its sync POST. */
+export interface GitHubRepoBindingsResponse {
+  repositories: GitHubRepoBinding[];
+  bound_count: number;
+  unbound_count: number;
+  can_manage: boolean;
+  /** False when the server has no GitHub App credentials, so sync is unavailable. */
+  sync_configured: boolean;
+  /** Installations the last sync could not list; their repositories stay unbound until the next sync. */
+  sync_errors?: number;
+}
+
+export interface GitHubRateLimitResponse {
+  configured: boolean;
+  installations: GitHubRateLimitInstallation[];
+  callers: GitHubRateLimitCaller[];
 }

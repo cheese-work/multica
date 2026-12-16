@@ -282,6 +282,7 @@ func decisionWakeIDs(values []pgtype.UUID) []pgtype.UUID {
 }
 
 func (handler *Handler) deliverDecisionWake(ctx context.Context, snapshot decisionWakeSnapshot) (bool, error) {
+	ctx = withIntakeHoldWarningScope(ctx)
 	if snapshot.kind == "episode" {
 		return handler.deliverDecisionEpisode(ctx, snapshot)
 	}
@@ -298,6 +299,23 @@ func (handler *Handler) deliverDecisionWake(ctx context.Context, snapshot decisi
 	workspaceID := snapshot.request.WorkspaceID
 	if _, err := queries.LockWorkspaceForChatSessionCreate(ctx, workspaceID); err != nil {
 		return false, err
+	}
+	if snapshot.kind == "" && snapshot.issue.ProjectID.Valid {
+		projectStatus, err := queries.LockIssueProjectStatus(ctx, snapshot.issue.ID)
+		if err != nil {
+			return false, err
+		}
+		if projectStatus == "paused" {
+			for _, answer := range snapshot.answers {
+				if _, err := queries.DeferDecisionWakeForPausedProject(ctx, answer.ID); err != nil {
+					return false, err
+				}
+			}
+			if err := transaction.Commit(ctx); err != nil {
+				return false, err
+			}
+			return false, nil
+		}
 	}
 	if snapshot.recipient.RuntimeID.Valid {
 		if _, err := queries.LockDecisionRecipientRuntime(ctx, db.LockDecisionRecipientRuntimeParams{WorkspaceID: workspaceID, ID: snapshot.recipient.RuntimeID}); errors.Is(err, pgx.ErrNoRows) {
@@ -432,9 +450,29 @@ func (handler *Handler) deliverDecisionWake(ctx context.Context, snapshot decisi
 		if err != nil {
 			return false, err
 		}
-		if restored, recorded, err := unparkIssueAfterDecision(ctx, queries, locked, snapshot.answers); err != nil {
+		_, parkErr := queries.GetIssueDecisionPark(ctx, db.GetIssueDecisionParkParams{IssueID: locked.ID, WorkspaceID: workspaceID})
+		if parkErr != nil && !errors.Is(parkErr, pgx.ErrNoRows) {
+			return false, parkErr
+		}
+		restored, recorded, err := unparkIssueAfterDecision(ctx, queries, locked, snapshot.answers)
+		if err != nil {
 			return false, err
-		} else if recorded != nil {
+		}
+		// An issue in need_decision with no park row (an agent or guard put it
+		// there) has nothing to restore, yet its answer must still end the wait
+		// once no other card is open (CHE-12589).
+		if errors.Is(parkErr, pgx.ErrNoRows) && len(snapshot.answers) > 0 {
+			hasOpen, err := queries.HasOpenDecisionRequestForIssue(ctx, db.HasOpenDecisionRequestForIssueParams{WorkspaceID: workspaceID, IssueID: locked.ID})
+			if err != nil {
+				return false, err
+			}
+			if !hasOpen {
+				if restored, recorded, err = exitUnparkedNeedDecision(ctx, queries, restored, recorded); err != nil {
+					return false, err
+				}
+			}
+		}
+		if recorded != nil {
 			unparked, unparkedActivity = &restored, recorded
 		}
 	}
@@ -464,6 +502,16 @@ func (handler *Handler) deliverDecisionWake(ctx context.Context, snapshot decisi
 			}
 		}
 		eligible = !settled
+		if settled && snapshot.issue.Status == "need_decision" {
+			hasOpenDecision, err := queries.HasOpenDecisionRequestForIssue(ctx, db.HasOpenDecisionRequestForIssueParams{
+				WorkspaceID: workspaceID,
+				IssueID:     snapshot.issue.ID,
+			})
+			if err != nil {
+				return false, err
+			}
+			eligible = !hasOpenDecision
+		}
 	}
 	eligible = eligible && (!asking.ArchivedAt.Valid || (snapshot.kind == "" || snapshot.kind == "retraction") && snapshot.recipient.ID.Valid && !snapshot.recipient.ArchivedAt.Valid)
 	if eligible && snapshot.recipient.ID.Valid && isServerDecision(snapshot.request) {
@@ -634,7 +682,7 @@ func (handler *Handler) dispatchDecisionWake(ctx context.Context, queries *db.Qu
 // running task. An empty outcome is a refusal.
 func (handler *Handler) dispatchDecisionInputs(ctx context.Context, queries *db.Queries, snapshot decisionWakeSnapshot, trigger db.Comment, commentIDs []pgtype.UUID, summary string) (string, db.AgentTaskQueue, error) {
 	var empty db.AgentTaskQueue
-	if !snapshot.task.ID.Valid {
+	enqueue := func() (string, db.AgentTaskQueue, error) {
 		// An undelivered answer is a progress event, so the weekly run guard
 		// lets its run through (CHE-6239). A re-ask, a retraction and an
 		// episode without a live answer (an agent withdrawal) are not: an
@@ -644,6 +692,9 @@ func (handler *Handler) dispatchDecisionInputs(ctx context.Context, queries *db.
 		}
 		task, err := handler.TaskService.EnqueueDecisionTaskInTx(ctx, queries, snapshot.issue, snapshot.recipient.ID, snapshot.squadID, trigger.ID, commentIDs, summary)
 		return "run_enqueued", task, err
+	}
+	if !snapshot.task.ID.Valid {
+		return enqueue()
 	}
 	var taskID pgtype.UUID
 	outcome := ""
@@ -657,7 +708,7 @@ func (handler *Handler) dispatchDecisionInputs(ctx context.Context, queries *db.
 		}
 		row, err := queries.MergeCommentIntoQueuedIssueTask(ctx, db.MergeCommentIntoQueuedIssueTaskParams{TargetTaskID: snapshot.task.ID, IssueID: snapshot.issue.ID, AgentID: snapshot.recipient.ID, SquadID: snapshot.squadID, HeadSha: snapshot.head, NewTriggerCommentID: params.NewTriggerCommentID, NewTriggerSummary: params.NewTriggerSummary, NewOriginatorUserID: params.NewOriginatorUserID, NewAccountableUserID: params.NewAccountableUserID, NewOriginatorSource: params.NewOriginatorSource, NewDelegatedFromTaskID: params.NewDelegatedFromTaskID, NewRuleVersionID: params.NewRuleVersionID, NewTriggerEvidenceKind: params.NewTriggerEvidenceKind, NewTriggerEvidenceRefID: params.NewTriggerEvidenceRefID, NewRuntimeMcpOverlay: params.NewRuntimeMcpOverlay, NewRuntimeConnectedApps: params.NewRuntimeConnectedApps})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return "", empty, nil
+			return handler.fallbackIncompatibleDecisionTask(ctx, queries, snapshot.task, enqueue)
 		}
 		if err != nil {
 			return "", empty, err
@@ -666,7 +717,7 @@ func (handler *Handler) dispatchDecisionInputs(ctx context.Context, queries *db.
 	} else {
 		row, err := queries.RegisterPlannedCommentForActiveTask(ctx, db.RegisterPlannedCommentForActiveTaskParams{TargetTaskID: snapshot.task.ID, IssueID: snapshot.issue.ID, AgentID: snapshot.recipient.ID, CommentID: trigger.ID, HeadSha: snapshot.head})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return "", empty, nil
+			return handler.fallbackIncompatibleDecisionTask(ctx, queries, snapshot.task, enqueue)
 		}
 		if err != nil {
 			return "", empty, err
@@ -681,6 +732,18 @@ func (handler *Handler) dispatchDecisionInputs(ctx context.Context, queries *db.
 		err = errors.New("decision input target changed")
 	}
 	return outcome, empty, err
+}
+
+func (handler *Handler) fallbackIncompatibleDecisionTask(ctx context.Context, queries *db.Queries, target db.AgentTaskQueue, enqueue func() (string, db.AgentTaskQueue, error)) (string, db.AgentTaskQueue, error) {
+	var empty db.AgentTaskQueue
+	current, err := queries.GetAgentTask(ctx, target.ID)
+	if err != nil {
+		return "", empty, err
+	}
+	if current.Status != target.Status {
+		return "", empty, errors.New("decision dispatch target changed status before delivery")
+	}
+	return enqueue()
 }
 
 // captureDecisionAnswerWakeup records the answer comment as a comment.created

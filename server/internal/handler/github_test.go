@@ -28,6 +28,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/middleware"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
+	"github.com/multica-ai/multica/server/pkg/dbid"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
@@ -1075,10 +1076,10 @@ func firePullRequestWebhook(t *testing.T, secret, identifier string, installatio
 	}
 }
 
-// TestWebhook_ClosedSiblingAfterMerge pins the MUL-7429 rule for a sibling
-// that closes without merging: "all linked PRs merged" is the only completion
-// condition, so the issue waits and shows the unmerged PR. Removing that PR
-// from the issue is a PR event and completes it.
+// TestWebhook_ClosedSiblingAfterMerge pins the CHE-12571 rule for a sibling
+// that closes without merging: the issue completes once one linked PR merged
+// and none is open or draft. The closed-unmerged PR is a superseded attempt and
+// does not block (it did under MUL-7429).
 func TestWebhook_ClosedSiblingAfterMerge(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("handler test fixture not initialized (no DB?)")
@@ -1128,28 +1129,80 @@ func TestWebhook_ClosedSiblingAfterMerge(t *testing.T) {
 		t.Fatalf("issue should stay in_progress while sibling PR open, got %q", intermediate.Status)
 	}
 
-	// Close PR B WITHOUT merging — a closed PR is not a merged one, so the
-	// issue keeps waiting and names the unmerged PR.
+	// Close PR B WITHOUT merging: PR A merged and nothing is open, so the
+	// issue completes and cites only the merged PR.
 	firePullRequestWebhook(t, secret, created.Identifier, installationID, "repo-b", 2, "closed")
-	afterClose, err := testHandler.Queries.GetIssue(ctx, parseUUID(created.ID))
-	if err != nil {
-		t.Fatalf("GetIssue: %v", err)
-	}
-	if afterClose.Status != "in_progress" {
-		t.Fatalf("a closed-unmerged sibling must block auto-complete, got %q", afterClose.Status)
-	}
-	if got := prAutoCompleteStateForTest(t, created.ID); got.State != prAutoCompleteNotMerged || len(got.PullRequestIDs) != 1 {
-		t.Fatalf("auto_complete = %+v, want not_merged naming the closed PR", got)
-	}
-
-	// Removing the abandoned PR leaves only merged work behind.
-	unlinkPRForTest(t, created.ID, githubPRIDForTest(t, "repo-b", 2))
 	final, err := testHandler.Queries.GetIssue(ctx, parseUUID(created.ID))
 	if err != nil {
 		t.Fatalf("GetIssue: %v", err)
 	}
 	if final.Status != "done" {
-		t.Errorf("expected issue 'done' after the unmerged PR was removed, got %q", final.Status)
+		t.Fatalf("a closed-unmerged sibling must not block auto-complete once a PR merged, got %q", final.Status)
+	}
+}
+
+// TestWebhook_SupersededClosedPRThenReplacementMerges is the CHE-12571 case: a
+// first PR is closed unmerged, a replacement PR on the same issue merges, and
+// the issue completes with only the merged PR cited.
+func TestWebhook_SupersededClosedPRThenReplacementMerges(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("handler test fixture not initialized (no DB?)")
+	}
+	ctx := context.Background()
+	secret := "superseded-closed-secret"
+	t.Setenv("GITHUB_WEBHOOK_SECRET", secret)
+
+	req := newRequest("POST", "/api/issues?workspace_id="+testWorkspaceID, map[string]any{
+		"title":  "Superseded closed PR then replacement merges",
+		"status": "in_progress",
+	})
+	w := testutil.Call(t, testHandler.CreateIssue, req).Want(http.StatusCreated)
+	var created IssueResponse
+	json.NewDecoder(w.Body).Decode(&created)
+
+	t.Cleanup(func() {
+		testPool.Exec(ctx, `DELETE FROM issue_pull_request WHERE issue_id = $1`, created.ID)
+		testPool.Exec(ctx, `DELETE FROM github_pull_request WHERE workspace_id = $1`, testWorkspaceID)
+		testPool.Exec(ctx, `DELETE FROM github_installation WHERE workspace_id = $1`, testWorkspaceID)
+		testPool.Exec(ctx, `DELETE FROM activity_log WHERE issue_id = $1`, created.ID)
+		testPool.Exec(ctx, `DELETE FROM issue WHERE id = $1`, created.ID)
+	})
+
+	const installationID int64 = 88990011
+	if _, err := testHandler.Queries.CreateGitHubInstallation(ctx, db.CreateGitHubInstallationParams{
+		WorkspaceID:    parseUUID(testWorkspaceID),
+		InstallationID: installationID,
+		AccountLogin:   "superseded-closed-acct",
+		AccountType:    "User",
+	}); err != nil {
+		t.Fatalf("CreateGitHubInstallation: %v", err)
+	}
+
+	firePullRequestWebhook(t, secret, created.Identifier, installationID, "repo-a", 1, "open")
+	firePullRequestWebhook(t, secret, created.Identifier, installationID, "repo-a", 1, "closed")
+	if got := issueStatusForTest(t, created.ID); got != "in_progress" {
+		t.Fatalf("issue = %q with only a closed-unmerged PR, want in_progress", got)
+	}
+	firePullRequestWebhook(t, secret, created.Identifier, installationID, "repo-b", 2, "open")
+	firePullRequestWebhook(t, secret, created.Identifier, installationID, "repo-b", 2, "merged")
+
+	if got := issueStatusForTest(t, created.ID); got != "done" {
+		t.Fatalf("issue = %q after the replacement PR merged, want done", got)
+	}
+	// AC 3: the status-change activity cites only the merged replacement PR.
+	rows := statusRows(t, created.ID)
+	if len(rows) != 1 {
+		t.Fatalf("status_changed rows = %d, want 1", len(rows))
+	}
+	if rows[0]["pull_requests"] != "#2" {
+		t.Fatalf("pull_requests = %v, want only the merged replacement #2", rows[0]["pull_requests"])
+	}
+	trigger, _ := rows[0]["trigger"].(map[string]any)
+	cause, _ := trigger["cause"].(map[string]any)
+	if prs, _ := cause["prs"].([]any); len(prs) != 1 {
+		t.Fatalf("cause.prs = %v, want exactly the merged PR", cause["prs"])
+	} else if pr, _ := prs[0].(map[string]any); pr["pr_number"] != float64(2) {
+		t.Fatalf("cause.prs[0] = %v, want PR 2", prs[0])
 	}
 }
 
@@ -1311,6 +1364,60 @@ func linkedPRCountForTest(t *testing.T, issueID string) int {
 type issuePullRequestsBodyForTest struct {
 	PullRequests []GitHubPullRequestResponse `json:"pull_requests"`
 	AutoComplete prAutoCompleteResponse      `json:"auto_complete"`
+	AutoLink     *prAutoLinkResponse         `json:"auto_link"`
+}
+
+// TestListPullRequestsForIssueReportsAutoLink pins when the PR list reports
+// auto-link as active. PRs only arrive through a GitHub App installation or a
+// Git host connection, so with neither the list must not read as "waiting for
+// a PR".
+func TestListPullRequestsForIssueReportsAutoLink(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("handler test fixture not initialized (no DB?)")
+	}
+	ctx := context.Background()
+	wantAutoLink := func(t *testing.T, issueID string, want prAutoLinkResponse) {
+		t.Helper()
+		got := listIssuePRsForTest(t, issueID).AutoLink
+		if got == nil || *got != want {
+			t.Fatalf("auto_link = %+v, want %+v", got, want)
+		}
+	}
+	restoreSettings := func(t *testing.T) {
+		t.Helper()
+		var previous []byte
+		dbfx.QueryRow(t, `SELECT settings FROM workspace WHERE id = $1`, testWorkspaceID).Scan(&previous)
+		t.Cleanup(func() {
+			testPool.Exec(context.Background(), `UPDATE workspace SET settings = $1 WHERE id = $2`, previous, testWorkspaceID)
+		})
+	}
+
+	t.Run("no integration", func(t *testing.T) {
+		issue := prAutoCompleteTestIssue(t, "auto-link status: no integration", 0)
+		wantAutoLink(t, issue.ID, prAutoLinkResponse{Reason: prAutoLinkReasonNoIntegration})
+	})
+
+	t.Run("GitHub App installation", func(t *testing.T) {
+		issue := prAutoCompleteTestIssue(t, "auto-link status: GitHub", 88_120_161)
+		wantAutoLink(t, issue.ID, prAutoLinkResponse{Active: true})
+	})
+
+	t.Run("GitHub auto-link turned off in settings", func(t *testing.T) {
+		restoreSettings(t)
+		issue := prAutoCompleteTestIssue(t, "auto-link status: GitHub off", 88_120_162)
+		dbfx.Exec(t, `UPDATE workspace SET settings = COALESCE(settings, '{}'::jsonb) || '{"github_auto_link_prs_enabled": false}'::jsonb WHERE id = $1`, testWorkspaceID)
+		wantAutoLink(t, issue.ID, prAutoLinkResponse{Reason: prAutoLinkReasonDisabled})
+	})
+
+	t.Run("Git host connection links regardless of GitHub settings", func(t *testing.T) {
+		restoreSettings(t)
+		box := withVCSBox(t)
+		seedVCSConnection(t, ctx, box, "gitea", "https://gitea.auto-link-status.test")
+		t.Cleanup(func() { cleanupVCS(context.Background(), "") })
+		issue := prAutoCompleteTestIssue(t, "auto-link status: Git host", 0)
+		dbfx.Exec(t, `UPDATE workspace SET settings = COALESCE(settings, '{}'::jsonb) || '{"github_enabled": false}'::jsonb WHERE id = $1`, testWorkspaceID)
+		wantAutoLink(t, issue.ID, prAutoLinkResponse{Active: true})
+	})
 }
 
 func listIssuePRsForTest(t *testing.T, issueID string) issuePullRequestsBodyForTest {
@@ -4178,5 +4285,203 @@ func TestGitHubSetupCallbackCorrelatesDesktopConnection(t *testing.T) {
 				t.Fatalf("web callback = %d %q, want redirect to repository settings with the installation", rec.Code, loc)
 			}
 		})
+	}
+}
+
+func TestParseCIEventTargets(t *testing.T) {
+	base := `"installation":{"id":42},"repository":{"name":"multica","owner":{"login":"multica-ai"}}`
+	for _, tc := range []struct {
+		name        string
+		body        string
+		wantNumbers []int32
+		wantSHA     string
+		wantOK      bool
+	}{
+		{
+			name:    "check_run with head_sha and empty pull_requests",
+			body:    `{` + base + `,"check_run":{"head_sha":"abc123","pull_requests":[]}}`,
+			wantSHA: "abc123",
+			wantOK:  true,
+		},
+		{
+			name:    "check_run falls back to check_suite head_sha",
+			body:    `{` + base + `,"check_run":{"pull_requests":[],"check_suite":{"head_sha":"suite456"}}}`,
+			wantSHA: "suite456",
+			wantOK:  true,
+		},
+		{
+			name:        "workflow_run with pull_requests",
+			body:        `{` + base + `,"workflow_run":{"head_sha":"wf789","pull_requests":[{"number":11563},{"number":11563}]}}`,
+			wantNumbers: []int32{11563},
+			wantSHA:     "wf789",
+			wantOK:      true,
+		},
+		{
+			name:    "workflow_run with empty pull_requests falls back to head_sha",
+			body:    `{` + base + `,"workflow_run":{"head_sha":"wf999","pull_requests":[]}}`,
+			wantSHA: "wf999",
+			wantOK:  true,
+		},
+		{
+			name:    "status event uses top-level sha",
+			body:    `{` + base + `,"sha":"status111"}`,
+			wantSHA: "status111",
+			wantOK:  true,
+		},
+		{
+			name:   "missing installation is ignored",
+			body:   `{"repository":{"name":"multica","owner":{"login":"multica-ai"}},"sha":"abc"}`,
+			wantOK: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			instID, owner, repo, numbers, sha, ok := parseCIEventTargets([]byte(tc.body))
+			if ok != tc.wantOK {
+				t.Fatalf("ok=%t, want %t", ok, tc.wantOK)
+			}
+			if !ok {
+				return
+			}
+			if instID != 42 || owner != "multica-ai" || repo != "multica" {
+				t.Fatalf("target=(%d,%s/%s), want (42,multica-ai/multica)", instID, owner, repo)
+			}
+			if !reflect.DeepEqual(numbers, tc.wantNumbers) || sha != tc.wantSHA {
+				t.Fatalf("numbers=%v sha=%q, want numbers=%v sha=%q", numbers, sha, tc.wantNumbers, tc.wantSHA)
+			}
+		})
+	}
+}
+
+func TestTriggerPRRefreshFromCIEventPrioritizesChecksWatchedPRs(t *testing.T) {
+	ctx := context.Background()
+	instID := int64(99_116_951)
+	repoOwner := "acme-che11695"
+	repoName := "multica-test"
+	defer func() {
+		_, _ = testPool.Exec(ctx, `DELETE FROM issue_wakeup WHERE workspace_id = $1`, testWorkspaceID)
+		_, _ = testPool.Exec(ctx, `DELETE FROM github_pull_request WHERE workspace_id = $1 AND installation_id = $2`, testWorkspaceID, instID)
+		_, _ = testPool.Exec(ctx, `DELETE FROM github_installation WHERE installation_id = $1`, instID)
+	}()
+
+	if _, err := testPool.Exec(ctx, `INSERT INTO github_installation (workspace_id, installation_id, account_login, account_type, connected_by_id)
+		VALUES ($1, $2, $3, 'Organization', $4)
+		ON CONFLICT (workspace_id, installation_id) DO NOTHING`, testWorkspaceID, instID, repoOwner, testUserID); err != nil {
+		t.Fatal(err)
+	}
+
+	var issueID, agentID, prWatchedID, prPlainID pgtype.UUID
+	if err := testPool.QueryRow(ctx, `INSERT INTO issue (workspace_id, title, status, priority, position, creator_type, creator_id)
+		VALUES ($1, 'CHE-11695 test', 'agent_review', 'high', 1, 'member', $2) RETURNING id`, testWorkspaceID, testUserID).Scan(&issueID); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_, _ = testPool.Exec(ctx, `DELETE FROM issue WHERE id = $1`, issueID)
+	}()
+	if err := testPool.QueryRow(ctx, `INSERT INTO agent (workspace_id, name, runtime_mode, runtime_config, custom_args, status)
+		VALUES ($1, 'che11695-agent', 'cloud', '{}', '[]', 'idle') RETURNING id`, testWorkspaceID).Scan(&agentID); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_, _ = testPool.Exec(ctx, `DELETE FROM agent WHERE id = $1`, agentID)
+	}()
+
+	insertPR := func(num int32, head string) pgtype.UUID {
+		var id pgtype.UUID
+		if err := testPool.QueryRow(ctx, `INSERT INTO github_pull_request (
+			workspace_id, installation_id, repo_owner, repo_name, pr_number, title, state, html_url, pr_created_at, pr_updated_at, head_sha, snapshot_head_sha, checks_rollup_state
+		) VALUES ($1, $2, $3, $4, $5, 'PR', 'open', 'https://example.test/pr', now(), now(), $6, $6, 'PENDING') RETURNING id`,
+			testWorkspaceID, instID, repoOwner, repoName, num, head).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	prWatchedID = insertPR(101, "head-101")
+	prPlainID = insertPR(102, "head-102")
+	if _, err := testPool.Exec(ctx, `INSERT INTO issue_pull_request (issue_id, pull_request_id) VALUES ($1, $2)`, issueID, prWatchedID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := testPool.Exec(ctx, `INSERT INTO issue_wakeup (
+		id, workspace_id, issue_id, agent_id, created_by, instruction, kind, mode, enabled, condition
+	) VALUES ($1, $2, $3, $4, $5, 'Check CI', 'event', 'once', true, '{"type":"pull_request","event":"checks_finished"}')`,
+		dbid.NewV7(), testWorkspaceID, issueID, agentID, testUserID); err != nil {
+		t.Fatal(err)
+	}
+
+	fetched := make(chan int32, 4)
+	key, _ := generateTestRSAKeyPEM(t)
+	t.Setenv("GITHUB_APP_ID", "123")
+	t.Setenv("GITHUB_APP_PRIVATE_KEY", string(key))
+	client, err := ghsnapshot.NewClientFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := ghsnapshot.NewManagerWithFetcher(client, testHandler.Queries, testPool, func(_ context.Context, _ *ghsnapshot.Client, _ int64, _ string, _ string, number int32) (*ghsnapshot.PRSnapshot, error) {
+		fetched <- number
+		head := "head-101"
+		if number == 102 {
+			head = "head-102"
+		}
+		return &ghsnapshot.PRSnapshot{
+			HeadSHA:     head,
+			Mergeable:   "MERGEABLE",
+			HasChecks:   true,
+			RollupState: "SUCCESS",
+		}, nil
+	}, nil)
+	mgr.ExtendRateLimit(instID, 5*time.Minute)
+
+	prev := testHandler.PRRefresh
+	testHandler.PRRefresh = mgr
+	t.Cleanup(func() { testHandler.PRRefresh = prev })
+
+	mgrCtx, cancel := context.WithCancel(ctx)
+	t.Cleanup(cancel)
+	mgr.Start(mgrCtx)
+
+	// Non-completed check_suite ("requested") must respect rate-limit pause even for watched PR 101.
+	reqBody := fmt.Sprintf(`{"action":"requested","installation":{"id":%d},"repository":{"name":%q,"owner":{"login":%q}},"check_suite":{"status":"queued","head_sha":"head-101","pull_requests":[{"number":101}]}}`, instID, repoName, repoOwner)
+	testHandler.triggerPRRefreshFromCIEvent(ctx, []byte(reqBody))
+	select {
+	case n := <-fetched:
+		t.Fatalf("non-completed check_suite unexpectedly bypassed pause for PR %d", n)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// Completed check_suite must bypass pause for watched PR 101, while unwatched PR 102 stays paused.
+	compBody := fmt.Sprintf(`{"action":"completed","installation":{"id":%d},"repository":{"name":%q,"owner":{"login":%q}},"check_suite":{"status":"completed","head_sha":"head-101","pull_requests":[{"number":101},{"number":102}]}}`, instID, repoName, repoOwner)
+	testHandler.triggerPRRefreshFromCIEvent(ctx, []byte(compBody))
+
+	select {
+	case n := <-fetched:
+		if n != 101 {
+			t.Fatalf("refreshed PR %d, want 101", n)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("completed check_suite did not refresh watched PR 101 while paused")
+	}
+	select {
+	case n := <-fetched:
+		t.Fatalf("unwatched PR %d unexpectedly bypassed pause", n)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// Verify PR 101 snapshot updated to SUCCESS in DB while PR 102 stayed PENDING.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		var rollup string
+		if err := testPool.QueryRow(ctx, `SELECT COALESCE(checks_rollup_state,'') FROM github_pull_request WHERE id = $1`, prWatchedID).Scan(&rollup); err == nil && rollup == "SUCCESS" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("watched PR 101 snapshot did not update to SUCCESS")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	var plainRollup string
+	if err := testPool.QueryRow(ctx, `SELECT COALESCE(checks_rollup_state,'') FROM github_pull_request WHERE id = $1`, prPlainID).Scan(&plainRollup); err != nil {
+		t.Fatal(err)
+	}
+	if plainRollup != "PENDING" {
+		t.Fatalf("unwatched PR 102 rollup = %q, want PENDING", plainRollup)
 	}
 }

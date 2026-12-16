@@ -4,9 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/jackc/pgx/v5/pgtype"
+	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/multica-ai/multica/server/internal/bgagents"
 	"github.com/multica-ai/multica/server/internal/issueworkflow"
@@ -78,6 +82,18 @@ func WorkflowScope(ctx context.Context, q issueworkflow.Querier, issueWorkflowID
 	return util.UUIDToString(def.ID)
 }
 
+// IssueWorkflowScope is the override-key scope of the workflow an issue
+// follows: its own workflow, else its project's ("" when it has none).
+func IssueWorkflowScope(ctx context.Context, q *db.Queries, ws, workflowID, projectID pgtype.UUID) string {
+	var project db.Project
+	if !workflowID.Valid && projectID.Valid {
+		if p, err := q.GetProjectInWorkspace(ctx, db.GetProjectInWorkspaceParams{ID: projectID, WorkspaceID: ws}); err == nil {
+			project = p
+		}
+	}
+	return WorkflowScope(ctx, q, workflowID, project)
+}
+
 // OverrideKey is the Overrides key for one step of one workflow.
 func OverrideKey(workflowScope, status string) string { return workflowScope + ":" + status }
 
@@ -86,7 +102,7 @@ func OverrideKey(workflowScope, status string) string { return workflowScope + "
 // that workflow's step wins, then one for the status in every workflow, then
 // the primary agent.
 func (c RoutingAgentConfig) AgentFor(workflowScope, status string) string {
-	if c.AgentID == "" {
+	if c.AgentID == "" || !c.statusRoutes(status) {
 		return ""
 	}
 	if workflowScope != "" {
@@ -97,8 +113,70 @@ func (c RoutingAgentConfig) AgentFor(workflowScope, status string) string {
 	if override, ok := c.Overrides[status]; ok {
 		return override
 	}
-	if slices.Contains(c.Statuses, status) {
-		return c.AgentID
+	return c.AgentID
+}
+
+// statusRoutes reports whether status is a routing step: in Statuses, or in
+// DefaultRoutingStatuses when none is configured. An override of any other step
+// is ignored, here and in RouterAgentIDs (CHE-12670).
+func (c RoutingAgentConfig) statusRoutes(status string) bool {
+	statuses := c.Statuses
+	if len(statuses) == 0 {
+		statuses = DefaultRoutingStatuses
+	}
+	return slices.Contains(statuses, status)
+}
+
+// RouterAgentIDs lists the agents that are Routers in the workflow with this
+// scope (see WorkflowScope): the primary, the fallback, every status-wide
+// override and the overrides of that workflow's own steps (CHE-12075). An
+// override scoped to another workflow (<workflow_id>:<status>) makes its agent
+// a Router there only (CHE-12570); "" is an issue with no workflow, which only
+// status-wide overrides reach. An override of a step that is not a routing step
+// (not in Statuses; DefaultRoutingStatuses when empty) does not route, so its
+// agent is no Router (CHE-12670). Nothing is a Router when routing is off.
+func (c RoutingAgentConfig) RouterAgentIDs(scope string) []string {
+	if c.AgentID == "" {
+		return nil
+	}
+	ids := []string{c.AgentID}
+	if c.FallbackAgentID != "" {
+		ids = append(ids, c.FallbackAgentID)
+	}
+	for key, raw := range c.Overrides {
+		if !c.overrideRoutes(key, scope) {
+			continue
+		}
+		ids = append(ids, raw)
+	}
+	return ids
+}
+
+// overrideRoutes reports whether the override under key makes its agent a
+// Router in the workflow with this scope: it is a bare status or this
+// workflow's own key, and the status it names is a routing step.
+func (c RoutingAgentConfig) overrideRoutes(key, scope string) bool {
+	workflow, status, scoped := strings.Cut(key, ":")
+	if !scoped {
+		status = key
+	} else if scope == "" || workflow != scope {
+		return false
+	}
+	return c.statusRoutes(status)
+}
+
+// RouterOverrideKey is the first override key (in key order) that makes the
+// agent matched by is a Router in the workflow with this scope, or "".
+func (c RoutingAgentConfig) RouterOverrideKey(scope string, is func(raw string) bool) string {
+	keys := make([]string, 0, len(c.Overrides))
+	for key := range c.Overrides {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	for _, key := range keys {
+		if c.overrideRoutes(key, scope) && is(c.Overrides[key]) {
+			return key
+		}
 	}
 	return ""
 }
@@ -112,6 +190,41 @@ func (c RoutingAgentConfig) FailoverFor(failed, workflowScope, status string) st
 	return c.FallbackAgentID
 }
 
+// IsRoutingTask reports whether agentID is the configured routing agent for
+// this issue's current workflow step. Stale, missing, or cross-workspace soft
+// references and malformed stored settings JSON degrade to unconfigured or
+// no-project rather than failing enqueue or claim, while real database errors
+// are returned.
+func IsRoutingTask(ctx context.Context, q *db.Queries, issue db.Issue, agentID pgtype.UUID) (bool, error) {
+	if !agentID.Valid {
+		return false, nil
+	}
+	ws, err := q.GetWorkspace(ctx, issue.WorkspaceID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return false, fmt.Errorf("load routing workspace settings: %w", err)
+	}
+	var settings map[string]any
+	if len(ws.Settings) > 0 {
+		_ = json.Unmarshal(ws.Settings, &settings)
+	}
+	cfg := RoutingAgentFromSettings(settings)
+	if cfg.AgentID == "" {
+		return false, nil
+	}
+	var project db.Project
+	if issue.ProjectID.Valid {
+		project, err = q.GetProjectInWorkspace(ctx, db.GetProjectInWorkspaceParams{ID: issue.ProjectID, WorkspaceID: issue.WorkspaceID})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return false, fmt.Errorf("load routing project: %w", err)
+		}
+	}
+	primary := cfg.AgentFor(WorkflowScope(ctx, q, issue.WorkflowID, project), issue.Status)
+	return primary == util.UUIDToString(agentID) || (primary != "" && cfg.FallbackAgentID == util.UUIDToString(agentID)), nil
+}
+
 // providerFailureReasons are the failures a different agent can outlast: the
 // run died on its provider, not on the work.
 var providerFailureReasons = map[string]bool{
@@ -120,6 +233,7 @@ var providerFailureReasons = map[string]bool{
 	string(taskfailure.ReasonAgentProviderServerError):         true,
 	string(taskfailure.ReasonAgentProviderQuotaLimit):          true,
 	string(taskfailure.ReasonAgentProviderAuthOrAccess):        true,
+	string(taskfailure.ReasonAgentProviderPolicyRefusal):       true,
 }
 
 // failOverRoutingTask hands a routing step to the fallback agent after its
@@ -147,6 +261,11 @@ func (s *TaskService) failOverRoutingTask(ctx context.Context, failed db.AgentTa
 	fallbackID := RoutingAgentFromSettings(settings).FailoverFor(util.UUIDToString(failed.AgentID), WorkflowScope(ctx, s.Queries, issue.WorkflowID, project), issue.Status)
 	fallback, err := util.ParseUUID(fallbackID)
 	if err != nil {
+		return false
+	}
+	if s.refusalOnSameProvider(ctx, failed, failureReason, issue.WorkspaceID, fallbackID) {
+		slog.Warn("routing failover: the fallback runs on the refused provider; the issue keeps its assignee",
+			"issue_id", util.UUIDToString(issue.ID), "fallback_agent_id", fallbackID)
 		return false
 	}
 	// The generic rule (CHE-4117): a configured fallback means the failed run held

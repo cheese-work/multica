@@ -16,7 +16,9 @@ import (
 	"github.com/multica-ai/multica/server/internal/daemon/execenv"
 )
 
-const managedCodexArtifactPaths = "codex-home/.sandbox-bin,codex-home/.tmp/marketplaces,codex-home/.tmp/plugins,codex-home/cache/remote_plugin_catalog"
+// managedCodexArtifactPaths is the sorted exact managed set: the Codex caches
+// plus the sandbox per-run HOME caches (CHE-12901 PR 1).
+const managedCodexArtifactPaths = "codex-home/.sandbox-bin,codex-home/.tmp/marketplaces,codex-home/.tmp/plugins,codex-home/cache/remote_plugin_catalog,home/.cache,home/.cargo/registry,home/.gradle/caches,home/.local/share/pnpm/store,home/.m2/repository,home/.npm/_cacache,home/go"
 
 func writeFile(t *testing.T, path string, size int) {
 	t.Helper()
@@ -823,5 +825,34 @@ func TestScanDiskUsage_SkipsDaemonInternalDotDirs(t *testing.T) {
 	}
 	if report.TotalSizeBytes != 1000 {
 		t.Errorf("total_size_bytes = %d, want 1000 (skill cache excluded)", report.TotalSizeBytes)
+	}
+}
+
+func TestScanDiskUsageRootsCountsDeepNestedProfileOnlyOnce(t *testing.T) {
+	t.Parallel()
+	parent := t.TempDir()
+	child := filepath.Join(parent, "group", "subgroup", "nested")
+	for path, content := range map[string]string{
+		filepath.Join(parent, "ws1", "task1", "payload"): "parent",
+		filepath.Join(child, "ws2", "task2", "payload"):  "child",
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report, err := ScanDiskUsageRoots([]DiskUsageRoot{{Profile: "team", Root: parent}, {Profile: "team/group/subgroup/nested", Root: child}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.TotalTaskCount != 2 || report.TotalSizeBytes != 11 {
+		t.Fatalf("counted %d runs and %d bytes, want 2 runs and 11 bytes", report.TotalTaskCount, report.TotalSizeBytes)
+	}
+	for i, want := range []int64{6, 5} {
+		if root := report.Roots[i].Report; root.TotalTaskCount != 1 || root.TotalSizeBytes != want {
+			t.Errorf("root %d counted %d runs and %d bytes, want 1 run and %d bytes", i, root.TotalTaskCount, root.TotalSizeBytes, want)
+		}
 	}
 }

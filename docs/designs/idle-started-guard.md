@@ -39,7 +39,11 @@ is watched, and none of these continue it:
 - an enabled wakeup that will fire: `at`, `every`, `cron`, an agent-filtered or
   non-comment event, a `children_done`, `pull_request`, `github_run` or
   `other_issue` condition, or a `pr_*` system rule with an open or draft PR;
-- an open child issue that is not in a done or closed category;
+- an open child issue that is not in a done or closed category **and** has a
+  continuation of its own: an active task, a firing wakeup (same predicate as
+  above), an open or draft PR with `PENDING` checks, or an open decision request
+  under 72 h old with no park record. A `blocked` or `backlog` child with none of
+  these does not keep its parent quiet (CHE-12237);
 - an open or draft linked PR whose checks are `PENDING`.
 
 An issue that already carries an `idle_guard` receipt is skipped by the main
@@ -79,10 +83,10 @@ flowchart TD
    `need_decision` if the workflow lists it. If it does not, the guard moves
    nothing, writes nothing and ends an older refused receipt.
 2. Human-wait evidence: an enabled member-filtered event wakeup, a newest
-   comment from an agent that mentions a member, Readiness `gated-human`, or a
-   workflow step handled by a person. The target is `blocked`, never
-   `need_decision`: no person was asked a question. `blocked_reason` is
-   `idle-human-wait: <wait>` and the guard comment names the wait.
+   comment from an agent that mentions a member, or a workflow step handled by
+   a person. The target is `blocked`, never `need_decision`: no person was
+   asked a question. `blocked_reason` is `idle-human-wait: <wait>` and the
+   guard comment names the wait.
 3. Otherwise nothing is left to continue the issue. The target is `blocked`
    and `blocked_reason` is `idle-no-continuation`.
 

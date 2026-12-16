@@ -2,6 +2,9 @@ package daemon
 
 import (
 	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -27,4 +30,42 @@ func writeTestExecutable(tb testing.TB, path string, content []byte) {
 	if err := f.Close(); err != nil {
 		tb.Fatalf("write test executable %s: close: %v", path, err)
 	}
+}
+
+// initLocalBareRepo creates a local bare git repository with one commit on
+// main and returns its path and HEAD commit SHA.
+func initLocalBareRepo(t *testing.T, realGit string) (bareDir, baseCommit string) {
+	t.Helper()
+	root := t.TempDir()
+	bareDir = filepath.Join(root, "origin.git")
+	work := filepath.Join(root, "seed")
+	run := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command(realGit, args...)
+		cmd.Dir = dir
+		cmd.Env = []string{
+			"PATH=" + filepath.Dir(realGit) + ":/usr/bin:/bin",
+			"HOME=" + root,
+			"GIT_AUTHOR_NAME=test",
+			"GIT_AUTHOR_EMAIL=test@example.test",
+			"GIT_COMMITTER_NAME=test",
+			"GIT_COMMITTER_EMAIL=test@example.test",
+			"GIT_TERMINAL_PROMPT=0",
+		}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	run(root, "init", "--bare", "-b", "main", bareDir)
+	run(root, "init", "-b", "main", work)
+	if err := os.WriteFile(filepath.Join(work, "README.md"), []byte("seed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(work, "add", "README.md")
+	run(work, "commit", "-m", "initial")
+	baseCommit = run(work, "rev-parse", "HEAD")
+	run(work, "push", bareDir, "main")
+	return bareDir, baseCommit
 }

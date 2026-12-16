@@ -4,11 +4,34 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 )
+
+// defaultUpdateDrainTimeout bounds how long a held update stops new claims
+// (CHE-12869). A task that never finishes cannot wedge the machine's claims
+// past it; the update stays held and installs whenever the daemon next idles.
+const defaultUpdateDrainTimeout = time.Hour
+
+// minUpdateDrainOfferGrace is the floor of how long a held update may go
+// without being re-offered before it stops holding claims.
+const minUpdateDrainOfferGrace = time.Minute
+
+// updateDrain records that a held update is draining the daemon: while it is
+// active no new task is claimed, so in-flight work can reach zero. It is
+// immutable; a re-offer swaps in a copy with a fresh lastOffer.
+type updateDrain struct {
+	id        string
+	startedAt time.Time
+	lastOffer time.Time
+}
 
 // queuedServerUpdate is a deferrable update from the Runtimes page that
 // arrived while agent work was running. The daemon holds it — without pausing
 // claims — and starts it the moment its last task finishes.
+//
+// While held it drains: updateDrainActive stops new claims (CHE-12869) until
+// the update installs, is withdrawn, stops being re-offered, or the drain
+// timeout expires. Without that a busy daemon refills itself forever.
 //
 // The daemon holds at most one, and refuses a different update while holding
 // or installing one. One daemon is one machine, so this is what keeps a
@@ -37,6 +60,9 @@ func (d *Daemon) handleQueuedUpdate(ctx context.Context, runtimeID string, updat
 	defer d.queuedUpdateMu.Unlock()
 
 	held := d.queuedUpdate
+	if held != nil && !held.installing && held.id == update.ID {
+		d.refreshUpdateDrain(held.id)
+	}
 	if held != nil && held.installing {
 		// A re-offer of the installing update is ignored, not refused.
 		if held.id != update.ID {
@@ -57,7 +83,8 @@ func (d *Daemon) handleQueuedUpdate(ctx context.Context, runtimeID string, updat
 			})
 			return
 		}
-		d.queuedUpdate, held = nil, nil
+		d.dropQueuedUpdateLocked()
+		held = nil
 	}
 	if held == nil {
 		if d.updating.Load() {
@@ -73,6 +100,7 @@ func (d *Daemon) handleQueuedUpdate(ctx context.Context, runtimeID string, updat
 			targetVersion: update.TargetVersion,
 			reportedTasks: -1,
 		}
+		d.startUpdateDrain(update.ID)
 	}
 	d.tryQueuedUpdateLocked(ctx)
 }
@@ -107,7 +135,7 @@ func (d *Daemon) tryQueuedUpdateLocked(ctx context.Context) {
 			case err == nil:
 				held.reportedTasks = active
 			case isUpdateWithdrawn(err):
-				d.queuedUpdate = nil
+				d.dropQueuedUpdateLocked()
 			}
 		}
 		return
@@ -120,21 +148,88 @@ func (d *Daemon) tryQueuedUpdateLocked(ctx context.Context) {
 		d.updating.Store(false)
 		if isUpdateWithdrawn(err) {
 			d.logger.Info("queued update dropped: cancelled or expired", "runtime_id", held.runtimeID, "update_id", held.id)
-			d.queuedUpdate = nil
+			d.dropQueuedUpdateLocked()
 		}
 		return
 	}
 	held.installing = true
+	// The claim barrier now owns the pause; the drain is done.
+	d.updateDrain.Store(nil)
 	d.logger.Info("CLI update requested", "runtime_id", held.runtimeID, "update_id", held.id, "target_version", held.targetVersion)
 	go func() {
 		d.runAcquiredServerUpdate(ctx, held.runtimeID, held.id, held.targetVersion)
 		// Reached on failure; a successful install restarts the daemon.
 		d.queuedUpdateMu.Lock()
 		if d.queuedUpdate == held {
-			d.queuedUpdate = nil
+			d.dropQueuedUpdateLocked()
 		}
 		d.queuedUpdateMu.Unlock()
 	}()
+}
+
+// dropQueuedUpdateLocked forgets the held update and releases its drain.
+// Callers hold queuedUpdateMu.
+func (d *Daemon) dropQueuedUpdateLocked() {
+	d.queuedUpdate = nil
+	d.updateDrain.Store(nil)
+}
+
+func (d *Daemon) updateNow() time.Time {
+	if d.updateClock != nil {
+		return d.updateClock()
+	}
+	return time.Now()
+}
+
+// updateDrainTimeout returns the drain bound: zero selects the default and a
+// negative value disables draining.
+func (d *Daemon) updateDrainTimeout() time.Duration {
+	if d.cfg.UpdateDrainTimeout == 0 {
+		return defaultUpdateDrainTimeout
+	}
+	return d.cfg.UpdateDrainTimeout
+}
+
+// updateDrainOfferGrace is how long a held update may go un-offered. The
+// server re-offers a waiting update on every heartbeat, so silence means it
+// was cancelled or expired and the daemon would otherwise only learn at its
+// next report.
+func (d *Daemon) updateDrainOfferGrace() time.Duration {
+	grace := 4 * d.cfg.HeartbeatInterval
+	if grace < minUpdateDrainOfferGrace {
+		grace = minUpdateDrainOfferGrace
+	}
+	return grace
+}
+
+func (d *Daemon) startUpdateDrain(id string) {
+	now := d.updateNow()
+	d.updateDrain.Store(&updateDrain{id: id, startedAt: now, lastOffer: now})
+}
+
+// refreshUpdateDrain records a re-offer without restarting the drain window,
+// so an expired drain is not re-armed by the next heartbeat.
+func (d *Daemon) refreshUpdateDrain(id string) {
+	cur := d.updateDrain.Load()
+	if cur == nil || cur.id != id {
+		return
+	}
+	d.updateDrain.Store(&updateDrain{id: cur.id, startedAt: cur.startedAt, lastOffer: d.updateNow()})
+}
+
+// updateDrainActive reports whether a held update is draining the daemon, so
+// new claims must wait. It is lock-free: tryEnterClaim calls it under claimMu.
+func (d *Daemon) updateDrainActive() bool {
+	cur := d.updateDrain.Load()
+	if cur == nil {
+		return false
+	}
+	timeout := d.updateDrainTimeout()
+	if timeout < 0 {
+		return false
+	}
+	now := d.updateNow()
+	return now.Sub(cur.startedAt) < timeout && now.Sub(cur.lastOffer) <= d.updateDrainOfferGrace()
 }
 
 func (d *Daemon) reportQueuedUpdateWaiting(ctx context.Context, held *queuedServerUpdate) error {

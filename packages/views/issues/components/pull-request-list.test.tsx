@@ -146,6 +146,56 @@ describe("PullRequestList sidebar rows", () => {
     expect(screen.getByText("backend")).toBeInTheDocument();
   });
 
+  it("shows the conflict row above the failed checks when only the legacy state says dirty", async () => {
+    mockPRs = [
+      makePR({
+        checks_rollup: "failure",
+        checks_total: 58,
+        checks_failed: 7,
+        failed_check_names: ["backend"],
+        mergeable: null,
+        merge_state_status: null,
+        mergeable_state: "dirty",
+      }),
+    ];
+    renderList();
+    await waitForRender();
+    expect(verdict()).toHaveTextContent("7/58 failed");
+    const items = screen.getAllByRole("listitem").map((li) => li.textContent);
+    expect(items.slice(0, 2)).toEqual(["Has merge conflicts", "backend"]);
+  });
+
+  it("lists a check name that two workflows both fail only once", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    mockPRs = [
+      makePR({
+        checks_rollup: "failure",
+        checks_total: 58,
+        checks_failed: 2,
+        failed_check_names: ["guard-check / PR guard rules", "guard-check / PR guard rules"],
+      }),
+    ];
+    renderList();
+    await waitForRender();
+    expect(screen.getAllByText("guard-check / PR guard rules")).toHaveLength(1);
+    expect(errors.mock.calls.flat().join(" ")).not.toContain("same key");
+    errors.mockRestore();
+  });
+
+  it("does not call a PR green while GitHub says unstable beside passing stored checks", async () => {
+    mockPRs = [makePR({ checks_rollup: "success", checks_total: 57, mergeable: "mergeable", merge_state_status: "unstable" })];
+    renderList();
+    await waitForRender();
+    expect(screen.queryByTestId("pull-request-verdict")).not.toBeInTheDocument();
+  });
+
+  it("does not call a PR green while its merge verdict is cleared", async () => {
+    mockPRs = [makePR({ checks_rollup: "success", checks_total: 57, mergeable: null, merge_state_status: null })];
+    renderList();
+    await waitForRender();
+    expect(screen.queryByTestId("pull-request-verdict")).not.toBeInTheDocument();
+  });
+
   it("folds problems past three into a +N more line", async () => {
     mockPRs = [
       makePR({
@@ -168,7 +218,7 @@ describe("PullRequestList sidebar rows", () => {
     await waitForRender();
     expect(verdict()).toHaveTextContent("5/7");
     expect(verdict()).toHaveAttribute("title", "5/7 · 2 running");
-    expect(verdict().querySelector("svg")).toHaveClass("motion-safe:animate-spin");
+    expect(verdict().querySelector("[data-slot=spinner]")).toHaveClass("animate-spin");
   });
 
   it("stops the running spinner when the snapshot is stale", async () => {
@@ -185,7 +235,7 @@ describe("PullRequestList sidebar rows", () => {
     renderList();
     await waitForRender();
     expect(verdict()).toHaveTextContent("5/7");
-    expect(verdict().querySelector("svg")).not.toHaveClass("motion-safe:animate-spin");
+    expect(verdict().querySelector(".animate-spin")).toBeNull();
   });
 
   it("calls a PR ready only when the merge state is clean", async () => {
@@ -298,6 +348,7 @@ describe("PullRequestList sidebar rows", () => {
       makePR({
         checks_rollup: "success",
         checks_total: 3,
+        merge_state_status: "clean",
         additions: 10,
         snapshot_stale: true,
         snapshot_fetched_at: new Date(Date.now() - 2 * 3_600_000).toISOString(),
@@ -499,6 +550,17 @@ describe("PullRequestList auto-complete", () => {
     mockAutoComplete = decision("waiting", ["b"], { target_status: undefined });
     renderList();
     expect(await screen.findByTestId("pr-auto-complete-line")).toHaveTextContent("Moves to Done when #19 merges");
+  });
+
+  it("explains why a fully merged issue cannot move to its target", async () => {
+    mockPRs = [makePR({ id: "a", number: 12, state: "merged" })];
+    mockAutoComplete = decision("all_merged", ["a"], {
+      target_status: "merged",
+      blocked_reason: "no_edge_to_target",
+      blocked_message: "Every linked PR is merged, but the workflow has no edge into merged.",
+    });
+    renderList();
+    expect(await screen.findByTestId("pr-auto-complete-line")).toHaveTextContent("has no edge into merged");
   });
 
   it("says what merging a lone PR does on the PR's own row", async () => {

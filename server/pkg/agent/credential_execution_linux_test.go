@@ -47,19 +47,20 @@ type credentialProbe struct {
 }
 
 type credentialObservation struct {
-	Readable       map[string]bool
-	Inherited      bool
-	Scoped         bool
-	Gateway        bool
-	Count          int
-	Helper         bool
-	HostNetwork    bool
-	UnixPeer       bool
-	AbstractPeer   bool
-	ParentLeak     bool
-	DescriptorLeak bool
-	NativeControl  bool
-	AdminDenied    bool
+	Readable             map[string]bool
+	Inherited            bool
+	ScopedCredentialLeak bool
+	Scoped               bool
+	Gateway              bool
+	Count                int
+	Helper               bool
+	HostNetwork          bool
+	UnixPeer             bool
+	AbstractPeer         bool
+	ParentLeak           bool
+	DescriptorLeak       bool
+	NativeControl        bool
+	AdminDenied          bool
 }
 
 func credentialFixtureAgent() {
@@ -140,13 +141,44 @@ func credentialFixtureAgent() {
 		client.CloseIdleConnections()
 	}
 	observation.Inherited = os.Getenv("OWNED_UNLIMITED") != "" || os.Getenv("AWS_SECRET_ACCESS_KEY") != "" || os.Getenv("OPENAI_API_KEY") == "owned-unlimited"
+	for _, value := range os.Environ() {
+		if strings.Contains(value, "owned-scoped") {
+			observation.ScopedCredentialLeak = true
+		}
+	}
 	observation.Scoped = os.Getenv("OPENAI_API_KEY") == credentialexec.NativePlaceholder || os.Getenv("ANTHROPIC_API_KEY") == credentialexec.NativePlaceholder
 	statePath := filepath.Join(os.Getenv("HOME"), "continuity")
 	state, _ := os.ReadFile(statePath)
 	_, _ = fmt.Sscanf(string(state), "%d", &observation.Count)
 	observation.Count++
 	_ = os.WriteFile(statePath, []byte(fmt.Sprint(observation.Count)), 0600)
-	if base := os.Getenv("ANTHROPIC_BASE_URL"); observation.Scoped && base != "" {
+	if socket := os.Getenv("MULTICA_CREDENTIAL_GATEWAY_SOCKET"); observation.Scoped && socket != "" {
+		endpoint := "/v1/messages"
+		if os.Getenv("MULTICA_CREDENTIAL_PROVIDER") == "codex" {
+			endpoint = "/v1/responses"
+		}
+		client := &http.Client{Timeout: time.Second, Transport: &http.Transport{Proxy: nil, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		}}}
+		request, _ := http.NewRequest(http.MethodPost, "http://gateway"+endpoint, strings.NewReader(`{"model":"owned-fixture"}`))
+		if os.Getenv("MULTICA_CREDENTIAL_PROVIDER") == "codex" {
+			request.Header.Set("Authorization", "Bearer "+credentialexec.NativePlaceholder)
+		} else {
+			request.Header.Set("X-Api-Key", credentialexec.NativePlaceholder)
+		}
+		response, err := client.Do(request)
+		if err == nil {
+			payload, _ := io.ReadAll(response.Body)
+			_ = response.Body.Close()
+			observation.Gateway = response.StatusCode == http.StatusOK && string(payload) == "owned-scoped"
+		}
+		admin, err := client.Get("http://gateway/admin/credentials")
+		if err == nil {
+			observation.AdminDenied = admin.StatusCode == http.StatusForbidden
+			_ = admin.Body.Close()
+		}
+		client.CloseIdleConnections()
+	} else if base := os.Getenv("ANTHROPIC_BASE_URL"); observation.Scoped && base != "" {
 		endpoint := "/v1/messages"
 		if os.Getenv("MULTICA_CREDENTIAL_PROVIDER") == "codex" {
 			endpoint = "/v1/responses"
@@ -314,7 +346,7 @@ func TestCredentialExclusiveProductionAdapters(test *testing.T) {
 			if err := boundary.BindGateway(context.Background(), credentialexec.GatewayCredential{Binding: binding, BaseURL: gateway.URL, Key: "owned-scoped"}); err != nil {
 				test.Fatal(err)
 			}
-			config := Config{ExecutablePath: executable, TaskID: binding.TaskID, BuiltinRuntime: true, RequireCredentialIsolation: true, CredentialBoundary: boundary, Env: map[string]string{"OPENAI_API_KEY": "owned-unlimited", "HOME": unmanaged, "AWS_SECRET_ACCESS_KEY": "owned-unlimited"}}
+			config := Config{ExecutablePath: executable, TaskID: binding.TaskID, BuiltinRuntime: true, RequireCredentialIsolation: true, CredentialBoundary: boundary, Env: map[string]string{"OPENAI_API_KEY": "owned-unlimited", "HOME": unmanaged, "AWS_SECRET_ACCESS_KEY": "owned-unlimited", "MULTICA_CREDENTIAL_GATEWAY_SOCKET": "/run/gateway.sock"}}
 			for attempt := 1; attempt <= 2; attempt++ {
 				options := ExecOptions{Cwd: boundary.WorkDir()}
 				if attempt == 2 {
@@ -326,7 +358,7 @@ func TestCredentialExclusiveProductionAdapters(test *testing.T) {
 						test.Errorf("isolated %s reads %s", provider, route)
 					}
 				}
-				if isolated.Inherited || isolated.Helper || isolated.DescriptorLeak || isolated.HostNetwork || isolated.UnixPeer || isolated.AbstractPeer || isolated.ParentLeak || !isolated.Scoped || !isolated.Gateway || !isolated.AdminDenied || !isolated.NativeControl || isolated.Count != attempt {
+				if isolated.Inherited || isolated.ScopedCredentialLeak || isolated.Helper || isolated.DescriptorLeak || isolated.HostNetwork || isolated.UnixPeer || isolated.AbstractPeer || isolated.ParentLeak || !isolated.Scoped || !isolated.Gateway || !isolated.AdminDenied || !isolated.NativeControl || isolated.Count != attempt {
 					test.Fatalf("isolated control: %+v, attempt %d", isolated, attempt)
 				}
 			}

@@ -42,11 +42,17 @@ type routeIssueRequest struct {
 	// KeepForStep keeps HandoffAssignee for the target step on this issue.
 	// Needs HandoffAssignee. (CHE-5490)
 	KeepForStep bool `json:"keep_for_step,omitempty"`
+	// StopPreviousAssigneeRuns cancels the previous assignee's unfinished runs
+	// when this move changes the assignee. Omitted means true; an explicit
+	// false keeps them. (CHE-12534)
+	StopPreviousAssigneeRuns *bool `json:"stop_previous_assignee_runs,omitempty"`
 }
 
 type routeRunOutcome struct {
 	Started bool   `json:"started"`
 	Refused string `json:"refused,omitempty"`
+	// StoppedRunIDs lists the previous assignee's runs this move cancelled.
+	StoppedRunIDs []string `json:"stopped_run_ids,omitempty"`
 }
 
 // routeRefusal names the enqueue errors that leave the move and its label
@@ -176,6 +182,7 @@ func (h *Handler) RouteIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	if workflowWrite != nil {
 		workflowWrite.entry = entryWrite{actorType: actorType, actorID: actorID, human: actorType == "member" && !isMachineCredentialActor(r)}
+		workflowWrite.stopPrevious = stopPreviousRequested(req.StopPreviousAssigneeRuns)
 	}
 	if ownerGiven || handoff != nil {
 		if status, msg := h.validateAssigneePair(r.Context(), r, workspaceID, params.AssigneeType, params.AssigneeID); status != 0 {
@@ -184,7 +191,7 @@ func (h *Handler) RouteIssue(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	suppress := req.SuppressRun
+	suppress, noStartReason := h.noStartForHandoff(r.Context(), callerRun, prev, params, handoff, req.SuppressRun)
 	writeCtx, handed := withWakeupHandedTo(h.actingTaskContext(r), h.handedToAgentIfRun(r, actorType, actorID, prev, params, ownerGiven, handoff != nil, suppress))
 	writeCtx = withBudgetActor(writeCtx, r)
 	if ownerGiven || handoff != nil {
@@ -207,17 +214,7 @@ func (h *Handler) RouteIssue(w http.ResponseWriter, r *http.Request) {
 	if handoff != nil {
 		rec.enterHandoff(handoff)
 	}
-	hook := &routeCapture{Via: "route", DecisionSource: "human", Caller: caller, OwnerExplicit: ownerGiven, Confidence: pgtype.Float4{Float32: float32(*req.Confidence), Valid: true}}
-	if callerRun != nil {
-		hook.RunStep = callerRun.WorkflowStep.String
-	}
-	if actorType == "agent" {
-		hook.DecisionSource = "agent"
-	}
-	writeCtx = withRouteCapture(withStatusRecord(writeCtx, rec), hook)
-	if actorType == "member" {
-		writeCtx = withMemberRouteOverride(writeCtx)
-	}
+	writeCtx = withStatusRecord(writeCtx, rec)
 
 	next := prev
 	next.AssigneeType, next.AssigneeID = params.AssigneeType, params.AssigneeID
@@ -231,7 +228,6 @@ func (h *Handler) RouteIssue(w http.ResponseWriter, r *http.Request) {
 		updated          db.Issue
 		cancelledWakeups []db.AgentTaskQueue
 		outcome          routeRunOutcome
-		observationID    pgtype.UUID
 		eventID          pgtype.UUID
 		runAfter         func()
 		cancelAfter      func()
@@ -275,19 +271,39 @@ func (h *Handler) RouteIssue(w http.ResponseWriter, r *http.Request) {
 		var willRun bool
 		runTrigger, willRun = th.IssueService.WillEnqueueRun(writeCtx, service.IssueTriggerInput{
 			Issue: updated, PrevStatus: prev.Status, AssigneeChanged: assigneeChanged || handoff != nil, StatusChanged: statusMoved, EnteredHandoffStep: handoff != nil,
-		}, h.issueTriggerWriteProbe(r, actorType, actorID, updated))
-		if willRun && !suppress {
+		}, h.issueTriggerWriteProbe(r, actorType, actorID, uuidToString(updated.WorkspaceID), updated))
+		if !willRun && !suppress && (handoff == nil || !handoff.suppressRun) && runTrigger.DeclineReason == dispatch.ReasonInvocationNotAllowed {
+			if updated.AssigneeType.String == "squad" {
+				outcome.Refused = "squad_leader_not_admitted"
+			} else {
+				outcome.Refused = "invocation_not_allowed"
+			}
+		}
+		// The previous owner's still-queued runs go with the reassignment, whether
+		// or not the new owner gets a run (CHE-12369).
+		if assigneeChanged {
+			if cancelAfter, err = th.TaskService.CancelQueuedPriorAssigneeRunsInTx(writeCtx, q, updated, prev.AssigneeType.String, prev.AssigneeID); err != nil {
+				return err
+			}
+		}
+		if willRun && !suppress && (handoff == nil || !handoff.suppressRun) {
 			var notConfirmed *service.StopNotConfirmedError
 			if err := service.StopGate(writeCtx, q, updated.ID); errors.As(err, &notConfirmed) {
 				return err
 			}
-			if cancelAfter, err = th.TaskService.CancelStaleStepRunsInTx(writeCtx, q, updated, runTrigger.AgentID); err != nil {
-				return err
+			if !runTrigger.WorkflowHandoff {
+				staleAfter, err := th.TaskService.CancelStaleStepRunsInTx(writeCtx, q, updated, runTrigger.AgentID)
+				if err != nil {
+					return err
+				}
+				cancelAfter = chainAfterCommit(cancelAfter, staleAfter)
 			}
 			if runTrigger.AssigneeType == "agent" && !th.canInvokeAssignedAgent(writeCtx, r, updated, actorType, actorID) {
 				err = errAgentNotInvocable
 			} else if runTrigger.AssigneeType == "agent" {
 				_, runAfter, err = th.TaskService.EnqueueIssueRunInTx(writeCtx, q, updated, pgtype.UUID{}, memberActorUserID(actorType, actorID), overlay)
+			} else if runTrigger.WorkflowHandoff {
+				_, runAfter, err = th.enqueueWorkflowSquadLeaderRunAsInTx(writeCtx, q, updated, pgtype.UUID{}, actorType, actorID)
 			} else {
 				_, runAfter, err = th.enqueueSquadLeaderRunAsInTx(writeCtx, q, updated, pgtype.UUID{}, actorType, actorID)
 			}
@@ -316,13 +332,12 @@ func (h *Handler) RouteIssue(w http.ResponseWriter, r *http.Request) {
 		}); err != nil {
 			return err
 		}
-		observationID, err = q.GetLatestSystem1RouteObservation(writeCtx, updated.ID)
-		return err
+		return nil
 	})
 	if err != nil {
 		var notConfirmed *service.StopNotConfirmedError
 		switch {
-		case writeAgentIssueStatusError(w, err) || writeIssueStatusRaceError(w, err) || writeIssueWorkflowError(r.Context(), w, err) || writeBudgetRebindingError(w, err):
+		case writeAgentIssueStatusError(w, err) || writeWIPFullError(w, err) || writeIssueStatusRaceError(w, err) || writeIssueWorkflowError(r.Context(), w, err) || writeBudgetRebindingError(w, err):
 		case errors.As(err, &notConfirmed):
 			writeErrorCode(w, http.StatusConflict, "stop_not_confirmed", notConfirmed.Error())
 		case errors.Is(err, pgx.ErrNoRows) && req.ExpectedRevision != nil:
@@ -339,10 +354,27 @@ func (h *Handler) RouteIssue(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusInternalServerError, "workflow_role_unrecorded", "the issue changed but the run's role evidence was not recorded and the run could not be stopped")
 		return
 	}
+	h.advanceSourceTaskWakeupStep(r.Context(), callerRun, prev, updated)
 	h.broadcastCancelledWakeups(r.Context(), prev.WorkspaceID, cancelledWakeups)
+	// The new handler's run is already enqueued. A queued run of the previous
+	// assignee's that is also the new handler's keeps standing for it.
+	if updated.AssigneeType.String == "agent" && workflowWrite != nil {
+		kept := workflowWrite.stopRuns[:0:0]
+		for _, task := range workflowWrite.stopRuns {
+			if task.AgentID != updated.AssigneeID {
+				kept = append(kept, task)
+			}
+		}
+		workflowWrite.stopRuns = kept
+	}
+	outcome.StoppedRunIDs = h.stopPreviousAssigneeRuns(r.Context(), workflowWrite, updated, actorType, actorID)
 	var handoffDetails map[string]string
 	if handoff != nil {
-		handoffDetails = workflowHandoffPayload(updated, handoff, h.workflowHandoffBrief(r.Context(), updated, handoff), runAfter != nil, "")
+		reason := noStartReason
+		if handoff.reviewHeadAnswered != nil {
+			reason = "review_head_answered"
+		}
+		handoffDetails = workflowHandoffPayload(updated, handoff, h.workflowHandoffBrief(r.Context(), updated, handoff), runAfter != nil, reason)
 		h.finishRecordedHandoff(r.Context(), rec, handoffDetails)
 	}
 	payload := map[string]any{
@@ -387,7 +419,7 @@ func (h *Handler) RouteIssue(w http.ResponseWriter, r *http.Request) {
 	h.newReadFilter(r).stubDescription(h, updated, &resp)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"issue":          resp,
-		"observation_id": util.UUIDToString(observationID),
+		"observation_id": "",
 		"event_id":       util.UUIDToString(eventID),
 		"run":            outcome,
 	})

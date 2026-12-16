@@ -51,10 +51,15 @@ func RecordWorkflowRole(ctx context.Context, q *db.Queries, issue db.Issue, task
 			role = s.Handler.Type
 		}
 	}
-	details, _ := json.Marshal(map[string]string{
+	roleDetails := map[string]string{
 		"task_id": util.UUIDToString(task.ID), "agent_id": util.UUIDToString(task.AgentID),
 		"role": role, "workflow_id": workflowID, "workflow_version": version, "status": step,
-	})
+	}
+	// The task, the role row and the decision agree on one ID (CHE-11539).
+	if id := FailoverDecisionIDFromTaskContext(task.Context); id != "" {
+		roleDetails["dispatch_decision_id"] = id
+	}
+	details, _ := json.Marshal(roleDetails)
 	if _, err := q.CreateActivity(ctx, db.CreateActivityParams{
 		WorkspaceID: issue.WorkspaceID, IssueID: issue.ID,
 		ActorType: pgtype.Text{String: "agent", Valid: true}, ActorID: task.AgentID,
@@ -75,7 +80,11 @@ func recordEnqueuedRole(ctx context.Context, q *db.Queries, task db.AgentTaskQue
 	if err != nil {
 		return fmt.Errorf("workflow role: load issue: %w", err)
 	}
-	return RecordWorkflowRole(ctx, q, issue, task, task.WorkflowStep.String)
+	step := task.WorkflowStep.String
+	if step == "" {
+		step = issue.Status
+	}
+	return RecordWorkflowRole(ctx, q, issue, task, step)
 }
 
 // CopyWorkflowRoleToRetry gives a retry the role its parent worked in.
@@ -99,6 +108,9 @@ type IssueAuthor struct {
 	Model    string
 	// Lab is the caller's labOf(Provider, Model), or LabUnknown.
 	Lab string
+	// ActiveRound is true when the task ran at or after the newest candidate-round
+	// reset on the issue (CHE-11089).
+	ActiveRound bool
 }
 
 // IssueAuthors lists the agent tasks of an issue that count as authorship:
@@ -127,6 +139,7 @@ func IssueAuthors(ctx context.Context, q *db.Queries, issueID pgtype.UUID, labOf
 		out = append(out, IssueAuthor{
 			AgentID: util.UUIDToString(r.AgentID), TaskID: util.UUIDToString(r.TaskID),
 			Provider: r.Provider, Model: r.Model, Lab: lab,
+			ActiveRound: r.InActiveRound,
 		})
 	}
 	return out, nil

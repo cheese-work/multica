@@ -56,6 +56,7 @@ const (
 	ReasonQueued                = dispatch.ReasonQueued
 	ReasonCoalesced             = dispatch.ReasonCoalesced
 	ReasonDeferred              = dispatch.ReasonDeferred
+	ReasonRunSuppressed         = dispatch.ReasonRunSuppressed
 	ReasonSteered               = dispatch.ReasonSteered
 	ReasonInvocationNotAllowed  = dispatch.ReasonInvocationNotAllowed
 	ReasonTargetUnavailable     = dispatch.ReasonTargetUnavailable
@@ -75,6 +76,7 @@ const (
 	// Fork codes (kept from B; the fork-only callers still use them).
 	ReasonProjectInactive                     = dispatch.ReasonProjectInactive
 	ReasonIntakeHold                          = dispatch.ReasonIntakeHold
+	ReasonIssueHasBlockers                    = dispatch.ReasonIssueHasBlockers
 	ReasonAgentCommentImplicitRouteSuppressed = dispatch.ReasonAgentCommentImplicitRouteSuppressed
 	ReasonAgentCommentRequiresAgentMention    = dispatch.ReasonAgentCommentRequiresAgentMention
 	ReasonCommentTriggerRateLimited           = dispatch.ReasonCommentTriggerRateLimited
@@ -155,6 +157,8 @@ func dispatchBlockedFallbackMessage(code DispatchReasonCode) string {
 		return "the issue is in Triage and has no owner to run yet; accept it out of Triage first"
 	case ReasonIntakeHold:
 		return "the issue is held in backlog by the intake hold; a person moves it out of backlog to release it"
+	case ReasonIssueHasBlockers:
+		return "the issue is waiting for unfinished blockers; it runs again when they end"
 	case ReasonRunBudgetExhausted:
 		return "the issue used its workflow's run budget; move it on to give it a new one"
 	case ReasonStageQueueFull:

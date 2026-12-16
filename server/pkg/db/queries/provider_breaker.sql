@@ -11,6 +11,16 @@ WHERE a.workspace_id = @workspace_id
   AND COALESCE(t.completed_at, t.created_at) >= now() - make_interval(secs => @window_seconds::int)
 ORDER BY COALESCE(t.completed_at, t.created_at) DESC;
 
+-- name: ListRecentProviderCompletions :many
+-- Healthy outcomes for the breaker's failure-ratio rule (CHE-12420).
+SELECT a.model, t.completed_at::timestamptz AS completed_at
+FROM agent_task_queue t
+JOIN agent a ON a.id = t.agent_id
+WHERE a.workspace_id = @workspace_id
+  AND t.status = 'completed'
+  AND t.completed_at >= now() - make_interval(secs => @window_seconds::int)
+ORDER BY t.completed_at DESC;
+
 -- name: OpenProviderBreaker :execrows
 INSERT INTO provider_breaker (workspace_id, provider, state, opened_at, next_probe_at, cool_off_s, trip_evidence, last_5xx_at)
 VALUES (@workspace_id, @provider, 'open', now(), now() + make_interval(secs => @cool_off_seconds::int), @cool_off_seconds, @trip_evidence, now())
@@ -47,7 +57,7 @@ FROM provider_breaker pb WHERE pb.workspace_id = @workspace_id AND pb.provider =
 UPDATE provider_breaker
 SET state = 'half_open', canary_task_id = @task_id,
     next_probe_at = now() + make_interval(secs => @canary_deadline_seconds::int),
-    version = version + 1
+    last_probe_at = now(), probe_mode = 'canary', version = version + 1
 WHERE workspace_id = @workspace_id AND provider = @provider
   AND state IN ('open', 'half_open')
   AND (next_probe_at IS NULL OR next_probe_at <= now())
@@ -110,13 +120,14 @@ INSERT INTO provider_breaker_audit (workspace_id, provider, event, previous_stat
 VALUES (@workspace_id, @provider, @event, @previous_state, @new_state, @actor_id, @task_id);
 
 -- name: ListProviderHeldGroups :many
--- Groups with held rows, plus draining breakers: a drain with no rows left must
--- still be visited so it can close.
+-- Groups with held rows, plus draining breakers (a drain with no rows left must
+-- still be visited so it can close) and open or half_open breakers (the
+-- lightweight recovery probe runs even when only queued, not deferred, tasks wait).
 SELECT a.workspace_id, (t.context->'provider_hold'->>'provider')::text AS provider
 FROM agent_task_queue t JOIN agent a ON a.id = t.agent_id
 WHERE t.status = 'deferred' AND t.issue_id IS NOT NULL AND t.context ? 'provider_hold'
 UNION
-SELECT workspace_id, provider FROM provider_breaker WHERE state = 'draining';
+SELECT workspace_id, provider FROM provider_breaker WHERE state IN ('draining', 'open', 'half_open');
 
 -- name: ListProviderHeldRows :many
 -- Oldest first. failed_at is the completion of the task this row retries; NULL
@@ -166,7 +177,7 @@ RETURNING t.*;
 -- to the released row. next_probe_at = now() keeps the claim gate open for it.
 UPDATE provider_breaker
 SET state = 'half_open', canary_task_id = @task_id, opened_at = COALESCE(opened_at, now()),
-    next_probe_at = now(), version = version + 1
+    next_probe_at = now(), last_probe_at = now(), probe_mode = 'canary', version = version + 1
 WHERE workspace_id = @workspace_id AND provider = @provider
   AND state IN ('open', 'half_open') AND version = @expected_version;
 
@@ -180,6 +191,20 @@ SET canary_task_id = sqlc.narg('canary_task_id'), canary_cool_off_s = @canary_co
 WHERE workspace_id = @workspace_id AND provider = @provider
   AND state = 'closed' AND version = @expected_version;
 
+-- name: EnsureUnresolvedProviderRelease :exec
+INSERT INTO unresolved_provider_release (workspace_id) VALUES (@workspace_id)
+ON CONFLICT (workspace_id) DO NOTHING;
+
+-- name: GetUnresolvedProviderRelease :one
+SELECT * FROM unresolved_provider_release WHERE workspace_id = @workspace_id;
+
+-- name: SaveUnresolvedProviderRelease :execrows
+UPDATE unresolved_provider_release
+SET canary_task_id = sqlc.narg('canary_task_id'), canary_cool_off_s = @canary_cool_off_s,
+    next_canary_at = sqlc.narg('next_canary_at'), canary_starts = @canary_starts::timestamptz[],
+    last_release_at = sqlc.narg('last_release_at'), version = version + 1
+WHERE workspace_id = @workspace_id AND version = @expected_version;
+
 -- name: MarkProviderReleaseTick :execrows
 -- Draining: records the stagger clock only.
 UPDATE provider_breaker SET last_release_at = @now::timestamptz, version = version + 1
@@ -192,3 +217,51 @@ SET state = 'closed', drain_cutoff_at = NULL, canary_task_id = NULL, next_canary
     canary_cool_off_s = @default_cool_off_seconds, version = version + 1
 WHERE workspace_id = @workspace_id AND provider = @provider
   AND state = 'draining' AND version = @expected_version;
+
+-- name: ReleaseProviderBreakerCanaryByTasks :execrows
+-- Clears a half_open canary when its task settles via cancellation or non-5xx
+-- failure so next_probe_at does not remain locked for the 30m canary deadline.
+UPDATE provider_breaker
+SET canary_task_id = NULL,
+    next_probe_at = now(),
+    version = version + 1
+WHERE state = 'half_open'
+  AND canary_task_id = ANY(@task_ids::uuid[]);
+
+-- name: BeginProviderBreakerLightProbe :execrows
+-- A due open (or half_open without a verdict) breaker goes half_open with no
+-- canary task while the bounded lightweight probe runs (CHE-12421).
+-- next_probe_at moves ahead so no claim treats the breaker as due meanwhile.
+UPDATE provider_breaker
+SET state = 'half_open', canary_task_id = NULL, opened_at = COALESCE(opened_at, now()),
+    next_probe_at = now() + make_interval(secs => @probe_deadline_seconds::int),
+    last_probe_at = now(), probe_mode = 'probe', version = version + 1
+WHERE workspace_id = @workspace_id AND provider = @provider
+  AND state IN ('open', 'half_open') AND version = @expected_version;
+
+-- name: CloseProviderBreakerOnLightProbe :execrows
+-- A healthy probe starts the drain when provider-held rows wait, else closes
+-- the breaker; the same exit as CloseProviderBreakerOnCanary.
+UPDATE provider_breaker
+SET state = CASE WHEN EXISTS (
+        SELECT 1 FROM agent_task_queue h JOIN agent a ON a.id = h.agent_id
+        WHERE a.workspace_id = provider_breaker.workspace_id AND h.status = 'deferred'
+          AND h.context->'provider_hold'->>'provider' = provider_breaker.provider
+    ) THEN 'draining' ELSE 'closed' END,
+    drain_cutoff_at = now(), canary_task_id = NULL, opened_at = NULL, next_probe_at = NULL,
+    cool_off_s = @default_cool_off_seconds, canary_cool_off_s = @default_cool_off_seconds,
+    next_canary_at = NULL, last_success_at = now(), last_probe_at = now(), probe_mode = 'probe',
+    version = version + 1
+WHERE provider_breaker.workspace_id = @workspace_id AND provider_breaker.provider = @provider
+  AND provider_breaker.state = 'half_open' AND provider_breaker.canary_task_id IS NULL
+  AND provider_breaker.version = @expected_version;
+
+-- name: ReopenProviderBreakerOnLightProbe :execrows
+-- A failed probe reopens the breaker with the doubled cool-off.
+UPDATE provider_breaker
+SET state = 'open', canary_task_id = NULL, opened_at = now(),
+    cool_off_s = LEAST(cool_off_s * 2, @max_cool_off_seconds::int),
+    next_probe_at = now() + make_interval(secs => LEAST(cool_off_s * 2, @max_cool_off_seconds::int)),
+    last_probe_at = now(), probe_mode = 'probe', version = version + 1
+WHERE workspace_id = @workspace_id AND provider = @provider
+  AND state = 'half_open' AND canary_task_id IS NULL AND version = @expected_version;

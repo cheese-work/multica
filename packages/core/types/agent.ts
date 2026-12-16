@@ -7,6 +7,13 @@ export type AgentRuntimeMode = "local" | "cloud";
 
 export type AgentVisibility = "workspace" | "private";
 
+/**
+ * Who can read the inputs and outputs of an agent's tool calls in its run
+ * logs: everyone who can see the run, or only the agent's owner and workspace
+ * owners/admins.
+ */
+export type AgentToolDetailsVisibility = "everyone" | "restricted";
+
 // Agent invocation permissions (MUL-3963)
 //
 // `permission_mode` + `invocation_targets` are the AUTHORITATIVE gate for who
@@ -442,6 +449,16 @@ export interface TaskPresetRun {
   applied: (TaskPresetSettings & { reported_at: string }) | null;
 }
 
+/** Flat "who ran this" record on a run (CHE-12126); null fields = unrecorded (older runs). */
+export interface TaskProvenance {
+  runtime_name: string | null;
+  host_name: string | null;
+  model: string | null;
+  preset_name: string;
+  thinking_level: string | null;
+  context_cap: string | null;
+}
+
 /** One part of a run's first prompt, as the daemon accounted it (est. tokens = (bytes+3)/4). */
 export interface TaskInitContextPart {
   part: "instructions" | "tools" | "skills" | "memory" | "project" | "task" | "seed";
@@ -487,6 +504,9 @@ export interface AgentTask {
   dispatched_at: string | null;
   started_at: string | null;
   completed_at: string | null;
+  /** Set once an admin has cleared this run's log; absent otherwise. */
+  transcript_purged_at?: string | null;
+  transcript_purged_by?: string;
   result: unknown;
   error: string | null;
   // Empty string when the task is not in a failed state (the backend uses
@@ -501,6 +521,10 @@ export interface AgentTask {
   failure_reason?: TaskFailureReason | (string & {}) | "";
   /** The input comment was edited or deleted, invalidating this run. */
   cancelled_by_comment_change?: boolean;
+  /** Non-empty when this queued run was cancelled because it was switched to another agent. */
+  reassigned_to_task_id?: string;
+  /** Target agent ID when this queued run was switched to another agent. */
+  reassigned_to_agent_id?: string;
   /** Present on cancellations recorded by a backend with actor provenance. */
   cancelled_by?: TaskCancellationActor;
   created_at: string;
@@ -623,6 +647,8 @@ export interface AgentTask {
   usage?: TaskUsage[];
   /** Present only when the claim recorded a preset selection. */
   preset_run?: TaskPresetRun;
+  /** Present on run-history reads; absent on older backends. */
+  provenance?: TaskProvenance;
 }
 
 /**
@@ -696,10 +722,24 @@ export interface ContextReceipt {
   sources: ContextReceiptSource[];
 }
 
+/** What clearing a run's log leaves on the run. */
+export interface TaskTranscriptPurge {
+  transcript_purged_at: string | null;
+  transcript_purged_by: string;
+  messages_deleted: number;
+}
+
 export interface TaskContextReceiptResponse {
   /** Null when the run has none: an older daemon, or a run that never launched. */
   receipt: ContextReceipt | null;
   recorded_at?: string;
+}
+
+export interface ReassignTaskResponse {
+  cancelled_task: AgentTask;
+  task: AgentTask;
+  coalesced: boolean;
+  assignee_updated: boolean;
 }
 
 /**
@@ -719,9 +759,21 @@ export interface AgentBackgroundUse {
   job: "dm_title" | "quick_actions" | "compact" | "routing";
 }
 
+/**
+ * An owner's WIP slots in use against the workspace limit (CHE-13096), set on
+ * the agent list and the single-agent read. `limit` 0 means the cap is off.
+ */
+export interface AgentWip {
+  count: number;
+  limit: number;
+  enabled: boolean;
+}
+
 export interface Agent {
   id: string;
   workspace_id: string;
+  /** Owner WIP count and limit; absent on responses that did not load it. */
+  wip?: AgentWip;
   /** Present on a single-agent GET only; omitted when the agent serves no job. */
   background_use?: AgentBackgroundUse[];
   /** Set while an owner/admin has paused claims for this agent (CHE-5066). */
@@ -758,6 +810,12 @@ export interface Agent {
   runtime_mode: AgentRuntimeMode;
   runtime_config: Record<string, unknown>;
   custom_args: string[];
+  /**
+   * True when the server replaced credential values in `custom_args` with
+   * "****" because the caller lacks permission to see secrets. Sending the
+   * list back unchanged keeps the stored values.
+   */
+  custom_args_redacted?: boolean;
   /**
    * Coarse metadata signalling whether the agent has any custom env
    * vars configured, without exposing the keys or values. Reads of
@@ -816,6 +874,12 @@ export interface Agent {
    * field; treat `undefined` as false.
    */
   composio_toolkit_allowlist_redacted?: boolean;
+  /**
+   * Who can read the inputs and outputs of the agent's tool calls in its run
+   * logs. Older backends omit it; anything but "restricted" means everyone
+   * who can see the run.
+   */
+  tool_details_visibility?: AgentToolDetailsVisibility;
   visibility: AgentVisibility;
   /**
    * Authoritative invocation permission mode (MUL-3963). The `visibility`
@@ -1001,6 +1065,8 @@ export interface UpdateAgentRequest {
   name?: string;
   description?: string;
   instructions?: string;
+  /** Agent owner or workspace owner/admin only. See `Agent.tool_details_visibility`. */
+  tool_details_visibility?: AgentToolDetailsVisibility;
   conversation_starters?: AgentConversationStarter[];
   avatar_url?: string;
   runtime_id?: string;
@@ -1087,6 +1153,42 @@ export interface AgentEnvResponse {
  */
 export interface UpdateAgentEnvRequest {
   custom_env: Record<string, string>;
+}
+
+/**
+ * Body for `POST /api/agents/env/batch`: set or remove the same keys on many
+ * agents at once. A merge — keys not named here are left alone. With
+ * `dry_run` the server only reports what it would do.
+ */
+export interface BatchUpdateAgentEnvRequest {
+  agent_ids: string[];
+  set?: Record<string, string>;
+  unset?: string[];
+  dry_run?: boolean;
+}
+
+export type BatchAgentEnvStatus = "updated" | "unchanged" | "skipped" | "failed";
+
+/**
+ * What a batch env request does to one agent, by key name only — values are
+ * never returned. A key the agent already has is `overwritten` whether or
+ * not the new value matches.
+ */
+export interface BatchAgentEnvResult {
+  agent_id: string;
+  status: BatchAgentEnvStatus;
+  /** Set on `skipped` / `failed`: not_found, forbidden, unsupported_runtime, error. */
+  reason?: string;
+  added: string[];
+  overwritten: string[];
+  removed: string[];
+}
+
+export interface BatchUpdateAgentEnvResponse {
+  dry_run: boolean;
+  results: BatchAgentEnvResult[];
+  /** The response could not be read, so which agents changed is unknown. */
+  unconfirmed?: boolean;
 }
 
 // Skills

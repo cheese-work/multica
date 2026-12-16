@@ -6,7 +6,10 @@ package main
 // not list it.
 func init() {
 	for route, reason := range map[string]string{
-		"POST /api/workspaces/{id}/browser-leases/revoke-all": "ends every lease of the workspace; each lease ends in the Revoker, which writes one browser.lease.revoke row per lease in the same transaction (CHE-4744)",
+		"POST /api/workspaces/{id}/browser-leases/revoke-all":              "ends every lease of the workspace; each lease ends in the Revoker, which writes one browser.lease.revoke row per lease in the same transaction (CHE-4744)",
+		"POST /api/workspaces/{id}/browser-login-leases":                   "mints or queues a class H login lease; BrowserLeases.Audit writes browser.lease.start in the lease transaction (CHE-4744), not in the handler body",
+		"POST /api/workspaces/{id}/browser-login-leases/{leaseId}/renew":   "renews a class H login lease; BrowserLeases.Audit writes browser.lease.end if closed in the lease transaction (CHE-4744), not in the handler body",
+		"POST /api/workspaces/{id}/browser-login-leases/{leaseId}/release": "releases a class H login lease via Revoker.Audit (browser.lease.revoke) in the lease transaction (CHE-4744), not in the handler body",
 	} {
 		auditExemptRoutes[route] = reason
 		delete(auditPendingL5b, route)

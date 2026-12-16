@@ -34,6 +34,9 @@ func newDeferredSwitchFixture(t *testing.T) deferredSwitchFixture {
 	handler := seededReadyAgentID(t)
 	from := createTestWorkflow(t, "Switch from "+workflowTestSuffix(), "in_progress")
 	to := createTestWorkflow(t, "Switch to "+workflowTestSuffix(), "in_progress")
+	// These tests exercise a budget-neutral switch. A later window is a budget
+	// widening even when both workflows have the same cap.
+	dbfx.Exec(t, `UPDATE issue_workflow SET run_budget_since = (SELECT run_budget_since FROM issue_workflow WHERE id = $1) WHERE id = $2`, from.ID, to.ID)
 	setWorkflowHandoff(t, to.ID, "in_progress", handToAgent(handler, "Implement it.")).Want(http.StatusOK)
 	issueID := dbfx.Issue(t, "deferred switch", testutil.Cols{"status": "in_progress"})
 	setIssueOverride(t, issueID, from.ID)
@@ -81,6 +84,20 @@ func (f deferredSwitchFixture) wantFollows(t *testing.T, workflowID string) {
 	t.Helper()
 	if got := issueOverride(t, f.issueID); got != workflowID {
 		t.Fatalf("issue follows workflow %q, want %q", got, workflowID)
+	}
+}
+
+func TestDeferredSwitchCannotWidenRunBudget(t *testing.T) {
+	f := newDeferredSwitchFixture(t)
+	dbfx.Exec(t, `UPDATE issue_workflow SET max_runs_per_issue = CASE WHEN id = $1 THEN 2 ELSE 50 END, run_budget_since = now() - interval '1 hour' WHERE id IN ($1, $2)`, f.from, f.to)
+	f.pend(t, f.to)
+	f.apply(t)
+	f.wantFollows(t, f.from)
+	if n := f.tasksIn(t, "queued"); n != 0 {
+		t.Fatalf("widening switch queued %d runs, want none", n)
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM comment WHERE issue_id = $1 AND content LIKE '%budget%'`, f.issueID); n != 1 {
+		t.Fatalf("budget refusal comments = %d, want 1", n)
 	}
 }
 

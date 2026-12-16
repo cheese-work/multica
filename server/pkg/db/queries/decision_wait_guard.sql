@@ -1,25 +1,16 @@
 -- name: ListDecisionWaitGuardIssues :many
 -- Include existing episodes so a resolved wait is cleared even after assignment
--- or status changes. Property identifiers are resolved from each workspace.
+-- or status changes.
 SELECT i.* FROM issue i
 WHERE i.metadata ?| ARRAY['decision_wait_started_at', 'decision_wait_alert_id',
                           'decision_wait_missing_request', 'decision_wait_route_error']
    OR EXISTS (SELECT 1 FROM issue_decision_park dp WHERE dp.issue_id = i.id)
-   OR (i.status NOT IN ('in_review', 'done', 'cancelled')
+   OR (i.status = 'need_decision'
        AND NOT EXISTS (
          SELECT 1 FROM issue_status s
          WHERE s.workspace_id = i.workspace_id AND s.key = i.status
            AND s.category IN ('done', 'closed')
-       )
-       AND (i.status = 'need_decision' OR EXISTS (
-    SELECT 1 FROM issue_property p
-    WHERE p.workspace_id = i.workspace_id AND lower(p.name) = 'readiness'
-      AND p.archived_at IS NULL
-      AND (i.properties ->> p.id::text = 'gated-human' OR EXISTS (
-        SELECT 1 FROM jsonb_array_elements(p.config->'options') option
-        WHERE option->>'name' = 'gated-human' AND i.properties ->> p.id::text = option->>'id'
-      ))
-)));
+       ));
 
 -- name: GetDecisionWaitGuardSquad :one
 -- A current squad assignment wins. Member assignment preserves the latest
@@ -75,3 +66,8 @@ WITH candidate AS (
       SELECT 1 FROM squad_member sm WHERE sm.squad_id = s.id AND sm.member_type = 'agent' AND sm.member_id = i.assignee_id))
 )
 SELECT s.* FROM squad s WHERE s.id IN (SELECT id FROM candidate) AND (SELECT count(*) FROM candidate) = 1;
+
+-- name: IsDecisionIssueInactive :one
+-- True while the issue's project is paused, cancelled or completed, or the
+-- issue's Readiness is parked: the same test the open-decisions scope uses.
+SELECT decision_issue_inactive(sqlc.arg('workspace_id')::uuid, sqlc.arg('issue_id')::uuid)::boolean;

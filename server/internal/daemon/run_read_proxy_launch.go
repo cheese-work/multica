@@ -12,8 +12,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/multica-ai/multica/server/internal/daemon/broker"
 	"github.com/multica-ai/multica/server/internal/daemon/readproxy"
-	"github.com/multica-ai/multica/server/internal/daemon/repocache"
 	"github.com/multica-ai/multica/server/pkg/agent"
 )
 
@@ -105,7 +105,10 @@ func startRunReadProxy(c *Client, task Task, rb *runBroker, agentEnv map[string]
 	if rb == nil || task.EffectiveProfile() != "elevated" {
 		return nil, nil
 	}
-	slug := strings.TrimPrefix(repocache.RepoIdentity(task.PinnedRepo), "github.com/")
+	slug, err := broker.ParseRepoTarget(task.PinnedRepo)
+	if err != nil {
+		return nil, errors.New("read proxy: no GitHub repository ID configured for the pinned repository")
+	}
 	repoID, ok := rb.cfg.RepoIDs[slug]
 	if !ok {
 		return nil, errors.New("read proxy: no GitHub repository ID configured for the pinned repository")

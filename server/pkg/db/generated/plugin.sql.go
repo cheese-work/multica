@@ -549,6 +549,37 @@ func (q *Queries) DisablePluginHookSchedules(ctx context.Context, installationID
 	return err
 }
 
+const getNewestMetadataWriteForKey = `-- name: GetNewestMetadataWriteForKey :one
+SELECT id, workspace_id, issue_id, actor_type, actor_id, action, details, created_at FROM activity_log
+WHERE issue_id = $1 AND action = 'metadata_written' AND details->>'key' = $2::text
+ORDER BY created_at DESC, id DESC
+LIMIT 1
+`
+
+type GetNewestMetadataWriteForKeyParams struct {
+	IssueID pgtype.UUID `json:"issue_id"`
+	Key     string      `json:"key"`
+}
+
+// The newest metadata_written row of one declared key on an issue: who wrote it
+// last. Its id is part of the guard verdict fingerprint, so a rewrite of the
+// same value by another actor is a different row.
+func (q *Queries) GetNewestMetadataWriteForKey(ctx context.Context, arg GetNewestMetadataWriteForKeyParams) (ActivityLog, error) {
+	row := q.db.QueryRow(ctx, getNewestMetadataWriteForKey, arg.IssueID, arg.Key)
+	var i ActivityLog
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.IssueID,
+		&i.ActorType,
+		&i.ActorID,
+		&i.Action,
+		&i.Details,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const getPluginHookSchedule = `-- name: GetPluginHookSchedule :one
 SELECT id, installation_id, workspace_id, hook_key, cron_expression, timezone, generation, activated_at, next_run_at, enabled, created_at, updated_at FROM plugin_hook_schedule WHERE id = $1
 `
@@ -790,6 +821,42 @@ type GetWorkspacePluginInstallationByKeyParams struct {
 
 func (q *Queries) GetWorkspacePluginInstallationByKey(ctx context.Context, arg GetWorkspacePluginInstallationByKeyParams) (PluginInstallation, error) {
 	row := q.db.QueryRow(ctx, getWorkspacePluginInstallationByKey, arg.WorkspaceID, arg.PluginKey)
+	var i PluginInstallation
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.PluginKey,
+		&i.Version,
+		&i.Manifest,
+		&i.GrantedScopes,
+		&i.Config,
+		&i.Enabled,
+		&i.InstalledBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.TokenHash,
+		&i.TokenRotatedAt,
+		&i.McpApprovals,
+		&i.PackageVersionID,
+	)
+	return i, err
+}
+
+const getWorkspacePluginInstallationByKeyForShare = `-- name: GetWorkspacePluginInstallationByKeyForShare :one
+SELECT id, workspace_id, plugin_key, version, manifest, granted_scopes, config, enabled, installed_by, created_at, updated_at, token_hash, token_rotated_at, mcp_approvals, package_version_id FROM plugin_installation
+WHERE workspace_id = $1 AND plugin_key = $2
+FOR SHARE
+`
+
+type GetWorkspacePluginInstallationByKeyForShareParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	PluginKey   string      `json:"plugin_key"`
+}
+
+// Read inside a status write under the issue lock: a concurrent upgrade, disable
+// or uninstall of the installation waits for the write, or the write waits for it.
+func (q *Queries) GetWorkspacePluginInstallationByKeyForShare(ctx context.Context, arg GetWorkspacePluginInstallationByKeyForShareParams) (PluginInstallation, error) {
+	row := q.db.QueryRow(ctx, getWorkspacePluginInstallationByKeyForShare, arg.WorkspaceID, arg.PluginKey)
 	var i PluginInstallation
 	err := row.Scan(
 		&i.ID,
@@ -1069,39 +1136,6 @@ func (q *Queries) ListPluginInvocations(ctx context.Context, arg ListPluginInvoc
 	return items, nil
 }
 
-const listPluginPackageFilePaths = `-- name: ListPluginPackageFilePaths :many
-SELECT path, size_bytes, sha256 FROM plugin_package_file
-WHERE version_id = $1
-ORDER BY path ASC
-`
-
-type ListPluginPackageFilePathsRow struct {
-	Path      string `json:"path"`
-	SizeBytes int64  `json:"size_bytes"`
-	Sha256    string `json:"sha256"`
-}
-
-// Paths and sizes only: the publisher's file list never needs the bytes.
-func (q *Queries) ListPluginPackageFilePaths(ctx context.Context, versionID pgtype.UUID) ([]ListPluginPackageFilePathsRow, error) {
-	rows, err := q.db.Query(ctx, listPluginPackageFilePaths, versionID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListPluginPackageFilePathsRow{}
-	for rows.Next() {
-		var i ListPluginPackageFilePathsRow
-		if err := rows.Scan(&i.Path, &i.SizeBytes, &i.Sha256); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listPluginPackageVersions = `-- name: ListPluginPackageVersions :many
 SELECT id, package_id, workspace_id, version, manifest, digest, size_bytes, published_by, created_at FROM plugin_package_version
 WHERE package_id = $1
@@ -1161,42 +1195,6 @@ func (q *Queries) ListPluginSecretKeys(ctx context.Context, installationID pgtyp
 	for rows.Next() {
 		var i ListPluginSecretKeysRow
 		if err := rows.Scan(&i.Key, &i.UpdatedAt); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listPluginSkills = `-- name: ListPluginSkills :many
-SELECT id, workspace_id, name, description, content, config, created_by, created_at, updated_at, plugin_installation_id, revision FROM skill WHERE plugin_installation_id = $1 ORDER BY name ASC
-`
-
-func (q *Queries) ListPluginSkills(ctx context.Context, pluginInstallationID pgtype.UUID) ([]Skill, error) {
-	rows, err := q.db.Query(ctx, listPluginSkills, pluginInstallationID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []Skill{}
-	for rows.Next() {
-		var i Skill
-		if err := rows.Scan(
-			&i.ID,
-			&i.WorkspaceID,
-			&i.Name,
-			&i.Description,
-			&i.Content,
-			&i.Config,
-			&i.CreatedBy,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.PluginInstallationID,
-			&i.Revision,
-		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

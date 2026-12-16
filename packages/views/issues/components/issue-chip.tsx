@@ -8,9 +8,9 @@ import type { Issue } from "@multica/core/types";
 import { useQuery } from "@tanstack/react-query";
 import { issueListOptions, issueDetailOptions } from "@multica/core/issues/queries";
 import { useWorkspaceId } from "@multica/core/hooks";
-import { useCompactIssueChips } from "../compact-issue-chips-context";
+import { CircleHelp } from "@multica/ui/icons";
 import { StatusIcon } from "./status-icon";
-import { ISSUE_CHIP_BASE_CLASS, ISSUE_CHIP_STABLE_WIDTH_CLASS } from "./issue-chip-shell";
+import { ISSUE_CHIP_BASE_CLASS } from "./issue-chip-shell";
 
 /**
  * Compact, presentation-only representation of an issue —
@@ -50,9 +50,6 @@ export interface IssueChipProps {
   /** Extra classes — callers layer interaction hints here
    *  (e.g. `hover:bg-accent cursor-pointer` for navigable variants). */
   className?: string;
-  /** Fix the width at the shared stable width (14 rem) rather than its content.
-   *  Set for a bare key, whose loading box is the same width. */
-  stableWidth?: boolean;
 }
 
 export const ISSUE_CHIP_CLASS = ISSUE_CHIP_BASE_CLASS;
@@ -89,13 +86,11 @@ export function IssueChip({
   fallbackLabel,
   children,
   className,
-  stableWidth,
 }: IssueChipProps) {
   const wsId = useWorkspaceId();
   const { colorOf: statusColorOf, iconOf: statusIconOf } = useIssueStatuses(wsId);
-  const compact = useCompactIssueChips();
   const issue = useChipIssue(issueId);
-  const cls = [ISSUE_CHIP_CLASS, stableWidth && ISSUE_CHIP_STABLE_WIDTH_CLASS, className]
+  const cls = [ISSUE_CHIP_CLASS, className]
     .filter(Boolean)
     .join(" ");
 
@@ -106,6 +101,7 @@ export function IssueChip({
   if (!issue) {
     return (
       <span className={cls}>
+        <CircleHelp aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
         <span className="min-w-0 truncate font-medium text-muted-foreground">
           {fallbackLabel ?? issueId.slice(0, 8)}
         </span>
@@ -125,7 +121,7 @@ export function IssueChip({
       <span className="font-medium text-muted-foreground shrink-0">
         {issue.identifier}
       </span>
-      {!compact && (
+      {issue.title?.trim() && (
         <span className="min-w-0 truncate text-foreground">{issue.title}</span>
       )}
     </span>

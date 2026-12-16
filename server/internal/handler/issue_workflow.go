@@ -57,20 +57,20 @@ func isWorkspaceAdmin(member db.Member) bool {
 
 // canEditIssueWorkflow reports whether member may edit or delete workflow:
 // workspace owners and admins, and the member who owns it.
-func canEditIssueWorkflow(member db.Member, workflow db.IssueWorkflow) bool {
+func (h *Handler) canEditIssueWorkflow(r *http.Request, member db.Member, workflow db.IssueWorkflow) bool {
 	if isWorkspaceAdmin(member) {
 		return true
 	}
-	return workflow.OwnerID.Valid && workflow.OwnerID == member.UserID
+	return workflow.OwnerID == member.UserID && h.requestIsUser(r, workflow.OwnerID)
 }
 
 // canManageProjectWorkflow reports whether member may change a project's own
 // workflow settings: owners and admins, and the member who leads the project.
-func canManageProjectWorkflow(member db.Member, project db.Project) bool {
+func (h *Handler) canManageProjectWorkflow(r *http.Request, member db.Member, project db.Project) bool {
 	if isWorkspaceAdmin(member) {
 		return true
 	}
-	return project.LeadType.Valid && project.LeadType.String == "member" && project.LeadID == member.UserID
+	return project.LeadType.Valid && project.LeadType.String == "member" && project.LeadID == member.UserID && h.requestIsUser(r, project.LeadID)
 }
 
 type IssueWorkflowHandlerPayload struct {
@@ -350,6 +350,28 @@ func loadWorkflowStatusCatalog(ctx context.Context, q *db.Queries, wsUUID pgtype
 	return out, nil
 }
 
+// readWorkflowStatusCatalog reads the full workspace catalog without writes.
+// A missing built-in means the catalog has not been seeded yet.
+func readWorkflowStatusCatalog(ctx context.Context, q *db.Queries, wsUUID pgtype.UUID) (map[string]issueworkflow.CatalogEntry, error) {
+	rows, err := q.ListIssueStatusEntries(ctx, db.ListIssueStatusEntriesParams{WorkspaceID: wsUUID, IncludeArchived: true})
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]issueworkflow.CatalogEntry, len(rows))
+	for _, row := range rows {
+		category, _ := issuestatus.ParseCategory(row.Category)
+		out[row.Key] = issueworkflow.CatalogEntry{
+			Key: row.Key, Name: row.Name, Category: category, Archived: row.ArchivedAt.Valid,
+		}
+	}
+	for _, key := range issuestatus.Canonical() {
+		if _, ok := out[key]; !ok {
+			return nil, decisionCodedRefusal{http.StatusConflict, "status_catalog_unseeded", "workspace status catalog is not seeded"}
+		}
+	}
+	return out, nil
+}
+
 func (h *Handler) ListIssueWorkflows(w http.ResponseWriter, r *http.Request) {
 	workspaceID := h.resolveWorkspaceID(r)
 	wsUUID, ok := parseUUIDOrBadRequest(w, workspaceID, "workspace id")
@@ -567,7 +589,7 @@ func resolveStepInputs(ctx context.Context, qtx *db.Queries, wsUUID pgtype.UUID,
 			AutoClose:           in.AutoClose,
 		}
 		if in.Handler != nil {
-			step.Handler = issueworkflow.Handler{Type: in.Handler.Type, ID: in.Handler.ID, Step: in.Handler.Step}
+			step.Handler = issueworkflow.Handler{Type: in.Handler.Type, ID: in.Handler.ID, Step: in.Handler.Step, Preset: in.Handler.Preset}
 		}
 		if in.NewStatus != nil {
 			entry, isNew, msg, err := createWorkflowStatus(ctx, qtx, wsUUID, *in.NewStatus, allowCreate)
@@ -928,6 +950,11 @@ func remapIssues(ctx context.Context, qtx *db.Queries, wsUUID pgtype.UUID, proje
 			if _, err := service.RecordStatusChange(ctx, qtx, issue, req.StatusKey, issue.Status, trigger, nil); err != nil {
 				return nil, nil, fmt.Errorf("record status change: %w", err)
 			}
+			retired, err := service.RetireOutgoingStepWakeups(ctx, qtx, req.StatusKey, issue)
+			if err != nil {
+				return nil, nil, err
+			}
+			cancelled = append(cancelled, retired...)
 			stopped, err := service.StopClosedIssueWakeups(ctx, qtx, issue)
 			if err != nil {
 				return nil, nil, err
@@ -1006,7 +1033,7 @@ func (h *Handler) UpdateIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A bound agent write is authorized by its decision, checked below.
-	if !machine && !canEditIssueWorkflow(member, current) {
+	if !machine && !h.canEditIssueWorkflow(r, member, current) {
 		writeError(w, http.StatusForbidden, "only the workflow owner and workspace admins can change this workflow")
 		return
 	}
@@ -1186,7 +1213,7 @@ func (h *Handler) UpdateIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		if maxRuns.Valid {
 			proposed.MaxRunsPerIssue = int(maxRuns.Int32)
 		}
-		lintFindings, err = h.lintProposedSave(ctx, wsUUID, uuidToString(member.UserID), member.Role, current, proposed, catalog, projects)
+		lintFindings, err = h.lintProposed(ctx, wsUUID, uuidToString(member.UserID), member.Role, current, proposed, catalog, projects, false)
 		if err != nil {
 			slog.Warn("UpdateIssueWorkflow lint failed", append(logger.RequestAttrs(r), "error", err)...)
 			writeError(w, http.StatusInternalServerError, "failed to lint workflow")
@@ -1332,7 +1359,7 @@ func (h *Handler) DeleteIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "workflow not found")
 		return
 	}
-	if !canEditIssueWorkflow(member, row) {
+	if !h.canEditIssueWorkflow(r, member, row) {
 		writeError(w, http.StatusForbidden, "only the workflow owner and workspace admins can change this workflow")
 		return
 	}
@@ -1440,7 +1467,7 @@ func (h *Handler) loadProjectIDForWorkflowWrite(w http.ResponseWriter, r *http.R
 	if !h.requireProjectVisible(w, r, workspaceID, project.ID, http.StatusNotFound, "project not found") {
 		return db.Project{}, db.Member{}, "", false
 	}
-	if !canManageProjectWorkflow(member, project) {
+	if !h.canManageProjectWorkflow(r, member, project) {
 		writeError(w, http.StatusForbidden, "only workspace admins and the project lead can change this project's workflow")
 		return db.Project{}, db.Member{}, "", false
 	}
@@ -1768,7 +1795,7 @@ func (h *Handler) SetIssueWorkflowHandoff(w http.ResponseWriter, r *http.Request
 		return
 	}
 	// A bound agent write is authorized by its decision, checked below.
-	if !machine && !canEditIssueWorkflow(member, current) {
+	if !machine && !h.canEditIssueWorkflow(r, member, current) {
 		writeError(w, http.StatusForbidden, "only the workflow owner and workspace admins can change this workflow")
 		return
 	}
@@ -1880,7 +1907,7 @@ func (h *Handler) saveHandoffOnProjectCopy(w http.ResponseWriter, r *http.Reques
 	}
 	// The copy switches the project's workflow, which only admins and the
 	// project's lead may do.
-	if !canManageProjectWorkflow(member, project) {
+	if !h.canManageProjectWorkflow(r, member, project) {
 		writeError(w, http.StatusForbidden, "only workspace admins and the project lead can change this project's workflow")
 		return
 	}

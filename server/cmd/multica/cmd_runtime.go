@@ -179,7 +179,7 @@ func runRuntimeUsage(cmd *cobra.Command, args []string) error {
 		return cli.PrintJSON(os.Stdout, usage)
 	}
 
-	headers := []string{"DATE", "PROVIDER", "MODEL", "INPUT_TOKENS", "OUTPUT_TOKENS", "CACHE_READ", "CACHE_WRITE"}
+	headers := []string{"DATE", "PROVIDER", "MODEL", "INPUT_TOKENS", "OUTPUT_TOKENS", "CACHE_READ", "CACHE_WRITE", "USD", "COST_BASIS"}
 	rows := make([][]string, 0, len(usage))
 	for _, u := range usage {
 		rows = append(rows, []string{
@@ -190,6 +190,8 @@ func runRuntimeUsage(cmd *cobra.Command, args []string) error {
 			strVal(u, "output_tokens"),
 			strVal(u, "cache_read_tokens"),
 			strVal(u, "cache_write_tokens"),
+			formatIssueUsageUSD(u["total_usd"], u["cost_basis"], nil, nil, false),
+			formatIssueUsageCostBasis(u["cost_basis"], nil, nil, false),
 		})
 	}
 	cli.PrintTable(os.Stdout, headers, rows)
@@ -382,6 +384,9 @@ func runRuntimeUpdate(cmd *cobra.Command, args []string) error {
 
 	body := map[string]any{
 		"target_version": targetVersion,
+		// A busy daemon holds the update and stops claiming new tasks until it
+		// drains, instead of refusing it (CHE-12869).
+		"queue_when_busy": true,
 	}
 
 	var update map[string]any
@@ -413,7 +418,7 @@ func runRuntimeUpdate(cmd *cobra.Command, args []string) error {
 		}
 
 		status := strVal(update, "status")
-		if status == "completed" || status == "failed" || status == "timeout" {
+		if status == "completed" || status == "failed" || status == "timeout" || status == "cancelled" || status == "expired" {
 			output, _ := cmd.Flags().GetString("output")
 			if status != "completed" {
 				// main prints the returned error, so printing the same sentence here

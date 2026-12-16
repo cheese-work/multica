@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/multica-ai/multica/server/internal/stagequeue"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -45,7 +46,7 @@ func TestCreateComment_StageQueueFullMentionReportsTypedReason(t *testing.T) {
 	}
 	seedTestCatalog(t)
 	agentID := seededReadyAgentID(t)
-	reviewerFull(t, agentID, 2)
+	reviewerFull(t, agentID, stagequeue.DefaultLimits().For(stagequeue.StageReview))
 	issueID := dbfx.Issue(t, "stage full mention", testutil.Cols{
 		"status": "agent_review", "assignee_type": "agent", "assignee_id": agentID,
 	})

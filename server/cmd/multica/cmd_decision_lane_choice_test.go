@@ -35,6 +35,11 @@ func TestDecisionRequestNewDMCommand(test *testing.T) {
 			writer.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		if body["new_dm"] == false && body["for"] == "" && body["session_id"] == "" {
+			posted = true
+			_ = json.NewEncoder(writer).Encode(map[string]any{"id": "request-id"})
+			return
+		}
 		if body["new_dm"] != true || body["for"] != "human-id" || body["session_id"] != "" {
 			test.Errorf("wrong explicit new-DM body: %+v", body)
 		}
@@ -51,7 +56,7 @@ func TestDecisionRequestNewDMCommand(test *testing.T) {
 	if _, err := captureStdout(test, func() error { return runDecisionRequest(command, nil) }); err != nil || !posted {
 		test.Fatalf("new-DM command: posted=%t error=%v", posted, err)
 	}
-	for _, scenario := range []string{"both", "missing_person", "implicit"} {
+	for _, scenario := range []string{"both", "missing_person"} {
 		_ = command.Flags().Set("session", "")
 		_ = command.Flags().Set("new-dm", "true")
 		_ = command.Flags().Set("for", "human-id")
@@ -60,13 +65,18 @@ func TestDecisionRequestNewDMCommand(test *testing.T) {
 			_ = command.Flags().Set("session", "lane-id")
 		case "missing_person":
 			_ = command.Flags().Set("for", "")
-		case "implicit":
-			_ = command.Flags().Set("new-dm", "false")
-			_ = command.Flags().Set("for", "")
 		}
 		if err := runDecisionRequest(command, nil); err == nil {
 			test.Fatalf("accepted %s lane choice", scenario)
 		}
+	}
+	// No lane and no person is sent as is: the server asks the issue's requester, else the workspace owner.
+	posted = false
+	_ = command.Flags().Set("session", "")
+	_ = command.Flags().Set("new-dm", "false")
+	_ = command.Flags().Set("for", "")
+	if _, err := captureStdout(test, func() error { return runDecisionRequest(command, nil) }); err != nil || !posted {
+		test.Fatalf("request without a person: posted=%t error=%v", posted, err)
 	}
 }
 

@@ -199,8 +199,9 @@ exit 3`, nil)
 
 func TestScriptTimeoutKillsProcessTree(t *testing.T) {
 	t.Parallel()
+	stall, _, _ := stalledChild(t)
 	f := newScriptFixture(t, "slow", `
-sleep 60 &
+`+stall+` &
 echo $! > "$(dirname "$0")/child.pid"
 wait`, nil)
 	start := time.Now()

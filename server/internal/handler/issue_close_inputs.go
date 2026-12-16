@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/multica-ai/multica/server/internal/issuestatus"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -189,7 +190,7 @@ var closePredicates = []closePredicate{
 			return r
 		}
 		r.Held = true
-		for _, pr := range in.PRs.Linked {
+		for _, pr := range ignoreSupersededClosedPRs(in.PRs.Linked) {
 			if pr.State != "merged" || pr.BaseRef == "" || pr.BaseRef != pr.DefaultBranch {
 				r.Held = false
 			}
@@ -210,7 +211,12 @@ var closePredicates = []closePredicate{
 		return closeFlagResult("no_open_decision", in.OpenDecision, "open_decision")
 	}},
 	{"no_live_wakeup", func(ctx context.Context, h *Handler, issue db.Issue, in *closeInputs) {
-		n, err := h.Queries.CountIssueWakeupsLiveAtEntry(ctx, db.CountIssueWakeupsLiveAtEntryParams{IssueID: issue.ID, Step: issue.Status})
+		category, err := issuestatus.CategoryWithError(ctx, h.Queries, issue.WorkspaceID, issue.Status)
+		if err != nil {
+			in.Wakeups = &closeWakeupInput{Step: issue.Status, Error: errText(err)}
+			return
+		}
+		n, err := h.Queries.CountIssueWakeupsLiveAtEntry(ctx, db.CountIssueWakeupsLiveAtEntryParams{IssueID: issue.ID, Step: issue.Status, IncludeDisabled: category == "done" || category == "closed"})
 		in.Wakeups = &closeWakeupInput{Step: issue.Status, Other: n.Other, Own: n.Own, Error: errText(err)}
 	}, func(in *closeInputs) closePredicateResult {
 		r := closePredicateResult{Name: "no_live_wakeup"}
@@ -258,6 +264,29 @@ var closePredicates = []closePredicate{
 	{"post_close_work_none", func(context.Context, *Handler, db.Issue, *closeInputs) {}, func(in *closeInputs) closePredicateResult {
 		return closePredicateResult{Name: "post_close_work_none", Read: true, Held: in.Issue.PostCloseWork == "none", Value: fmt.Sprintf("post_close_work=%q", in.Issue.PostCloseWork)}
 	}},
+}
+
+// ignoreSupersededClosedPRs drops closed-unmerged PRs (superseded drafts) from
+// the set a close predicate reads once a linked PR merged. With no merged PR the
+// closed ones stay: work that was only closed never counts as delivered.
+func ignoreSupersededClosedPRs(prs []closePRInput) []closePRInput {
+	merged := false
+	for _, pr := range prs {
+		if pr.State == "merged" {
+			merged = true
+			break
+		}
+	}
+	if !merged {
+		return prs
+	}
+	kept := make([]closePRInput, 0, len(prs))
+	for _, pr := range prs {
+		if pr.State != "closed" {
+			kept = append(kept, pr)
+		}
+	}
+	return kept
 }
 
 // collectCloseVerdict reads the linked PRs and the verdict of record with what
@@ -346,7 +375,7 @@ func evalCloseVerdict(in *closeInputs) (holds, awaiting bool, value, errMsg stri
 		}
 		return true, false, "PASS covers the current text", ""
 	}
-	for _, pr := range in.PRs.Linked {
+	for _, pr := range ignoreSupersededClosedPRs(in.PRs.Linked) {
 		if v.HeadSHA == "" || pr.HeadSHA != v.HeadSHA {
 			return false, false, "a linked PR head differs from the PASS head", ""
 		}

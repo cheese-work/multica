@@ -68,6 +68,7 @@ import { RunLifecycleDemo } from "@/components/demos/run-lifecycle-demo";
 
 - 点击某一行的 **查看记录**，查看智能体的消息、工具调用和错误信息。运行还在进行时，弹窗开着的这段时间内容会实时追加，也可以用 **最新在前**切换事件顺序。
 - 停止排队中、启动中、等待本地目录或正在工作的运行。
+- 对 `queued` 排队中的任务运行点击 **切换智能体**（评论内的运行行和任务顶部的实时状态条里同样提供），直接改派给其他可用智能体，无需取消后重新 `@提及`。候选智能体按 **空闲可用**、**忙碌中**（切换后仍需排队）和 **离线** 分组；评论触发的运行切换后不会修改原评论和任务负责人，直接指派触发的运行则会同步更新任务负责人。如果原智能体已开始执行，切换会被拒绝而不会中断正在进行的运行。
 - 对失败或已取消的运行发起重试。
 
 下面的状态机图展示了运行生命周期的每一条流转路径，包括失败后的重试回环以及排队或执行中的取消分支。点击任意状态可查看对应的触发条件与说明。
@@ -81,6 +82,8 @@ import { RunLifecycleDemo } from "@/components/demos/run-lifecycle-demo";
 </Callout>
 
 执行日志的标题栏显示这条任务目前的花费。点**打开时间线**，打开**运行记录**对话框：汇总**已花费**、**Token** 和**智能体工作**时长，按次或累计查看费用，按智能体和模型拆分，并列出失败和取消的次数。费用是估算值，怎么算的以及整个工作区的用量见[统计](/analytics#任务的花费)。
+
+如果智能体在 **设置 → 访问权限 → 运行日志** 中开启了 **限制查看工具详情**，则只有智能体 owner 和工作区 `owner`、`admin` 能在完整执行记录和评论下的行内执行过程（**查看执行过程**）中看到工具的输入与输出（完整执行记录的工具栏会提示 **工具详情仅所有者和管理员可见**）。其他访问者（包括其他成员以及使用任务 token 或机器凭据的智能体）仍可查看智能体的思考、回复、调用了哪些工具和耗时，工具输入与输出会由服务端移除并在完整记录与行内执行过程中均显示为 **已隐藏**（基于工具输入生成的 **产出** 汇总也不再显示）。见[权限与 Access](/agents#权限与-access)。
 
 ## 失败与自动重试
 
@@ -144,7 +147,9 @@ import { RunLifecycleDemo } from "@/components/demos/run-lifecycle-demo";
 | `provider_quota_limit` | 配额或余额用尽 | 充值或更换账号 |
 | `provider_capacity_or_rate_limit` | 限流或容量不足 | 稍后重试 |
 | `provider_server_error` | 模型服务端错误（5xx） | 稍后重试 |
+| `provider_policy_refusal` | 提供商出于安全原因拒绝请求 | 检查请求，必要时重新措辞 |
 | `provider_network` | 到模型服务的网络故障 | 会自动重试；持续出现时检查执行电脑的网络 |
+| `provider_content_filter` | 模型服务的内容过滤拦截了请求或回复 | 不会自动重试；换个说法，或检查服务商的内容过滤设置 |
 | `model_not_found_or_unavailable` | 模型不存在或当前不可用 | 在智能体设置中改选可用模型 |
 | `context_overflow` | 上下文超出模型窗口 | 缩小任务范围或减少输入内容 |
 | `missing_config` | 缺少 API key 等必需配置 | 补齐智能体环境变量或工具配置 |
@@ -187,7 +192,7 @@ multica issue rerun-task <run-id>
 | --- | --- | --- |
 | `deferred` | 已安排稍后触发 | 到达预定时间后进入 `queued`，再按下面的规则计时 |
 | `queued` | 等待运行时领取 | 只要运行时还在心跳就一直等待，并且无论如何都会在入队后至少保留一个重连宽限期；两个窗口都过去才会失败，且不会自动重试 |
-| `dispatched` | 运行时已领取，正在启动工具 | 停留超过 **5 分钟**按失败处理 |
+| `dispatched` | 运行时已领取，正在送达并启动工具 | 运行时没收到的会重新派发；首次派发满 **10 分钟**后不再重发。距最近一次派发超过 **5 分钟**仍未启动、且没有守护进程还在准备它时，按失败处理；已停止重发的记为无法送达。两种失败在自动重试中都算平台判定执行超时 |
 | `waiting_local_directory` | 等待本地目录和执行容量 | 没有独立超时；目录和守护进程执行槽位可用后继续启动 |
 | `running` | AI 编程工具正在执行 | 不设固定时长上限；以运行时心跳判定存活，心跳每 15 秒一次，失去心跳的运行时最迟约 3 分钟被判为离线。其上的运行要等心跳缺席超过重连宽限期（`MULTICA_RUNTIME_RECONNECT_GRACE`，默认 3 小时）才失败；守护进程重启时，会直接回收这些运行 |
 
@@ -205,6 +210,18 @@ Trae CLI 确认发生 `llm response empty stream` 断流时，只有 daemon 能�
 | 工具网络中断 | 最多 3 次，最后一次延迟约 5 秒发起 |
 
 其余失败原因（鉴权、额度、配置、模型等）都不会自动重试，需要先处理原因再手动重试。
+
+## 运行限制可见性
+
+`multica issue budget get` 也会显示 `run_guard_mode` 和 `stop_loss_mode`；`off` 表示对应限制不会强制执行。已开始的议题过期后，如果派生运行或唤醒获准运行，Multica 会按议题和 ICT 日期每天记录一条逾期信号，并在代理决策简报中显示议题和截止日期。仅包含提供商网络安全拒绝的输出会记录为运行失败，而不是已完成的回复。
+
+## 按负责人的 WIP 上限
+
+在工作区的 `settings.wip_cap` 中限制每个代理同时已开始的 Issue 数量:`{"limit": 3, "exclude_coordinators": true, "urgent_bypass": true}`。`limit` 是每位负责人的上限;0(默认)表示关闭。Issue 进入已开始状态时被分配的代理为其负责人,Issue 在完成、取消或回到未开始状态之前一直占用名额;评审、`blocked`、决策和交接状态仍占用名额。被动协调者(开启 `exclude_coordinators` 时,有未完成子 Issue 且没有活动运行的 Issue)以及等待不足 72 小时的人工决策的 Issue 不计入。达到上限时,代理把未开始的 Issue 移入已开始状态会收到 `409 wip_full`,Issue 不会改变;成员和系统写入从不被拒绝,并会被计数。未开始 Issue 的运行在其代理达到上限时不会被领取,而是带着 `wip_hold` 原因(`limit`、`in_flight`、`since`)留在队列中,名额释放时按优先级、再按先后顺序释放。已开始 Issue 上的运行(评审、合并、决策答复、交接)从不被挂起。`urgent` Issue(开启 `urgent_bypass` 时)以及阻塞负责人某个已开始 Issue 的 Issue 可超出上限被接纳,并记录为 `wip_cap_bypass`。设置表单和看板指示器不在本次发布中。API 已提供它们需要的数据:智能体返回 `wip: {count, limit, enabled}`;Issue 返回 `wip`,含 `started_at`、`owner_id`、`hold` 和 `parked`(过期 WIP 清理留下的标记);`GET /api/issues?wip_owner=<智能体 ID>` 列出占用某负责人名额的 Issue;`POST /api/issues/{id}/wip/resume` 把被搁置的 Issue 作为新的启动重新开始,因此已达上限的智能体会收到 `409 wip_full`;工作区 PATCH 接受 `wip_cap` 和 `wip_decay` 对象,只修改所列字段(`limit` 为 0 到 50,`finish_first`,`max_wait_minutes`;衰减的 `mode` 为 `off`、`shadow` 或 `act`,以及 `in_progress_hours`、`blocked_hours`、`long_statuses`),仅限所有者和管理员,机器凭据不可用。
+
+## 闲置 WIP 的释放与完成优先顺序
+
+在工作区设置 `settings.wip_decay`，可释放无人处理的议题所占的名额：`{"mode": "shadow", "in_progress_hours": 24, "blocked_hours": 72}`。`mode` 为 `off`（默认）、`shadow`（只记录将被搁置的项目，不做任何更改）或 `act`。负责人已开始的议题，如果在 `in_progress_hours`（`blocked` 和 `need_decision` 为 `blocked_hours`）内没有人或智能体的动作，且没有排队或运行中的 run、有效的唤醒、未完成的子议题、未满 72 小时的未决决策请求，以及待处理的 PR 检查，就会移到 `backlog`。这会清除开始标记并释放负责人的名额；指派对象、分支、评论和尚未发送的输入都会保留，再次开始时会重新经过上限检查。每次搁置都会新增一条系统评论和一条 `wip_parked` 活动。建议的启用顺序：先 `shadow` 一天，再 `act`，最后设置 `wip_cap` 上限。将 `wip_cap.finish_first` 设为 `true` 后，排队中的 run 按完成优先顺序领取：紧急、真人聊天，以及等待超过 `max_wait_minutes`（默认 120）的 run 优先，其次是智能体在最近 55 分钟内结束会话的议题，再是最早开始的议题，最后才是新工作。此版本还没有设置表单。
 
 ## 接下来
 

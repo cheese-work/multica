@@ -64,6 +64,7 @@ type rig struct {
 	pin                               Pin
 	socket                            string
 	gen                               int
+	b                                 *Broker // set by tokenRig
 }
 
 func newRig(t testing.TB) *rig {
@@ -77,12 +78,9 @@ func newRig(t testing.TB) *rig {
 		socket: filepath.Join(root, "b.sock"),
 	}
 	seed := filepath.Join(root, "seed")
-	for _, d := range []string{r.remote, seed} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.MkdirAll(seed, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	git(t, r.remote, "init", "--bare", "-b", "main")
 	git(t, seed, "init", "-b", "main")
 	for f, body := range map[string]string{"AGENTS.md": "rules\n", ".github/ci.yml": "ci\n", "src/a.go": "package a\n"} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(seed, f)), 0o755); err != nil {
@@ -94,8 +92,8 @@ func newRig(t testing.TB) *rig {
 	}
 	git(t, seed, "add", ".")
 	git(t, seed, "commit", "-m", "base")
-	git(t, seed, "push", r.remote, "main")
 	r.base = git(t, seed, "rev-parse", "HEAD")
+	git(t, root, "clone", "--bare", seed, r.remote)
 	git(t, root, "clone", "--bare", r.remote, r.cache)
 	git(t, root, "clone", "--shared", "--no-checkout", r.cache, r.work)
 	git(t, r.work, "checkout", "-b", r.branch, r.base)
@@ -349,6 +347,40 @@ func TestShim(t *testing.T) {
 	}
 }
 
+func TestGHShimVersionPassthroughAndTokenRequirement(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	log := filepath.Join(dir, "calls")
+	fakeMultica := filepath.Join(dir, "multica")
+	if err := os.WriteFile(fakeMultica, []byte("#!/bin/sh\necho \"multica $*\" >> "+log+"\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	realGH := filepath.Join(dir, "realgh")
+	if err := os.WriteFile(realGH, []byte("#!/bin/sh\necho \"gh $* token=${GH_TOKEN:-unset}:${GITHUB_TOKEN:-unset}\" >> "+log+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	shim, err := WriteGHShim(t.TempDir(), realGH, fakeMultica)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(shim, "--version")
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "GH_TOKEN=ambient-secret", "GITHUB_TOKEN=ambient-secret"}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("gh --version failed: %v\n%s", err, out)
+	}
+	// Remote-accessing subcommands must still fail closed when read-token fails.
+	cmd2 := exec.Command(shim, "repo", "view", "o/r")
+	cmd2.Env = []string{"PATH=/usr/bin:/bin", "GH_TOKEN=ambient-secret", "GITHUB_TOKEN=ambient-secret"}
+	if err := cmd2.Run(); err == nil {
+		t.Fatal("gh repo view succeeded when read-token failed")
+	}
+	b, _ := os.ReadFile(log)
+	want := "gh --version token=unset:unset\nmultica git read-token --gh-args -- repo view o/r\n"
+	if string(b) != want {
+		t.Fatalf("calls:\n%s\nwant:\n%s", b, want)
+	}
+}
+
 // M4: added push latency, p95 at most 5 s for a 100-commit branch.
 func TestPushLatency100Commits(t *testing.T) {
 	if testing.Short() {
@@ -456,5 +488,197 @@ func TestGitBackgroundMaintenanceIsOff(t *testing.T) {
 		if got := git(t, dir, "config", "--get", key); got != want {
 			t.Errorf("git config %s = %q, want %q", key, got, want)
 		}
+	}
+}
+
+// Every refusal names its cause, so a caller can tell an unpinned broker from
+// a wrong ref and from a GitHub failure behind a token mint.
+func TestRefusalsNameTheirCause(t *testing.T) {
+	t.Parallel()
+	t.Run("unpinned", func(t *testing.T) {
+		r, _, _ := unpinnedRig(t, LaunchAuthority{TaskID: "task-1", AllowedRepos: map[string]int64{"o/r": 42}})
+		if code, body := r.post(t, "ref="+r.pin.Ref+"&repo=42", strings.NewReader("x")); code != 403 || !strings.Contains(body, "broker_unpinned") {
+			t.Fatalf("push: status %d body %q, want 403 broker_unpinned", code, body)
+		}
+		if code, body := r.pr(t, `{"op":"comment","number":1,"body":"x"}`); code != 403 || !strings.Contains(body, "broker_unpinned") {
+			t.Fatalf("pr: status %d body %q, want 403 broker_unpinned", code, body)
+		}
+		var pin Pin
+		err := getJSON(context.Background(), unixClient(r.socket), "http://broker/pin", &pin)
+		if err == nil || !strings.Contains(err.Error(), "broker_unpinned") {
+			t.Fatalf("client /pin error = %v, want it to name broker_unpinned", err)
+		}
+		if err := PushWithLease(context.Background(), r.socket, r.work, "", io.Discard); err == nil || !strings.Contains(err.Error(), "broker_unpinned") {
+			t.Fatalf("client push error = %v, want it to name broker_unpinned", err)
+		}
+	})
+	t.Run("ref_repo", func(t *testing.T) {
+		r, _, _ := tokenRig(t, nil)
+		if code, body := r.post(t, "ref=refs/heads/other&repo=42", strings.NewReader("x")); code != 403 || !strings.Contains(body, "wrong_ref") {
+			t.Fatalf("status %d body %q, want 403 wrong_ref", code, body)
+		}
+		if code, body := r.post(t, "ref="+r.pin.Ref+"&repo=7", strings.NewReader("x")); code != 403 || !strings.Contains(body, "wrong_repo") {
+			t.Fatalf("status %d body %q, want 403 wrong_repo", code, body)
+		}
+	})
+	t.Run("limit_reset", func(t *testing.T) {
+		r, f, _ := tokenRig(t, nil)
+		reset := time.Now().Add(20 * time.Minute).UTC().Truncate(time.Second)
+		f.mintStatus = 403
+		f.mintHeader = map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": fmt.Sprint(reset.Unix())}
+		f.mintBody = `{"message":"API rate limit exceeded for installation ID 77."}`
+		code, body := r.pr(t, `{"op":"comment","number":1,"body":"x"}`)
+		if code != 429 || !strings.Contains(body, "github_rate_limited") || !strings.Contains(body, reset.Format(time.RFC3339)) {
+			t.Fatalf("status %d body %q, want 429 github_rate_limited naming reset %s", code, body, reset.Format(time.RFC3339))
+		}
+	})
+	t.Run("retry_after", func(t *testing.T) {
+		r, f, _ := tokenRig(t, nil)
+		f.mintStatus = 429
+		f.mintHeader = map[string]string{"Retry-After": "90"}
+		f.mintBody = `{"message":"secondary rate limit"}`
+		code, body := r.pr(t, `{"op":"comment","number":1,"body":"x"}`)
+		if code != 429 || !strings.Contains(body, "github_rate_limited") || !strings.Contains(body, "90s") {
+			t.Fatalf("status %d body %q, want 429 github_rate_limited with the 90s wait", code, body)
+		}
+	})
+	t.Run("perm", func(t *testing.T) {
+		r, f, _ := tokenRig(t, nil)
+		f.mintStatus = 403
+		f.mintBody = `{"message":"Resource not accessible by integration"}`
+		code, body := r.pr(t, `{"op":"comment","number":1,"body":"x"}`)
+		if code != 403 || !strings.Contains(body, "github_forbidden") || !strings.Contains(body, "Resource not accessible by integration") {
+			t.Fatalf("status %d body %q, want 403 github_forbidden with GitHub's message", code, body)
+		}
+		if strings.Contains(body, "broker_unpinned") || strings.Contains(body, "wrong_ref") {
+			t.Fatalf("body %q blames the pin", body)
+		}
+	})
+	t.Run("other", func(t *testing.T) {
+		r, f, _ := tokenRig(t, nil)
+		f.mintStatus = 500
+		f.mintBody = "boom"
+		if code, body := r.pr(t, `{"op":"comment","number":1,"body":"x"}`); code != 502 {
+			t.Fatalf("status %d body %q, want 502", code, body)
+		}
+	})
+}
+
+// seedRemoteBranch creates ref on the rig's remote at the base commit.
+func (r *rig) seedRemoteBranch(t testing.TB, branch string) {
+	t.Helper()
+	git(t, r.remote, "branch", branch, r.base)
+}
+
+// checkoutSibling puts the run's checkout on branch with one new commit.
+func (r *rig) checkoutSibling(t testing.TB, branch string) {
+	t.Helper()
+	git(t, r.work, "checkout", "-q", "-B", branch, r.base)
+	if err := os.WriteFile(filepath.Join(r.work, "fix.txt"), []byte(branch+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, r.work, "add", "fix.txt")
+	git(t, r.work, "commit", "-q", "-m", "review fix")
+}
+
+// A follow-up run on the same issue continues the PR branch an earlier run
+// opened, whichever agent made it (CHE-12591).
+func TestPushSameIssueSiblingBranch(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	sibling := "agent/y/task-2"
+	r.seedRemoteBranch(t, sibling)
+	r.checkoutSibling(t, sibling)
+	r.start(t)
+	if err := Push(context.Background(), r.socket, r.work, io.Discard); err != nil {
+		t.Fatalf("Push to a same-issue sibling branch: %v", err)
+	}
+	if got, want := r.remoteRef(t, "refs/heads/"+sibling), git(t, r.work, "rev-parse", "HEAD"); got != want {
+		t.Fatalf("remote sibling = %q, want %q", got, want)
+	}
+	if got := r.remoteRef(t, r.pin.Ref); got != "" {
+		t.Fatalf("the run's own branch appeared on the remote: %q", got)
+	}
+	if got := r.remoteRef(t, "refs/heads/main"); got != r.base {
+		t.Fatalf("main moved to %q", got)
+	}
+}
+
+func TestPushSiblingBranchRefusals(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, branch string
+		seed         bool
+		wantCode     string
+	}{
+		{"other issue", "agent/x/other-1", true, codeWrongRef},
+		{"other issue, same prefix text", "agent/x/task2-1", true, codeWrongRef},
+		{"human branch", "feature/task-2", true, codeWrongRef},
+		{"sibling not on the remote", "agent/y/task-3", false, codeWrongRef},
+		{"nested task key", "agent/y/task-2/deep", true, codeWrongRef},
+		{"default branch", "main", false, codeWrongRef},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			if c.seed && c.branch != "main" {
+				r.seedRemoteBranch(t, c.branch)
+			}
+			before := r.remoteRef(t, "refs/heads/"+c.branch)
+			r.checkoutSibling(t, c.branch)
+			r.start(t)
+			err := Push(context.Background(), r.socket, r.work, io.Discard)
+			if err == nil {
+				t.Fatalf("push to %s was accepted", c.branch)
+			}
+			if !strings.Contains(err.Error(), "403") || !strings.Contains(err.Error(), c.wantCode) {
+				t.Fatalf("push to %s: %v, want 403 %s", c.branch, err, c.wantCode)
+			}
+			if got := r.remoteRef(t, "refs/heads/"+c.branch); got != before {
+				t.Fatalf("remote %s moved from %q to %q", c.branch, before, got)
+			}
+		})
+	}
+}
+
+// A sibling branch that moved on is not overwritten: only a fast-forward goes through.
+func TestPushSiblingBranchRejectsNonFastForward(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	sibling := "agent/y/task-2"
+	r.seedRemoteBranch(t, sibling)
+	git(t, r.work, "checkout", "-q", "-b", "tmp", r.base)
+	if err := os.WriteFile(filepath.Join(r.work, "other.txt"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, r.work, "add", "other.txt")
+	git(t, r.work, "commit", "-q", "-m", "elsewhere")
+	git(t, r.remote, "fetch", "-q", r.work, "tmp:"+sibling, "--force")
+	tip := r.remoteRef(t, "refs/heads/"+sibling)
+	r.checkoutSibling(t, sibling+"-local")
+	git(t, r.work, "branch", "-m", sibling)
+	r.start(t)
+	if err := Push(context.Background(), r.socket, r.work, io.Discard); err == nil {
+		t.Fatal("a rewrite of the sibling branch was pushed without force")
+	}
+	if got := r.remoteRef(t, "refs/heads/"+sibling); got != tip {
+		t.Fatalf("sibling moved to %q, want %q", got, tip)
+	}
+}
+
+func TestPushSiblingBranchRefusesLease(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	sibling := "agent/y/task-2"
+	r.seedRemoteBranch(t, sibling)
+	r.checkoutSibling(t, sibling)
+	r.start(t)
+	err := PushWithLease(context.Background(), r.socket, r.work, r.base, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("a forced replace of a sibling branch: %v, want 403", err)
+	}
+	if got := r.remoteRef(t, "refs/heads/"+sibling); got != r.base {
+		t.Fatalf("sibling moved to %q", got)
 	}
 }

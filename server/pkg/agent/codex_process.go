@@ -45,7 +45,9 @@ type codexTurnHooks struct {
 	onAgentMessageChunk      func(text string) bool
 	onAgentMessage           func(text, phase string)
 	onFinalAnswer            func(text string)
+	onToolActivity           func(callID string, started bool)
 	onSemanticActivity       func(description string)
+	onReconnect              func(reason string)
 	onTurnDone               func(aborted bool)
 	guardianRateLimitCircuit *codexGuardianRateLimitCircuit
 	onGuardianRateLimit      func()
@@ -64,7 +66,10 @@ func (c *codexClient) attachTurnHooks(h codexTurnHooks) {
 	c.onAgentMessageChunk = h.onAgentMessageChunk
 	c.onAgentMessage = h.onAgentMessage
 	c.onFinalAnswer = h.onFinalAnswer
+	c.onToolActivity = h.onToolActivity
+	c.legacyTurnID = ""
 	c.onSemanticActivity = h.onSemanticActivity
+	c.onReconnect = h.onReconnect
 	c.onTurnDone = h.onTurnDone
 	c.guardianRateLimitCircuit = h.guardianRateLimitCircuit
 	c.onGuardianRateLimit = h.onGuardianRateLimit
@@ -101,7 +106,10 @@ func (c *codexClient) detachTurnHooks() {
 	c.onAgentMessageChunk = nil
 	c.onAgentMessage = nil
 	c.onFinalAnswer = nil
+	c.onToolActivity = nil
+	c.legacyTurnID = ""
 	c.onSemanticActivity = nil
+	c.onReconnect = nil
 	c.onTurnDone = nil
 	c.onGuardianRateLimit = nil
 	c.rateLimits = nil
@@ -381,7 +389,7 @@ func (b *codexBackend) spawnCodexProcess(
 	if opts.Cwd != "" {
 		cmd.Dir = opts.Cwd
 	}
-	cmd.Env = buildEnv(childEnv)
+	cmd.Env = buildEnvForConfig(b.cfg, childEnv)
 	var binding *runbinding.Publisher
 	if b.cfg.RunBinding != nil {
 		if b.cfg.CredentialBoundary != nil || b.cfg.RequireCredentialIsolation {

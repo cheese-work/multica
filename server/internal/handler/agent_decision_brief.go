@@ -102,6 +102,23 @@ type agentDecisionBriefRecord struct {
 	DeciderDisplay string `json:"decider_display,omitempty"`
 }
 
+type jevDecisionBriefRecord struct {
+	AnswerID       string   `json:"answer_id"`
+	RequestID      string   `json:"request_id"`
+	IssueID        string   `json:"issue_id"`
+	Identifier     string   `json:"identifier"`
+	Option         string   `json:"option"`
+	Confidence     *float64 `json:"confidence,omitempty"`
+	State          string   `json:"state"`
+	EffectiveAt    string   `json:"effective_at"`
+	ReviewTargetAt string   `json:"review_target_at"`
+	DisclaimedAt   string   `json:"disclaimed_at,omitempty"`
+	DisclaimReason string   `json:"disclaim_reason,omitempty"`
+	Link           string   `json:"link"`
+	Decider        string   `json:"decider"`
+	DeciderDisplay string   `json:"decider_display,omitempty"`
+}
+
 type agentDecisionNoticeFailure struct {
 	InstanceID    string `json:"instance_id"`
 	Attempts      int    `json:"attempts"`
@@ -125,6 +142,13 @@ type agentAskFailure struct {
 const agentAskFailureExcerptRunes = 200
 
 func (h *Handler) GetAgentDecisionBrief(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	h.serveAgentDecisionBrief(w, r, q["jev_ask"], q.Get("since"))
+}
+
+// PostAgentDecisionBrief serves the same feed as GetAgentDecisionBrief, accepting
+// large jev_ask lists in the JSON body so callers stay clear of URL limits.
+func (h *Handler) PostAgentDecisionBrief(w http.ResponseWriter, r *http.Request) {
 	workspaceID, ok := parseUUIDOrBadRequest(w, h.resolveWorkspaceID(r), "workspace_id")
 	if !ok {
 		return
@@ -133,7 +157,30 @@ func (h *Handler) GetAgentDecisionBrief(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	askIDs := r.URL.Query()["jev_ask"]
+	var body struct {
+		JevAsk []string `json:"jev_ask"`
+		Since  string   `json:"since"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	h.writeAgentDecisionBrief(w, r, workspaceID, uuidToString(member.UserID), body.JevAsk, body.Since)
+}
+
+func (h *Handler) serveAgentDecisionBrief(w http.ResponseWriter, r *http.Request, askIDs []string, rawSince string) {
+	workspaceID, ok := parseUUIDOrBadRequest(w, h.resolveWorkspaceID(r), "workspace_id")
+	if !ok {
+		return
+	}
+	member, ok := h.requireWorkspaceMember(w, r, uuidToString(workspaceID), "workspace not found")
+	if !ok {
+		return
+	}
+	h.writeAgentDecisionBrief(w, r, workspaceID, uuidToString(member.UserID), askIDs, rawSince)
+}
+
+func (h *Handler) writeAgentDecisionBrief(w http.ResponseWriter, r *http.Request, workspaceID pgtype.UUID, memberUserID string, askIDs []string, rawSince string) {
 	if len(askIDs) > agentDecisionBriefMaxJevAsks {
 		writeError(w, http.StatusBadRequest, "too many jev_ask ids")
 		return
@@ -145,9 +192,9 @@ func (h *Handler) GetAgentDecisionBrief(w http.ResponseWriter, r *http.Request) 
 	}
 	// since = when the Jev shadow log began; the count below is for that window.
 	var since time.Time
-	if raw := r.URL.Query().Get("since"); raw != "" {
+	if rawSince != "" {
 		var err error
-		if since, err = time.Parse(time.RFC3339, raw); err != nil {
+		if since, err = time.Parse(time.RFC3339, rawSince); err != nil {
 			writeError(w, http.StatusBadRequest, "since must be an RFC 3339 time")
 			return
 		}
@@ -213,7 +260,7 @@ func (h *Handler) GetAgentDecisionBrief(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 		rec.Link = h.agentDecisionLink(slug, rec.Identifier, proposal)
-		rec.VetoLine = agentDecisionVetoLine(rec.InstanceID, sha, uuidToString(member.UserID))
+		rec.VetoLine = agentDecisionVetoLine(rec.InstanceID, sha, memberUserID)
 		records = append(records, rec)
 	}
 	rows.Close()
@@ -298,6 +345,11 @@ func (h *Handler) GetAgentDecisionBrief(w http.ResponseWriter, r *http.Request) 
 		fail(err)
 		return
 	}
+	jevDecisions, err := h.agentDecisionJevRecords(ctx, workspaceID, slug, displayer)
+	if err != nil {
+		fail(err)
+		return
+	}
 	jevAsks, err := h.agentDecisionJevAsks(ctx, workspaceID, askIDs)
 	if err != nil {
 		fail(err)
@@ -326,6 +378,7 @@ func (h *Handler) GetAgentDecisionBrief(w http.ResponseWriter, r *http.Request) 
 		"stopped":             parsed.Stopped,
 		"review_target_hours": int(agentDecisionReviewTarget / time.Hour),
 		"decisions":           records,
+		"jev_decisions":       jevDecisions,
 		"notice_failures":     failures,
 		"ask_failures":        askFailures,
 		"pilot":               pilot,
@@ -381,18 +434,84 @@ type agentDecisionJevMetrics struct {
 	ExcludedClassDecisions int `json:"excluded_class_decisions"`
 }
 
+func (h *Handler) agentDecisionJevRecords(ctx context.Context, workspaceID pgtype.UUID, slug string, displayer *deciderDisplayer) ([]jevDecisionBriefRecord, error) {
+	rows, err := h.DB.Query(ctx, `SELECT a.id::text,r.id::text,r.issue_id::text,w.issue_prefix || '-' || i.number,
+        coalesce(r.ask_json->'options'->(a.chosen_option_index)::int->>'label', a.content_snapshot),
+        a.jev_confidence,a.effective_at,a.disclaimed_at,a.disclaim_reason,a.issue_comment_id::text,
+        a.effective_at <= clock_timestamp()
+        FROM decision_answer a
+        JOIN decision_request r ON r.id=a.decision_request_id
+        JOIN issue i ON i.id=r.issue_id AND i.workspace_id=r.workspace_id
+        JOIN workspace w ON w.id=r.workspace_id
+        WHERE r.workspace_id=$1 AND a.answer_source='jev'
+          AND (a.disclaimed_at IS NULL OR a.disclaimed_at > clock_timestamp() - interval '7 days')
+        ORDER BY a.effective_at DESC, a.id DESC LIMIT 100`, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []jevDecisionBriefRecord{}
+	for rows.Next() {
+		var rec jevDecisionBriefRecord
+		var effective time.Time
+		var disclaimed *time.Time
+		var reason, commentID *string
+		var elapsed bool
+		if err := rows.Scan(&rec.AnswerID, &rec.RequestID, &rec.IssueID, &rec.Identifier, &rec.Option, &rec.Confidence, &effective, &disclaimed, &reason, &commentID, &elapsed); err != nil {
+			return nil, err
+		}
+		// Pending while the undo grace runs: the waiting issue is not woken before effective_at.
+		rec.State = decisionStatePending
+		if elapsed {
+			rec.State = decisionStateEffective
+		}
+		rec.Decider = agentDecisionDeciderJev
+		rec.EffectiveAt = effective.UTC().Format(time.RFC3339)
+		rec.ReviewTargetAt = effective.Add(agentDecisionReviewTarget).UTC().Format(time.RFC3339)
+		if disclaimed != nil {
+			rec.State = decisionStateDisclaimed
+			rec.DisclaimedAt = disclaimed.UTC().Format(time.RFC3339)
+			if reason != nil {
+				rec.DisclaimReason = *reason
+			}
+		}
+		rec.Link = h.agentDecisionLink(slug, rec.Identifier, commentID)
+		if displayer == nil {
+			displayer = h.newDeciderDisplayer(ctx, workspaceID)
+		}
+		rec.DeciderDisplay = displayer.display(rec.IssueID)
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
 func (h *Handler) agentDecisionJevMetrics(ctx context.Context, workspaceID pgtype.UUID) (agentDecisionJevMetrics, error) {
 	var m agentDecisionJevMetrics
+	var sDecisions, sVetoed, sExcluded int
 	err := h.DB.QueryRow(ctx, `SELECT count(*),count(*) FILTER (WHERE s.revoked_at IS NOT NULL),
         count(*) FILTER (WHERE sc.scope->'Proposal'->>'decision_class' = ANY($3))
         FROM decision_agent_settlement s
         JOIN decision_agent_scope sc ON sc.instance_id=s.instance_id AND sc.workspace_id=s.workspace_id
         WHERE s.workspace_id=$1 AND sc.scope->'Proposal'->>'decider' = ANY($2)`,
 		workspaceID, []string{agentDecisionDeciderJev, agentDecisionDeciderDelegate}, agentDecisionExcludedClasses).
-		Scan(&m.Decisions, &m.Vetoed, &m.ExcludedClassDecisions)
+		Scan(&sDecisions, &sVetoed, &sExcluded)
 	if err != nil {
 		return m, err
 	}
+	var aDecisions, aVetoed, aExcluded int
+	err = h.DB.QueryRow(ctx, `SELECT count(*),count(*) FILTER (WHERE a.disclaimed_at IS NOT NULL),
+        count(*) FILTER (WHERE r.escalation_class <> 'reversible')
+        FROM decision_answer a
+        JOIN decision_request r ON r.id=a.decision_request_id
+        WHERE r.workspace_id=$1 AND a.answer_source='jev'`,
+		workspaceID).
+		Scan(&aDecisions, &aVetoed, &aExcluded)
+	if err != nil {
+		return m, err
+	}
+	m.Decisions = sDecisions + aDecisions
+	m.Vetoed = sVetoed + aVetoed
+	m.ExcludedClassDecisions = sExcluded + aExcluded
 	if m.Decisions > 0 {
 		m.VetoRate = float64(m.Vetoed) / float64(m.Decisions)
 	}
@@ -434,7 +553,7 @@ func (h *Handler) agentDecisionJevAsks(ctx context.Context, workspaceID pgtype.U
 	}
 	rows, err := h.DB.Query(ctx, `SELECT r.id::text,r.created_at,coalesce(r.ask_json->'options'->(a.chosen_option_index)::int->>'label','')
         FROM decision_request r
-        LEFT JOIN decision_answer a ON a.decision_request_id=r.id AND a.disclaimed_at IS NULL
+        LEFT JOIN decision_answer a ON a.decision_request_id=r.id AND a.disclaimed_at IS NULL AND a.answer_source <> 'jev'
         WHERE r.workspace_id=$1 AND r.id = ANY($2::uuid[]) ORDER BY r.created_at`, workspaceID, ids)
 	if err != nil {
 		return nil, err

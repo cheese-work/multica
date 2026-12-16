@@ -173,13 +173,15 @@ func TestDecisionLanesSquadAndAuthProvenance(test *testing.T) {
 	boundToken := "mat_bound_lanes_" + fixture.taskID
 	dbfx.Insert(test, "task_token", testutil.Cols{"token_hash": auth.HashToken(boundToken), "task_id": fixture.taskID, "agent_id": fixture.agentID, "workspace_id": testWorkspaceID, "user_id": testUserID, "expires_at": time.Now().Add(time.Hour)})
 	credentials["bound_task"] = boundToken
-	protected := middleware.Auth(testHandler.Queries, nil, provenanceCloudVerifier(test), nil)(http.HandlerFunc(testHandler.ListChatSessions))
+	protected := middleware.Auth(testHandler.Queries, nil, nil)(http.HandlerFunc(testHandler.ListChatSessions))
 	for caller, token := range credentials {
 		test.Run(caller, func(test *testing.T) {
 			request := laneRequest(fixture, "&for="+fixture.humanID)
 			request.Header.Set("Authorization", "Bearer "+token)
 			want := http.StatusForbidden
-			if caller == "bound_task" {
+			if caller == "cloud_pat" {
+				want = http.StatusUnauthorized
+			} else if caller == "bound_task" {
 				want = http.StatusOK
 			}
 			testutil.Call(test, protected.ServeHTTP, request).Want(want)

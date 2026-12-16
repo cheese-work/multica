@@ -35,7 +35,7 @@ const (
 	ReasonThinkingLevel = "thinking_level"
 	ReasonServiceTier   = "service_tier"
 	ReasonModel         = "model"
-	ReasonLabLock       = "lab_lock"
+	ReasonLab           = "lab"
 )
 
 // Preset is one agent_preset row. A nil field inherits the agent row. For
@@ -80,7 +80,7 @@ type Skip struct {
 
 // StepHandler is the workflow step handler for the task's status.
 type StepHandler struct {
-	Type   string // "agent" or "squad"
+	Type   string // workflow handler type
 	ID     string
 	Preset string // empty = none
 }
@@ -90,6 +90,7 @@ type Task struct {
 	AgentID      string
 	SquadID      string
 	IsLeaderTask bool
+	IsMention    bool
 }
 
 // Input is everything Resolve needs for one claim.
@@ -194,7 +195,7 @@ func Effective(a Agent, labs Labs, p Preset) (Settings, string) {
 		// unlisted base has no lock; the vote gate already treats an unlisted
 		// pair as not independent. An inherited model passes by construction.
 		if baseLab := labs[a.Provider+"/"+a.Model]; baseLab != "" && labs[a.Provider+"/"+*p.Model] != baseLab {
-			return Settings{}, ReasonLabLock
+			return Settings{}, ReasonLab
 		}
 		s.Model = *p.Model
 	}
@@ -291,14 +292,17 @@ func base(in Input, level Source, skips []Skip) Result {
 }
 
 // stepPreset is the step's preset when its handler is this agent, or this run
-// is that squad's leader task. A mention run on the same status, or a squad
-// member task, does not get the step's preset.
+// is that squad's leader task. A comment-triggered run (IsMention) on the same
+// status, or a squad member task, does not get the step's preset.
 func stepPreset(h *StepHandler, t Task) string {
 	if h == nil || h.Preset == "" {
 		return ""
 	}
+	if t.IsMention {
+		return ""
+	}
 	switch h.Type {
-	case "agent":
+	case "agent", "author", "reviewer":
 		if h.ID == t.AgentID {
 			return h.Preset
 		}

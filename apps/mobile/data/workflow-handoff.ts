@@ -53,7 +53,7 @@ export async function planStatusChange(issueId: string, status: string): Promise
     request: (stopPreviousRuns) => ({
       status,
       handoff_preview,
-      ...(stopPreviousRuns ? { stop_previous_assignee_runs: true } : {}),
+      stop_previous_assignee_runs: stopPreviousRuns,
     }),
   };
 }

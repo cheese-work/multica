@@ -7,6 +7,7 @@
 -- under the issue lock.
 SELECT i.id, i.workspace_id, last.agent_id
 FROM issue i
+JOIN workspace w ON w.id = i.workspace_id
 CROSS JOIN LATERAL (
   SELECT t.agent_id
   FROM agent_task_queue t
@@ -16,6 +17,11 @@ CROSS JOIN LATERAL (
   LIMIT 1
 ) last
 WHERE i.assignee_type = 'member'
+  AND w.settings->'member_owned_sweep'->>'mode' = 'on'
+  AND NOT (i.status = 'in_review' AND (
+    i.assignee_id = i.requester_user_id OR i.assignee_id = i.requested_by_id
+    OR (i.creator_type = 'member' AND i.assignee_id = i.creator_id)
+  ) IS TRUE)
   AND (sqlc.narg('issue_id')::uuid IS NULL OR i.id = sqlc.narg('issue_id')::uuid)
   AND i.status NOT IN ('done', 'cancelled')
   AND NOT EXISTS (

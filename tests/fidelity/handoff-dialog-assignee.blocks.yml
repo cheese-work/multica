@@ -1,0 +1,19 @@
+# Blocks map for the handoff-dialog-assignee lock, Direction A Revision 4 (CHE-10864, implementation CHE-5493).
+# Placeholder until CHE-5493 lands: the lock draws no `data-state` roots or numbered labels, and the dialog code carries no
+# data-testid for the new blocks yet. CHE-5493 confirms the dialog paths in design/ui-map.yml, adds the test ids and fills in
+# one case per frame in design/handoff-dialog-assignee/approved/ (a1, a2, a3, a3k, a4, a5, a-dark, a-m-phone, e0, e1, e2, k, s).
+# Same schema as tests/fidelity/decision-card.blocks.yml. Until then nothing runs this map: the check-ui-map rule needs it to exist.
+topic: handoff-dialog-assignee
+cases:
+  - lock_file: design/handoff-dialog-assignee/approved/a1-default-step-handler.html
+    state: s1
+    profile: web-1440
+    fixture: handoff-default-step-handler
+    blocks: [handoff-assignee-trigger, handoff-receives-preview, handoff-keep-for-step]
+blocks:
+  handoff-assignee-trigger:
+    selector: "[data-testid=handoff-assignee-trigger]"
+  handoff-receives-preview:
+    selector: "[data-testid=handoff-receives-preview]"
+  handoff-keep-for-step:
+    selector: "[data-testid=handoff-keep-for-step]"

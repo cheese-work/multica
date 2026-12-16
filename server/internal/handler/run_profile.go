@@ -1,17 +1,15 @@
 package handler
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
@@ -128,6 +126,9 @@ var initialProtectedPaths = []string{
 	".opencodereview/**", "scripts/post-handoff-comment.sh", "scripts/check-handoff-links.sh",
 }
 
+// brokerPolicyName is the policy the push broker enforces (daemon.BrokerPolicyName).
+const brokerPolicyName = "default"
+
 var policyName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 // protectedPathPatterns returns the named policy, or the initial one when no
@@ -168,20 +169,78 @@ func validPolicyPattern(p string) bool {
 		!strings.HasPrefix(p, "/") && !slices.Contains(strings.Split(p, "/"), "..")
 }
 
-type setProtectedPathPolicyRequest struct {
-	Patterns []string `json:"patterns"`
+// protectedPathPolicyView is one policy as people see it. Source is
+// "workspace" for a stored row and "initial" for the built-in policy a name
+// has until an admin writes it.
+type protectedPathPolicyView struct {
+	Name      string   `json:"name"`
+	Patterns  []string `json:"patterns"`
+	Source    string   `json:"source"`
+	UpdatedAt *string  `json:"updated_at,omitempty"`
+	// SHA256 is the version a write names as its base (CHE-13171).
+	SHA256 string `json:"sha256"`
 }
 
-// SetProtectedPathPolicy replaces one named policy. Human owner/admin only: any
-// agent credential gets 403, because a policy an agent can write is no policy.
-func (h *Handler) SetProtectedPathPolicy(w http.ResponseWriter, r *http.Request) {
+func storedPolicyView(row db.ProtectedPathPolicy) protectedPathPolicyView {
+	v := protectedPathPolicyView{
+		Name: row.Name, Patterns: row.Patterns, Source: "workspace",
+		SHA256: protectedPathPolicyDigest(row.WorkspaceID, row.Name, row.Patterns),
+	}
+	if row.UpdatedAt.Valid {
+		s := row.UpdatedAt.Time.UTC().Format(time.RFC3339)
+		v.UpdatedAt = &s
+	}
+	return v
+}
+
+func initialPolicyView(workspaceID pgtype.UUID, name string) protectedPathPolicyView {
+	return protectedPathPolicyView{
+		Name: name, Patterns: slices.Clone(initialProtectedPaths), Source: "initial",
+		SHA256: protectedPathPolicyDigest(workspaceID, name, nil),
+	}
+}
+
+// requirePolicyAdmin lets a person with the owner or admin role through. An
+// agent credential gets 403 before any role lookup: a policy an agent can read
+// or write through a member's session is no policy.
+func (h *Handler) requirePolicyAdmin(w http.ResponseWriter, r *http.Request, what string) (db.Member, bool) {
 	id := workspaceIDFromURL(r, "id")
 	actorType, _ := h.resolveActor(r, requestUserID(r), id)
 	if isGovernedFieldMachineActor(r, actorType) {
-		writeError(w, http.StatusForbidden, "only a person can write a protected-path policy")
+		writeError(w, http.StatusForbidden, "only a person can "+what+" a protected-path policy")
+		return db.Member{}, false
+	}
+	return h.requireWorkspaceRole(w, r, id, "workspace not found", "owner", "admin")
+}
+
+// ListProtectedPathPolicies lists the stored policies. The broker policy
+// (name "default") is always listed: the initial one stands in until written.
+func (h *Handler) ListProtectedPathPolicies(w http.ResponseWriter, r *http.Request) {
+	member, ok := h.requirePolicyAdmin(w, r, "read")
+	if !ok {
 		return
 	}
-	member, ok := h.requireWorkspaceRole(w, r, id, "workspace not found", "owner", "admin")
+	rows, err := h.Queries.ListProtectedPathPolicies(r.Context(), member.WorkspaceID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list the policies")
+		return
+	}
+	views := make([]protectedPathPolicyView, 0, len(rows)+1)
+	hasDefault := false
+	for _, row := range rows {
+		hasDefault = hasDefault || row.Name == brokerPolicyName
+		views = append(views, storedPolicyView(row))
+	}
+	if !hasDefault {
+		views = append([]protectedPathPolicyView{initialPolicyView(member.WorkspaceID, brokerPolicyName)}, views...)
+	}
+	slices.SortStableFunc(views, func(a, b protectedPathPolicyView) int { return strings.Compare(a.Name, b.Name) })
+	writeJSON(w, http.StatusOK, map[string]any{"policies": views})
+}
+
+// GetProtectedPathPolicy returns one policy, stored or initial.
+func (h *Handler) GetProtectedPathPolicy(w http.ResponseWriter, r *http.Request) {
+	member, ok := h.requirePolicyAdmin(w, r, "read")
 	if !ok {
 		return
 	}
@@ -190,51 +249,16 @@ func (h *Handler) SetProtectedPathPolicy(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "invalid policy name")
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+	row, err := h.Queries.GetProtectedPathPolicy(r.Context(), db.GetProtectedPathPolicyParams{WorkspaceID: member.WorkspaceID, Name: name})
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeJSON(w, http.StatusOK, initialPolicyView(member.WorkspaceID, name))
+		return
+	}
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "failed to read request body")
+		writeError(w, http.StatusInternalServerError, "failed to read the policy")
 		return
 	}
-	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.DisallowUnknownFields()
-	var req setProtectedPathPolicyRequest
-	if err := dec.Decode(&req); err != nil || len(req.Patterns) == 0 || len(req.Patterns) > maxPolicyPatterns || slices.ContainsFunc(req.Patterns, func(p string) bool { return !validPolicyPattern(p) }) {
-		writeError(w, http.StatusBadRequest, "patterns must hold 1 to 64 relative paths without '..'")
-		return
-	}
-	tx, err := h.TxStarter.Begin(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to save the policy")
-		return
-	}
-	defer tx.Rollback(r.Context())
-	qtx := h.Queries.WithTx(tx)
-	var before map[string]any
-	if prev, err := qtx.GetProtectedPathPolicy(r.Context(), db.GetProtectedPathPolicyParams{WorkspaceID: member.WorkspaceID, Name: name}); err == nil {
-		before = protectedPathPolicyAuditFields(prev.Name, prev.Patterns)
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		writeError(w, http.StatusInternalServerError, "failed to save the policy")
-		return
-	}
-	row, err := qtx.UpsertProtectedPathPolicy(r.Context(), db.UpsertProtectedPathPolicyParams{
-		WorkspaceID: member.WorkspaceID, Name: name, Patterns: req.Patterns, UpdatedByMemberID: member.ID,
-	})
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to save the policy")
-		return
-	}
-	if err := h.writeAudit(r.Context(), qtx, r, auditInput{
-		Kind: "workspace.protected_path_policy.update", WorkspaceID: member.WorkspaceID, TargetID: member.WorkspaceID,
-		Before: before, After: protectedPathPolicyAuditFields(row.Name, row.Patterns),
-	}); err != nil {
-		writeAuditFailure(w, r, err, "workspace.protected_path_policy.update")
-		return
-	}
-	if err := tx.Commit(r.Context()); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to save the policy")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"name": row.Name, "patterns": row.Patterns})
+	writeJSON(w, http.StatusOK, storedPolicyView(row))
 }
 
 // intakePinForTask reports whether an intake item dispatched this task, the PR
@@ -251,14 +275,47 @@ func (h *Handler) intakePinForTask(ctx context.Context, workspaceID, taskID pgty
 		slog.Warn("intake pin read failed; pinning nothing", "task_id", uuidToString(taskID), "error", err)
 		return true, "", ""
 	}
-	host := ""
-	if u, err := url.Parse(pin.HtmlUrl); err == nil {
-		host = u.Host
-	}
-	if !pin.HeadRepoSame || pin.Branch == "" || host == "" || pin.RepoOwner == "" || pin.RepoName == "" {
+	if !pin.HeadRepoSame || pin.Branch == "" {
 		return true, "", ""
 	}
-	return true, pin.Branch, strings.ToLower(host + "/" + pin.RepoOwner + "/" + pin.RepoName)
+	repo = pinRepoIdentity(pin.HtmlUrl, pin.RepoOwner, pin.RepoName)
+	if repo == "" {
+		return true, "", ""
+	}
+	return true, pin.Branch, repo
+}
+
+// pinRepoIdentity is a PR's repository as host/owner/name, or empty when any
+// part is missing.
+func pinRepoIdentity(htmlURL, owner, name string) string {
+	host := ""
+	if u, err := url.Parse(htmlURL); err == nil {
+		host = u.Host
+	}
+	if host == "" || owner == "" || name == "" {
+		return ""
+	}
+	return strings.ToLower(host + "/" + owner + "/" + name)
+}
+
+// continuationPinForTask returns the head ref and repository of the open or
+// draft PR this task's issue already has, when the task belongs to the issue's
+// assignee (CHE-12232). A retry run then checks out that branch, so the broker
+// lets it push and edit that PR in place. Empty on no PR, a fork, a non-agent
+// branch, another agent's run, and every read failure: the closed path is no pin.
+func (h *Handler) continuationPinForTask(ctx context.Context, workspaceID, taskID pgtype.UUID) (branch, repo string) {
+	pin, err := h.Queries.GetPRContinuationPinForTask(ctx, db.GetPRContinuationPinForTaskParams{WorkspaceID: workspaceID, TaskID: taskID})
+	if err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			slog.Warn("continuation pin read failed; pinning nothing", "task_id", uuidToString(taskID), "error", err)
+		}
+		return "", ""
+	}
+	repo = pinRepoIdentity(pin.HtmlUrl, pin.RepoOwner, pin.RepoName)
+	if repo == "" {
+		return "", ""
+	}
+	return pin.Branch, repo
 }
 
 // grantPins is the pinned commit pair of the grants that elevated a task:

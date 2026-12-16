@@ -94,6 +94,11 @@ func (handler *Handler) undoDecisionAnswer(request *http.Request, workspaceID, r
 	if err != nil {
 		return decisiontx.Withdrawal{}, err
 	}
+	if hidden, err := handler.decisionRequestInHiddenProject(request, uuidToString(workspaceID), located); err != nil {
+		return decisiontx.Withdrawal{}, err
+	} else if hidden {
+		return decisiontx.Withdrawal{}, decisionIntentRefusal{http.StatusNotFound, "decision request not found"}
+	}
 	answer, err := handler.Queries.GetLiveDecisionAnswer(ctx, db.GetLiveDecisionAnswerParams{WorkspaceID: workspaceID, ID: requestID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return decisiontx.Withdrawal{}, decisionIntentRefusal{http.StatusConflict, "this request has no answer to undo"}
@@ -101,7 +106,7 @@ func (handler *Handler) undoDecisionAnswer(request *http.Request, workspaceID, r
 	if err != nil {
 		return decisiontx.Withdrawal{}, err
 	}
-	if answer.AnsweredByUserID != userID {
+	if answer.AnsweredByUserID != userID && !(answer.AnswerSource == "jev" && located.HumanUserID == userID) {
 		return decisiontx.Withdrawal{}, decisionIntentRefusal{http.StatusForbidden, "only the answering member can undo"}
 	}
 	return handler.withdrawAnswerTx(request, workspaceID, located, answer.ID, userID, undoReason, func(locked db.DecisionAnswer) error {

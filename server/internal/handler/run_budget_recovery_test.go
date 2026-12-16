@@ -374,7 +374,7 @@ func TestAuthMarksARecoveryRunsTaskToken(t *testing.T) {
 		}
 		marked := false
 		router := chi.NewRouter()
-		router.Use(middleware.Auth(testHandler.Queries, nil, nil, nil))
+		router.Use(middleware.Auth(testHandler.Queries, nil, nil))
 		router.Get("/probe", func(w http.ResponseWriter, r *http.Request) { marked = dispatch.BudgetRecoveryCaller(r.Context()) })
 		req := httptest.NewRequest(http.MethodGet, "/probe", nil)
 		req.Header.Set("Authorization", "Bearer "+raw)

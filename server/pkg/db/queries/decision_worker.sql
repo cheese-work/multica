@@ -109,6 +109,11 @@ DELETE FROM decision_agent_undo undo
 WHERE undo.instance_id = sqlc.arg('id') AND undo.workspace_id = sqlc.arg('workspace_id')
   AND NOT EXISTS (SELECT 1 FROM issue WHERE issue.id = undo.issue_id AND issue.workspace_id = undo.workspace_id);
 
+-- name: DeleteDecisionOrphanAgentNotice :exec
+DELETE FROM decision_agent_notice notice
+WHERE notice.instance_id = sqlc.arg('id') AND notice.workspace_id = sqlc.arg('workspace_id')
+  AND NOT EXISTS (SELECT 1 FROM issue WHERE issue.id = notice.issue_id AND issue.workspace_id = notice.workspace_id);
+
 -- name: DeleteDecisionOrphanWakeReceipts :exec
 -- No foreign keys: removes the request's wake receipts under the same orphan
 -- condition, before DeleteDecisionOrphanWakeEvents and DeleteDecisionOrphanRequest.

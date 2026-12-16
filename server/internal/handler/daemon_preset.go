@@ -25,7 +25,7 @@ func (h *Handler) resolveClaimPreset(ctx context.Context, task *db.AgentTaskQueu
 			ThinkingLevel: agent.ThinkingLevel.String,
 			ServiceTier:   agent.ServiceTier.String,
 		},
-		Task: agentpreset.Task{AgentID: uuidToString(agent.ID), SquadID: uuidToString(task.SquadID), IsLeaderTask: task.IsLeaderTask},
+		Task: agentpreset.Task{AgentID: uuidToString(agent.ID), SquadID: uuidToString(task.SquadID), IsLeaderTask: task.IsLeaderTask, IsMention: task.TriggerCommentID.Valid},
 	}
 	in.Labs = presetLabs()
 
@@ -100,7 +100,7 @@ func (h *Handler) recordClaimSnapshot(ctx context.Context, task *db.AgentTaskQue
 // for. Any lookup failure means no step preset: the run never fails because of
 // one.
 func (h *Handler) workflowStepHandler(ctx context.Context, task *db.AgentTaskQueue) *agentpreset.StepHandler {
-	if !task.WorkflowStep.Valid || task.WorkflowStep.String == "" {
+	if !task.WorkflowStep.Valid || task.WorkflowStep.String == "" || task.TriggerCommentID.Valid {
 		return nil
 	}
 	issue, err := h.Queries.GetIssue(ctx, task.IssueID)
@@ -108,7 +108,7 @@ func (h *Handler) workflowStepHandler(ctx context.Context, task *db.AgentTaskQue
 		slog.Warn("daemon claim: could not load issue for step preset", "task_id", uuidToString(task.ID), "error", err)
 		return nil
 	}
-	def, _, err := issueworkflow.ForIssue(ctx, h.Queries, issue.WorkspaceID, issue.WorkflowID, issue.ProjectID)
+	def, project, err := issueworkflow.ForIssue(ctx, h.Queries, issue.WorkspaceID, issue.WorkflowID, issue.ProjectID)
 	if err != nil || def == nil {
 		if err != nil {
 			slog.Warn("daemon claim: could not load workflow for step preset", "task_id", uuidToString(task.ID), "error", err)
@@ -119,5 +119,24 @@ func (h *Handler) workflowStepHandler(ctx context.Context, task *db.AgentTaskQue
 	if !ok {
 		return nil
 	}
-	return &agentpreset.StepHandler{Type: step.Handler.Type, ID: step.Handler.ID, Preset: step.Handler.Preset}
+	id := step.Handler.ID
+	switch step.Handler.Type {
+	case issueworkflow.HandlerAgent:
+		if routed := routingAgentFor(ctx, h.Queries, issue.WorkspaceID, issue.WorkflowID, project, step.StatusKey); routed.Valid {
+			id = uuidToString(routed)
+		}
+	case issueworkflow.HandlerAuthor:
+		assignee, err := issueworkflow.StickyStepAssignee(ctx, h.Queries, issue.WorkspaceID, issue.ID, issueworkflow.AuthorStepKey)
+		if err != nil || assignee == nil || assignee.Type != issueworkflow.HandlerAgent || uuidToString(assignee.ID) != uuidToString(task.AgentID) {
+			return nil
+		}
+		id = uuidToString(assignee.ID)
+	case issueworkflow.HandlerReviewer:
+		if issue.Status != step.StatusKey || !issue.AssigneeType.Valid || issue.AssigneeType.String != issueworkflow.HandlerAgent ||
+			!issue.AssigneeID.Valid || uuidToString(issue.AssigneeID) != uuidToString(task.AgentID) {
+			return nil
+		}
+		id = uuidToString(issue.AssigneeID)
+	}
+	return &agentpreset.StepHandler{Type: step.Handler.Type, ID: id, Preset: step.Handler.Preset}
 }

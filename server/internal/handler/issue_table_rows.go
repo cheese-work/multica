@@ -231,7 +231,7 @@ func normalizeIssueTableGroupKey(w http.ResponseWriter, group issueTableGroupSpe
 }
 
 func (h *Handler) ListIssueTableRows(w http.ResponseWriter, r *http.Request) {
-	r = h.withBlockerViewer(r)
+	r = h.withListBlockerViewer(r)
 	if h.DB == nil {
 		writeError(w, http.StatusInternalServerError, "database is unavailable")
 		return
@@ -542,6 +542,12 @@ SELECT i.id, i.workspace_id, i.title, i.description, i.status, i.priority,
 			DirectChildCount: row.childCount,
 		}
 	}
+
+	wipRefs := make([]*IssueResponse, len(responseRows))
+	for index := range responseRows {
+		wipRefs[index] = &responseRows[index].Issue
+	}
+	baseHandler.fillIssueWIP(r.Context(), compiled.workspaceID, wipRefs...)
 
 	response := issueTableRowsResponse{
 		QueryFingerprint: compiled.fingerprint,

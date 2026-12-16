@@ -124,6 +124,62 @@ func TestPREventBridgeSlowReadReleasesLocks(t *testing.T) { stuckBridge(t, prEve
 // (ii) A bridge that hangs frees its transaction and locks.
 func TestPREventBridgeSlowBridgeReleasesLocks(t *testing.T) { stuckBridge(t, prEventStageBridge) }
 
+func TestPREventSettlementTimeoutStillScans(t *testing.T) {
+	e := newPREventEnv(t)
+	e.endRun(t, e.run)
+	e.s.prEventLimits = prEventLimits{Transaction: 2 * time.Second, Statement: 100 * time.Millisecond, Client: time.Second}
+	var scanned bool
+	e.s.prEventSeam = func(ctx context.Context, tx pgx.Tx, stage string, _ []db.ListNextTurnPREventsRow) error {
+		switch stage {
+		case prEventStageSettle:
+			var transactionTimeout, statementTimeout string
+			if err := tx.QueryRow(ctx, `SELECT current_setting('transaction_timeout'), current_setting('statement_timeout')`).Scan(&transactionTimeout, &statementTimeout); err != nil {
+				return err
+			}
+			if transactionTimeout != "2s" || statementTimeout != "100ms" {
+				return fmt.Errorf("unexpected bounds: transaction=%s statement=%s", transactionTimeout, statementTimeout)
+			}
+			_, err := tx.Exec(ctx, `SELECT pg_sleep(1)`)
+			return err
+		case prEventStageRead:
+			scanned = true
+			if got := e.s.prEvents.limit(); got != prEventShrunkBatch {
+				return fmt.Errorf("batch after settlement timeout = %d, want %d", got, prEventShrunkBatch)
+			}
+		}
+		return nil
+	}
+	if err := e.s.queueNextTurnPREvents(context.Background(), []pgtype.UUID{parseTestUUID(t, e.f.WorkspaceID)}); err != nil {
+		t.Fatal(err)
+	}
+	if !scanned || receiptsOf(t, e, e.event, false) != 1 {
+		t.Fatal("settlement timeout prevented the next-turn scan")
+	}
+}
+
+func TestPREventSettlementClientTimeoutStillScans(t *testing.T) {
+	e := newPREventEnv(t)
+	e.endRun(t, e.run)
+	e.s.prEventLimits = prEventLimits{Transaction: 3 * time.Second, Statement: 2 * time.Second, Client: time.Second}
+	var scanned bool
+	e.s.prEventSeam = func(ctx context.Context, tx pgx.Tx, stage string, _ []db.ListNextTurnPREventsRow) error {
+		if stage == prEventStageSettle {
+			_, err := tx.Exec(ctx, `SELECT pg_sleep(3)`)
+			return err
+		}
+		if stage == prEventStageRead {
+			scanned = true
+		}
+		return nil
+	}
+	if err := e.s.queueNextTurnPREvents(context.Background(), []pgtype.UUID{parseTestUUID(t, e.f.WorkspaceID)}); err != nil {
+		t.Fatal(err)
+	}
+	if !scanned || receiptsOf(t, e, e.event, false) != 1 {
+		t.Fatal("client timeout prevented the next-turn scan")
+	}
+}
+
 // ownConn dials a connection of the test database that no pool owns, so no
 // client cleanup can run on it.
 func ownConn(t *testing.T, pool *pgxpool.Pool) *pgx.Conn {
@@ -389,17 +445,20 @@ func TestPREventBridgeRollsBackOnAFreshContext(t *testing.T) {
 	spy := &rollbackStarter{inner: e.s.Tasks.TxStarter}
 	e.s.Tasks.TxStarter = spy
 	ctx, cancel := context.WithCancel(context.Background())
-	e.s.prEventSeam = func(context.Context, pgx.Tx, string, []db.ListNextTurnPREventsRow) error {
-		cancel()
-		return context.Canceled
+	e.s.prEventSeam = func(_ context.Context, _ pgx.Tx, stage string, _ []db.ListNextTurnPREventsRow) error {
+		if stage == prEventStageRead {
+			cancel()
+			return context.Canceled
+		}
+		return nil
 	}
 	if err := e.s.queueNextTurnPREvents(ctx, []pgtype.UUID{parseTestUUID(t, e.f.WorkspaceID)}); err == nil {
 		t.Fatal("a cancelled bridge returned no error")
 	}
-	if len(spy.seen) != 1 {
-		t.Fatalf("Rollback ran %d times, want 1", len(spy.seen))
+	if len(spy.seen) != 2 {
+		t.Fatalf("Rollback ran %d times, want 2", len(spy.seen))
 	}
-	if got := spy.seen[0]; got.err != nil || got.deadline <= 0 || got.deadline > prEventRollbackTimeout {
+	if got := spy.seen[1]; got.err != nil || got.deadline <= 0 || got.deadline > prEventRollbackTimeout {
 		t.Fatalf("rollback context: err=%v deadline=%s, want a live context with at most %s left", got.err, got.deadline, prEventRollbackTimeout)
 	}
 }

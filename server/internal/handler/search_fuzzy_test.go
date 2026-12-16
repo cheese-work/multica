@@ -215,8 +215,9 @@ func TestSearchIssues_FuzzyFallbackSkippedWhenNormalSearchHits(t *testing.T) {
 	if len(ids) == 0 {
 		t.Fatal("normal search found nothing")
 	}
-	if begun != 1 {
-		t.Fatalf("search transactions = %d, want 1 (no fallback on a hit)", begun)
+	// A single term of 3+ characters opens the strategy probe (CHE-11961).
+	if begun != 2 {
+		t.Fatalf("search transactions = %d, want 2 (strategy probe + normal query, no fallback)", begun)
 	}
 }
 
@@ -283,8 +284,8 @@ func TestSearchIssues_FuzzyFallbackKeepsProjectFilter(t *testing.T) {
 	noProject := dbfx.Issue(t, "marmoset telemetry exporter")
 
 	ids, begun := searchIssueIDs(t, "project_id="+target+"&q="+url.QueryEscape("marmoet telemetri exportr"))
-	if begun != 2 {
-		t.Fatalf("search transactions = %d, want 2 (the typo fallback must run)", begun)
+	if begun != 3 {
+		t.Fatalf("search transactions = %d, want 3 (driving probe + normal query + fallback)", begun)
 	}
 	if !containsID(ids, inTarget) {
 		t.Fatalf("scoped typo search missed the issue in the target project; got %v", ids)
@@ -303,8 +304,8 @@ func TestSearchIssues_FuzzyFallbackExcludesHiddenProjects(t *testing.T) {
 	query := "q=" + url.QueryEscape("quoka telemetri exportr")
 
 	outsider, begun := fuzzyIDsAs(t, f.outsider, query)
-	if begun != 2 {
-		t.Fatalf("search transactions = %d, want 2 (the typo fallback must run)", begun)
+	if begun != 3 {
+		t.Fatalf("search transactions = %d, want 3 (driving probe + normal query + fallback)", begun)
 	}
 	if containsID(outsider, secret) {
 		t.Fatalf("typo search returned an issue from a private project to an outsider; got %v", outsider)

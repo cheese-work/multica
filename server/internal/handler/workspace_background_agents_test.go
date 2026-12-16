@@ -55,6 +55,7 @@ func machine(source string) func(*http.Request) {
 func bgCall(t *testing.T, h http.HandlerFunc, method, wsID string, body any, tweak func(*http.Request)) *testutil.Response {
 	t.Helper()
 	req := withURLParam(newRequest(method, "/api/workspaces/"+wsID+"/background-agents", body), "id", wsID)
+	req.Header.Set("X-Workspace-ID", wsID)
 	if tweak != nil {
 		tweak(req)
 	}
@@ -82,6 +83,7 @@ func bgRows(t *testing.T, wsID string) int {
 func settingsCall(t *testing.T, method, wsID string, settings map[string]any, tweak func(*http.Request)) *testutil.Response {
 	t.Helper()
 	req := withURLParam(newRequest(method, "/api/workspaces/"+wsID, map[string]any{"settings": settings}), "id", wsID)
+	req.Header.Set("X-Workspace-ID", wsID)
 	if tweak != nil {
 		tweak(req)
 	}

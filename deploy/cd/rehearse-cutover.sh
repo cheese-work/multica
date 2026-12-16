@@ -201,7 +201,10 @@ mkdir "$src"
 git -C "$tree" ls-files -z --cached --others --exclude-standard | tar -C "$tree" --null -T - -cf - | tar -C "$src" -xf -
 candidate_sha="$(git -C "$tree" rev-parse HEAD)"
 previous_sha="$(printf 'previous-%s' "$run_id" | sha1sum | cut -c1-40)"
-fixture_dir="$tree/deploy/cd/fixtures/contract"
+# The fixture comes from the runner's own tree, not --tree: an older --tree (for
+# example a deploy candidate) may carry a stale fixture, and the rehearsal must
+# exercise the real contract marker whatever tree it controls.
+fixture_dir="$script_dir/fixtures/contract"
 fixture_version="$(basename "$(ls "$fixture_dir"/*.up.sql)" .up.sql)"
 
 backend_repo="$registry/$project/backend"

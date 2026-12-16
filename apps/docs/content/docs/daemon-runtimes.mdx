@@ -94,7 +94,7 @@ multica daemon autostart disable
 The registered command is `multica daemon start --foreground` for that profile, launched by the OS at login: a Run registry value for the current user on Windows, a LaunchAgent in `~/Library/LaunchAgents` on macOS, and a systemd user unit on Linux, or an XDG autostart entry when no systemd user session is available. For a named profile, add `--profile <name>`; each profile is registered separately.
 
 - Only `enable` creates the registration. `multica daemon start` never registers on its own; it prints a one-line hint when nothing is registered, and when a Multica-created entry exists it refreshes the executable path in it, so upgrading or moving the CLI does not require another `enable`.
-- On macOS and Linux, the login session receives only the `PATH` captured from your shell at `enable` time. Other exported variables (API keys, `HTTPS_PROXY`, and so on) do not carry over. Persist daemon settings with `multica config set` and put other variables in your user environment.
+- On Windows, the daemon inherits the environment of the user signing in; add agent CLI directories to your Windows user `PATH` so the daemon can find them at login. On macOS and Linux, the login session receives only the `PATH` captured from your shell at `enable` time (and refreshed when Multica rewrites the entry); other exported variables (API keys, `HTTPS_PROXY`, and so on) do not carry over. Persist daemon settings with `multica config set` and put other variables in your user environment.
 - A systemd user unit starts at login. To start at boot without logging in, run `loginctl enable-linger <username>` as the `enable` output suggests.
 - `multica daemon stop` stops the running daemon but keeps the registration.
 - If a file Multica did not create already sits at that location (your own systemd unit, for example), `enable` and `disable` refuse to modify it.
@@ -108,7 +108,7 @@ Each machine can hold one update schedule: a five-field cron, a time zone (defau
 
 When a newer release is available for a standalone CLI daemon, runtime owners and workspace admins can click **Update** on the **Runtimes** page. If the machine is running tasks and the daemon supports queued updates, the update is held without interrupting active work, and the **Runtimes** page shows **Updates when idle** with the running task count and a **Cancel** button across every runtime on that machine.
 
-Installation starts automatically once the last running task finishes. Only one unfinished update is allowed per machine; a queued update expires after 24 hours if the machine never becomes idle, and can be cancelled until installation begins. Daemons on older CLI versions without queue support refuse remote updates while busy; retry once the machine is idle. Daemons launched by Multica Desktop are managed by Desktop and upgraded with the Desktop app instead.
+Installation starts automatically once the last running task finishes. While an update is queued, the daemon stops claiming new tasks so running work can drain. If tasks are still running after one hour, it resumes claiming and keeps the update queued; set `MULTICA_DAEMON_UPDATE_DRAIN_TIMEOUT` to change that limit (a negative value disables the pause). Only one unfinished update is allowed per machine; a queued update expires after 24 hours if the machine never becomes idle, and can be cancelled until installation begins. Daemons on older CLI versions without queue support refuse remote updates while busy; retry once the machine is idle. Daemons launched by Multica Desktop are managed by Desktop and upgraded with the Desktop app instead.
 
 ## Dispatch and online status
 
@@ -149,11 +149,11 @@ Once an agent has an MCP configuration (even an empty one), Multica generates a 
 
 1. Servers managed by Multica or assigned from the workspace MCP library on the agent's **MCP** tab;
 2. The tool's user-level configuration file;
-3. Claude Code only: MCP servers bundled with enabled Claude Code plugins. Plugins come from `enabledPlugins` in `~/.claude/settings.json`; the daemon reads each plugin's `.mcp.json` and any MCP files its manifest declares.
+3. Claude Code only: MCP servers bundled with enabled Claude Code plugins. Plugins come from `enabledPlugins` in `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`); the daemon reads each plugin's `.mcp.json` and any MCP files its manifest declares.
 
 | Tool | User-level configuration read |
 |---|---|
-| Claude Code | `mcpServers` in `~/.claude.json`, plus MCP servers from enabled plugins |
+| Claude Code | `mcpServers` in `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json` when the daemon environment or the agent's `custom_env` sets `CLAUDE_CONFIG_DIR`; a relative `CLAUDE_CONFIG_DIR` is not read), plus MCP servers from enabled plugins |
 | Codex | `mcp_servers` in `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`) |
 | Cursor Agent | `mcpServers` in `~/.cursor/mcp.json` |
 | OpenCode | `mcp` in `$XDG_CONFIG_HOME/opencode/opencode.json` and `opencode.jsonc` in the same directory (default `~/.config/opencode/`). The JSONC file takes precedence. |
@@ -202,14 +202,16 @@ The table covers whole-directory cleanup for directories managed by Multica. Run
 
 | Run source | When it is removed |
 |---|---|
-| Issue | Once the issue is in a status of the `done` or `closed` category and has not been updated for 24 hours |
-| Chat | 24 hours after the session is archived; on the next cleanup after the session is deleted. Kept for as long as the session is not archived |
+| Issue | Once the issue is in a status of the `done` or `closed` category and has not been updated for 24 hours; or 24 hours after completion when an open issue's clean branch is already merged into the remote default branch |
+| Chat | 24 hours after the session is archived; on the next cleanup after the session is deleted. While active, the record directory stays, and clean pushed `workdir/<repo>` checkouts are reclaimed after 7 days idle (re-checked out on demand) |
 | Autopilot (Run Only), quick create | On the next cleanup after the run ends |
 | No owner found (missing metadata, or the server no longer has the record) | After 72 hours without changes to the directory |
 
-While the issue is still open, 12 hours after a run completes only regenerable content is removed: `node_modules`, `.next`, and `.turbo` directories, plus these exact paths under `codex-home`: `.sandbox-bin`, `.tmp/plugins`, `.tmp/marketplaces`, and `cache/remote_plugin_catalog`. Other files, including SQLite databases and their WAL files, stay. Managed issue-run directories are also removed 14 days after completion by default, whether or not the issue is closed.
+While the issue is still open, 12 hours after a run completes only regenerable content is removed: matching build and dependency cache directories under `workdir/` (such as `node_modules`, `.next`, `.turbo`, `target`, `.venv`, `dist`, `build`, `Pods`, `.gradle`, etc.; tracked files, nested Git repositories, and links are preserved, and generic names require `.gitignore` confirmation inside a Git checkout), plus these exact paths under `codex-home`: `.sandbox-bin`, `.tmp/plugins`, `.tmp/marketplaces`, and `cache/remote_plugin_catalog`. Other files, including SQLite databases and their WAL files, stay. After 24 hours idle (`MULTICA_GC_UNCHANGED_CHECKOUT_TTL`), clean read-only `workdir/<repo>` checkouts on open issues are removed while keeping `logs/` and `output/`. Managed issue-run directories are also removed 14 days after completion by default, whether or not the issue is closed.
 
-For an unarchived chat in a work directory managed by Multica, the daemon applies the same regenerable content cleanup 12 hours after its last run ends by default. After a successful cleanup, the daemon skips repeat scans for that run. A later completed run becomes eligible again after the same delay. For chats in a project's local directory, only the exact Codex cache paths above are cleaned.
+For an unarchived chat in a work directory managed by Multica, the daemon applies the same regenerable content cleanup 12 hours after its last run ends by default, and reclaims clean, pushed `workdir/<repo>` checkouts after 7 days idle (`MULTICA_GC_IDLE_CHAT_CHECKOUT_TTL`) while preserving chat metadata and history. After a successful artifact cleanup, the daemon skips repeat scans for that run. A later completed run becomes eligible again after the same delay. For chats in a project's local directory, only the exact Codex cache paths above are cleaned.
+
+When total disk usage under the workspaces root exceeds `MULTICA_GC_MAX_BYTES` (`50GiB` by default; `0` disables), the daemon evicts inactive entries oldest-first in four safety tiers: terminal run directories → regenerable artifacts → clean unchanged/merged worktrees → oldest-idle clean pushed worktrees. Running tasks, active local environments, in-place record directories, and checkouts with uncommitted or unpushed work are never evicted. You can also preview or run cleanup on demand with `multica daemon gc` (supports `--dry-run`, `--artifacts-only`, and `--max-bytes`).
 
 When a run works in place, its working directory is your project directory. The daemon leaves it alone during cleanup. Its record directory keeps daemon logs and `output/`. After `MULTICA_GC_COMPLETED_TASK_TTL` (14 days by default), the daemon removes its entire `codex-home` if session history is stored outside the record directory. Homes with task-local session history are retained. Set the variable to `0` to disable home expiry. A later run rebuilds the home and reconnects the conversation store; that store still follows its own session retention policy below.
 
@@ -221,13 +223,20 @@ The daemon keeps one bare-repository cache per workspace repository, under `.rep
 
 New cache directory names use up to 16 ASCII characters from the repository name plus a 12-character hash, keeping long remote URLs from lengthening Git's metadata paths on Windows. During sync or checkout, an existing cache moves to the short name if no registered worktrees remain after pruning stale entries and the destination does not exist. Its contents are preserved without cloning again. Caches with registered worktrees keep their original paths so linked checkouts continue working. If migration fails, the daemon logs a warning and continues using the existing cache; a later attempt can retry.
 
-A cache is removed only when all three hold: no workspace or project references the repository any more, no worktrees remain, and no run has checked out from it for 30 days. It is cloned again when needed. After removing stale agent branches, the daemon runs `git reflog expire --expire=30.days --all` and `git gc --prune=30.days` on the cache while no runs are executing.
+A cache is removed only when all three hold: no workspace or project references the repository any more, no worktrees remain, and no run has checked out from it for 30 days. It is cloned again when needed. New caches use `--filter=blob:none` partial clones by default (`MULTICA_REPO_PARTIAL_CLONE`, falling back automatically to a full clone when unsupported), and fetches run `git fetch --prune origin` to drop deleted remote branches. After removing stale agent branches, the daemon runs `git reflog expire --expire=7.days --all` and `git gc --prune=7.days` (configurable via `MULTICA_GC_REPO_PRUNE_AGE`) per repository whenever that repository has no active worktree or local environment, preempting automatically if foreground work arrives.
+
+Repositories can also declare gitignored dependency directories in `.multica/worktree.toml` (`cow`, `shared`, and optional `copy_budget`) or `.worktreeinclude` so new worktrees reuse heavy caches without reinstalling from scratch. `cow` entries clone via copy-on-write (APFS `clonefile` on macOS, `FICLONE` on Linux Btrfs/XFS) with a budget-bounded fallback copy (`2 GiB` / `50,000` entries by default); `shared` entries link via symlinks (or Windows directory junctions) that are safely unlinked before worktree cleanup. Only repository-relative, gitignored, untracked paths are materialized.
+
+When the daemon uses server-issued GitHub tokens (`"token_source": "server"` in `MULTICA_BROKER_CONFIG` with `MULTICA_GITHUB_TOKEN_SOURCE=on` on the server), remote cache clones, fetches, remote prunes, and isolated-checkout origin fallbacks require a running task context and authenticate with an operation-scoped read token (`contents:read`, `metadata:read`) revoked immediately after the Git operation finishes. Server mode fails closed for **both public and private** repositories: if a repository lacks a positive `repo_ids["owner/repo"]` entry in `MULTICA_BROKER_CONFIG` or a connected workspace GitHub App installation, the operation fails explicitly with a missing-mapping or missing-installation error (`no GitHub repository ID configured for ...` / `mint_stage=repo_not_configured`) before any unauthenticated Git call, credential-helper fallback, PAT fallback, or cache update. Existing valid caches are kept intact (offline cached-only fallback uses no remote call), and background sync without an active task skips network operations. Repository IDs resolve from the optional local `repo_ids["owner/repo"]` override in `MULTICA_BROKER_CONFIG` first, then from the server: the workspace's connected GitHub App installation reports each repository's ID, and **Settings → Code → Repository IDs** (or `multica repo sync`) refreshes the bindings, so a host needs no per-repository entries and `repo_ids` may be omitted. A repository that neither source maps still fails closed.
+
+Sandboxed runs also start the broker socket (`MULTICA_BROKER_SOCKET`) in read-only, unpinned mode before any checkout, using task launch authority: ordinary restricted runs can run read-only `gh` commands against configured repositories before checkout; intake runs restrict `gh` reads strictly to their validated pinned repository intersected with `repo_ids`; elevated runs deny all raw read-token routes (`HTTP 403`) both before and after checkout while retaining the separate mediated read proxy. Pre-checkout mutation routes (`/pin`, `/push`, `/pr`, `/base-refresh`) refuse with `HTTP 403` until the first owned `multica repo checkout` atomically pins mutation scope.
 
 ### Sessions, memory, and temporary directories
 
 | Data | Location | Retention |
 |---|---|---|
 | Codex session records (one per agent per issue) | `multica-sessions/` in the Codex home (default `~/.codex`) | Removed after 14 days unused; later runs on that issue can no longer resume the earlier Codex session |
+| Claude Code orphan project transcripts | `projects/` in the Claude config directory (`$CLAUDE_CONFIG_DIR` or `~/.claude`) | Entries strictly matching this daemon's workspaces root whose task directory no longer exists are removed after 14 days unused (`MULTICA_GC_CLAUDE_SESSION_TTL`; `0` keeps them) |
 | Hermes session records | `hermes-sessions/` in the Multica config directory (default `~/.multica`; `~/.multica/profiles/<name>` for a named profile) | Removed after 14 days unused |
 | Hermes memory (one per agent) | `hermes-state/` in the same directory | Removed after 90 days unused |
 | Cursor MCP logins (one per agent) | `cursor-mcp-auth/` in the same directory | Kept |
@@ -249,7 +258,9 @@ A local runtime is **private** by default: only the runtime owner can create age
 
 Only the owner can make it **public**. Workspace admins can rename or delete a runtime, but sharing one is the owner's decision. Once it is public, other workspace members can select this runtime and route their agents' runs to this computer; the underlying AI coding tool's login credentials are not shared.
 
-To share it with selected people instead, open the runtime's detail page, choose **Members**, pick one or more workspace members, and **Save**. Those members can select the runtime and create agents on it. Only the owner can change the list, and being on it does not let anyone rename, delete, or administer the runtime.
+On a machine's page, every row in its **Runtimes** list shows its current visibility. The owner can switch between **Private**, **Public**, and **Specific members** directly from the visibility control on that row, or from the runtime's detail page. To share with selected people, choose **Specific members…** from the list (or **Members** on the detail page), pick one or more workspace members, and **Save**. Those members can select the runtime and create agents on it. Only the owner can change the list, and being on it does not let anyone rename, delete, or administer the runtime.
+
+From the **Runtimes** page itself, open a machine row's **⋯** menu (or right-click the row) to **Open in new tab** or jump straight to any runtime's settings page under **Runtime settings** without going through the machine page first (pending custom runtimes without a settings page yet are omitted; connected Qoder Cloud Agents rows offer only **Open in new tab**).
 
 When the owner removes members, narrows a public runtime to specific members, or makes it **private** again, Multica shows the affected agents and active runs, including Agent Builder sessions, before applying the change. Confirmation unbinds those teammates' agents, cancels their queued, dispatched, running, local-directory-waiting and deferred runs with `runtime_access_revoked`, and pauses active autopilots assigned to the unbound agents. Agents and runs belonging to the owner or to members who keep access are unaffected. A changed plan requires renewed confirmation; concurrent chat writes may require a retry. To resume work, bind the agent to an accessible runtime, then explicitly resume its paused autopilots.
 
@@ -257,7 +268,7 @@ Cancellation preserves chat history and stores draft/attachment recovery data on
 
 ### Remove a built-in local runtime [#remove-a-runtime]
 
-On the runtime detail page, open the actions menu and choose **Delete runtime**. If agents are still bound, review the list and confirm that you want to unbind them. Their instructions, chats, and run history are preserved. Queued and in-progress runs are canceled. Multica pauses active autopilots assigned to those agents or to squads they lead. Bind the agents to another runtime before assigning new work. After rebinding, manually resume the paused autopilots. A daemon that still detects the tool can register it again.
+On the runtime detail page, open the actions menu and choose **Delete runtime**. When it is the machine's only runtime, the machine page's actions menu offers the same action. If agents are still bound, review the list and confirm that you want to unbind them. Their instructions, chats, and run history are preserved. Queued and in-progress runs are canceled. Multica pauses active autopilots assigned to those agents or to squads they lead. Bind the agents to another runtime before assigning new work. After rebinding, manually resume the paused autopilots. A daemon that still detects the tool can register it again.
 
 ## Custom runtime profiles
 
@@ -283,14 +294,14 @@ The table lists the variables that custom runtimes can use today. It is intentio
 | `MULTICA_AGENT_NAME` | Display name of the assigned agent | Informational |
 | `MULTICA_DAEMON_PORT` | Local daemon health/API port used by task-only commands such as `multica repo checkout` | Informational |
 | `MULTICA_TASK_SLOT` | Slot in the daemon-wide concurrency pool; useful for slot-indexed resources such as GPUs | Informational |
-| `MULTICA_DOOP_TASK_ASSERTION` | Short-lived signed task identity for the doop MCP header `X-Multica-Task-Assertion`. Set only when the server signs one | Informational |
+| `MULTICA_DOOP_TASK_ASSERTION` | Short-lived signed task identity for the doop MCP header `X-Doop-Task-Assertion`. Set only when the server signs one | Informational |
 | `MULTICA_REPO_CHECKOUT_MODE` | Set to `isolated` only in Codex runs on Linux and Windows, so `multica repo checkout` creates a standalone clone with `.git` inside the work directory; unset in other runs | Informational |
 | `TMPDIR` | Private temporary directory for the active task; also supplied as `TMP` and `TEMP` except on Windows, where tasks inherit the user's temp paths for Git Bash's shared `/tmp`; Windows Claude Code defaults `CLAUDE_CODE_TMPDIR` to the task temp directory | Informational |
 
 The server determines authorship for requests made with `MULTICA_TOKEN`; writes such as issue comments are attributed to the assigned agent and active task. For the token's complete binding, permissions, attribution, 24-hour maximum lifetime, and cleanup behavior, see [Temporary tokens for agent runs](/auth-tokens#temporary-tokens-for-agent-runs).
 
 <Callout type="info">
-Built-in **Codex** and **Claude Code** runtimes reuse warm provider processes across follow-up turns by default. During warm-pooled runs, per-task variables that change every turn (`MULTICA_TOKEN`, `MULTICA_TASK_ID`, `MULTICA_TASK_CONFIG_ROOT`, `MULTICA_TASK_SLOT`) are provided to the daemon's `multica` CLI through a private per-turn overlay file rather than set in the long-lived provider process's static environment, so they are not guaranteed to appear in the provider process environment or arbitrary child scripts. Custom runtime profile commands do not use the warm pool and continue receiving all variables directly in the process environment. Set `MULTICA_WARM_POOL=0` on the daemon if a built-in Codex or Claude Code workflow needs the legacy direct environment variables.
+Built-in **Codex** and **Claude Code** runtimes reuse warm provider processes across follow-up turns by default. During warm-pooled runs, per-task variables that change every turn (`MULTICA_TOKEN`, `MULTICA_TASK_ID`, `MULTICA_TASK_CONFIG_ROOT`, `MULTICA_TASK_SLOT`) are provided to the daemon's `multica` CLI through a private per-turn overlay file rather than set in the long-lived provider process's static environment, so they are not guaranteed to appear in the provider process environment or arbitrary child scripts. Local directory runs in worktree mode and custom runtime profile commands start a fresh process and receive all task variables directly in its environment. Set `MULTICA_WARM_POOL=0` on the daemon if a built-in Codex or Claude Code workflow needs the legacy direct environment variables.
 </Callout>
 
 <Callout type="warning">
@@ -354,6 +365,22 @@ Remove the path override:
 multica runtime profile unset-path <profile-id>
 ```
 
+To override the sandbox mode (`audit` or `on`) for one runtime profile on this machine only (operator-only; requires a daemon restart):
+
+```bash
+multica runtime profile set-sandbox <profile-id> --mode on
+multica runtime profile show-sandbox [profile-id]
+multica runtime profile clear-sandbox <profile-id>
+```
+
+Operational limits and recovery for scoped sandbox profiles:
+
+- **Supported scope**: Per-profile `on` isolation enforces Linux `bwrap` namespaces, restricted `HOME`, env allowlists, egress proxying, and broker gating only for compatible `claude` and `codex` profiles. Custom profiles disallow warm session pooling, session resume, and output-only background jobs (`on` and `audit`). Darwin is not runtime-tested by Linux suites.
+- **Audit mode limitations**: `audit` runs without `bwrap`, restricted `HOME`, env isolation, or broker readiness (`isolated: false`, `broker: "off"`). Observing zero denials in `audit` does not prove compatibility or safety under `on`.
+- **OAuth vs API-key credential handling**: File-backed CLI logins (`~/.claude/.credentials.json` or `$CODEX_HOME/auth.json`) are copied per run (`0400`) inside the isolated home. Opt-in API-key gateway mediation (for `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` and `OPENAI_API_KEY`) substitutes keys at an external loopback/Unix-socket gateway only on approved endpoints (`/v1/messages`, `/v1/responses`) and is separate from OAuth logins.
+- **Pause permissions and bounded drains**: Before restarting the daemon for a binary or sandbox mode change, only the machine/runtime owner or a workspace owner can pause the machine from the **Runtimes** UI (`maintenance` reason, 2-hour TTL; `paused_by` is hidden outside the origin workspace; workspace admins alone and agent tokens cannot pause). Wait in a bounded drain (up to 30 minutes) until running, resource-waiting, and pending-terminal task counts reach zero across every connected workspace, then acquire a local maintenance lock from an operator shell outside any daemon task (`multica daemon maintenance acquire --ttl 30m`) before replacing the binary or configuration and restarting. Verify PID, version/commit, and per-runtime `daemon_sandbox`/`scoped_sandbox_ack` readbacks before releasing maintenance and resuming the machine.
+- **Rollback**: To return a profile to the daemon default, clear its override (`multica runtime profile clear-sandbox <profile-id>`), or restore the backed-up daemon binary and profile `config.json` under the same pause, bounded drain, and maintenance-acquire sequence, restart, verify readbacks, and resume.
+
 Editing a profile only affects runs claimed afterwards.
 
 - **Retire one machine.** You cannot delete a runtime instance directly while its custom profile exists. Stop the daemon on the retired machine so it cannot re-register the instance. An offline instance is eligible for automatic cleanup after 7 days, once it has no active agents or unfinished tasks. If a legacy profile still keeps a copy on its creator’s machine, edit the profile and select the machine that should keep it.
@@ -398,16 +425,57 @@ For standalone bridge setup and operational limitations, see the [Qoder runtime 
 
 When a provider keeps returning 5xx errors, Multica opens a circuit breaker for that provider in the workspace and holds new runs instead of failing them one by one. An agent on that provider shows a notice with the provider, the time the breaker opened, and the time of the next probe (both in ICT). Trigger the agent again after that time, or ask a workspace admin to reset the breaker.
 
-After the cool-off, one probe run decides whether the breaker closes or opens again. Every automatic open, half-open, close, and reopen, and every manual reset, is written to an audit log with who, when, and the previous state.
+After the cool-off, the breaker goes half-open and a bounded provider probe decides whether it starts draining its held work (then closes) or opens again with a doubled cool-off. The provider probe is one authenticated 1-token request to the provider through your gateway (`MULTICA_PROVIDER_RECOVERY_BASE_URL`, `MULTICA_PROVIDER_RECOVERY_PROBE_MODEL` and `MULTICA_PROVIDER_PROBE_CREDENTIAL`); only a 2xx answer counts as recovery, and it is available for Anthropic only. When no such probe is configured, one probe run (a canary task) decides instead. Every automatic open, half-open, close, and reopen, and every manual reset, is written to an audit log with who, when, and the previous state.
 
 ```bash
 multica runtime breaker list
 multica runtime breaker reset <provider>
 ```
 
-`list` shows the state, failure count, opened time, and next probe time of each provider. `reset` force-closes the breaker and is limited to workspace owners and admins. The same data is available over the API: `GET /api/workspaces/{id}/provider-breakers` lists breakers and `POST /api/workspaces/{id}/provider-breakers/{provider}/reset` resets one.
+`list` shows the state (`closed`, `open`, `half_open`, `draining`), failure count, opened time, next probe time, last probe time and mode (`probe` or `canary`) of each provider. `reset` force-closes the breaker and is limited to workspace owners and admins. The same data is available over the API: `GET /api/workspaces/{id}/provider-breakers` lists breakers and `POST /api/workspaces/{id}/provider-breakers/{provider}/reset` resets one.
 
 In the web app, **Settings → Provider breakers** shows the same state for every provider. Owners and admins see a **Reset** button behind a confirm dialog; other members see the state read-only.
+
+## Workflow failover [#workflow-failover]
+
+While a provider's circuit breaker holds its runs, a workflow can still assign work to an agent on that provider, and the work waits for the breaker. Workflow failover is an opt-in workspace setting, `workflow_failover`, that hands automatic workflow assignments to a configured healthy agent instead. It is off by default. With the setting missing, disabled, malformed or without a route for the agent, assignment is unchanged.
+
+It applies only when a workflow assigns an agent automatically (an author step including a sticky author, a routing agent, a static agent handler, and `agent_review`), and only while the original agent's provider breaker is held. It never reroutes an explicit assignment, a person, a squad, a step bound to the agent that signed a PASS, or a run that already started. It makes no provider call and no model decides; it is a database check when the workflow assigns. The claim-time breaker gate still applies to every run.
+
+```json
+{
+  "enabled": true,
+  "routes": {
+    "<original-agent-id>": [
+      { "agent_id": "<alternate-agent-id>", "runtime_id": "<alternate-runtime-id>" }
+    ]
+  }
+}
+```
+
+- A route is an ordered list for one original agent: the first eligible alternate wins, so list your preferred provider first. A healthy original agent keeps its work. A route holds at most 16 alternates, the setting at most 128 routes, and an alternate's own route is never followed.
+- Each alternate pins the runtime it must run on and must still be bound to it. Use separate routes for different host classes.
+- An alternate must be in the workspace, not archived or paused, on an online runtime, free of provider holds, role-scoped and access-permitted for the work, and on a provider whose breaker admits runs.
+- The provider is the model's origin, not the runtime that carries it: a Claude model on any runtime is Anthropic. A model with an unknown identity is never treated as healthy or independent.
+- For `agent_review`, an alternate must also be in a configured reviewer list, and the usual independence rules still exclude the author and the author's lab. If every independent reviewer is held, the issue moves to `blocked` with the reason `review-gate: provider diversity not satisfiable: reviewer pool exhausted by breaker` and no reviewer run starts. The workflow needs a `blocked` step. Closing the breaker does not resume it: move the issue to `agent_review` again after the breaker is closed.
+- Held non-review work with no eligible alternate stays with its agent and waits, as before.
+
+`workflow_failover` changes only through a `workspace.settings.patch` decision that a person approves. Preview it with `multica config propose workspace.settings --set 'workflow_failover:=<json>' --dry-run`. The approval is compare-and-swap, so it is refused if the stored value changed since the proposal. A generic settings save keeps the stored value.
+
+Each outcome is recorded: a `workflow_failover` activity on the issue (read it with `multica issue timeline <issue> --action workflow_failover --output json`) and a durable decision row, and a run created from the decision carries the same decision ID in its context. An assignment made without starting a run records the decision and creates no run.
+
+## Recovery claims [#recovery-claims]
+
+Automatic retries of failed runs wait while open recovery claims fill the workspace's paced slots. A claim normally settles when its retry task ends, and a background reaper settles claims whose writer stopped midway. If a claim stays open with nothing running behind it, it keeps holding a slot and blocks new retries.
+
+```bash
+multica recovery-claim list [--limit N] [--cursor <token> | --all]
+multica recovery-claim reconcile [--claim-id <id>]
+```
+
+`list` shows each open claim with its state, issue, failed and successor task, age, whether it counts toward the paced cap (`paced`) or is exempt (a `native_resume` claim: reconciling it frees no slot), and whether it is `live`, `stale`, or `fresh`. It returns one page of claims, oldest first; when more follow, it prints a `--cursor` token to continue from, and `--all` walks every page. The API returns a `next_cursor` (null on the last page) and takes it back as `?cursor=`, and **Settings → Recovery claims** has a **Load more** button. `reconcile` runs the reaper, then marks every stale claim with no live task as reconciled, which frees its slot. A claim whose task is queued, dispatched, or running, or whose autopilot run has not finished, is never changed. Both commands are limited to workspace owners and admins using their own login; run-scoped agent tokens are refused. The API is `GET /api/workspaces/{id}/recovery-claims` and `POST /api/workspaces/{id}/recovery-claims/reconcile`, and each reconcile is written to the audit log.
+
+In the web app, **Settings → Recovery claims** shows the same list. Owners and admins see a **Reconcile** button per stale claim and one for all of them, each behind a confirm dialog. Reconcile settles at most 200 claims per run; when more may remain, the CLI prints a note and Settings shows a notice, and you run it again.
 
 ## Troubleshooting an offline runtime
 

@@ -79,3 +79,65 @@ func memberMayInvokeAgent(ctx context.Context, queries *db.Queries, agent db.Age
 	}
 	return false, nil
 }
+
+// CanActorInvokeAgent evaluates whether actorType/actorID (and for agent/system
+// callers, the top-of-chain originatorUserID) may invoke agent in workspaceID.
+// Lookup errors propagate separately from permission denials so callers inside a
+// transaction fail closed and roll back rather than treating a DB failure as
+// authorization denial.
+func CanActorInvokeAgent(ctx context.Context, queries *db.Queries, agent db.Agent, actorType, actorID, originatorUserID, workspaceID string) (bool, error) {
+	effectiveUser := actorID
+	if actorType != "member" {
+		effectiveUser = originatorUserID
+	}
+	wsUUID, err := util.ParseUUID(workspaceID)
+	if err != nil {
+		return false, nil
+	}
+	isWorkspaceMember := false
+	if effectiveUser != "" {
+		userUUID, err := util.ParseUUID(effectiveUser)
+		if err != nil {
+			return false, nil
+		}
+		switch member, err := queries.GetMemberByUserAndWorkspace(ctx, db.GetMemberByUserAndWorkspaceParams{
+			UserID:      userUUID,
+			WorkspaceID: wsUUID,
+		}); {
+		case err == nil:
+			if projectaccess.IsGuestRole(member.Role) {
+				return false, nil
+			}
+			isWorkspaceMember = true
+		case errors.Is(err, pgx.ErrNoRows):
+			// A human who left the workspace cannot trigger runs.
+			return false, nil
+		default:
+			return false, fmt.Errorf("load workspace member: %w", err)
+		}
+	}
+	if effectiveUser != "" && util.UUIDToString(agent.OwnerID) == effectiveUser {
+		return true, nil
+	}
+	if agent.PermissionMode != "public_to" {
+		return false, nil
+	}
+	targets, err := queries.ListAgentInvocationTargets(ctx, agent.ID)
+	if err != nil {
+		return false, fmt.Errorf("list agent invocation targets: %w", err)
+	}
+	workspaceBroad := actorType == "agent" || actorType == "system"
+	for _, t := range targets {
+		switch t.TargetType {
+		case "workspace":
+			if isWorkspaceMember || workspaceBroad {
+				return true, nil
+			}
+		case "member":
+			if effectiveUser != "" && util.UUIDToString(t.TargetID) == effectiveUser {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}

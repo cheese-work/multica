@@ -8,7 +8,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/multica-ai/multica/server/internal/system1"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -32,13 +31,26 @@ type History struct {
 	Extra
 }
 
+// Prediction is the optional CI predictor's answer. An empty key abstains.
+type Prediction struct {
+	Key        string
+	Confidence float64
+	Precedents int
+}
+
 // Jev is the optional shadow predictor (key space: P1..P4). Nothing acts on its answer.
-type Jev func(ctx context.Context, features map[string]any) (system1.Prediction, error)
+type Jev func(ctx context.Context, features map[string]any) (Prediction, error)
 
 // ObservationWriter is the one sqlc query Observer needs. It inserts at most
 // one ci_event row per (workspace, subject) and reports how many it wrote.
 type ObservationWriter interface {
 	CreateSystem1CIObservation(ctx context.Context, arg db.CreateSystem1CIObservationParams) (int64, error)
+}
+
+// CIEventWriter is the decoupled ciwatch store. It is optional in direct
+// Observer tests; the transactional pipeline supplies it in production.
+type CIEventWriter interface {
+	CreateCIEvent(ctx context.Context, arg db.CreateCIEventParams) (int64, error)
 }
 
 // LabelSetter applies an outcome label to the observation of run.

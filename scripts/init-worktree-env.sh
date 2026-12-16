@@ -34,6 +34,7 @@ POSTGRES_PORT=${postgres_port}
 DATABASE_URL=postgres://multica:multica@localhost:${postgres_port}/${postgres_db}?sslmode=disable
 
 PORT=${backend_port}
+APP_ENV=development
 JWT_SECRET=change-me-in-production
 MULTICA_SECRETS_KEY=${secrets_key}
 MULTICA_DEV_VERIFICATION_CODE=888888

@@ -32,7 +32,12 @@ func egressTrustedHosts(serverURL, provider string) []string {
 
 // runEgressAllowLoopback lets the proxy dial loopback, so a test can reach a
 // local origin. A var only for that; production never sets it.
-var runEgressAllowLoopback = false
+// runEgressAllowLoopbackBuild is its compile-time `-ldflags -X` string
+// counterpart ("true") for subprocess daemon tests that run compiled binaries.
+var (
+	runEgressAllowLoopback      = false
+	runEgressAllowLoopbackBuild = ""
+)
 
 // runEgress is one run's egress proxy (CHE-6502, A4d-4): the run's only
 // network path under enforcement on. The listener is a Unix socket in a
@@ -72,7 +77,7 @@ func startRunEgress(mode sandbox.Mode, trusted []string, log *slog.Logger) (*run
 	re := &runEgress{Socket: sock, ln: ln, dir: dir, log: log, done: make(chan struct{})}
 	re.proxy = &egress.Proxy{
 		Trusted:       trusted,
-		AllowLoopback: runEgressAllowLoopback,
+		AllowLoopback: runEgressAllowLoopback || runEgressAllowLoopbackBuild == "true",
 		// Logs only. The server-side external_read report is a later slice.
 		OnExternalRead: func(host string) { log.Warn("egress: external read", "host", host) },
 	}

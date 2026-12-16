@@ -65,6 +65,22 @@ func (r ReviewValues) AgentValue(provider, model string) string {
 	return LabOf(model, provider)
 }
 
+// KnownValues returns the sorted distinct values configured on the resolver, or
+// the three default provider labs while review_independence is absent.
+func (r ReviewValues) KnownValues() []string {
+	if !r.set {
+		return []string{"anthropic", "google", "openai"}
+	}
+	var values []string
+	for _, v := range r.cfg.AgentValues {
+		if v != "" && !slices.Contains(values, v) {
+			values = append(values, v)
+		}
+	}
+	slices.Sort(values)
+	return values
+}
+
 // CommitAuthorValues maps each value named on the commits to the commits that
 // name it, as "commit <sha12>". ok is false when the setting is absent, there is
 // no commit, or any commit names no mapped identity: the commits then cannot
@@ -128,6 +144,24 @@ func (r ReviewValues) IssueAuthorSet(ctx context.Context, q *db.Queries, issueID
 	}
 	for _, a := range authors {
 		set.AgentIDs[a.AgentID] = true
+	}
+	prs, err := q.ListIssuePullRequestHeads(ctx, issueID)
+	if err != nil {
+		return AuthorSet{}, err
+	}
+	valueAuthors := authors
+	if len(prs) == 0 {
+		active := make([]IssueAuthor, 0, len(authors))
+		for _, a := range authors {
+			if a.ActiveRound {
+				active = append(active, a)
+			}
+		}
+		if len(active) > 0 {
+			valueAuthors = active
+		}
+	}
+	for _, a := range valueAuthors {
 		add(a.Lab, "run "+shortID(a.TaskID))
 	}
 	slices.Sort(set.Values)

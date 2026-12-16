@@ -113,6 +113,87 @@ func TestNormalizeCopy(t *testing.T) {
 	}
 }
 
+func TestAgentCreateIsAOwnerOnlyPreviewedSpendAction(t *testing.T) {
+	definition, ok := Lookup("agent.create", 1)
+	if !ok {
+		t.Fatal("agent.create@1 is not registered")
+	}
+	if definition.Passkey != PasskeyRequired || !definition.OwnerOnly || !definition.RequiresPreview ||
+		definition.Target != TargetNone || definition.MinClass != "spend" {
+		t.Fatalf("agent.create definition = %+v", definition)
+	}
+	got, err := Normalize(Request{Type: "agent.create", Version: 1, Params: json.RawMessage(`{"name":"Helper","runtime_id":"` + rt + `","instructions":"do work","model":"gpt"}`)})
+	if err != nil {
+		t.Fatalf("Normalize agent.create: %v", err)
+	}
+	var params map[string]any
+	if err := json.Unmarshal(got.Params, &params); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"name", "runtime_id", "instructions", "model"} {
+		if _, ok := params[key]; !ok {
+			t.Errorf("normalized agent.create omitted %q: %s", key, got.Params)
+		}
+	}
+}
+
+func TestAgentCreateNormalizesRemainingNonSecretFields(t *testing.T) {
+	input := `{"name":"Helper","runtime_id":"` + rt + `","avatar_url":"emoji:🤖","visibility":"workspace","permission_mode":"public_to","invocation_targets":[{"target_type":"workspace","target_id":null}],"composio_toolkit_allowlist":["GITHUB"],"template":"agent_builder"}`
+	got, err := Normalize(Request{Type: "agent.create", Version: 1, Params: json.RawMessage(input)})
+	if err != nil {
+		t.Fatalf("Normalize agent.create: %v", err)
+	}
+	var params map[string]any
+	if err := json.Unmarshal(got.Params, &params); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"avatar_url", "visibility", "permission_mode", "invocation_targets", "composio_toolkit_allowlist", "template"} {
+		if _, ok := params[key]; !ok {
+			t.Errorf("normalized agent.create omitted %q: %s", key, got.Params)
+		}
+	}
+}
+
+func TestAgentCreateRejectsSecretBearingFields(t *testing.T) {
+	for _, key := range []string{"custom_env", "mcp_config", "runtime_config"} {
+		input := `{"name":"Helper","runtime_id":"` + rt + `","` + key + `":{}}`
+		if _, err := Normalize(Request{Type: "agent.create", Version: 1, Params: json.RawMessage(input)}); err == nil {
+			t.Errorf("Normalize accepted secret-bearing field %q", key)
+		}
+	}
+}
+
+func TestAgentCreateRejectsInstructionsOverTokenLimit(t *testing.T) {
+	instructions := strings.Repeat("word ", 20001)
+	params := `{"name":"Helper","runtime_id":"` + rt + `","instructions":"` + instructions + `"}`
+	_, err := Normalize(Request{Type: "agent.create", Version: 1, Params: json.RawMessage(params)})
+	var actionErr *Error
+	if !errors.As(err, &actionErr) || actionErr.Code != "invalid_params" {
+		t.Fatalf("Normalize accepted oversized instructions: %v", err)
+	}
+}
+
+func TestAgentCreateSecretSlotsContainTargetsButNoValues(t *testing.T) {
+	got, err := Normalize(Request{
+		Type: "agent.create", Version: 1,
+		Params:      json.RawMessage(`{"name":"Helper","runtime_id":"` + rt + `"}`),
+		SecretSlots: []SecretSlot{{Slot: "API_KEY", Target: SlotTarget{CreateAgent: true, Field: "custom_env", EnvKey: "API_KEY"}}},
+	})
+	if err != nil {
+		t.Fatalf("Normalize agent.create: %v", err)
+	}
+	if string(got.Params) == "" || len(got.SecretSlots) != 1 || got.SecretSlots[0].Target.AgentID != "" {
+		t.Fatalf("normalized action includes an unexpected target or no slot: %+v", got)
+	}
+	if _, err := Normalize(Request{
+		Type: "agent.create", Version: 1,
+		Params:      json.RawMessage(`{"name":"Helper","runtime_id":"` + rt + `"}`),
+		SecretSlots: []SecretSlot{{Slot: "API_KEY", Target: SlotTarget{CreateAgent: true, Field: "custom_env", EnvKey: "OTHER"}}},
+	}); err == nil {
+		t.Fatal("Normalize accepted a slot whose name does not match the env key")
+	}
+}
+
 func TestDefinitionTTL(t *testing.T) {
 	def := mustLookup(t, "agent.copy", 1)
 	for name, tc := range map[string]struct {

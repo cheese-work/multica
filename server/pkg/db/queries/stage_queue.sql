@@ -25,6 +25,17 @@ ON CONFLICT (issue_id, agent_id) DO UPDATE SET
 SELECT actor_user_id, trigger_comment_id, taint_ids FROM stage_queue_waiting
 WHERE issue_id = sqlc.arg('issue_id')::uuid AND agent_id = sqlc.arg('agent_id')::uuid;
 
+-- name: ListIssueStageWaiting :many
+-- Active stage-queue deferrals for one issue: rows whose waiting agent has not
+-- yet had a task created at or after queued_at (CHE-11108).
+SELECT w.issue_id, w.agent_id, w.queued_at, w.actor_user_id, w.trigger_comment_id
+FROM stage_queue_waiting w
+WHERE w.issue_id = sqlc.arg('issue_id')::uuid
+  AND NOT EXISTS (SELECT 1 FROM agent_task_queue t
+                   WHERE t.issue_id = w.issue_id AND t.agent_id = w.agent_id
+                     AND t.created_at >= w.queued_at)
+ORDER BY w.queued_at DESC, w.agent_id;
+
 -- name: ListReviewStageEntries :many
 -- Review stage: issues in a review status assigned to the reviewer, with a
 -- linked open or draft PR (pr_key is the issue itself). An entry is listed when
@@ -99,13 +110,31 @@ WHERE s.assignee_type = 'agent' AND s.assignee_id = sqlc.arg('agent_id')::uuid
 -- name: ListWaitingStageOwners :many
 -- Every (stage, agent) with a refused PR still waiting: the release job's work
 -- list. Whether a slot is free is decided per owner from the entries.
+-- Probe only the latest task per (issue_id, agent_id) via LATERAL LIMIT 1 and
+-- look up issue titles by primary key only for rows still waiting.
+WITH still_waiting AS MATERIALIZED (
+    SELECT w.issue_id, w.agent_id
+    FROM stage_queue_waiting w
+    LEFT JOIN LATERAL (
+        SELECT 1 AS settled
+        FROM agent_task_queue t
+        WHERE t.issue_id = w.issue_id
+          AND t.agent_id = w.agent_id
+          AND t.created_at >= w.queued_at
+        ORDER BY t.created_at DESC
+        LIMIT 1
+    ) latest ON true
+    WHERE latest.settled IS NULL
+)
 SELECT DISTINCT CASE
          WHEN i.title ILIKE 'device gate:%' THEN 'device'
          WHEN i.title ILIKE 'browser gate:%' THEN 'browser'
          ELSE 'review' END AS stage,
-       w.agent_id
-FROM stage_queue_waiting w
-JOIN issue i ON i.id = w.issue_id
-WHERE NOT EXISTS (SELECT 1 FROM agent_task_queue t
-                   WHERE t.issue_id = w.issue_id AND t.agent_id = w.agent_id
-                     AND t.created_at >= w.queued_at);
+       sw.agent_id
+FROM still_waiting sw
+CROSS JOIN LATERAL (
+    SELECT iss.title
+    FROM issue iss
+    WHERE iss.id = sw.issue_id
+    LIMIT 1
+) i;

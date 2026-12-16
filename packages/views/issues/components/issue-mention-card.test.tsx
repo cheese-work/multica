@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { renderWithI18n } from "../../test/i18n";
@@ -11,6 +11,7 @@ import {
 } from "../current-issue-render-context";
 import {
   IssuePeekActionsContext,
+  IssuePeekIdContext,
   type IssuePeekActions,
 } from "../surface/peek-context";
 
@@ -21,8 +22,10 @@ vi.mock("@multica/core/paths", () => ({
   }),
 }));
 
+const chipIssue = vi.hoisted(() => ({ value: undefined as { id: string; identifier: string; title: string } | undefined }));
+
 vi.mock("./issue-chip", () => ({
-  useChipIssue: () => undefined,
+  useChipIssue: () => chipIssue.value,
   IssueChip: ({
     fallbackLabel,
     children,
@@ -85,6 +88,8 @@ function renderCard(
 }
 
 describe("IssueMentionCard", () => {
+  afterEach(() => { chipIssue.value = undefined; });
+
   it("renders a real anchor with no target — a chip click navigates in place", () => {
     renderCard(makeAdapter());
     const anchor = screen.getByTestId("issue-chip").closest("a");
@@ -162,6 +167,14 @@ describe("IssueMentionCard", () => {
     expect(screen.getByTestId("issue-chip")).toHaveTextContent("This issue · MUL-7");
   });
 
+  it("includes the resolved title on a current-issue chip", () => {
+    chipIssue.value = { id: "issue-1", identifier: "MUL-7", title: "Current title" };
+    renderCard(makeAdapter(), { id: "issue-1", identifier: "MUL-7" });
+
+    expect(screen.getByTestId("issue-chip")).toHaveTextContent("This issue · MUL-7");
+    expect(screen.getByTestId("issue-chip")).toHaveTextContent("Current title");
+  });
+
   it("does not infer current-issue context from the visible fallback label", () => {
     renderCard(makeAdapter(), { id: "issue-2", identifier: "MUL-7" });
 
@@ -179,9 +192,29 @@ describe("IssueMentionCard", () => {
         shiftKey: true,
       });
       expect(defaultNotPrevented).toBe(false);
-      expect(peek.toggle).toHaveBeenCalledWith("issue-1");
+      // The peek grows out of the chip that was clicked.
+      expect(peek.toggle).toHaveBeenCalledWith("issue-1", {
+        origin: expect.objectContaining({ width: expect.any(Number), height: expect.any(Number) }),
+      });
       expect(push).not.toHaveBeenCalled();
       expect(openInNewTab).not.toHaveBeenCalled();
+    });
+
+    it("marks the chip while its issue is the peeked one", () => {
+      renderWithI18n(
+        <NavigationProvider value={makeAdapter()}>
+          <IssuePeekActionsContext.Provider value={makePeek()}>
+            <IssuePeekIdContext.Provider value="issue-1">
+              <IssueMentionCard issueId="issue-1" fallbackLabel="MUL-7" />
+              <IssueMentionCard issueId="issue-2" fallbackLabel="MUL-8" />
+            </IssuePeekIdContext.Provider>
+          </IssuePeekActionsContext.Provider>
+        </NavigationProvider>,
+      );
+
+      const [open, other] = screen.getAllByRole("link");
+      expect(open).toHaveAttribute("data-peeked");
+      expect(other).not.toHaveAttribute("data-peeked");
     });
 
     it("keeps shift-mousedown from extending the text selection", () => {

@@ -10,6 +10,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -560,6 +562,43 @@ func TestSyncAndLookup(t *testing.T) {
 	// Lookup for unknown workspace should return empty.
 	if got := cache.Lookup("ws-999", sourceRepo); got != "" {
 		t.Fatalf("expected empty for unknown workspace, got %q", got)
+	}
+}
+
+func TestGitCloneBareContextDoesNotExposeDestinationWhileCloning(t *testing.T) {
+	root := t.TempDir()
+	dest := filepath.Join(root, "ws-1", "private-repo.git")
+	fakeBin := filepath.Join(root, "bin")
+	if err := os.MkdirAll(fakeBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	seenAtDest := filepath.Join(root, "seen-at-dest")
+	// Real `git clone --bare` creates HEAD + objects in its target dir before
+	// failing remote auth. Verify the destination path does not appear until
+	// clone succeeds.
+	gitScript := `#!/bin/sh
+target=""
+for a in "$@"; do target="$a"; done
+mkdir -p "$target/objects"
+printf 'ref: refs/heads/main\n' > "$target/HEAD"
+if [ "$target" = "` + dest + `" ]; then
+  touch "` + seenAtDest + `"
+fi
+echo "fatal: could not read Username" >&2
+exit 128
+`
+	if err := os.WriteFile(filepath.Join(fakeBin, "git"), []byte(gitScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin+":"+os.Getenv("PATH"))
+	if err := gitCloneBareContext(context.Background(), "https://github.com/acme/private-repo.git", dest); err == nil {
+		t.Fatal("expected clone error")
+	}
+	if _, err := os.Stat(seenAtDest); err == nil {
+		t.Fatal("git clone --bare wrote directly to destination before succeeding, exposing incomplete HEAD/objects to concurrent Lookup")
+	}
+	if _, err := os.Stat(dest); !os.IsNotExist(err) {
+		t.Fatalf("failed clone left destination %s behind: %v", dest, err)
 	}
 }
 
@@ -3087,5 +3126,626 @@ func TestReconcileCoAuthoredByHookInCheckoutIgnoresLinkedWorktree(t *testing.T) 
 	// untouched by the per-checkout path.
 	if _, err := os.Stat(filepath.Join(cache.Lookup("ws-1", sourceRepo), "hooks", "prepare-commit-msg")); err != nil {
 		t.Errorf("per-checkout reconcile disturbed the bare cache's hook: %v", err)
+	}
+}
+
+func assertLocalGitAutoMaintenanceDisabled(t *testing.T, repoPath string) {
+	t.Helper()
+	for key, want := range map[string]string{
+		"gc.auto":          "0",
+		"maintenance.auto": "false",
+	} {
+		cmd := exec.Command("git", "-C", repoPath, "config", "--local", "--get", key)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+		out, err := cmd.Output()
+		if err != nil {
+			t.Errorf("%s: local git config %s not set (err=%v), want %q", repoPath, key, err, want)
+			continue
+		}
+		if got := strings.TrimSpace(string(out)); got != want {
+			t.Errorf("%s: local git config %s = %q, want %q", repoPath, key, got, want)
+		}
+	}
+}
+
+func TestNewGitCommandDisablesAutoMaintenance(t *testing.T) {
+	t.Parallel()
+	cmd := newGitCommand("-C", "/repo", "fetch", "origin")
+	wantPrefix := []string{"git", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-C", "/repo", "fetch", "origin"}
+	if len(cmd.Args) != len(wantPrefix) {
+		t.Fatalf("newGitCommand Args = %q, want %q", cmd.Args, wantPrefix)
+	}
+	for i := range wantPrefix {
+		if cmd.Args[i] != wantPrefix[i] {
+			t.Fatalf("newGitCommand Args[%d] = %q, want %q (full: %q)", i, cmd.Args[i], wantPrefix[i], cmd.Args)
+		}
+	}
+}
+
+func TestBareCacheDisablesAutoMaintenanceOnCloneAndFetch(t *testing.T) {
+	t.Parallel()
+	sourceRepo := createTestRepo(t)
+	cache := New(t.TempDir(), testLogger())
+
+	if err := cache.Sync("ws-1", []RepoInfo{{URL: sourceRepo}}); err != nil {
+		t.Fatalf("Sync(clone) failed: %v", err)
+	}
+	barePath := cache.Lookup("ws-1", sourceRepo)
+	assertLocalGitAutoMaintenanceDisabled(t, barePath)
+
+	// Simulate an existing bare cache created before this fix (missing gc.auto
+	// and maintenance.auto enabled) and verify both Fetch and Sync heal it.
+	if out, err := exec.Command("git", "-C", barePath, "config", "--local", "--unset", "gc.auto").CombinedOutput(); err != nil {
+		t.Fatalf("unset gc.auto: %s: %v", out, err)
+	}
+	if out, err := exec.Command("git", "-C", barePath, "config", "--local", "maintenance.auto", "true").CombinedOutput(); err != nil {
+		t.Fatalf("set maintenance.auto=true: %s: %v", out, err)
+	}
+	if err := cache.Fetch(barePath); err != nil {
+		t.Fatalf("Fetch failed: %v", err)
+	}
+	assertLocalGitAutoMaintenanceDisabled(t, barePath)
+
+	// Also verify Sync on an existing bare cache heals drift.
+	if out, err := exec.Command("git", "-C", barePath, "config", "--local", "gc.auto", "2569").CombinedOutput(); err != nil {
+		t.Fatalf("set gc.auto=2569: %s: %v", out, err)
+	}
+	if err := cache.Sync("ws-1", []RepoInfo{{URL: sourceRepo}}); err != nil {
+		t.Fatalf("Sync(fetch) failed: %v", err)
+	}
+	assertLocalGitAutoMaintenanceDisabled(t, barePath)
+}
+
+func TestIsolatedCheckoutDisablesAutoMaintenanceOnCreateAndReuse(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		sharedObjects bool
+	}{
+		{name: "own_objects", sharedObjects: false},
+		{name: "shared_objects", sharedObjects: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sourceRepo := createTestRepo(t)
+			cache := New(t.TempDir(), testLogger())
+			if err := cache.Sync("ws-1", []RepoInfo{{URL: sourceRepo}}); err != nil {
+				t.Fatalf("Sync failed: %v", err)
+			}
+
+			workDir := t.TempDir()
+			first, err := cache.CreateWorktree(WorktreeParams{
+				WorkspaceID:         "ws-1",
+				RepoURL:             sourceRepo,
+				WorkDir:             workDir,
+				AgentName:           "Test Agent",
+				TaskID:              "aaaaaaaa-0000-0000-0000-000000000001",
+				IsolatedGitMetadata: true,
+				SharedObjects:       tc.sharedObjects,
+			})
+			if err != nil {
+				t.Fatalf("CreateWorktree (initial) failed: %v", err)
+			}
+			assertLocalGitAutoMaintenanceDisabled(t, first.Path)
+
+			// Simulate a pre-existing isolated checkout created by an older daemon
+			// with dirty local work (so CreateWorktree keeps it) and verify reuse
+			// still persists gc.auto=0 and maintenance.auto=false.
+			if out, err := exec.Command("git", "-C", first.Path, "config", "--local", "--unset", "gc.auto").CombinedOutput(); err != nil {
+				t.Fatalf("unset gc.auto: %s: %v", out, err)
+			}
+			if out, err := exec.Command("git", "-C", first.Path, "config", "--local", "maintenance.auto", "true").CombinedOutput(); err != nil {
+				t.Fatalf("set maintenance.auto=true: %s: %v", out, err)
+			}
+			if err := os.WriteFile(filepath.Join(first.Path, "dirty.txt"), []byte("keep me\n"), 0o644); err != nil {
+				t.Fatalf("write dirty file: %v", err)
+			}
+
+			reused, err := cache.CreateWorktree(WorktreeParams{
+				WorkspaceID:         "ws-1",
+				RepoURL:             sourceRepo,
+				WorkDir:             workDir,
+				AgentName:           "Test Agent",
+				TaskID:              "aaaaaaaa-0000-0000-0000-000000000002",
+				IsolatedGitMetadata: true,
+				SharedObjects:       tc.sharedObjects,
+			})
+			if err != nil {
+				t.Fatalf("CreateWorktree (reuse) failed: %v", err)
+			}
+			if reused.Kept != KeptLocalWork {
+				t.Fatalf("reused.Kept = %q, want %q", reused.Kept, KeptLocalWork)
+			}
+			assertLocalGitAutoMaintenanceDisabled(t, reused.Path)
+		})
+	}
+}
+
+func waitForForegroundWaiters(t *testing.T, cache *Cache, want int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if cache.Activity().ForegroundWaiters >= want {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %d foreground waiters, got %d", want, cache.Activity().ForegroundWaiters)
+}
+
+func TestCreateWorktreeReusesFetchForWaitingDefaultRefCallers(t *testing.T) {
+	t.Parallel()
+	sourceRepo := createTestRepo(t)
+	cache := New(t.TempDir(), testLogger())
+	if err := cache.Sync("ws-1", []RepoInfo{{URL: sourceRepo}}); err != nil {
+		t.Fatalf("sync failed: %v", err)
+	}
+	barePath := cache.Lookup("ws-1", sourceRepo)
+
+	var fetches atomic.Int32
+	cache.gitFetch = func(ctx context.Context, path string) error {
+		fetches.Add(1)
+		return gitFetchContext(ctx, path)
+	}
+
+	// Hold the repo lock while 3 overlapping default-ref callers queue behind it.
+	lock := cache.lockForRepo(barePath)
+	lock.Lock()
+
+	const callers = 3
+	results := make([]*WorktreeResult, callers)
+	errs := make([]error, callers)
+	var wg sync.WaitGroup
+	for i := range callers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			results[idx], errs[idx] = cache.CreateWorktree(WorktreeParams{
+				WorkspaceID:   "ws-1",
+				RepoURL:       sourceRepo,
+				WorkDir:       t.TempDir(),
+				AgentName:     "Sandboxed",
+				TaskID:        fmt.Sprintf("00000000-0000-0000-0000-00000000010%d", idx),
+				SharedObjects: true,
+			})
+		}(i)
+	}
+	waitForForegroundWaiters(t, cache, callers)
+
+	// Push a commit before the shared fetch starts; all waiting callers must observe it.
+	addEmptyCommit(t, sourceRepo, "concurrent push before fetch")
+	wantHead := gitHead(t, sourceRepo)
+
+	lock.Unlock()
+	wg.Wait()
+
+	for i := range callers {
+		if errs[i] != nil {
+			t.Fatalf("caller %d CreateWorktree failed: %v", i, errs[i])
+		}
+		if results[i].FetchError != "" {
+			t.Fatalf("caller %d FetchError = %q, want empty", i, results[i].FetchError)
+		}
+		if got := gitHead(t, results[i].Path); got != wantHead {
+			t.Fatalf("caller %d HEAD = %s, want %s", i, got, wantHead)
+		}
+	}
+	if got := fetches.Load(); got != 1 {
+		t.Fatalf("gitFetch calls = %d, want 1 across %d waiting default-ref callers", got, callers)
+	}
+}
+
+func TestCreateWorktreePostCompletionCallerFetchesFresh(t *testing.T) {
+	t.Parallel()
+	sourceRepo := createTestRepo(t)
+	cache := New(t.TempDir(), testLogger())
+	if err := cache.Sync("ws-1", []RepoInfo{{URL: sourceRepo}}); err != nil {
+		t.Fatalf("sync failed: %v", err)
+	}
+
+	var fetches atomic.Int32
+	cache.gitFetch = func(ctx context.Context, path string) error {
+		fetches.Add(1)
+		return gitFetchContext(ctx, path)
+	}
+
+	first, err := cache.CreateWorktree(WorktreeParams{
+		WorkspaceID: "ws-1",
+		RepoURL:     sourceRepo,
+		WorkDir:     t.TempDir(),
+		AgentName:   "Agent",
+		TaskID:      "00000000-0000-0000-0000-000000000201",
+	})
+	if err != nil {
+		t.Fatalf("first CreateWorktree failed: %v", err)
+	}
+	if got := fetches.Load(); got != 1 {
+		t.Fatalf("after first checkout gitFetch = %d, want 1", got)
+	}
+
+	addEmptyCommit(t, sourceRepo, "post-completion commit")
+	wantHead := gitHead(t, sourceRepo)
+
+	second, err := cache.CreateWorktree(WorktreeParams{
+		WorkspaceID: "ws-1",
+		RepoURL:     sourceRepo,
+		WorkDir:     t.TempDir(),
+		AgentName:   "Agent",
+		TaskID:      "00000000-0000-0000-0000-000000000202",
+	})
+	if err != nil {
+		t.Fatalf("second CreateWorktree failed: %v", err)
+	}
+	if got := fetches.Load(); got != 2 {
+		t.Fatalf("after post-completion checkout gitFetch = %d, want 2 (zero TTL)", got)
+	}
+	if got := gitHead(t, second.Path); got != wantHead {
+		t.Fatalf("second HEAD = %s, want %s (first was %s)", got, wantHead, gitHead(t, first.Path))
+	}
+}
+
+func TestCreateWorktreeExplicitRefAndPinnedBranchAlwaysFetch(t *testing.T) {
+	t.Parallel()
+	sourceRepo := createTestRepo(t)
+	defaultBranch := currentBranchName(t, sourceRepo)
+	headCommit := gitHead(t, sourceRepo)
+	runGitAuthored(t, sourceRepo, "tag", "v1.0.0")
+
+	cache := New(t.TempDir(), testLogger())
+	if err := cache.Sync("ws-1", []RepoInfo{{URL: sourceRepo}}); err != nil {
+		t.Fatalf("sync failed: %v", err)
+	}
+	barePath := cache.Lookup("ws-1", sourceRepo)
+
+	var fetches atomic.Int32
+	cache.gitFetch = func(ctx context.Context, path string) error {
+		fetches.Add(1)
+		return gitFetchContext(ctx, path)
+	}
+
+	// Queue one default-ref caller plus three explicit-ref/branch/tag/commit callers behind the lock.
+	lock := cache.lockForRepo(barePath)
+	lock.Lock()
+
+	cases := []WorktreeParams{
+		{WorkspaceID: "ws-1", RepoURL: sourceRepo, WorkDir: t.TempDir(), AgentName: "A", TaskID: "00000000-0000-0000-0000-000000000301"},
+		{WorkspaceID: "ws-1", RepoURL: sourceRepo, WorkDir: t.TempDir(), AgentName: "B", TaskID: "00000000-0000-0000-0000-000000000302", Ref: defaultBranch},
+		{WorkspaceID: "ws-1", RepoURL: sourceRepo, WorkDir: t.TempDir(), AgentName: "C", TaskID: "00000000-0000-0000-0000-000000000303", Ref: "v1.0.0"},
+		{WorkspaceID: "ws-1", RepoURL: sourceRepo, WorkDir: t.TempDir(), AgentName: "D", TaskID: "00000000-0000-0000-0000-000000000304", Ref: headCommit},
+		{WorkspaceID: "ws-1", RepoURL: sourceRepo, WorkDir: t.TempDir(), AgentName: "E", TaskID: "00000000-0000-0000-0000-000000000305", Branch: defaultBranch},
+	}
+	errs := make([]error, len(cases))
+	var wg sync.WaitGroup
+	for i := range cases {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_, errs[idx] = cache.CreateWorktree(cases[idx])
+		}(i)
+	}
+	waitForForegroundWaiters(t, cache, len(cases))
+	lock.Unlock()
+	wg.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("case %d CreateWorktree failed: %v", i, err)
+		}
+	}
+	// The 4 explicit-ref/branch callers must always fetch; the 1 default-ref caller either
+	// runs its own fetch (if first) or reuses one of the explicit callers' fetches (>= 4 fetches).
+	if got := fetches.Load(); got < 4 {
+		t.Fatalf("gitFetch calls = %d, want >= 4 (explicit branch/tag/commit/pinned callers must always fetch)", got)
+	}
+
+	// Sequential explicit ref right after a fresh default-ref fetch also must fetch.
+	fetches.Store(0)
+	if _, err := cache.CreateWorktree(WorktreeParams{
+		WorkspaceID: "ws-1", RepoURL: sourceRepo, WorkDir: t.TempDir(), AgentName: "F", TaskID: "00000000-0000-0000-0000-000000000306",
+	}); err != nil {
+		t.Fatalf("default-ref checkout failed: %v", err)
+	}
+	// Hold lock so an explicit caller waits behind the default-ref caller's fetch.
+	lock.Lock()
+	var wg2 sync.WaitGroup
+	var expErr error
+	wg2.Add(1)
+	go func() {
+		defer wg2.Done()
+		_, expErr = cache.CreateWorktree(WorktreeParams{
+			WorkspaceID: "ws-1", RepoURL: sourceRepo, WorkDir: t.TempDir(), AgentName: "G", TaskID: "00000000-0000-0000-0000-000000000307", Ref: defaultBranch,
+		})
+	}()
+	waitForForegroundWaiters(t, cache, 1)
+	lock.Unlock()
+	wg2.Wait()
+	if expErr != nil {
+		t.Fatalf("explicit ref checkout failed: %v", expErr)
+	}
+	if got := fetches.Load(); got != 2 {
+		t.Fatalf("sequential+explicit gitFetch calls = %d, want 2", got)
+	}
+}
+
+func TestCreateWorktreeFailedFetchDoesNotPoisonWaiters(t *testing.T) {
+	t.Parallel()
+	sourceRepo := createTestRepo(t)
+	cache := New(t.TempDir(), testLogger())
+	if err := cache.Sync("ws-1", []RepoInfo{{URL: sourceRepo}}); err != nil {
+		t.Fatalf("sync failed: %v", err)
+	}
+	barePath := cache.Lookup("ws-1", sourceRepo)
+
+	var fetches atomic.Int32
+	cache.gitFetch = func(ctx context.Context, path string) error {
+		n := fetches.Add(1)
+		if n == 1 {
+			return errors.New("git fetch: transient upstream error")
+		}
+		return gitFetchContext(ctx, path)
+	}
+
+	lock := cache.lockForRepo(barePath)
+	lock.Lock()
+
+	const callers = 2
+	results := make([]*WorktreeResult, callers)
+	errs := make([]error, callers)
+	var wg sync.WaitGroup
+	for i := range callers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			results[idx], errs[idx] = cache.CreateWorktree(WorktreeParams{
+				WorkspaceID: "ws-1",
+				RepoURL:     sourceRepo,
+				WorkDir:     t.TempDir(),
+				AgentName:   "Agent",
+				TaskID:      fmt.Sprintf("00000000-0000-0000-0000-00000000040%d", idx),
+			})
+		}(i)
+	}
+	waitForForegroundWaiters(t, cache, callers)
+	lock.Unlock()
+	wg.Wait()
+
+	for i := range callers {
+		if errs[i] != nil {
+			t.Fatalf("caller %d CreateWorktree failed: %v", i, errs[i])
+		}
+	}
+	if got := fetches.Load(); got != 2 {
+		t.Fatalf("gitFetch calls = %d, want 2 (failed fetch must not satisfy waiting caller)", got)
+	}
+	failedCount, okCount := 0, 0
+	for _, res := range results {
+		if res.FetchError != "" {
+			failedCount++
+		} else {
+			okCount++
+		}
+	}
+	if failedCount != 1 || okCount != 1 {
+		t.Fatalf("FetchError distribution: failed=%d ok=%d, want 1 and 1", failedCount, okCount)
+	}
+}
+
+func TestCreateWorktreeWaiterArrivingAfterFetchStartedFetchesAgain(t *testing.T) {
+	t.Parallel()
+	sourceRepo := createTestRepo(t)
+	cache := New(t.TempDir(), testLogger())
+	if err := cache.Sync("ws-1", []RepoInfo{{URL: sourceRepo}}); err != nil {
+		t.Fatalf("sync failed: %v", err)
+	}
+
+	fetchStarted := make(chan struct{})
+	releaseFetch := make(chan struct{})
+	var fetches atomic.Int32
+	cache.gitFetch = func(ctx context.Context, path string) error {
+		n := fetches.Add(1)
+		if n == 1 {
+			close(fetchStarted)
+			<-releaseFetch
+		}
+		return gitFetchContext(ctx, path)
+	}
+
+	var wg sync.WaitGroup
+	var err1, err2 error
+	var res1, res2 *WorktreeResult
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		res1, err1 = cache.CreateWorktree(WorktreeParams{
+			WorkspaceID: "ws-1",
+			RepoURL:     sourceRepo,
+			WorkDir:     t.TempDir(),
+			AgentName:   "Agent",
+			TaskID:      "00000000-0000-0000-0000-000000000501",
+		})
+	}()
+	<-fetchStarted
+
+	// Caller 2 arrives AFTER Caller 1's fetch started; a commit pushed now must be seen by Caller 2.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		res2, err2 = cache.CreateWorktree(WorktreeParams{
+			WorkspaceID: "ws-1",
+			RepoURL:     sourceRepo,
+			WorkDir:     t.TempDir(),
+			AgentName:   "Agent",
+			TaskID:      "00000000-0000-0000-0000-000000000502",
+		})
+	}()
+	waitForForegroundWaiters(t, cache, 1)
+
+	addEmptyCommit(t, sourceRepo, "pushed while fetch 1 in flight")
+	wantHead2 := gitHead(t, sourceRepo)
+
+	close(releaseFetch)
+	wg.Wait()
+
+	if err1 != nil || err2 != nil {
+		t.Fatalf("err1=%v err2=%v", err1, err2)
+	}
+	if got := fetches.Load(); got != 2 {
+		t.Fatalf("gitFetch calls = %d, want 2 (caller arriving mid-fetch must fetch fresh)", got)
+	}
+	if got := gitHead(t, res2.Path); got != wantHead2 {
+		t.Fatalf("caller 2 HEAD = %s, want %s (caller 1 had %s)", got, wantHead2, gitHead(t, res1.Path))
+	}
+}
+
+func TestSharedObjectsCheckoutMaterializesUnlockedAfterKeepRefPin(t *testing.T) {
+	t.Parallel()
+	sourceRepo := createTestRepo(t)
+	cache := New(t.TempDir(), testLogger())
+	if err := cache.Sync("ws-1", []RepoInfo{{URL: sourceRepo}}); err != nil {
+		t.Fatalf("sync failed: %v", err)
+	}
+	barePath := cache.Lookup("ws-1", sourceRepo)
+
+	enteredUnlocked := make(chan struct{})
+	releaseMaterialize := make(chan struct{})
+	var hookCalls atomic.Int32
+	cache.afterSharedUnlock = func() {
+		if hookCalls.Add(1) == 1 {
+			close(enteredUnlocked)
+			<-releaseMaterialize
+		}
+	}
+
+	var res1 *WorktreeResult
+	var err1 error
+	done1 := make(chan struct{})
+	go func() {
+		defer close(done1)
+		res1, err1 = cache.CreateWorktree(WorktreeParams{
+			WorkspaceID:   "ws-1",
+			RepoURL:       sourceRepo,
+			WorkDir:       t.TempDir(),
+			AgentName:     "Sandboxed",
+			TaskID:        "00000000-0000-0000-0000-000000000601",
+			SharedObjects: true,
+		})
+	}()
+
+	select {
+	case <-enteredUnlocked:
+	case <-time.After(5 * time.Second):
+		close(releaseMaterialize)
+		t.Fatal("shared-objects checkout did not unlock after keep-ref pin")
+	}
+
+	// 1. repoLock must be unlocked right now, allowing WithRepoLockContext to succeed immediately.
+	lockCtx, cancelLock := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancelLock()
+	if err := cache.WithRepoLockContext(lockCtx, barePath, func() error { return nil }); err != nil {
+		close(releaseMaterialize)
+		t.Fatalf("WithRepoLockContext failed while shared-objects materialization ran: %v", err)
+	}
+
+	// 2. Maintenance must stay blocked while an unlocked shared-objects borrower is materializing.
+	if ran, err := cache.WithRepoMaintenance(context.Background(), barePath, func(context.Context) error { return nil }); err != nil || ran {
+		close(releaseMaterialize)
+		t.Fatalf("WithRepoMaintenance ran=%v err=%v while shared-objects borrower was active", ran, err)
+	}
+
+	// 3. A second shared-objects checkout on the same repo must complete in parallel while caller 1 is paused.
+	res2, err2 := cache.CreateWorktree(WorktreeParams{
+		WorkspaceID:   "ws-1",
+		RepoURL:       sourceRepo,
+		WorkDir:       t.TempDir(),
+		AgentName:     "Sandboxed",
+		TaskID:        "00000000-0000-0000-0000-000000000602",
+		SharedObjects: true,
+	})
+	if err2 != nil {
+		close(releaseMaterialize)
+		t.Fatalf("second parallel shared-objects CreateWorktree failed: %v", err2)
+	}
+	if !hasAlternates(res2.Path) {
+		close(releaseMaterialize)
+		t.Fatal("second checkout missing alternates")
+	}
+
+	close(releaseMaterialize)
+	<-done1
+	if err1 != nil {
+		t.Fatalf("first CreateWorktree failed: %v", err1)
+	}
+	if !hasAlternates(res1.Path) {
+		t.Fatal("first checkout missing alternates")
+	}
+
+	// Once both checkouts finish, maintenance can run again.
+	if ran, err := cache.WithRepoMaintenance(context.Background(), barePath, func(context.Context) error { return nil }); err != nil || !ran {
+		t.Fatalf("WithRepoMaintenance after completion: ran=%v err=%v, want true nil", ran, err)
+	}
+}
+
+func TestSharedObjectsReuseMaterializesUnlockedAfterKeepRefPin(t *testing.T) {
+	t.Parallel()
+	sourceRepo := createTestRepo(t)
+	cache := New(t.TempDir(), testLogger())
+	if err := cache.Sync("ws-1", []RepoInfo{{URL: sourceRepo}}); err != nil {
+		t.Fatalf("sync failed: %v", err)
+	}
+	barePath := cache.Lookup("ws-1", sourceRepo)
+	workDir := t.TempDir()
+
+	if _, err := cache.CreateWorktree(WorktreeParams{
+		WorkspaceID:   "ws-1",
+		RepoURL:       sourceRepo,
+		WorkDir:       workDir,
+		AgentName:     "Sandboxed",
+		TaskID:        "00000000-0000-0000-0000-000000000701",
+		SharedObjects: true,
+	}); err != nil {
+		t.Fatalf("initial CreateWorktree failed: %v", err)
+	}
+
+	enteredUnlocked := make(chan struct{})
+	releaseMaterialize := make(chan struct{})
+	var hookCalls atomic.Int32
+	cache.afterSharedUnlock = func() {
+		if hookCalls.Add(1) == 1 {
+			close(enteredUnlocked)
+			<-releaseMaterialize
+		}
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := cache.CreateWorktree(WorktreeParams{
+			WorkspaceID:   "ws-1",
+			RepoURL:       sourceRepo,
+			WorkDir:       workDir,
+			AgentName:     "Sandboxed",
+			TaskID:        "00000000-0000-0000-0000-000000000702",
+			SharedObjects: true,
+		})
+		done <- err
+	}()
+
+	select {
+	case <-enteredUnlocked:
+	case <-time.After(5 * time.Second):
+		close(releaseMaterialize)
+		t.Fatal("reused shared-objects checkout did not unlock after keep-ref pin")
+	}
+
+	lockCtx, cancelLock := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancelLock()
+	if err := cache.WithRepoLockContext(lockCtx, barePath, func() error { return nil }); err != nil {
+		close(releaseMaterialize)
+		t.Fatalf("WithRepoLockContext failed while reused shared-objects materialization ran: %v", err)
+	}
+
+	close(releaseMaterialize)
+	if err := <-done; err != nil {
+		t.Fatalf("reused CreateWorktree failed: %v", err)
 	}
 }

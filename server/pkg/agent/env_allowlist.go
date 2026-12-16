@@ -20,7 +20,13 @@ func SetRestrictedEnv(on bool) { restrictedEnv.Store(on) }
 // BaseEnviron is the environment an agent child inherits from the daemon:
 // all of os.Environ(), or only the allowlisted names when restricted.
 func BaseEnviron() []string {
-	if !restrictedEnv.Load() {
+	return BaseEnvironFor(restrictedEnv.Load())
+}
+
+// BaseEnvironFor returns the inherited child environment for an explicit
+// per-run restricted-env policy without reading or mutating global state.
+func BaseEnvironFor(restricted bool) []string {
+	if !restricted {
 		return withoutServerOnlyEnv(os.Environ())
 	}
 	kept, _ := SplitEnv(os.Environ())

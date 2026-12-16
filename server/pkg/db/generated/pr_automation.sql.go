@@ -97,25 +97,29 @@ func (q *Queries) IsPullRequestExcludedFromIssue(ctx context.Context, arg IsPull
 const issuePullRequestsAllMerged = `-- name: IssuePullRequestsAllMerged :one
 SELECT (
     EXISTS (
-        SELECT 1 FROM issue_pull_request ipr WHERE ipr.issue_id = $1 AND ipr.link_kind = 'closing'
+        SELECT 1 FROM issue_pull_request ipr
+        JOIN github_pull_request pr ON pr.id = ipr.pull_request_id
+        WHERE ipr.issue_id = $1 AND ipr.link_kind = 'closing' AND pr.state = 'merged'
         UNION ALL
-        SELECT 1 FROM issue_vcs_pull_request ipr WHERE ipr.issue_id = $1
+        SELECT 1 FROM issue_vcs_pull_request ipr
+        JOIN vcs_pull_request pr ON pr.id = ipr.pull_request_id
+        WHERE ipr.issue_id = $1 AND pr.state = 'merged'
     )
     AND NOT EXISTS (
         SELECT 1 FROM issue_pull_request ipr
         JOIN github_pull_request pr ON pr.id = ipr.pull_request_id
-        WHERE ipr.issue_id = $1 AND ipr.link_kind = 'closing' AND pr.state <> 'merged'
+        WHERE ipr.issue_id = $1 AND ipr.link_kind = 'closing' AND pr.state IN ('open', 'draft')
     )
     AND NOT EXISTS (
         SELECT 1 FROM issue_vcs_pull_request ipr
         JOIN vcs_pull_request pr ON pr.id = ipr.pull_request_id
-        WHERE ipr.issue_id = $1 AND pr.state <> 'merged'
+        WHERE ipr.issue_id = $1 AND pr.state IN ('open', 'draft')
     )
 )::bool AS all_merged
 `
 
 // The guard of MoveIssueFromPullRequests as a read, for the workflow handoff
-// write: at least one delivery PR is linked and none is still unmerged.
+// write: at least one delivery PR is merged and none is open or draft.
 func (q *Queries) IssuePullRequestsAllMerged(ctx context.Context, issueID pgtype.UUID) (bool, error) {
 	row := q.db.QueryRow(ctx, issuePullRequestsAllMerged, issueID)
 	var all_merged bool
@@ -199,23 +203,27 @@ WHERE i.id = $1
       $5::bool
       OR (
       EXISTS (
-          SELECT 1 FROM issue_pull_request ipr WHERE ipr.issue_id = i.id AND ipr.link_kind = 'closing'
+          SELECT 1 FROM issue_pull_request ipr
+          JOIN github_pull_request pr ON pr.id = ipr.pull_request_id
+          WHERE ipr.issue_id = i.id AND ipr.link_kind = 'closing' AND pr.state = 'merged'
           UNION ALL
-          SELECT 1 FROM issue_vcs_pull_request ipr WHERE ipr.issue_id = i.id
+          SELECT 1 FROM issue_vcs_pull_request ipr
+          JOIN vcs_pull_request pr ON pr.id = ipr.pull_request_id
+          WHERE ipr.issue_id = i.id AND pr.state = 'merged'
       )
       AND NOT EXISTS (
           SELECT 1 FROM issue_pull_request ipr
           JOIN github_pull_request pr ON pr.id = ipr.pull_request_id
-          WHERE ipr.issue_id = i.id AND ipr.link_kind = 'closing' AND pr.state <> 'merged'
+          WHERE ipr.issue_id = i.id AND ipr.link_kind = 'closing' AND pr.state IN ('open', 'draft')
       )
       AND NOT EXISTS (
           SELECT 1 FROM issue_vcs_pull_request ipr
           JOIN vcs_pull_request pr ON pr.id = ipr.pull_request_id
-          WHERE ipr.issue_id = i.id AND pr.state <> 'merged'
+          WHERE ipr.issue_id = i.id AND pr.state IN ('open', 'draft')
       )
       )
   )
-RETURNING i.id, i.workspace_id, i.title, i.description, i.status, i.priority, i.assignee_type, i.assignee_id, i.creator_type, i.creator_id, i.parent_issue_id, i.acceptance_criteria, i.context_refs, i.position, i.due_date, i.created_at, i.updated_at, i.number, i.project_id, i.origin_type, i.origin_id, i.first_executed_at, i.start_date, i.metadata, i.stage, i.properties, i.revision, i.last_activity_at, i.triage_state, i.duplicate_of_issue_id, i.workflow_id, i.requested_by_id, i.max_runs_override, i.description_external_read, i.created_via, i.requester_user_id, i.description_revision
+RETURNING i.id, i.workspace_id, i.title, i.description, i.status, i.priority, i.assignee_type, i.assignee_id, i.creator_type, i.creator_id, i.parent_issue_id, i.acceptance_criteria, i.context_refs, i.position, i.due_date, i.created_at, i.updated_at, i.number, i.project_id, i.origin_type, i.origin_id, i.first_executed_at, i.start_date, i.metadata, i.stage, i.properties, i.revision, i.last_activity_at, i.triage_state, i.duplicate_of_issue_id, i.workflow_id, i.requested_by_id, i.max_runs_override, i.description_external_read, i.created_via, i.requester_user_id, i.description_revision, i.wip_owner_id, i.wip_started_at
 `
 
 type MoveIssueFromPullRequestsParams struct {
@@ -228,9 +236,11 @@ type MoveIssueFromPullRequestsParams struct {
 
 // Conditional status write for the PR merge automation. It lands only if the
 // issue is still in the status the decision saw (two merges racing move it
-// once), is not already in the target, and the linked PRs are still all merged
-// when the write runs (a PR linked between the decision and this statement
-// keeps the issue where it is). tree_checked skips that own-links guard: the
+// once), is not already in the target, and the linked PRs still have at least
+// one merged and none open or draft when the write runs (a PR linked between
+// the decision and this statement keeps the issue where it is). A
+// closed-unmerged PR beside a merged one is a superseded attempt and does not
+// block. tree_checked skips that own-links guard: the
 // caller already applied the include_child_prs rule over the issue and its
 // children (CHE-5242). Repositions and clears a duplicate mark like
 // UpdateIssueStatus does; the target is never cancelled.
@@ -281,6 +291,8 @@ func (q *Queries) MoveIssueFromPullRequests(ctx context.Context, arg MoveIssueFr
 		&i.CreatedVia,
 		&i.RequesterUserID,
 		&i.DescriptionRevision,
+		&i.WipOwnerID,
+		&i.WipStartedAt,
 	)
 	return i, err
 }

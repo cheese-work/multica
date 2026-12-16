@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/events"
+	"github.com/multica-ai/multica/server/internal/runguard"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/protocol"
@@ -52,6 +53,13 @@ func (h *Handler) ReportSilenceAlert(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("silence alert: load issue failed", "task_id", taskID, "error", err)
 		ack()
 		return
+	}
+
+	if ws, err := h.Queries.GetWorkspace(r.Context(), issue.WorkspaceID); err == nil {
+		if mode, ok, err := runguard.EffectiveStall(ws.Settings, runguard.Block); err == nil && ok && mode == runguard.Off {
+			ack()
+			return
+		}
 	}
 
 	created, posted := h.postSilenceAlert(r.Context(), task.ID, issue, req)

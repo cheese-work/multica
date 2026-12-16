@@ -44,7 +44,7 @@ func (b *Broker) OwnMessage(sha string, msg []byte) bool {
 func (b *Broker) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	began := time.Now()
 	root, status, err := b.refreshBase(r.Context(), w)
-	b.log.Info("broker base refresh", "task", b.pin.Task, "repo", b.pin.Repo, "root", root, "status", status, "elapsed", time.Since(began), "error", err)
+	b.log.Info("broker base refresh", "task", b.task, "repo", b.pinRepo(), "root", root, "status", status, "elapsed", time.Since(began), "error", err)
 	if err != nil && status != 0 {
 		http.Error(w, err.Error(), status)
 		return
@@ -55,9 +55,17 @@ func (b *Broker) handleRefresh(w http.ResponseWriter, r *http.Request) {
 // the pin. It returns the HTTP status to answer with when it wrote nothing;
 // status 0 with an error means the reply broke off after it began.
 func (b *Broker) refreshBase(ctx context.Context, w http.ResponseWriter) (root string, status int, err error) {
+	pin, pinned := b.snapshotPin()
+	if !pinned {
+		return "", http.StatusForbidden, errors.New("broker is read-only until an owned checkout pins it")
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.pin.Synthetic == nil {
+	b.pinMu.RLock()
+	pin = b.pin // a synthetic base belongs to the first pin; read it fresh under b.mu
+	b.pinMu.RUnlock()
+	b.activate(pin)
+	if pin.Synthetic == nil {
 		return "", http.StatusBadRequest, errors.New("this run has no synthetic base to refresh")
 	}
 	b.fmu.Lock()
@@ -70,7 +78,7 @@ func (b *Broker) refreshBase(ctx context.Context, w http.ResponseWriter) (root s
 	// like a push: the server is asked now, not trusted to have sent a fence.
 	// A refresh writes nothing to the remote, so any failure provably applied
 	// nothing.
-	op, status, err := b.authorize(ctx, inputHash("refresh", b.pin.Repo, b.pin.Ref, b.pin.Synthetic.Root))
+	op, status, err := b.authorize(ctx, inputHash("refresh", pin.Repo, pin.Ref, pin.Synthetic.Root))
 	if err != nil {
 		return "", status, err
 	}
@@ -81,7 +89,7 @@ func (b *Broker) refreshBase(ctx context.Context, w http.ResponseWriter) (root s
 		b.finish(op, err)
 	}()
 	var auth []string
-	if b.pin.Tokens != nil {
+	if b.tokens != nil {
 		g, status, err := b.mint(ctx, false)
 		if err != nil {
 			return "", status, err
@@ -89,7 +97,7 @@ func (b *Broker) refreshBase(ctx context.Context, w http.ResponseWriter) (root s
 		defer b.revoke(g)
 		auth = basicAuthEnv(g.token)
 	}
-	ctx, cancel := context.WithTimeout(ctx, b.pin.deadline())
+	ctx, cancel := context.WithTimeout(ctx, pin.deadline())
 	defer cancel()
 	defRef, err := b.defaultBranch(ctx, auth)
 	if err != nil {
@@ -105,7 +113,7 @@ func (b *Broker) refreshBase(ctx context.Context, w http.ResponseWriter) (root s
 		return "", status, err
 	}
 	const def = "refs/multica/default"
-	if out, err := b.git(ctx, work, auth, "-c", "transfer.fsckObjects=true", "fetch", "--no-tags", "--quiet", b.pin.RemoteURL, "+"+defRef+":"+def); err != nil {
+	if out, err := b.git(ctx, work, auth, "-c", "transfer.fsckObjects=true", "fetch", "--no-tags", "--quiet", b.active.RemoteURL, "+"+defRef+":"+def); err != nil {
 		return "", http.StatusServiceUnavailable, fmt.Errorf("default branch fetch: %s", b.scrub(firstLine(out)))
 	}
 	tip, err := b.git(ctx, work, nil, "rev-parse", "--verify", def+"^{commit}")
@@ -114,8 +122,8 @@ func (b *Broker) refreshBase(ctx context.Context, w http.ResponseWriter) (root s
 	}
 	// A refresh only moves forward: a default branch that no longer holds the
 	// current base was rewritten, and the run's commits have no safe new home.
-	if tip != b.pin.Synthetic.Parent {
-		if _, err := b.git(ctx, work, nil, "merge-base", "--is-ancestor", b.pin.Synthetic.Parent, tip); err != nil {
+	if tip != b.active.Synthetic.Parent {
+		if _, err := b.git(ctx, work, nil, "merge-base", "--is-ancestor", b.active.Synthetic.Parent, tip); err != nil {
 			return "", http.StatusConflict, errors.New("the current base is not an ancestor of the default branch tip; refresh refused")
 		}
 	}
@@ -218,7 +226,7 @@ func (b *Broker) baseRepoDir(ctx context.Context) (string, int, error) {
 		_ = os.RemoveAll(dir)
 		return "", http.StatusInternalServerError, err
 	}
-	if err := os.WriteFile(filepath.Join(info, "alternates"), []byte(b.pin.Objects+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(info, "alternates"), []byte(b.active.Objects+"\n"), 0o644); err != nil {
 		_ = os.RemoveAll(dir)
 		return "", http.StatusInternalServerError, err
 	}
@@ -230,7 +238,7 @@ func (b *Broker) baseRepoDir(ctx context.Context) (string, int, error) {
 func (b *Broker) alternates() []byte {
 	b.pinMu.RLock()
 	defer b.pinMu.RUnlock()
-	out := b.pin.Objects + "\n"
+	out := b.active.Objects + "\n"
 	if b.baseRepo != "" {
 		out += filepath.Join(b.baseRepo, "objects") + "\n"
 	}

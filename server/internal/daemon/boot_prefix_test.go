@@ -28,7 +28,7 @@ func armRoots(t *testing.T) (arm0, arm1 string) {
 	return
 }
 
-func TestBootPrefixForActiveOnlyInTreatmentArm(t *testing.T) {
+func TestBootPrefixForAllClaudeRuns(t *testing.T) {
 	arm0, arm1 := armRoots(t)
 	root := t.TempDir()
 	on := Config{WorkspacesRoot: root, CostTrialLever: true}
@@ -46,12 +46,13 @@ func TestBootPrefixForActiveOnlyInTreatmentArm(t *testing.T) {
 		wantOn   bool
 	}{
 		{"arm 1, lever on", on, task(arm1), "claude", true, stable, true},
-		{"arm 0, lever on: control", on, task(arm0), "claude", true, "", false},
-		{"arm 1, lever off: control", Config{WorkspacesRoot: root}, task(arm1), "claude", true, "", false},
-		{"arm 1, other provider", on, task("" + arm1), "codex", true, "", false},
-		{"arm 1, no bwrap: control", on, task(arm1), "claude", false, "", false},
-		{"root unknown: control", on, task(""), "claude", true, "", false},
+		{"arm 0, lever on: active for 100% of Claude", on, task(arm0), "claude", true, stable, true},
+		{"root unknown, lever on: active for non-issue Claude", on, task(""), "claude", true, stable, true},
+		{"lever off: control", Config{WorkspacesRoot: root}, task(arm1), "claude", true, "", false},
+		{"other provider", on, task(arm1), "codex", true, "", false},
+		{"no bwrap: control", on, task(arm1), "claude", false, "", false},
 		{"no workspaces root: control", Config{CostTrialLever: true}, task(arm1), "claude", true, "", false},
+		{"empty agent id: control", on, Task{AgentID: "", IssueIdentifier: "CHE-9", RootIssueIdentifier: arm1}, "claude", true, "", false},
 	}
 	for _, c := range cases {
 		cwd, lever := c.cfg.bootPrefixFor(c.task, c.provider, c.bwrap)
@@ -61,16 +62,22 @@ func TestBootPrefixForActiveOnlyInTreatmentArm(t *testing.T) {
 	}
 }
 
-// A listed agent keeps its stable cwd and the arm-0 brief layout: the lever is
-// about the brief, the existing list is about the cwd only.
+// A listed agent keeps its stable cwd and the control brief layout when the
+// lever is off or bwrap is unavailable: the existing list is about the cwd only.
 func TestBootPrefixForKeepsListedAgentStableCwdInControl(t *testing.T) {
 	arm0, _ := armRoots(t)
 	root := t.TempDir()
-	cfg := Config{WorkspacesRoot: root, CostTrialLever: true, StableCwdAgents: []string{"a"}}
+	wantCwd := filepath.Join(root, ".stable-cwd", "id1")
 	task := Task{AgentID: "id1", Agent: &AgentData{Name: "a"}, IssueIdentifier: "CHE-9", RootIssueIdentifier: arm0}
-	cwd, lever := cfg.bootPrefixFor(task, "claude", true)
-	if cwd != filepath.Join(root, ".stable-cwd", "id1") || lever {
-		t.Errorf("got (%q, %v), want the listed cwd and no lever", cwd, lever)
+
+	offCfg := Config{WorkspacesRoot: root, CostTrialLever: false, StableCwdAgents: []string{"a"}}
+	if cwd, lever := offCfg.bootPrefixFor(task, "claude", true); cwd != wantCwd || lever {
+		t.Errorf("lever off: got (%q, %v), want (%q, false)", cwd, lever, wantCwd)
+	}
+
+	noBwrapCfg := Config{WorkspacesRoot: root, CostTrialLever: true, StableCwdAgents: []string{"a"}}
+	if cwd, lever := noBwrapCfg.bootPrefixFor(task, "claude", false); cwd != wantCwd || lever {
+		t.Errorf("no bwrap: got (%q, %v), want (%q, false)", cwd, lever, wantCwd)
 	}
 }
 
@@ -157,18 +164,24 @@ func TestCostTrialLeverConfigDefaultOff(t *testing.T) {
 	}
 }
 
-// Launch path: the same steps runTask takes, for one task per arm. Arm 1 must
-// run in the stable cwd with the brief file and the per-task part in the turn
-// prompt; control must keep the real cwd, no brief file and no per-task part.
+// Launch path: the same steps runTask takes, for one task per arm and one
+// lever-off control run. Both arms must run in the stable cwd with the brief
+// file and the per-task part in the turn prompt; control must keep the real cwd,
+// no brief file and no per-task part.
 func TestBootLaunchPathByArm(t *testing.T) {
 	arm0, arm1 := armRoots(t)
 	for _, c := range []struct {
 		name, rootKey string
+		costLever     bool
 		lever         bool
-	}{{"arm 1", arm1, true}, {"arm 0 control", arm0, false}} {
+	}{
+		{"arm 1", arm1, true, true},
+		{"arm 0", arm0, true, true},
+		{"lever off control", arm1, false, false},
+	} {
 		t.Run(c.name, func(t *testing.T) {
 			wsRoot, workDir, envRoot := t.TempDir(), t.TempDir(), t.TempDir()
-			cfg := Config{WorkspacesRoot: wsRoot, CostTrialLever: true}
+			cfg := Config{WorkspacesRoot: wsRoot, CostTrialLever: c.costLever}
 			task := Task{AgentID: "id1", Agent: &AgentData{Name: "a"}, IssueID: "issue-a", IssueIdentifier: "CHE-9", RootIssueIdentifier: c.rootKey}
 
 			stableCwd, lever := cfg.bootPrefixFor(task, "claude", true)
@@ -194,7 +207,7 @@ func TestBootLaunchPathByArm(t *testing.T) {
 					t.Errorf("turn prompt lost the per-task brief:\n%s", prompt)
 				}
 				if _, err := os.Stat(filepath.Join(workDir, "CLAUDE.md")); err == nil {
-					t.Error("arm 1 left a workdir CLAUDE.md")
+					t.Error("lever run left a workdir CLAUDE.md")
 				}
 				return
 			}
@@ -208,5 +221,69 @@ func TestBootLaunchPathByArm(t *testing.T) {
 				t.Errorf("control must keep the workdir CLAUDE.md: %v", err)
 			}
 		})
+	}
+}
+
+// Two Claude tasks on different issues (even across arms) share the agent's
+// stable cwd and byte-identical brief content while keeping isolated workdirs,
+// brief file paths, and per-task turn prompts.
+func TestBootPrefixCrossIssueIsolationAndSharedPrefix(t *testing.T) {
+	arm0, arm1 := armRoots(t)
+	wsRoot := t.TempDir()
+	cfg := Config{WorkspacesRoot: wsRoot, CostTrialLever: true}
+
+	type launch struct {
+		opts      agent.ExecOptions
+		briefData string
+		prompt    string
+		workDir   string
+	}
+	runForIssue := func(issueID, issueKey, rootKey string) launch {
+		workDir, envRoot := t.TempDir(), t.TempDir()
+		task := Task{
+			AgentID:             "id1",
+			Agent:               &AgentData{Name: "a"},
+			IssueID:             issueID,
+			IssueIdentifier:     issueKey,
+			RootIssueIdentifier: rootKey,
+		}
+		stableCwd, lever := cfg.bootPrefixFor(task, "claude", true)
+		if !lever {
+			t.Fatalf("%s (%s): expected lever=true", issueKey, rootKey)
+		}
+		_, briefPath, perTask, err := deliverBrief("claude", armBriefCtx(issueID), workDir, envRoot, lever)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts := agent.ExecOptions{Cwd: workDir}
+		applyBootLaunch(&opts, stableCwd, "", briefPath, lever)
+		prompt := BuildPrompt(task, "claude", bootPromptOptions(perTask)...)
+		data, err := os.ReadFile(opts.AppendSystemPromptFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return launch{opts: opts, briefData: string(data), prompt: prompt, workDir: workDir}
+	}
+
+	a := runForIssue("issue-a", "CHE-101", arm0)
+	b := runForIssue("issue-b", "CHE-102", arm1)
+
+	if a.opts.StableCwd != b.opts.StableCwd || a.opts.StableCwd == "" {
+		t.Fatalf("expected shared StableCwd, got %q vs %q", a.opts.StableCwd, b.opts.StableCwd)
+	}
+	if a.briefData != b.briefData || a.briefData == "" {
+		t.Fatalf("expected byte-identical stable brief across issues")
+	}
+	if a.opts.Cwd == b.opts.Cwd || a.opts.Cwd != a.workDir || b.opts.Cwd != b.workDir {
+		t.Fatalf("expected isolated workdirs, got %q and %q", a.opts.Cwd, b.opts.Cwd)
+	}
+	if a.opts.AppendSystemPromptFile == b.opts.AppendSystemPromptFile {
+		t.Fatalf("expected separate per-task brief files, both used %q", a.opts.AppendSystemPromptFile)
+	}
+	if !strings.Contains(a.prompt, "Title issue-a") || strings.Contains(a.prompt, "Title issue-b") {
+		t.Errorf("issue-a prompt contaminated or missing task brief:\n%s", a.prompt)
+	}
+	if !strings.Contains(b.prompt, "Title issue-b") || strings.Contains(b.prompt, "Title issue-a") {
+		t.Errorf("issue-b prompt contaminated or missing task brief:\n%s", b.prompt)
 	}
 }

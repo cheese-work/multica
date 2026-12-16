@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"strconv"
 	"sync"
 	"time"
 
@@ -53,7 +54,10 @@ type BusinessMetrics struct {
 	// attempt or per poll-level decision that never enters a claim attempt.
 	// See the funnel in internal/service/task_claim_decision.go and the
 	// prewarm table below.
-	taskClaimDecision *prometheus.CounterVec
+	taskClaimDecision     *prometheus.CounterVec
+	loadSmoothingDecision *prometheus.CounterVec
+	loadSmoothingTokens   *prometheus.GaugeVec
+	loadSmoothing         LoadSmoothingTracker
 
 	llmTokens         *prometheus.CounterVec
 	llmCostUSD        *prometheus.CounterVec
@@ -94,6 +98,11 @@ type BusinessMetrics struct {
 	askGuardEvent                 *prometheus.CounterVec
 	issueMetadataMutation         *prometheus.CounterVec
 	issueMetadataMutationDuration *prometheus.HistogramVec
+	issueClaimResume              *prometheus.CounterVec
+	// taskSupplementClaim counts daemon supplement claims by how they were
+	// answered, so the share served without a database read is visible
+	// (MUL-10995).
+	taskSupplementClaim *prometheus.CounterVec
 
 	activeMu    sync.Mutex
 	activeTasks map[string]activeTaskLabels
@@ -183,6 +192,8 @@ func NewBusinessMetrics() *BusinessMetrics {
 			Name:      "claim_decision_total",
 			Help:      "Claim decisions by claim path, outcome, and reason; one increment per claim attempt or per poll-level decision that never enters a claim attempt.",
 		}, metricLabels("multica_agent_task_claim_decision_total")),
+		loadSmoothingDecision: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "multica", Subsystem: "load_smoothing", Name: "shadow_decision_total", Help: "Shadow load-smoothing decisions by provider lab and task class."}, metricLabels("multica_load_smoothing_shadow_decision_total")),
+		loadSmoothingTokens:   prometheus.NewGaugeVec(prometheus.GaugeOpts{Namespace: "multica", Subsystem: "load_smoothing", Name: "trailing_60m_tokens", Help: "Observed tokens in the trailing 60 minutes by provider lab and token scope."}, metricLabels("multica_load_smoothing_trailing_60m_tokens")),
 		llmTokens: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "multica",
 			Subsystem: "llm",
@@ -331,6 +342,14 @@ func NewBusinessMetrics() *BusinessMetrics {
 			Namespace: "multica", Subsystem: "issue_metadata", Name: "mutation_duration_seconds",
 			Help: "Duration of issue metadata database work by operation and bounded result, including fallback reads after conditional no-ops.", Buckets: chatClaimResumeQueryDurationBuckets,
 		}, metricLabels("multica_issue_metadata_mutation_duration_seconds")),
+		issueClaimResume: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "multica", Subsystem: "issue_claim", Name: "resume_total",
+			Help: "Total issue claim session-resume decisions by reason and whether the workflow step changed.",
+		}, metricLabels("multica_issue_claim_resume_total")),
+		taskSupplementClaim: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "multica", Subsystem: "task_supplement", Name: "claim_total",
+			Help: "Total daemon supplement claims by result: gate_hit (answered without a database read), empty (read found nothing), claimed.",
+		}, metricLabels("multica_task_supplement_claim_total")),
 		activeTasks: map[string]activeTaskLabels{},
 		events:      newBusinessEventMetrics(),
 	}
@@ -347,6 +366,24 @@ func NewBusinessMetrics() *BusinessMetrics {
 		for _, result := range AllRuntimeLookupResults() {
 			m.agentRuntimeLookup.WithLabelValues(source, result).Add(0)
 		}
+	}
+	for _, lab := range []string{"anthropic", "openai", "google", "other"} {
+		for _, scope := range []string{"total", "non_cache"} {
+			m.loadSmoothingTokens.WithLabelValues(lab, scope).Set(0)
+		}
+		for _, decision := range []string{"would_defer", "deferred", "would_fill", "in_band", "protected_bypass"} {
+			for _, taskClass := range []string{"protected", "deferrable", "other"} {
+				m.loadSmoothingDecision.WithLabelValues(lab, decision, taskClass).Add(0)
+			}
+		}
+	}
+	for _, reason := range []string{"resumed", "no_prior_session", "force_fresh", "runtime_mismatch", "claude_cache_ttl", "model_cache_ttl", "leader_too_large", "taint_refused"} {
+		for _, stepChanged := range []string{"false", "true"} {
+			m.issueClaimResume.WithLabelValues(reason, stepChanged).Add(0)
+		}
+	}
+	for _, result := range []string{TaskSupplementClaimGateHit, TaskSupplementClaimEmpty, TaskSupplementClaimClaimed} {
+		m.taskSupplementClaim.WithLabelValues(result).Add(0)
 	}
 	return m
 }
@@ -365,6 +402,8 @@ func (m *BusinessMetrics) Collectors() []prometheus.Collector {
 		m.taskInProgress,
 		m.taskIterations,
 		m.taskClaimDecision,
+		m.loadSmoothingDecision,
+		m.loadSmoothingTokens,
 		m.llmTokens,
 		m.llmCostUSD,
 		m.llmUnpricedTokens,
@@ -394,7 +433,29 @@ func (m *BusinessMetrics) Collectors() []prometheus.Collector {
 		m.askGuardEvent,
 		m.issueMetadataMutation,
 		m.issueMetadataMutationDuration,
+		m.issueClaimResume,
+		m.taskSupplementClaim,
 	}, m.events.collectors()...)
+}
+
+// ObserveIssueClaimResume counts one issue-claim session-resume decision by
+// bounded reason and whether the prior task's workflow step differed from the
+// current step.
+func (m *BusinessMetrics) ObserveIssueClaimResume(reason string, stepChanged bool) {
+	if m == nil {
+		return
+	}
+	reason = oneOf(reason,
+		"resumed",
+		"no_prior_session",
+		"force_fresh",
+		"runtime_mismatch",
+		"claude_cache_ttl",
+		"model_cache_ttl",
+		"leader_too_large",
+		"taint_refused",
+	)
+	m.issueClaimResume.WithLabelValues(reason, strconv.FormatBool(stepChanged)).Inc()
 }
 
 // RecordIssueMetadataMutation records the UPDATE and, for a no-row result, its
@@ -417,6 +478,28 @@ func (m *BusinessMetrics) RecordIssueMetadataMutation(op, result string, duratio
 	}
 	m.issueMetadataMutation.WithLabelValues(op, result).Inc()
 	m.issueMetadataMutationDuration.WithLabelValues(op, result).Observe(duration.Seconds())
+}
+
+// Results of RecordTaskSupplementClaim.
+const (
+	TaskSupplementClaimGateHit = "gate_hit"
+	TaskSupplementClaimEmpty   = "empty"
+	TaskSupplementClaimClaimed = "claimed"
+)
+
+// RecordTaskSupplementClaim counts one successful supplement claim response.
+// gate_hit was answered without a database read; empty read the database and
+// found nothing; claimed handed the daemon a message.
+func (m *BusinessMetrics) RecordTaskSupplementClaim(result string) {
+	if m == nil {
+		return
+	}
+	switch result {
+	case TaskSupplementClaimGateHit, TaskSupplementClaimEmpty, TaskSupplementClaimClaimed:
+	default:
+		return
+	}
+	m.taskSupplementClaim.WithLabelValues(result).Inc()
 }
 
 func (m *BusinessMetrics) RecordEntitlementConfigError() {
@@ -751,6 +834,10 @@ func (m *BusinessMetrics) ObserveChatClaimRolloutMissingQuery(seconds float64) {
 // cannot express request-level rules such as xAI's 2x surcharge above a 200K
 // prompt, so for those providers the local estimate is structurally low.
 func (m *BusinessMetrics) RecordLLMUsage(source, runtimeMode, rawProvider, modelAlias string, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUSDTicks int64) {
+	m.RecordLLMUsageWithCacheWrite1h(source, runtimeMode, rawProvider, modelAlias, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, nil, costUSDTicks)
+}
+
+func (m *BusinessMetrics) RecordLLMUsageWithCacheWrite1h(source, runtimeMode, rawProvider, modelAlias string, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens int64, cacheWrite1hTokens *int64, costUSDTicks int64) {
 	if m == nil {
 		return
 	}
@@ -784,7 +871,7 @@ func (m *BusinessMetrics) RecordLLMUsage(source, runtimeMode, rawProvider, model
 		tokenCostUSD(inputTokens, price.InputPerM),
 		tokenCostUSD(outputTokens, price.OutputPerM),
 		tokenCostUSD(cacheReadTokens, price.CacheReadPerM),
-		tokenCostUSD(cacheWriteTokens, price.CacheWritePerM),
+		price.CacheWriteCostUSD(cacheWriteTokens, cacheWrite1hTokens),
 	}
 	if costUSDTicks > 0 {
 		costs = distributeAuthoritativeCost(float64(costUSDTicks)/CostUSDTicksPerUSD, costs)
@@ -899,6 +986,7 @@ type claimDecisionSeriesKey struct{ claimPath, outcome, reason string }
 func claimDecisionSeries() []claimDecisionSeriesKey {
 	claimTaskOutcomes := []claimDecisionSeriesKey{
 		{"", "claimed", "claimed"},
+		{"", "ceiling_deferred", "ceiling_deferred"},
 		{"", "no_capacity", "agent_concurrency_cap"},
 		{"", "runtime_no_capacity", "runtime_concurrency_cap"},
 		{"", "no_runtime", "agent_unbound"},

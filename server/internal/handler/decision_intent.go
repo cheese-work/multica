@@ -22,14 +22,32 @@ type decisionIntentRefusal struct {
 
 func (refusal decisionIntentRefusal) Error() string { return refusal.message }
 
+// duplicateAskRefusal is a decisionIntentRefusal for a request that repeats an
+// ask the person already has. A caller that recovers an ask guard event settles
+// that event on it (CHE-12522); every other caller sees the plain refusal.
+type duplicateAskRefusal struct{ decisionIntentRefusal }
+
+func (refusal duplicateAskRefusal) Unwrap() error { return refusal.decisionIntentRefusal }
+
+type decisionCodedRefusal struct {
+	status  int
+	code    string
+	message string
+}
+
+func (refusal decisionCodedRefusal) Error() string { return refusal.message }
+
 func writeDecisionIntentError(writer http.ResponseWriter, err error) {
 	writeDecisionError(writer, err, "decision intent")
 }
 
 func writeDecisionError(writer http.ResponseWriter, err error, operation string) {
+	var coded decisionCodedRefusal
 	var refusal decisionIntentRefusal
 	var proofRefusal passkey.Refusal
-	if errors.As(err, &refusal) {
+	if errors.As(err, &coded) {
+		writeErrorCode(writer, coded.status, coded.code, coded.message)
+	} else if errors.As(err, &refusal) {
 		writeError(writer, refusal.status, refusal.message)
 	} else if errors.As(err, &proofRefusal) {
 		writeError(writer, proofRefusal.Status, proofRefusal.Message)

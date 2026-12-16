@@ -225,3 +225,22 @@ func TestRunIssueBudgetGetShowsATrippedWeeklyGuard(t *testing.T) {
 		t.Fatalf("out = %q err = %v", out, err)
 	}
 }
+
+func TestRunIssueBudgetGetShowsGuardModesForUnbudgetedAndOlderServers(t *testing.T) {
+	for _, tc := range []struct{ body, want string }{
+		{`{"budgeted":false,"weekly_runs":164,"weekly_limit":30,"run_guard_mode":"off","stop_loss_mode":"warn"}`, "mode: off); stop-loss mode: warn"},
+		{`{"budgeted":false}`, "mode: unknown); stop-loss mode: unknown"},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(tc.body)) }))
+		t.Setenv("MULTICA_SERVER_URL", srv.URL)
+		t.Setenv("MULTICA_WORKSPACE_ID", "ws-1")
+		t.Setenv("MULTICA_TOKEN", "mat_test-token")
+		cmd := &cobra.Command{}
+		cmd.Flags().String("output", "table", "")
+		out, err := captureStdout(t, func() error { return runIssueBudgetGet(cmd, []string{testIssueUUID}) })
+		srv.Close()
+		if err != nil || !strings.Contains(out, tc.want) || !strings.Contains(out, "has no run budget") {
+			t.Fatalf("output=%q err=%v", out, err)
+		}
+	}
+}

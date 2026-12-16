@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/multica-ai/multica/server/internal/daemon/execenv"
 	"github.com/multica-ai/multica/server/internal/daemon/sandbox"
 )
 
@@ -58,7 +59,57 @@ func TestRestrictedHomeClaudeCredentialCopy(t *testing.T) {
 	}
 }
 
+func TestRestrictedHomeStagesClaudeRouterSettingsAndOnboarding(t *testing.T) {
+	user, root := hostHome(t), t.TempDir()
+	putFile(t, filepath.Join(user, ".claude", "settings.json"), `{"env":{"ANTHROPIC_BASE_URL":"https://router.invalid","ANTHROPIC_AUTH_TOKEN":"secret-token"},"disableLoginPrompt":true,"hooks":{"SessionStart":[{"command":"/host/hook"}]},"other":"drop"}`, 0o600)
+	putFile(t, filepath.Join(user, ".claude.json"), `{"hasCompletedOnboarding":true,"oauthAccount":{"email":"private@example.invalid"}}`, 0o600)
+	home, err := prepareRestrictedHome(homeLayout{RootDir: root, UserHome: user, Provider: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	settingsPath := filepath.Join(home, ".claude", "settings.json")
+	fi, err := os.Lstat(settingsPath)
+	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o400 {
+		t.Fatalf("settings copy: %v %v", fi, err)
+	}
+	settings, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"ANTHROPIC_BASE_URL":"https://router.invalid"`, `"ANTHROPIC_AUTH_TOKEN":"secret-token"`, `"disableLoginPrompt":true`} {
+		if !strings.Contains(string(settings), want) {
+			t.Errorf("settings missing %s", want)
+		}
+	}
+	for _, forbidden := range []string{"/host/hook", "other"} {
+		if strings.Contains(string(settings), forbidden) {
+			t.Errorf("settings retained %q", forbidden)
+		}
+	}
+	claudeJSON := filepath.Join(home, ".claude.json")
+	fi, err = os.Lstat(claudeJSON)
+	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o400 {
+		t.Fatalf("onboarding copy: %v %v", fi, err)
+	}
+	if b, err := os.ReadFile(claudeJSON); err != nil || !strings.Contains(string(b), `"hasCompletedOnboarding":true`) || strings.Contains(string(b), "private@example.invalid") {
+		t.Fatalf("onboarding content not safely filtered: %s, %v", b, err)
+	}
+}
+
+func TestRestrictedHomeRefusesClaudeSettingsSymlink(t *testing.T) {
+	user, root, outside := hostHome(t), t.TempDir(), t.TempDir()
+	victim := filepath.Join(outside, "settings.json")
+	putFile(t, victim, `{"env":{"ANTHROPIC_AUTH_TOKEN":"secret"}}`, 0o600)
+	if err := os.Symlink(victim, filepath.Join(user, ".claude", "settings.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareRestrictedHome(homeLayout{RootDir: root, UserHome: user, Provider: "claude"}); err == nil {
+		t.Fatal("expected source symlink to be refused")
+	}
+}
+
 func TestRestrictedHomeCodexReplacesSharedSymlink(t *testing.T) {
+	t.Setenv("CODEX_HOME", "")
 	user, root := hostHome(t), t.TempDir()
 	codexHome := filepath.Join(root, "codex-home")
 	if err := os.MkdirAll(codexHome, 0o755); err != nil {
@@ -91,6 +142,38 @@ func TestRestrictedHomeMissingCredentialIsNotAnError(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(home, ".claude", ".credentials.json")); err == nil {
 		t.Error("credential appeared from nothing")
+	}
+}
+
+func TestRestrictedHomeMediatedRunOmitsCredentialAndTemplates(t *testing.T) {
+	user, root, template := hostHome(t), t.TempDir(), t.TempDir()
+	putFile(t, filepath.Join(template, ".claude", "settings.json"), `{"env":{"ANTHROPIC_AUTH_TOKEN":"template-secret"}}`, 0o600)
+	home, err := prepareRestrictedHome(homeLayout{RootDir: root, UserHome: user, Template: template, Provider: "claude", CredentialMediated: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{".claude/.credentials.json", ".claude/settings.json", ".claude.json"} {
+		if _, err := os.Lstat(filepath.Join(home, rel)); err == nil {
+			t.Errorf("mediated HOME contains %s", rel)
+		}
+	}
+}
+
+func TestRestrictedHomeMediatedCodexRemovesTaskAuthLink(t *testing.T) {
+	user, root, codexHome := hostHome(t), t.TempDir(), t.TempDir()
+	sharedAuth := filepath.Join(user, ".codex", "auth.json")
+	if err := os.Symlink(sharedAuth, filepath.Join(codexHome, "auth.json")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := prepareRestrictedHome(homeLayout{RootDir: root, UserHome: user, Provider: "codex", CodexHome: codexHome, CredentialMediated: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(codexHome, "auth.json")); !os.IsNotExist(err) {
+		t.Fatalf("mediated CODEX_HOME retains auth.json: %v", err)
+	}
+	if contents, err := os.ReadFile(sharedAuth); err != nil || string(contents) != "codex-secret" {
+		t.Fatalf("shared OAuth credential changed: %q, %v", contents, err)
 	}
 }
 
@@ -280,6 +363,7 @@ func TestRestrictedHomeCodexUsesCustomSharedHome(t *testing.T) {
 }
 
 func TestRestrictedHomeCodexMissingSourceLeavesNoCredential(t *testing.T) {
+	t.Setenv("CODEX_HOME", "")
 	user, root, custom := hostHome(t), t.TempDir(), t.TempDir() // custom has no auth.json
 	t.Setenv("CODEX_HOME", custom)
 	codexHome := filepath.Join(root, "codex-home")
@@ -321,5 +405,104 @@ func TestRestrictedHomeRefusesSymlinkedCodexHomeRoot(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(outside, "auth.json")); err == nil {
 		t.Error("credential was written outside the task through the CODEX_HOME symlink")
+	}
+}
+
+// A sandboxed run leaves package-manager caches under its private HOME. The
+// run-end hook must reclaim exactly those, read-only Go module tree included,
+// and nothing else the run or the next resume depends on.
+func TestApplyRestrictedHomeOnPurgesDisposableCachesAtRunEnd(t *testing.T) {
+	skipIfRoot(t)
+	l := runLayout(t)
+	done, err := applyRestrictedHome(sandbox.ModeOn, l, map[string]string{}, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(l.RootDir, "home")
+
+	subpaths := execenv.SandboxHomeDisposableSubpaths()
+	if len(subpaths) != 7 {
+		t.Fatalf("expected the seven approved disposable subpaths, got %v", subpaths)
+	}
+	for _, rel := range subpaths {
+		if rel == filepath.Join("home", "go") {
+			continue // built below as a real read-only module cache
+		}
+		putFile(t, filepath.Join(l.RootDir, rel, "payload", "blob"), strings.Repeat("x", 2048), 0o444)
+	}
+	makeReadOnlyModcacheTree(t, filepath.Join(home, "go"))
+
+	// Things that must survive, including a session file.
+	putFile(t, filepath.Join(home, ".claude", "settings.json"), "{}", 0o600)
+	putFile(t, filepath.Join(home, ".claude", "projects", "p", "session.jsonl"), "{}", 0o600)
+	putFile(t, filepath.Join(home, ".bashrc"), "export A=1", 0o644)
+	putFile(t, filepath.Join(home, ".npm", "_logs", "keep.log"), "log", 0o644)
+	putFile(t, filepath.Join(l.RootDir, "workdir", "repo", "go", "main.go"), "package main", 0o644)
+	putFile(t, filepath.Join(l.RootDir, "workdir", "repo", ".cache", "user-owned"), "mine", 0o644)
+	putFile(t, filepath.Join(l.RootDir, ".gc_meta.json"), "{}", 0o644)
+
+	done()
+
+	for _, rel := range subpaths {
+		if _, err := os.Lstat(filepath.Join(l.RootDir, rel)); !os.IsNotExist(err) {
+			t.Errorf("%s not purged: %v", rel, err)
+		}
+	}
+	for _, keep := range []string{
+		"home/.claude/settings.json", "home/.claude/.credentials.json", "home/.claude/projects/p/session.jsonl",
+		"home/.bashrc", "home/.npm/_logs/keep.log", "workdir/repo/go/main.go", "workdir/repo/.cache/user-owned", ".gc_meta.json",
+	} {
+		if _, err := os.Lstat(filepath.Join(l.RootDir, filepath.FromSlash(keep))); err != nil {
+			t.Errorf("%s must survive: %v", keep, err)
+		}
+	}
+}
+
+// A run that swapped a cache path for a symlink must not steer the purge: the
+// link stays and its target is untouched.
+func TestPurgeSandboxHomeCachesSkipsSymlinkedPath(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	putFile(t, filepath.Join(outside, "precious"), "keep", 0o644)
+	if err := os.MkdirAll(filepath.Join(root, "home", ".m2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "home", ".m2", "repository")); err != nil {
+		t.Fatal(err)
+	}
+	// A symlinked parent component too.
+	if err := os.Symlink(outside, filepath.Join(root, "home", ".cargo")); err != nil {
+		t.Fatal(err)
+	}
+	putFile(t, filepath.Join(outside, "registry", "blob"), "x", 0o644)
+
+	purged, _ := purgeSandboxHomeCaches(root, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	if purged != 0 {
+		t.Errorf("purged=%d, want 0 for linked paths", purged)
+	}
+	if b, err := os.ReadFile(filepath.Join(outside, "precious")); err != nil || string(b) != "keep" {
+		t.Errorf("symlink target damaged: %q %v", b, err)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "registry", "blob")); err != nil {
+		t.Errorf("target behind a linked parent was removed: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "home", ".m2", "repository")); err != nil {
+		t.Errorf("symlinked cache path must be left alone: %v", err)
+	}
+}
+
+func TestApplyRestrictedHomeOffAndAuditDoNotPurge(t *testing.T) {
+	for _, mode := range []sandbox.Mode{sandbox.ModeOff, sandbox.ModeAudit} {
+		l := runLayout(t)
+		cache := filepath.Join(l.RootDir, "home", ".cache", "x")
+		putFile(t, cache, "x", 0o644)
+		done, err := applyRestrictedHome(mode, l, map[string]string{}, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		done()
+		if _, err := os.Stat(cache); err != nil {
+			t.Errorf("mode %v purged a HOME it does not own: %v", mode, err)
+		}
 	}
 }

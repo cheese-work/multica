@@ -91,20 +91,28 @@ class CachePolicyTests(unittest.TestCase):
         self.assertEqual(policy.plan_deletions(caches), [])
 
     def test_main_buildkit_blobs_and_indexes_are_trimmed_oldest_first(self):
-        # CHE-9063: every main buildkit-blob is its own family, so none could be deleted and
-        # their sum passed the free limit. They are rebuildable, so they are never protected.
+        # CHE-9063 / CHE-11959: buildkit blobs remain unprotected so total stays under target,
+        # superseded index generations are compacted, and the latest main index manifest is
+        # evicted only after blobs so surviving blobs stay reachable.
         keep = [
             cache(1, 'turbo-build-Linux-X64-v22-refs/heads/main-' + 'a' * 64 + '-1', size=100_000_000),
             cache(2, 'go-build-race-Linux-X64-refs/heads/main-' + 'a' * 64 + '-1', size=100_000_000),
             cache(3, 'node-cache-Linux-x64-npm-' + 'a' * 64, size=100_000_000),
             cache(4, 'setup-go-Linux-x64-ubuntu24-go-1.26.1-' + 'a' * 64, size=100_000_000),
         ]
-        index = cache(5, 'index-cd-web-1-' + 'a' * 64 + '#7', size=1_000_000)
+        old_index = cache(5, 'index-cd-web-1-' + 'a' * 64 + '#6', size=1_000_000)
+        new_index = cache(6, 'index-cd-web-1-' + 'a' * 64 + '#7', size=1_000_000)
         blobs = [cache(i, 'buildkit-blob-1-sha256:' + f'{i:064x}', size=1_000_000_000) for i in range(10, 22)]
-        deleted = policy.plan_deletions(keep + [index] + blobs)
+        deleted = policy.plan_deletions(keep + [old_index, new_index] + blobs)
         self.assertEqual(deleted, [5, 10, 11, 12, 13])
-        left = sum(c['size_in_bytes'] for c in keep + [index] + blobs if c['id'] not in deleted)
+        left = sum(c['size_in_bytes'] for c in keep + [old_index, new_index] + blobs if c['id'] not in deleted)
         self.assertLessEqual(left, 9_000_000_000)
+
+    def test_main_index_can_still_be_evicted_after_blobs_if_still_over_target(self):
+        keep = [cache(1, 'node-cache-Linux-x64-npm-' + 'a' * 64, size=9_000_000_000)]
+        index = cache(5, 'index-cd-web-1-' + 'a' * 64 + '#7', size=1_000_000)
+        blob = cache(10, 'buildkit-blob-1-sha256:' + f'{10:064x}', size=500_000_000)
+        self.assertEqual(policy.plan_deletions(keep + [index, blob]), [5, 10])
 
     def test_unmanaged_archive_versions_remain_independent(self):
         caches = [dict(cache(1, 'modules'), version='one'), dict(cache(2, 'modules'), version='two')]

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { AlarmClock, Clock, RotateCcw, X } from "@multica/ui/icons";
@@ -13,7 +13,6 @@ import { chatWakeupsOptions } from "@multica/core/chat/queries";
 import { useCancelChatWakeup, useRetryChatWakeup } from "@multica/core/chat/mutations";
 import type { ChatMessage, ChatWakeup } from "@multica/core/types";
 import { useLocale, useT } from "../../i18n";
-import { CHAT_COLUMN, CHAT_GUTTER } from "./chat-column";
 import { WakeupTimingEditor } from "./chat-wakeup-timing-editor";
 
 const EMPTY: ChatWakeup[] = [];
@@ -25,14 +24,47 @@ export function useChatWakeups(sessionId: string | null | undefined): ChatWakeup
   return sessionId ? data ?? EMPTY : EMPTY;
 }
 
-/** Re-renders on a coarse clock so countdowns stay roughly current. */
-function useNow(intervalMs = 30_000): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), intervalMs);
-    return () => clearInterval(id);
-  }, [intervalMs]);
-  return now;
+const CLOCK_INTERVAL = 30_000;
+let clockNow: number | undefined;
+let clockTimeout: ReturnType<typeof setTimeout> | undefined;
+let clockInterval: ReturnType<typeof setInterval> | undefined;
+const clockListeners = new Set<() => void>();
+
+function readClock(): number {
+  clockNow ??= Math.floor(Date.now() / CLOCK_INTERVAL) * CLOCK_INTERVAL;
+  return clockNow;
+}
+
+function updateClock() {
+  const next = Math.floor(Date.now() / CLOCK_INTERVAL) * CLOCK_INTERVAL;
+  if (next === clockNow) return;
+  clockNow = next;
+  for (const listener of clockListeners) listener();
+}
+
+function subscribeClock(listener: () => void): () => void {
+  clockListeners.add(listener);
+  if (clockListeners.size === 1) {
+    updateClock();
+    const delay = CLOCK_INTERVAL - (Date.now() % CLOCK_INTERVAL);
+    clockTimeout = setTimeout(() => {
+      updateClock();
+      clockInterval = setInterval(updateClock, CLOCK_INTERVAL);
+    }, delay);
+  }
+  return () => {
+    clockListeners.delete(listener);
+    if (clockListeners.size !== 0) return;
+    if (clockTimeout) clearTimeout(clockTimeout);
+    if (clockInterval) clearInterval(clockInterval);
+    clockTimeout = undefined;
+    clockInterval = undefined;
+  };
+}
+
+/** One aligned coarse clock keeps every wakeup countdown in sync. */
+function useNow(): number {
+  return useSyncExternalStore(subscribeClock, readClock, readClock);
 }
 
 function relativeTime(locale: string, targetIso: string | null | undefined, now: number): string {
@@ -293,55 +325,53 @@ const PANEL_CLASS = "max-h-[min(28rem,var(--available-height))] w-80 gap-0 overf
  * What the agent is waiting on, just above the composer: the wait that ends
  * soonest, its deadline, and the rest behind "+N". Hidden with nothing active.
  */
-export function ChatWakeupStrip({ sessionId, wakeups }: { sessionId: string | null; wakeups: ChatWakeup[] }) {
+export function ChatWakeupStrip({ sessionId, wakeups, visibleWakeupIds = [] }: { sessionId: string | null; wakeups: ChatWakeup[]; visibleWakeupIds?: string[] }) {
   const text = useWakeupText();
   const cancel = useCancel(sessionId ?? "");
   const now = useNow();
   const [open, setOpen] = useState(false);
-  const active = activeFirst(wakeups);
+  const active = activeFirst(wakeups).filter((w) => !visibleWakeupIds.includes(w.id));
   const head = active[0];
   if (!sessionId || !head) return null;
   const urgent = isWakeupRunningOut(head, now);
   const label = text.t(($) => $.wakeup.panel_title);
   return (
-    <div data-slot="chat-wakeup-strip" className={cn(CHAT_GUTTER, "mb-1.5")}>
-      <div
-        className={cn(
-          CHAT_COLUMN,
-          "flex min-w-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-caption ring-1",
-          urgent
-            ? "bg-amber-50 text-amber-900 ring-amber-200/60 dark:bg-amber-950/40 dark:text-amber-200 dark:ring-amber-900/40"
-            : "bg-surface text-muted-foreground ring-surface-border",
-        )}
-      >
-        <Popover open={open} onOpenChange={setOpen}>
-          <PopoverTrigger
-            aria-label={label}
-            className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-sm py-0.5 text-left outline-none focus-visible:ring-1 focus-visible:ring-brand"
-          >
-            <AlarmClock aria-hidden className={cn("size-3.5 shrink-0", !urgent && "text-brand")} />
-            <span className="min-w-0 truncate">
-              {text.t(($) => $.wakeup.strip_waiting, { title: head.title })}
-            </span>
-            <span className="shrink-0">· {text.timing(head, now)}</span>
-            {active.length > 1 && (
-              <span className="shrink-0 rounded-sm bg-muted px-1 text-foreground">+{active.length - 1}</span>
-            )}
-          </PopoverTrigger>
-          <PopoverContent align="start" side="top" sideOffset={8} aria-label={label} className={PANEL_CLASS}>
-            <WakeupPanel wakeups={wakeups} sessionId={sessionId} />
-          </PopoverContent>
-        </Popover>
-        <IconButton
-          variant="ghost"
-          size="icon-xs"
-          className="shrink-0 text-current"
-          label={text.t(($) => $.wakeup.cancel)}
-          onClick={() => cancel(head.id)}
+    <div
+      data-slot="chat-wakeup-strip"
+      className={cn(
+        "inline-flex h-6 max-w-full min-w-0 shrink items-center gap-1 rounded-md pr-0.5 pl-2 text-caption ring-1",
+        urgent
+          ? "bg-warning/10 text-foreground ring-warning/30"
+          : "bg-surface text-muted-foreground ring-surface-border",
+      )}
+    >
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger
+          aria-label={label}
+          className="flex min-w-0 cursor-pointer items-center gap-1 rounded-sm text-left outline-none focus-visible:ring-1 focus-visible:ring-brand"
         >
-          <X aria-hidden />
-        </IconButton>
-      </div>
+          <AlarmClock aria-hidden className={cn("size-3 shrink-0", !urgent && "text-brand")} />
+          <span className="min-w-0 truncate">
+            {text.t(($) => $.wakeup.strip_waiting, { title: head.title })}
+          </span>
+          <span className="shrink-0">· {text.timing(head, now)}</span>
+          {active.length > 1 && (
+            <span className="shrink-0 rounded-sm bg-muted px-1 text-foreground">+{active.length - 1}</span>
+          )}
+        </PopoverTrigger>
+        <PopoverContent align="start" side="top" sideOffset={8} aria-label={label} className={PANEL_CLASS}>
+          <WakeupPanel wakeups={wakeups} sessionId={sessionId} />
+        </PopoverContent>
+      </Popover>
+      <IconButton
+        variant="ghost"
+        size="icon-xs"
+        className="size-5 shrink-0 text-current"
+        label={text.t(($) => $.wakeup.cancel)}
+        onClick={() => cancel(head.id)}
+      >
+        <X aria-hidden />
+      </IconButton>
     </div>
   );
 }

@@ -92,12 +92,18 @@ vi.mock("./use-download-attachment", () => ({
 // Module-level flags toggled per-test: simulate desktop (openInNewTab
 // adapter present) vs web (omitted), and the no-slug case where the
 // modal sits outside a workspace route.
-const { openInNewTabMock, getShareableUrlMock, navState, slugState } =
-  vi.hoisted(() => ({
+const {
+  openInNewTabMock,
+  getShareableUrlMock,
+  navState,
+  slugState,
+  standaloneState,
+} = vi.hoisted(() => ({
     openInNewTabMock: vi.fn(),
     getShareableUrlMock: vi.fn((p: string) => `https://app.example${p}`),
     navState: { hasOpenInNewTab: true },
     slugState: { value: "acme" as string | null },
+    standaloneState: { value: false },
   }));
 
 vi.mock("../navigation", () => ({
@@ -111,6 +117,10 @@ vi.mock("../navigation", () => ({
     ...(navState.hasOpenInNewTab ? { openInNewTab: openInNewTabMock } : {}),
     getShareableUrl: getShareableUrlMock,
   }),
+}));
+
+vi.mock("../platform/standalone", () => ({
+  useIsIosStandalonePwa: () => standaloneState.value,
 }));
 
 vi.mock("@multica/core/paths", async (importOriginal) => {
@@ -256,6 +266,7 @@ beforeEach(() => {
   getAttachmentTextContentMock.mockReset();
   navState.hasOpenInNewTab = true;
   slugState.value = "acme";
+  standaloneState.value = false;
   isDesktopShellMock.mockReturnValue(false);
   copyImageMock.mockResolvedValue(true);
   copyTextMock.mockResolvedValue(true);
@@ -1338,6 +1349,27 @@ describe("AttachmentPreviewModal — open-in-new-tab", () => {
     expect(screen.queryByRole("button", { name: "Open in new tab" })).toBeNull();
   });
 
+  it("does not render the new-tab button in an iOS home-screen app — a second window is a dead end there", async () => {
+    standaloneState.value = true;
+    getAttachmentTextContentMock.mockResolvedValueOnce({
+      text: "<p>hi</p>",
+      originalContentType: "text/html",
+    });
+    const att = makeAttachment({
+      filename: "report.html",
+      content_type: "text/html",
+    });
+    render(
+      <AttachmentPreviewModal
+        source={{ kind: "full", attachment: att }}
+        open
+        onClose={() => {}}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Open in new tab" })).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Download" }).length).toBeGreaterThan(0);
+  });
+
   it("does not render the new-tab button when there is no workspace slug", async () => {
     slugState.value = null;
     getAttachmentTextContentMock.mockResolvedValueOnce({
@@ -1394,6 +1426,33 @@ describe("useAttachmentPreview — tryOpen gate", () => {
       });
     });
     expect(opened).toBe(false);
+  });
+
+  it("accepts a URL source for a text kind when the URL names a workspace attachment (CHE-12460)", () => {
+    const { result } = renderHook(() => useAttachmentPreview());
+    let opened = false;
+    hookAct(() => {
+      opened = result.current.tryOpen({
+        kind: "url",
+        url: "https://app.example.test/api/attachments/01a26533-882a-769c-becb-8b2461c07153/download",
+        filename: "CHE-12442-synthesis-r1.md",
+      });
+    });
+    expect(opened).toBe(true);
+  });
+
+  it("accepts a text URL source that carries the recovered attachment id", () => {
+    const { result } = renderHook(() => useAttachmentPreview());
+    let opened = false;
+    hookAct(() => {
+      opened = result.current.tryOpen({
+        kind: "url",
+        url: "https://cdn.signed.test/notes.md?Signature=abc",
+        filename: "notes.md",
+        attachmentId: "01a26533-882a-769c-becb-8b2461c07153",
+      });
+    });
+    expect(opened).toBe(true);
   });
 
   it("accepts a URL source whose kind the caller declares, extension or not (MUL-7518)", () => {

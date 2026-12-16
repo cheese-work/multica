@@ -144,6 +144,30 @@
     "entry_only": true
   },
   {
+    "expr": "intake_po",
+    "valid": true,
+    "needs_timeout": false,
+    "entry_only": true
+  },
+  {
+    "expr": "outcome_measured",
+    "valid": true,
+    "needs_timeout": false,
+    "entry_only": true
+  },
+  {
+    "expr": "plugin(com.example.guard, qa-proof)",
+    "valid": true,
+    "needs_timeout": false,
+    "entry_only": true
+  },
+  {
+    "expr": "plugin(com.example.guard)",
+    "valid": false,
+    "needs_timeout": false,
+    "entry_only": false
+  },
+  {
     "expr": "root_issue",
     "valid": true,
     "needs_timeout": false,

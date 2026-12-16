@@ -391,6 +391,7 @@ var terminalMap = map[string]string{
 	"answered/live":                   "answered",
 	"answered/disclaimed":             "other_terminal",
 	"disclaimed":                      "other_terminal",
+	"superseded":                      "other_terminal",
 	"cancelled/human_removed":         "reask",
 	"cancelled/lane_archived":         "reask",
 	"cancelled/expired":               "expired",
@@ -399,6 +400,7 @@ var terminalMap = map[string]string{
 	"cancelled/issue_closed":          "system_cancelled",
 	"cancelled/agent_archived":        "system_cancelled",
 	"cancelled/agent_unavailable":     "system_cancelled",
+	"cancelled/stale_archived":        "system_cancelled",
 	"cancelled/record_disclaimed":     "other_terminal",
 	"cancelled/record_vetoed":         "other_terminal",
 	"cancelled/class_needs_owner":     "other_terminal",
@@ -455,6 +457,10 @@ func TestDecisionEpisodeTerminalStateMapIsTotal(t *testing.T) {
 				}
 			case "disclaimed":
 				dbfx.Exec(t, `UPDATE decision_request SET status = 'disclaimed' WHERE id = $1`, f.requestID)
+			case "superseded":
+				parentIssueID := dbfx.Issue(t, "umbrella", nil)
+				byID, answerID := seedAnsweredParentDecision(t, testWorkspaceID, parentIssueID, f.agentID, f.humanID, "reversible", &f.humanID, false)
+				dbfx.Exec(t, `UPDATE decision_request SET status = 'superseded', superseded_by_decision_id = $2, superseded_by_answer_id = $3, superseded_at = clock_timestamp() WHERE id = $1`, f.requestID, byID, answerID)
 			case "cancelled":
 				f.cancelRequest(t, f.requestID, parts[1])
 				if parts[1] == "agent_withdrawn" && parts[2] == "human" {
@@ -716,6 +722,45 @@ func TestDecisionEpisodeDeliverySkipsAnOwnerThePersonCannotInvoke(t *testing.T) 
 			}
 			if got := f.continuations(t); got != 1 {
 				t.Fatalf("asker runs = %d, want 1", got)
+			}
+		})
+	}
+}
+
+// A bound episode whose only card expired on a Readiness=parked issue closes
+// without a continuation run, across repeated worker passes. An unparked issue
+// still resumes the asker.
+func TestEpisodeExpiredOnParkedIssueStartsNoContinuation(t *testing.T) {
+	for _, parked := range []bool{true, false} {
+		name := "active"
+		if parked {
+			name = "parked"
+		}
+		t.Run(name, func(t *testing.T) {
+			runner := newDeliveryRunner(t)
+			f := newEpisodeFixture(t, false)
+			f.enter(t)
+			if parked {
+				// The fixture already created the Readiness property (its cleanup
+				// removes it); add the parked option to it.
+				var propertyID string
+				dbfx.QueryRow(t, `UPDATE issue_property SET config = '{"options":[{"id":"ready","name":"ready"},{"id":"opt-parked","name":"parked"}]}' WHERE workspace_id = $1 AND LOWER(name) = 'readiness' RETURNING id`, testWorkspaceID).Scan(&propertyID)
+				dbfx.Exec(t, `UPDATE issue SET properties = jsonb_build_object($1::text, 'opt-parked') WHERE id = $2`, propertyID, f.issueID)
+			}
+			f.cancelRequest(t, f.requestID, "expired")
+			for pass := 0; pass < 3; pass++ {
+				decisionPass(t, runner)
+			}
+			closed := f.closedEpisodes(t)
+			if len(closed) != 1 {
+				t.Fatalf("closed episodes = %+v, want one", closed)
+			}
+			wantRuns, wantOutcome := 1, "run_enqueued"
+			if parked {
+				wantRuns, wantOutcome = 0, "skipped_ineligible"
+			}
+			if got := f.continuations(t); got != wantRuns || closed[0].outcome != wantOutcome {
+				t.Fatalf("continuations = %d outcome = %q, want %d and %q", got, closed[0].outcome, wantRuns, wantOutcome)
 			}
 		})
 	}

@@ -121,6 +121,26 @@ func TestIdleStartedGuardActNotifiesOncePerEpisode(test *testing.T) {
 	}
 }
 
+func TestIdleStartedGuardActFallsBackWhenSquadLeaderIsPaused(test *testing.T) {
+	fixture := newIdleActFixture(test, 5)
+	dbfx.Exec(test, `UPDATE agent SET scheduling_paused_at = now() WHERE id = $1`, fixture.leader)
+	fixture.sweep(test)
+	if got := fixture.receipt(test, "state"); got != "notified" {
+		test.Fatalf("receipt state = %q, want notified", got)
+	}
+	if got := dbfx.Count(test, `
+		SELECT count(*) FROM issue_idle_guard g
+		JOIN agent_task_queue task ON task.id = g.alert_id
+		WHERE g.issue_id = $1 AND task.issue_id = $1 AND task.agent_id = $2
+		  AND task.status = 'queued' AND NOT task.is_leader_task
+	`, fixture.issue, fixture.agent); got != 1 {
+		test.Fatalf("recorded active assignee fallback alerts = %d, want 1", got)
+	}
+	if got := dbfx.Count(test, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 AND status = 'queued' AND is_leader_task`, fixture.issue, fixture.leader); got != 0 {
+		test.Fatalf("paused leader alerts = %d, want 0", got)
+	}
+}
+
 func TestIdleStartedGuardActRechecksUnderLock(test *testing.T) {
 	fixture := newIdleActFixture(test, 5)
 	findings, err := testHandler.checkIdleStartedIssues(context.Background())
@@ -310,5 +330,21 @@ func TestIdleStartedGuardActNoSquadHumanWaitIsBlockedNotNeedDecision(test *testi
 	}
 	if got := dbfx.Count(test, `SELECT count(*) FROM issue WHERE id = $1 AND metadata ->> 'blocked_reason' LIKE 'idle-human-wait: member-filtered wakeup %'`, fixture.issue); got != 1 {
 		test.Fatal("blocked_reason does not name the member-filtered wakeup")
+	}
+}
+
+// A parent whose only open sub-issue is stalled is moved, and the persisted
+// system comment says why that sub-issue did not count as a continuation.
+func TestIdleStartedGuardActCommentExplainsStalledChildren(test *testing.T) {
+	fixture := newIdleActFixture(test, 5)
+	dbfx.Exec(test, `UPDATE comment SET content = 'finished my part' WHERE issue_id = $1`, fixture.issue)
+	fixture.childIssue(test, "blocked")
+	fixture.sweep(test)
+	if got := fixture.status(test); got != "blocked" {
+		test.Fatalf("status = %q, want blocked", got)
+	}
+	const reason = "Open sub-issues with no active run, wakeup, pending PR check or open decision under 72 hours old do not count as a continuation."
+	if got := dbfx.Count(test, `SELECT count(*) FROM comment WHERE issue_id = $1 AND author_type = 'system' AND content LIKE 'Idle started-issue guard:%' AND position($2 in content) > 0`, fixture.issue, reason); got != 1 {
+		test.Fatalf("system comments naming the stalled-children reason = %d, want 1", got)
 	}
 }

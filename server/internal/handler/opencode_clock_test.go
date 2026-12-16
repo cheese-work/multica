@@ -43,6 +43,34 @@ func TestOpenCodeClockSkewResumeQueries(t *testing.T) {
 	}
 }
 
+func TestIdleWatchdogResumeQueries(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	ctx := context.Background()
+	agentID, runtimeID, _ := createRuntimeGuardAgent(t, ctx)
+	issueID := dbfx.Issue(t, "watchdog resume filtering")
+	chatID := dbfx.ChatSession(t, agentID)
+	for _, scope := range []struct{ name, column, id string }{{"issue", "issue_id", issueID}, {"chat", "chat_session_id", chatID}} {
+		t.Run(scope.name, func(t *testing.T) {
+			for _, row := range []struct{ session, status, reason, age string }{{"healthy", "completed", "", "4 minutes"}, {"hung", "completed", "", "3 minutes"}, {"hung", "failed", "idle_watchdog", "2 minutes"}} {
+				dbfx.Task(t, agentID, testutil.Cols{scope.column: scope.id, "runtime_id": runtimeID, "session_id": row.session, "status": row.status, "failure_reason": row.reason, "completed_at": testutil.Raw("now() - interval '" + row.age + "'")})
+			}
+			if scope.name == "issue" {
+				got, err := testHandler.Queries.GetLastTaskSession(ctx, db.GetLastTaskSessionParams{AgentID: parseUUID(agentID), IssueID: parseUUID(issueID)})
+				if err != nil || got.SessionID.String != "healthy" {
+					t.Fatalf("issue resumed hung session: %+v, %v", got, err)
+				}
+			} else {
+				got, err := testHandler.Queries.GetLastChatTaskSession(ctx, db.GetLastChatTaskSessionParams{ChatSessionID: parseUUID(chatID)})
+				if err != nil || got.SessionID.String != "healthy" {
+					t.Fatalf("chat resumed hung session: %+v, %v", got, err)
+				}
+			}
+		})
+	}
+}
+
 func TestOpenCodeClockSkewFailureClearsChatPointer(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("database not available")

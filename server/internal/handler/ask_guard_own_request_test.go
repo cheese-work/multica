@@ -63,9 +63,9 @@ func TestOwnRequestServesTheRunsOpenEventsForThatPerson(t *testing.T) {
 	}
 }
 
-// TestOwnRequestLeavesOtherPeopleIssuesAndRunsOpen: only the run's events for
-// the person it asked, on the issue it asked on, are served.
-func TestOwnRequestLeavesOtherPeopleIssuesAndRunsOpen(t *testing.T) {
+// TestOwnRequestLeavesOtherPeopleAndIssuesOpen: a request serves older asks
+// for its person and issue, including asks from another run.
+func TestOwnRequestLeavesOtherPeopleAndIssuesOpen(t *testing.T) {
 	setAskGuardMode(t, "block")
 	fixture := newSingleCallFixture(t)
 	other := dbfx.User(t, "Other human", "own-request-"+uuid.NewString()+"@test.invalid")
@@ -78,10 +78,13 @@ func TestOwnRequestLeavesOtherPeopleIssuesAndRunsOpen(t *testing.T) {
 
 	testutil.Call(t, testHandler.RequestDecision, fixture.call(fixture.body())).Want(http.StatusCreated)
 
-	for name, id := range map[string]string{"another person": forOther, "another issue": elsewhere, "another run": otherRun} {
+	for name, id := range map[string]string{"another person": forOther, "another issue": elsewhere} {
 		if eventCleared(t, id) {
 			t.Errorf("the request cleared an event for %s", name)
 		}
+	}
+	if !eventCleared(t, otherRun) {
+		t.Error("the request left an older event from another run open")
 	}
 	if !eventCleared(t, served) {
 		t.Error("the request left the run's own event for that person open")

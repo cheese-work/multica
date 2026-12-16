@@ -85,9 +85,10 @@ export interface UpdateIssueRequest {
    *  MUL-3375). The assignee/status change still applies. Control field —
    *  strip from optimistic cache patches; never written onto the Issue. */
   suppress_run?: boolean;
-  /** When a status change hands the issue off to a workflow step's handler,
-   *  also stop the active runs of the agent it was taken from (MUL-7420).
-   *  Control field — strip from optimistic cache patches. */
+  /** Whether a write that takes the issue from an agent or squad (a
+   *  reassignment, an unassign, or a workflow handoff) stops that assignee's
+   *  active runs. The server stops them when this is omitted (CHE-12534); send
+   *  `false` to keep them. Control field — strip from optimistic cache patches. */
   stop_previous_assignee_runs?: boolean;
   /** What the handoff confirmation showed: the issue's assignee and the handler
    *  the workflow resolved. The server answers 409 `stale_preview` when
@@ -264,14 +265,15 @@ export interface ListIssuesParams {
   assignee_ids?: string[];
   /**
    * Narrow to issues assigned to the given actor kinds (member / agent /
-   * squad). Same semantics as `ListGroupedIssuesParams.assignee_types` —
-   * powers the workspace Members/Agents tabs server-side.
+   * squad) — powers the workspace Members/Agents tabs server-side.
    */
   assignee_types?: IssueAssigneeType[];
   creator_id?: string;
   created_by_user_id?: string;
   /** Issues an agent created on this member's behalf (`issue.requested_by_id`). */
   requested_by_id?: string;
+  /** Issues holding one of this owner's (agent id) WIP slots. Not a status filter. */
+  wip_owner?: string;
   project_id?: string;
   /** Actor-aware table facets. OR within each field. */
   assignee_filters?: IssueActorRef[];
@@ -380,17 +382,8 @@ export interface ListGroupedIssuesParams {
     | `property:${string}`;
   sort_direction?: "asc" | "desc";
 }
-
 /** Raw backend response shape for `GET /api/issues`. */
 export interface ListIssuesResponse {
-  issues: Issue[];
-  total: number;
-}
-
-export interface IssueAssigneeGroup {
-  id: string;
-  assignee_type: IssueAssigneeType | null;
-  assignee_id: string | null;
   issues: Issue[];
   total: number;
 }
@@ -451,6 +444,8 @@ export interface IssueTableFilters {
   project_statuses?: ProjectStatus[];
   /** Workflow ids matched against an issue's own override (`workflow_id`). */
   workflow_ids?: string[];
+  /** Agent id: only the issues holding one of this owner's WIP slots. */
+  wip_owner?: string;
   label_ids?: string[];
   /** How the requesting user relates to the issue, OR within the list:
    *  assigned to me, created by me, assigned to an agent I own. */
@@ -766,6 +761,10 @@ export interface UpdateMeRequest {
   profile_description?: string;
   /** IANA tz to pin; "" clears back to browser-tz; undefined leaves untouched. */
   timezone?: string;
+  /** Optional Git co-author display name; "" clears to null; undefined leaves untouched. */
+  git_name?: string;
+  /** Optional Git co-author email; "" clears to null; undefined leaves untouched. */
+  git_email?: string;
 }
 
 export interface CreateMemberRequest {
@@ -782,10 +781,20 @@ export interface UpdateMemberRequest {
 }
 
 // Personal Access Tokens
+export type PersonalAccessTokenScope =
+  | "full"
+  | "mcp:read"
+  | "mcp:write"
+  | "issues:read";
+
 export interface PersonalAccessToken {
   id: string;
   name: string;
   token_prefix: string;
+  scopes?: PersonalAccessTokenScope[];
+  workspace_id?: string | null;
+  workspace_slug?: string | null;
+  workspace_name?: string | null;
   expires_at: string | null;
   last_used_at: string | null;
   created_at: string;
@@ -794,10 +803,96 @@ export interface PersonalAccessToken {
 export interface CreatePersonalAccessTokenRequest {
   name: string;
   expires_in_days?: number;
+  scopes?: PersonalAccessTokenScope[];
+  workspace_id?: string | null;
 }
 
 export interface CreatePersonalAccessTokenResponse extends PersonalAccessToken {
   token: string;
+}
+
+// Public MCP OAuth 2.1
+export interface McpOAuthClientInfo {
+  client_id: string;
+  client_name: string;
+  client_uri: string;
+  redirect_uri: string;
+  redirect_host: string;
+  locked_workspace_slug: string;
+  requested_scopes: PersonalAccessTokenScope[];
+}
+
+export interface AuthorizeMcpOAuthRequest {
+  client_id: string;
+  redirect_uri: string;
+  code_challenge: string;
+  code_challenge_method: string;
+  state?: string;
+  workspace_id: string;
+  access: "rw" | "ro";
+  resource?: string;
+}
+
+export interface AuthorizeMcpOAuthResponse {
+  redirect_to: string;
+}
+
+export interface McpOAuthGrant {
+  id: string;
+  client_id: string;
+  client_name: string;
+  workspace_id: string;
+  workspace_name: string;
+  workspace_slug: string;
+  scopes: PersonalAccessTokenScope[];
+  last_used_at: string | null;
+  created_at: string;
+}
+
+export type McpCallActionKind = "read" | "write";
+export type McpCallStatus = "ok" | "error" | "denied";
+
+export interface McpCallLog {
+  id: string;
+  workspace_id?: string | null;
+  user_id: string;
+  user_name?: string;
+  auth_type: "pat" | "oauth" | string;
+  token_id?: string | null;
+  grant_id?: string | null;
+  token_name: string;
+  token_prefix: string;
+  client_name: string;
+  tool_name: string;
+  action_kind: McpCallActionKind;
+  status: McpCallStatus;
+  error_message?: string;
+  duration_ms: number;
+  target_type?: string;
+  target_id?: string;
+  issue_id?: string | null;
+  issue_identifier?: string;
+  summary?: string;
+  idempotency_key?: string;
+  created_at: string;
+}
+
+export interface ListMcpCallLogsParams {
+  scope?: "me" | "workspace";
+  action?: "all" | "read" | "write";
+  status?: "all" | "ok" | "failed" | "error" | "denied";
+  client?: string;
+  comment_id?: string;
+  before?: string;
+  limit?: number;
+}
+
+export interface ListMcpCallLogsResponse {
+  logs: McpCallLog[];
+  clients: string[];
+  has_more: boolean;
+  next_cursor?: string;
+  can_view_workspace?: boolean;
 }
 
 // Pagination

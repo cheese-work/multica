@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef } from "react";
+import { onUserScrollInput } from "../../common/scroll-guard";
 
 type UseIssueDetailScrollRestoreArgs = {
   restoreKey: string;
@@ -29,22 +30,30 @@ export function useIssueDetailScrollRestore({
   overrideTop,
 }: UseIssueDetailScrollRestoreArgs) {
   const restoredKeyRef = useRef<string | null>(null);
+  const userTookOverKeyRef = useRef<string | null>(null);
 
   useLayoutEffect(() => {
     restoredKeyRef.current = null;
   }, [restoreKey]);
 
   useLayoutEffect(() => {
-    if (!scrollContainerEl || disabled || !ready) return;
+    if (!scrollContainerEl || disabled) return;
 
     const save = () => {
       saveScrollPosition(restoreKey, scrollContainerEl.scrollTop);
     };
+    const stopRestore = onUserScrollInput(scrollContainerEl, () => {
+      userTookOverKeyRef.current = restoreKey;
+      save();
+    });
 
-    scrollContainerEl.addEventListener("scroll", save, { passive: true });
+    if (ready || userTookOverKeyRef.current === restoreKey) {
+      scrollContainerEl.addEventListener("scroll", save, { passive: true });
+    }
 
     return () => {
-      save();
+      if (ready || userTookOverKeyRef.current === restoreKey) save();
+      stopRestore();
       scrollContainerEl.removeEventListener("scroll", save);
     };
   }, [scrollContainerEl, restoreKey, ready, disabled]);
@@ -53,6 +62,11 @@ export function useIssueDetailScrollRestore({
     if (!scrollContainerEl || !ready) return;
     if (disabled) {
       restoredKeyRef.current = restoreKey;
+      return;
+    }
+    if (userTookOverKeyRef.current === restoreKey) {
+      restoredKeyRef.current = restoreKey;
+      saveScrollPosition(restoreKey, scrollContainerEl.scrollTop);
       return;
     }
     if (restoredKeyRef.current === restoreKey) return;
@@ -91,6 +105,14 @@ function restoreScrollTopWithRetry(el: HTMLElement, target: number) {
 
   let frameId: number;
 
+  // The reader owns the scroll from their first input: no further write.
+  const stopListening = onUserScrollInput(el, () => cancel());
+  const cancel = () => {
+    cancelled = true;
+    cancelAnimationFrame(frameId);
+    stopListening();
+  };
+
   const tick = () => {
     if (cancelled || !el.isConnected) return;
 
@@ -107,6 +129,7 @@ function restoreScrollTopWithRetry(el: HTMLElement, target: number) {
     // may reset a synchronous scroll write. Requiring stability across frames
     // keeps the restore alive long enough to outlast that initialization.
     if (stableFrames >= requiredStableFrames || attempts >= maxAttempts) {
+      stopListening();
       return;
     }
 
@@ -115,8 +138,5 @@ function restoreScrollTopWithRetry(el: HTMLElement, target: number) {
 
   frameId = requestAnimationFrame(tick);
 
-  return () => {
-    cancelled = true;
-    cancelAnimationFrame(frameId);
-  };
+  return cancel;
 }

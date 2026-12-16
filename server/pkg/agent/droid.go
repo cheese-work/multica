@@ -164,7 +164,7 @@ func (b *droidBackend) Execute(ctx context.Context, prompt string, opts ExecOpti
 	cmd := runtimeCmd.exec(runCtx, args...)
 	hideAgentWindow(cmd)
 	cmd.Dir = opts.Cwd
-	cmd.Env = buildEnv(b.cfg.Env)
+	cmd.Env = buildEnvForConfig(b.cfg, b.cfg.Env)
 	// Stdin avoids OS command-line size/quoting limits and keeps prompts out of
 	// process listings. Droid reads to EOF before executing the task.
 	b.cfg.logAgentCommand(cmd, newAgentCommandLogArgs(args, trustAgentCommandPositional(0, "exec")))

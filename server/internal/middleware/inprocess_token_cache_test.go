@@ -165,10 +165,10 @@ func waitForCount(t *testing.T, c *stmtCounter, name string, want int) {
 func TestNoRedis_PATCollapsesToOneLookupAndOneWrite(t *testing.T) {
 	for name, build := range map[string]func(e *tokenCacheEnv, c *auth.PATCache) http.Handler{
 		"Auth": func(e *tokenCacheEnv, c *auth.PATCache) http.Handler {
-			return Auth(e.queries, c, nil, nil)(tcOKHandler)
+			return Auth(e.queries, c, nil)(tcOKHandler)
 		},
 		"DaemonAuth": func(e *tokenCacheEnv, c *auth.PATCache) http.Handler {
-			return DaemonAuth(e.queries, c, nil, nil)(tcOKHandler)
+			return DaemonAuth(e.queries, c, nil)(tcOKHandler)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -194,7 +194,7 @@ func TestNoRedis_PATCollapsesToOneLookupAndOneWrite(t *testing.T) {
 func TestNoRedis_DaemonTokenCollapsesToOneLookup(t *testing.T) {
 	e := newTokenCacheEnv(t)
 	raw := e.newDaemonToken(t)
-	h := DaemonAuth(e.queries, auth.NewPATCache(nil), auth.NewDaemonTokenCache(nil), nil)(tcOKHandler)
+	h := DaemonAuth(e.queries, auth.NewPATCache(nil), auth.NewDaemonTokenCache(nil))(tcOKHandler)
 	for i := 0; i < 100; i++ {
 		if code := tcServe(h, raw); code != http.StatusOK {
 			t.Fatalf("request %d: got %d", i, code)
@@ -209,7 +209,7 @@ func TestNoRedis_RevokedPATIsRefusedAfterInvalidate(t *testing.T) {
 	e := newTokenCacheEnv(t)
 	raw, id := e.newPAT(t, nil, time.Time{})
 	cache := auth.NewPATCache(nil)
-	h := Auth(e.queries, cache, nil, nil)(tcOKHandler)
+	h := Auth(e.queries, cache, nil)(tcOKHandler)
 	if code := tcServe(h, raw); code != http.StatusOK {
 		t.Fatalf("before revoke: %d", code)
 	}
@@ -227,7 +227,7 @@ func TestNoRedis_DeletedDaemonTokenIsRefusedAfterInvalidate(t *testing.T) {
 	e := newTokenCacheEnv(t)
 	raw := e.newDaemonToken(t)
 	cache := auth.NewDaemonTokenCache(nil)
-	h := DaemonAuth(e.queries, nil, cache, nil)(tcOKHandler)
+	h := DaemonAuth(e.queries, nil, cache)(tcOKHandler)
 	if code := tcServe(h, raw); code != http.StatusOK {
 		t.Fatalf("before delete: %d", code)
 	}
@@ -243,7 +243,7 @@ func TestNoRedis_DeletedDaemonTokenIsRefusedAfterInvalidate(t *testing.T) {
 func TestNoRedis_PATIsNotAcceptedAfterExpiresAt(t *testing.T) {
 	e := newTokenCacheEnv(t)
 	raw, _ := e.newPAT(t, nil, time.Now().Add(1500*time.Millisecond))
-	h := Auth(e.queries, auth.NewPATCache(nil), nil, nil)(tcOKHandler)
+	h := Auth(e.queries, auth.NewPATCache(nil), nil)(tcOKHandler)
 	if code := tcServe(h, raw); code != http.StatusOK {
 		t.Fatalf("before expiry: %d", code)
 	}
@@ -256,7 +256,7 @@ func TestNoRedis_PATIsNotAcceptedAfterExpiresAt(t *testing.T) {
 func TestNoRedis_ScopedPATIsLookedUpOnEveryRequest(t *testing.T) {
 	e := newTokenCacheEnv(t)
 	raw, _ := e.newPAT(t, []string{"decisions:feed"}, time.Time{})
-	h := Auth(e.queries, auth.NewPATCache(nil), nil, nil)(tcOKHandler)
+	h := Auth(e.queries, auth.NewPATCache(nil), nil)(tcOKHandler)
 	for i := 0; i < 5; i++ {
 		req := httptest.NewRequest("GET", "/api/decisions/feed", nil)
 		req.Header.Set("Authorization", "Bearer "+raw)
@@ -271,6 +271,35 @@ func TestNoRedis_ScopedPATIsLookedUpOnEveryRequest(t *testing.T) {
 	}
 }
 
+// An issues:read PAT is never cached, so a cache hit cannot skip scopedPATMayCall
+// and widen it. Call 1 is the one on which a faulty cache insertion would store
+// the token; calls 2 and 3 must still reach the DB and be refused.
+func TestNoRedis_IssuesReadPATIsNotWidenedByCache(t *testing.T) {
+	e := newTokenCacheEnv(t)
+	raw, _ := e.newPAT(t, []string{"issues:read"}, time.Time{})
+	h := Auth(e.queries, auth.NewPATCache(nil), nil)(tcOKHandler)
+	const issue = "0b4f7c1e-1111-4222-8333-444455556666"
+	for i, tc := range []struct {
+		method, path string
+		want         int
+	}{
+		{http.MethodGet, "/api/issues/" + issue, http.StatusOK},
+		{http.MethodPut, "/api/issues/" + issue, http.StatusForbidden},
+		{http.MethodPost, "/api/issues/" + issue + "/comments", http.StatusForbidden},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.Header.Set("Authorization", "Bearer "+raw)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != tc.want {
+			t.Fatalf("call %d %s %s = %d, want %d", i+1, tc.method, tc.path, w.Code, tc.want)
+		}
+	}
+	if got := e.count.get("GetPersonalAccessTokenByHash"); got != 3 {
+		t.Errorf("PAT lookups = %d, want 3 (every call reaches the DB)", got)
+	}
+}
+
 // A request that read the token as valid, then lost a race with the revoke,
 // must not write the stale identity back into the cache: later requests would
 // accept a revoked token for up to AuthCacheTTL.
@@ -280,7 +309,7 @@ func TestNoRedis_RevokeDuringInFlightLookupIsNotUndoneByCacheFill(t *testing.T) 
 		e := newTokenCacheEnv(t)
 		raw, id := e.newPAT(t, nil, time.Time{})
 		cache := auth.NewPATCache(nil)
-		h := Auth(e.queries, cache, nil, nil)(tcOKHandler)
+		h := Auth(e.queries, cache, nil)(tcOKHandler)
 		e.count.afterQuery = map[string]func(){"GetPersonalAccessTokenByHash": func() {
 			// Same two steps as handler.RevokePersonalAccessToken, run on a
 			// separate pool connection while the lookup above is in flight.
@@ -298,7 +327,7 @@ func TestNoRedis_RevokeDuringInFlightLookupIsNotUndoneByCacheFill(t *testing.T) 
 		e := newTokenCacheEnv(t)
 		raw, id := e.newPAT(t, nil, time.Time{})
 		cache := auth.NewPATCache(nil)
-		h := DaemonAuth(e.queries, cache, nil, nil)(tcOKHandler)
+		h := DaemonAuth(e.queries, cache, nil)(tcOKHandler)
 		e.count.afterQuery = map[string]func(){"GetPersonalAccessTokenByHash": func() {
 			if _, err := e.queries.RevokePersonalAccessToken(ctx, db.RevokePersonalAccessTokenParams{ID: parseTestUUID(t, id), UserID: parseTestUUID(t, e.userID)}); err != nil {
 				t.Error(err)
@@ -314,7 +343,7 @@ func TestNoRedis_RevokeDuringInFlightLookupIsNotUndoneByCacheFill(t *testing.T) 
 		e := newTokenCacheEnv(t)
 		raw := e.newDaemonToken(t)
 		cache := auth.NewDaemonTokenCache(nil)
-		h := DaemonAuth(e.queries, nil, cache, nil)(tcOKHandler)
+		h := DaemonAuth(e.queries, nil, cache)(tcOKHandler)
 		e.count.afterQuery = map[string]func(){"GetDaemonTokenByHash": func() {
 			if _, err := e.pool.Exec(ctx, `DELETE FROM daemon_token WHERE token_hash = $1`, auth.HashToken(raw)); err != nil {
 				t.Error(err)

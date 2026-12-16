@@ -27,7 +27,7 @@ func refuseDeadAnswer(decision db.DecisionRequest, userID pgtype.UUID, input dec
 		return errAnswerUsed
 	case decision.Status == "cancelled" && decision.CancelReason.String == "expired":
 		return errAnswerExpired
-	case decision.Status == "cancelled":
+	case decision.Status == "cancelled" || decision.Status == "superseded":
 		return errAnswerSuperseded
 	case decision.ExpiresAt.Valid && !decision.ExpiresAt.Time.After(now):
 		return errAnswerExpired

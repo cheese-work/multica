@@ -39,6 +39,12 @@ type PATResolver interface {
 	ResolveToken(ctx context.Context, token string) (userID string, ok bool)
 }
 
+// WorkspaceScopedPATResolver optionally enforces workspace binding on Personal
+// Access Tokens when opening a workspace-scoped WebSocket connection.
+type WorkspaceScopedPATResolver interface {
+	ResolveTokenForWorkspace(ctx context.Context, token, workspaceID string) (userID string, ok bool)
+}
+
 // ScopeAuthorizer decides whether a connection (identified by userID +
 // workspaceID) is allowed to subscribe to a given scope. Implementations
 // typically perform a DB lookup on the underlying resource (task / chat
@@ -56,11 +62,12 @@ func init() {
 	trustedProxies.Store(loadTrustedProxies())
 }
 
+// loadAllowedOrigins mirrors the router's CORS allowlist (CORS_ALLOWED_ORIGINS,
+// then FRONTEND_ORIGIN). The router overrides it at startup via
+// SetAllowedOrigins so HTTP CORS and the WebSocket origin check share one list;
+// this only seeds a value so checkOrigin never loads an empty atomic.Value.
 func loadAllowedOrigins() []string {
-	raw := strings.TrimSpace(os.Getenv("ALLOWED_ORIGINS"))
-	if raw == "" {
-		raw = strings.TrimSpace(os.Getenv("CORS_ALLOWED_ORIGINS"))
-	}
+	raw := strings.TrimSpace(os.Getenv("CORS_ALLOWED_ORIGINS"))
 	if raw == "" {
 		raw = strings.TrimSpace(os.Getenv("FRONTEND_ORIGIN"))
 	}
@@ -613,6 +620,10 @@ func (h *Hub) Broadcast(message []byte) {
 // fanoutUser delivers a message to all clients in the user scope, optionally
 // excluding clients in excludeWorkspace and deduping against eventID.
 func (h *Hub) fanoutUser(userID string, message []byte, excludeWorkspace, eventID string) {
+	if isAccountDeletedFrame(userID, message) {
+		h.DisconnectUser(userID, message)
+		return
+	}
 	key := sk(ScopeUser, userID)
 	h.mu.RLock()
 	clients := h.rooms[key]
@@ -705,26 +716,39 @@ func (h *Hub) Snapshot() map[string]any {
 }
 
 // authenticateToken validates a JWT or PAT string and returns the user ID.
-func authenticateToken(tokenStr string, pr PATResolver, ctx context.Context) (string, string) {
-	uid, _, errMsg := authenticateSession(tokenStr, pr, ctx)
+func authenticateToken(tokenStr, workspaceID string, pr PATResolver, ctx context.Context) (string, string) {
+	uid, _, errMsg := authenticateSession(tokenStr, workspaceID, pr, ctx)
 	return uid, errMsg
 }
 
 // authenticateSession is authenticateToken plus a recheck for a JWT whose
 // session can be revoked after the socket opens (passkey recovery bumps
 // user.session_generation). recheck is nil for a PAT, and for a resolver that
-// cannot read the generation.
-func authenticateSession(tokenStr string, pr PATResolver, ctx context.Context) (uid string, recheck func(context.Context) error, errMsg string) {
+// cannot read the generation. workspaceID enforces a workspace-bound PAT's
+// binding when the resolver supports it.
+func authenticateSession(tokenStr, workspaceID string, pr PATResolver, ctx context.Context) (uid string, recheck func(context.Context) error, errMsg string) {
 	if strings.HasPrefix(tokenStr, "mul_") {
 		if pr == nil {
 			return "", nil, `{"error":"invalid token"}`
 		}
-		uid, ok := pr.ResolveToken(ctx, tokenStr)
+		var uid string
+		var ok bool
+		if wsPR, hasWS := pr.(WorkspaceScopedPATResolver); hasWS {
+			uid, ok = wsPR.ResolveTokenForWorkspace(ctx, tokenStr, workspaceID)
+		} else {
+			uid, ok = pr.ResolveToken(ctx, tokenStr)
+		}
 		if !ok {
 			return "", nil, `{"error":"invalid token"}`
 		}
+		if msg := accountDeletedMessage(ctx, uid); msg != "" {
+			return "", nil, msg
+		}
 		if auth.IsTemporarilyDisabledUserID(uid) {
-			return "", nil, `{"error":"account disabled"}`
+			return "", nil, wsAccountDisabledMessage
+		}
+		if msg := accessDeniedMessage(ctx, uid, ""); msg != "" {
+			return "", nil, msg
 		}
 		return uid, nil, ""
 	}
@@ -749,8 +773,14 @@ func authenticateSession(tokenStr string, pr PATResolver, ctx context.Context) (
 		return "", nil, `{"error":"invalid claims"}`
 	}
 	email, _ := claims["email"].(string)
+	if msg := accountDeletedMessage(ctx, uid); msg != "" {
+		return "", nil, msg
+	}
 	if auth.IsTemporarilyDisabledUser(uid, email) {
-		return "", nil, `{"error":"account disabled"}`
+		return "", nil, wsAccountDisabledMessage
+	}
+	if msg := accessDeniedMessage(ctx, uid, email); msg != "" {
+		return "", nil, msg
 	}
 	// A revoked JWT must not open a socket, so the handshake reads the stored
 	// generation, not the 30 s cache. Resolvers that cannot read the
@@ -767,6 +797,53 @@ func authenticateSession(tokenStr string, pr PATResolver, ctx context.Context) (
 		}
 	}
 	return uid, recheck, ""
+}
+
+const (
+	wsAccountDisabledMessage   = `{"error":"account disabled"}`
+	wsAccessCheckFailedMessage = `{"error":"failed to verify account access"}`
+)
+
+// accountDeletedMessage refuses a WebSocket caller whose account has been
+// deleted (MUL-10578).
+func accountDeletedMessage(ctx context.Context, userID string) string {
+	err := auth.CheckAccountNotDeleted(ctx, userID)
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, auth.ErrAccountDeleted):
+		return auth.AccountDeletedBody
+	default:
+		slog.Error("realtime: account state check failed", "user_id", userID, "error", err)
+		return wsAccessCheckFailedMessage
+	}
+}
+
+// accessDeniedMessage applies ACCESS_ALLOWED_EMAILS to a WebSocket caller.
+func accessDeniedMessage(ctx context.Context, userID, email string) string {
+	err := auth.CheckUserAccess(ctx, userID, email)
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, auth.ErrAccessNotAllowed):
+		return auth.AccessNotAllowedBody
+	default:
+		slog.Error("realtime: access allowlist check failed", "user_id", userID, "error", err)
+		return wsAccessCheckFailedMessage
+	}
+}
+
+// handshakeAuthStatus maps an authenticateToken error to the HTTP status of
+// a cookie-authenticated handshake: a valid credential the instance refuses
+// is 403, a failed access check is retryable 503, anything else is 401.
+func handshakeAuthStatus(errMsg string) int {
+	switch errMsg {
+	case wsAccountDisabledMessage, auth.AccessNotAllowedBody:
+		return http.StatusForbidden
+	case wsAccessCheckFailedMessage, `{"error":"session check unavailable"}`:
+		return http.StatusServiceUnavailable
+	}
+	return http.StatusUnauthorized
 }
 
 // firstMessageAuth reads the first WebSocket message expecting an auth payload.
@@ -844,16 +921,9 @@ func HandleWebSocket(hub *Hub, mc MembershipChecker, pr PATResolver, resolveSlug
 	var userID string
 	var recheck func(context.Context) error
 	if cookie, err := r.Cookie(auth.AuthCookieName); err == nil && cookie.Value != "" {
-		uid, cookieRecheck, errMsg := authenticateSession(cookie.Value, pr, r.Context())
+		uid, cookieRecheck, errMsg := authenticateSession(cookie.Value, workspaceID, pr, r.Context())
 		if errMsg != "" {
-			status := http.StatusUnauthorized
-			switch errMsg {
-			case `{"error":"account disabled"}`:
-				status = http.StatusForbidden
-			case `{"error":"session check unavailable"}`:
-				status = http.StatusServiceUnavailable
-			}
-			http.Error(w, errMsg, status)
+			http.Error(w, errMsg, handshakeAuthStatus(errMsg))
 			return
 		}
 		member, lookupErr := checkMembership(mc, uid, workspaceID)
@@ -889,7 +959,7 @@ func HandleWebSocket(hub *Hub, mc MembershipChecker, pr PATResolver, resolveSlug
 			writeWSAuthErrorAndClose(conn, []byte(errMsg), "workspace_id", workspaceID)
 			return
 		}
-		uid, frameRecheck, errMsg := authenticateSession(tokenStr, pr, r.Context())
+		uid, frameRecheck, errMsg := authenticateSession(tokenStr, workspaceID, pr, r.Context())
 		if errMsg != "" {
 			writeWSAuthErrorAndClose(conn, []byte(errMsg), "workspace_id", workspaceID)
 			return

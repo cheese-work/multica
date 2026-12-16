@@ -6,6 +6,7 @@ import { ApiError } from "@multica/core/api";
 import { WorkspaceSlugProvider } from "@multica/core/paths";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { chatKeys } from "@multica/core/chat/queries";
+import { issueKeys } from "@multica/core/issues/queries";
 import { applyDecisionAnswerUpdated } from "@multica/core/realtime";
 import { renderWithI18n } from "../../test/i18n";
 import type { DecisionRequestCard as RequestCard } from "@multica/core/types";
@@ -13,7 +14,7 @@ import { useDecisionAnswerDraftStore } from "@multica/core/issues/stores/decisio
 import { DecisionRequestCard } from "./decision-request-card";
 import { ChatAnnotationContext } from "./chat-annotation-context";
 
-const ui = vi.hoisted(() => ({ desktop: false }));
+const ui = vi.hoisted(() => ({ desktop: false, realChip: false }));
 const openExternal = vi.hoisted(() => vi.fn());
 const challengeDecisionAnswer = vi.hoisted(() => vi.fn());
 const signPasskeyChallenge = vi.hoisted(() => vi.fn());
@@ -27,9 +28,21 @@ vi.mock("../../navigation", async (importActual) => ({
   AppLink: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => <a href={href} {...rest}>{children}</a>,
 }));
 
-vi.mock("../../issues/components/issue-chip", () => ({
-  useChipIssue: () => undefined,
-  IssueChip: ({ fallbackLabel, children }: { fallbackLabel?: string; children?: React.ReactNode }) => <span data-testid="issue-chip">{children ?? fallbackLabel}</span>,
+vi.mock("../../issues/components/issue-chip", async (original) => {
+  const actual = await original<typeof import("../../issues/components/issue-chip")>();
+  return {
+    useChipIssue: () => undefined,
+    IssueChip: (props: React.ComponentProps<typeof actual.IssueChip>) => ui.realChip
+      ? <actual.IssueChip {...props} />
+      : <span data-testid="issue-chip">{props.children ?? props.fallbackLabel}</span>,
+  };
+});
+vi.mock("@multica/core/hooks", async (original) => ({
+  ...(await original<typeof import("@multica/core/hooks")>()),
+  useWorkspaceId: () => "ws-1",
+}));
+vi.mock("@multica/core/issue-statuses/hooks", () => ({
+  useIssueStatuses: () => ({ colorOf: () => null, iconOf: () => null }),
 }));
 
 // Resolving a comment needs a workspace query; here only the link it falls back to matters.
@@ -113,6 +126,7 @@ describe("DecisionRequestCard accessibility", () => {
     );
     const { container, unmount } = renderWithI18n(view());
     await waitFor(() => expect(listDecisionArtifacts).toHaveBeenCalledWith("request"));
+    expect(screen.getByRole("link", { name: "CHE-2088" })).toHaveAttribute("href", "/acme/issues/CHE-2088");
     expect(screen.queryByRole("region", { name: "You are approving" })).toBeNull();
     expect(container.querySelector('[data-testid="decision-request-artifacts"]')).toBeNull();
     unmount();
@@ -170,7 +184,7 @@ describe("DecisionRequestCard accessibility", () => {
   it("links an answered card to the issue comment that recorded it", () => {
     renderWithI18n(<QueryClientProvider client={new QueryClient()}><WorkspaceSlugProvider slug="acme"><DecisionRequestCard card={{ ...card, state: "answered", record_comment_id: "record" }} /></WorkspaceSlugProvider></QueryClientProvider>);
     const link = screen.getByRole("link", { name: "Recorded on CHE-2088" });
-    expect(link).toHaveAttribute("href", expect.stringMatching(/\/issue#comment-record$/));
+    expect(link).toHaveAttribute("href", "/acme/issues/CHE-2088#comment-record");
     expect(link).toHaveAttribute("data-testid", "decision-request-record");
   });
 
@@ -204,7 +218,7 @@ describe("DecisionRequestCard accessibility", () => {
       expect(screen.getByRole("region", { name: "Decision request: Picked up" })).toBeInTheDocument();
       const link = screen.getByTestId("decision-request-run");
       expect(link).toHaveTextContent("Picked up by Sol");
-      expect(link).toHaveAttribute("href", expect.stringMatching(/\/issue\?run=task-1$/));
+      expect(link).toHaveAttribute("href", "/acme/issues/CHE-2088?run=task-1");
     });
 
     it("moves from Recorded to Not picked up once 2 minutes pass with no run", () => {
@@ -216,7 +230,21 @@ describe("DecisionRequestCard accessibility", () => {
       expect(screen.getByTestId("decision-request-card")).toHaveAttribute("data-state", "delivered");
       act(() => { vi.advanceTimersByTime(1_000); });
       expect(screen.getByRole("region", { name: "Decision request: Not picked up" })).toBeInTheDocument();
-      expect(screen.getByTestId("decision-request-not-picked-up")).toHaveAttribute("href", expect.stringMatching(/\/issue$/));
+      expect(screen.getByTestId("decision-request-not-picked-up")).toHaveAttribute("href", "/acme/issues/CHE-2088");
+    });
+
+    it("waits until two minutes after the effective time before refreshing and warning", () => {
+      at("2026-10-26T23:33:00Z");
+      const client = new QueryClient();
+      const invalidate = vi.spyOn(client, "invalidateQueries");
+      renderWithI18n(<QueryClientProvider client={client}><WorkspaceSlugProvider slug="acme"><DecisionRequestCard card={answered({ effective_at: "2026-10-26T23:40:00Z" })} /></WorkspaceSlugProvider></QueryClientProvider>);
+      expect(screen.getByTestId("decision-request-card")).toHaveAttribute("data-state", "delivered");
+      act(() => { vi.advanceTimersByTime(9 * 60_000 - 1); });
+      expect(invalidate).not.toHaveBeenCalled();
+      expect(screen.getByTestId("decision-request-card")).toHaveAttribute("data-state", "delivered");
+      act(() => { vi.advanceTimersByTime(1); });
+      expect(invalidate).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId("decision-request-card")).toHaveAttribute("data-state", "not_picked_up");
     });
 
     it("shows Not picked up at once for an old answer with no run, but never for a disclaimed one", () => {
@@ -296,6 +324,25 @@ describe("DecisionRequestCard accessibility", () => {
     expect(container).toHaveTextContent("Swept PRs.");
     expect(container).toHaveTextContent("Keep gates?");
     expect(container.querySelectorAll("li")).toHaveLength(2);
+  });
+});
+
+describe("decision ask issue chips", () => {
+  afterEach(() => { ui.realChip = false; });
+
+  it.each(["A resolved title", ""])("renders title %j or a compact fallback", async (title) => {
+    ui.realChip = true;
+    listDecisionArtifacts.mockResolvedValue([]);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const referenced = { id: "11111111-1111-4111-8111-111111111111", identifier: "CHE-7", title, status: "todo", workspace_id: "ws-1" };
+    client.setQueryData(issueKeys.listSorted("ws-1"), { byStatus: { unstarted: { issues: [referenced], total: 1 } } });
+    renderWithI18n(<QueryClientProvider client={client}><WorkspaceSlugProvider slug="acme"><DecisionRequestCard card={{ ...card, ask: `[CHE-7](mention://issue/${referenced.id})` }} /></WorkspaceSlugProvider></QueryClientProvider>);
+    const ask = screen.getByTestId("decision-request-ask");
+    const chip = within(ask).getByText("CHE-7").closest("span.issue-mention")!;
+    expect(chip).not.toBeNull();
+    expect(chip.textContent).toBe(`CHE-7${title}`);
+    expect(chip.querySelector("svg")).not.toBeNull();
+    if (!title) expect(chip.className).not.toContain("w-[min(14rem,100%)]");
   });
 });
 
@@ -747,6 +794,17 @@ describe("DecisionRequestCard answering", () => {
       expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     });
 
+    it("approves an owner-only agent.create with the digest of the displayed preview", async () => {
+      const agentAction = { ...action, action_type: "agent.create", owner_only: true };
+      show(agentAction);
+      await userEvent.setup().click(await screen.findByRole("radio", { name: "Approve" }));
+      await userEvent.setup().click(screen.getByRole("button", { name: /^Approve with passkey/ }));
+      await waitFor(() => expect(approveDecisionAction).toHaveBeenCalledOnce());
+      expect(approveDecisionAction).toHaveBeenCalledWith("action", expect.objectContaining({
+        payload_sha256: "payload", preview_sha256: preview.sha256,
+      }));
+    });
+
     it.each([
       ["issue.run_guard.allow", "Weekly run limit", "100", "110"],
       ["agent.pause", "Scheduling", "Running", "Paused"],
@@ -887,6 +945,7 @@ describe("DecisionRequestCard answering", () => {
         ["workspace.routing_agent.set", "workspace.routing_agent", "json"],
         ["workspace.delegated_writes.set", "workspace.delegated_writes", "json"],
         ["agent.skills.set", "agent.skills", "lines"],
+        ["agent.skills.trim_batch", "agent.skills_trim_batch", "lines"],
       ] as const)("shows the %s preview and enables Approve for the owner (CHE-4490)", async (action_type, field, diff_kind) => {
         show({ ...configAction, action_type, config_change: { ...change, field, diff_kind } });
         await userEvent.setup().click(await screen.findByRole("button", { name: /Details/ }));
@@ -1048,7 +1107,7 @@ describe("DecisionRequestCard passkey-gated answering", () => {
     const user = userEvent.setup();
     await pickAndSend(user);
     await user.click(await screen.findByRole("button", { name: "Open in browser" }));
-    expect(openExternal).toHaveBeenCalledWith("https://app.test/acme/issues/issue");
+    expect(openExternal).toHaveBeenCalledWith("https://app.test/acme/issues/CHE-2088");
     expect(challengeDecisionAnswer).not.toHaveBeenCalled();
     expect(signPasskeyChallenge).not.toHaveBeenCalled();
   });

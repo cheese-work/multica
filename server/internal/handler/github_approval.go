@@ -75,6 +75,22 @@ func (h *Handler) loadGitHubApproval(w http.ResponseWriter, r *http.Request) (gi
 		writeError(w, http.StatusInternalServerError, "failed to load revision")
 		return loaded, pgtype.UUID{}, false
 	}
+	hidden, ok := h.requestHiddenProjects(w, r, workspaceID)
+	if !ok {
+		return loaded, pgtype.UUID{}, false
+	}
+	issues, err := h.Queries.ListGitHubPullRequestIssues(ctx, db.ListGitHubPullRequestIssuesParams{WorkspaceID: revision.WorkspaceID, PullRequestID: revision.PullRequestID})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to load linked issues")
+		return loaded, pgtype.UUID{}, false
+	}
+	if len(issues) > 0 {
+		issues = filterVisibleIssues(hidden, issues)
+		if len(issues) == 0 {
+			writeError(w, http.StatusNotFound, "revision not found")
+			return loaded, pgtype.UUID{}, false
+		}
+	}
 	if !githubApprovable(revision.State) {
 		writeError(w, http.StatusConflict, "only an unsigned or quarantined revision can be approved")
 		return loaded, pgtype.UUID{}, false
@@ -109,11 +125,6 @@ func (h *Handler) loadGitHubApproval(w http.ResponseWriter, r *http.Request) (gi
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to load pull request author")
-		return loaded, pgtype.UUID{}, false
-	}
-	issues, err := h.Queries.ListGitHubPullRequestIssues(ctx, db.ListGitHubPullRequestIssuesParams{WorkspaceID: revision.WorkspaceID, PullRequestID: pull.ID})
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to load linked issues")
 		return loaded, pgtype.UUID{}, false
 	}
 	for _, issue := range issues {

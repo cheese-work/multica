@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -28,6 +29,9 @@ type providerBreakerResponse struct {
 	OpenedAt      *string  `json:"opened_at"`
 	NextProbeAt   *string  `json:"next_probe_at"`
 	LastSuccessAt *string  `json:"last_success_at"`
+	LastProbeAt   *string  `json:"last_probe_at"`
+	ProbeMode     string   `json:"probe_mode"`
+	CanaryTaskID  *string  `json:"canary_task_id"`
 	TripEvidence  []string `json:"trip_evidence"`
 }
 
@@ -42,8 +46,18 @@ func (h *Handler) ListProviderBreakers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to list provider breakers")
 		return
 	}
+	agents, err := h.Queries.ListAllAgentsAnyKind(r.Context(), parseUUID(workspaceID))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to list provider breakers")
+		return
+	}
 	out := make([]providerBreakerResponse, 0, len(rows))
+	seen := make(map[string]bool, len(rows))
 	for _, row := range rows {
+		if row.Provider == "unknown" {
+			continue
+		}
+		seen[row.Provider] = true
 		evidence := make([]string, 0, len(row.TripEvidence))
 		// A closed breaker keeps its last trip evidence; it is history, not a current failure count.
 		if row.State != "closed" {
@@ -67,8 +81,31 @@ func (h *Handler) ListProviderBreakers(w http.ResponseWriter, r *http.Request) {
 			s := timestampToString(row.LastSuccessAt)
 			item.LastSuccessAt = &s
 		}
+		if row.LastProbeAt.Valid {
+			s := timestampToString(row.LastProbeAt)
+			item.LastProbeAt = &s
+		}
+		if row.ProbeMode.Valid {
+			item.ProbeMode = row.ProbeMode.String
+		}
+		if row.CanaryTaskID.Valid {
+			s := uuidToString(row.CanaryTaskID)
+			item.CanaryTaskID = &s
+		}
 		out = append(out, item)
 	}
+	for _, agent := range agents {
+		if agent.ArchivedAt.Valid || !agent.Model.Valid {
+			continue
+		}
+		provider, ok := service.ResolveBreakerProvider(agent.Model.String)
+		if !ok || provider == "unknown" || seen[provider] {
+			continue
+		}
+		seen[provider] = true
+		out = append(out, providerBreakerResponse{Provider: provider, State: "closed", TripEvidence: []string{}})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Provider < out[j].Provider })
 	writeJSON(w, http.StatusOK, map[string]any{"breakers": out})
 }
 

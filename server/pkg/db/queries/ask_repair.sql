@@ -1,10 +1,12 @@
 -- name: ListAskRepairEvents :many
 -- Open block events of an ended, non-chat run that the recovery notice sent to
--- repair and no repair pass has handled yet.
+-- repair and no repair pass has handled yet. after_id pages past events that
+-- a pass held (CHE-11131), so held events never fill every batch.
 SELECT event.* FROM ask_guard_event event
 JOIN agent_task_queue task ON task.id = event.task_id AND task.status IN ('completed', 'failed', 'cancelled')
 WHERE event.mode = 'block' AND event.cleared_at IS NULL AND event.repair_reason IS NOT NULL AND event.repair_handled_at IS NULL
   AND task.chat_session_id IS NULL
+  AND (sqlc.narg('after_id')::uuid IS NULL OR event.id > sqlc.narg('after_id')::uuid)
 ORDER BY event.id
 LIMIT LEAST(GREATEST(sqlc.arg('batch_size')::int, 0), 100);
 
@@ -69,3 +71,55 @@ LEFT JOIN comment ON comment.id = intent.comment_id AND comment.issue_id = event
 WHERE root.workspace_id = $1 AND root.state = 'failed'
 ORDER BY root.failed_at DESC
 LIMIT 100;
+
+-- name: GetAnsweredRecoveryCardSince :one
+-- CHE-11131: a card a repair run opened to recover an ask (an ask guard event
+-- names it as the request that cleared it), for the person on the issue,
+-- opened after this ask and answered. Repair runs merge the stale asks of one
+-- person into one card, so that answer serves the later asks too. A plain
+-- answered card for another question never matches (CHE-12522).
+SELECT request.id FROM decision_request request
+WHERE request.workspace_id = $1 AND request.issue_id = $2 AND request.human_user_id = $3
+  AND request.authority = 'human' AND request.status = 'answered' AND request.created_at > sqlc.arg('asked_at')
+  AND EXISTS (SELECT 1 FROM ask_guard_event cleared WHERE cleared.cleared_by_request_id = request.id AND cleared.workspace_id = request.workspace_id)
+ORDER BY request.created_at, request.id
+LIMIT 1;
+
+-- name: GetRelatedAskCard :one
+-- CHE-12522: a card to the person on the issue that carries this very ask: it
+-- came from the ask's own intent, or from the comment the ask was refused on.
+-- A card on the same issue for another question, even from the same run, does
+-- not match, so it never settles an ask it did not carry. The re-ask window
+-- bounds only an answered card: an open card carries the ask however old it is.
+SELECT request.id FROM decision_request request
+JOIN decision_intent intent ON intent.id = request.decision_intent_id AND intent.workspace_id = request.workspace_id
+WHERE request.workspace_id = $1 AND request.issue_id = $2 AND request.human_user_id = $3
+  AND request.authority = 'human' AND request.status = sqlc.arg('status')::text
+  AND (request.status = 'open' OR request.created_at > sqlc.arg('since'))
+  AND (intent.id = sqlc.narg('intent_id') OR intent.comment_id = sqlc.narg('comment_id'))
+ORDER BY request.created_at, request.id
+LIMIT 1;
+
+-- name: HasOpenAskCard :one
+-- CHE-11131: the person already has an open card on the issue. A repair run
+-- now would send a second card; the ask waits for that card's answer.
+SELECT EXISTS (
+  SELECT 1 FROM decision_request request
+  WHERE request.workspace_id = $1 AND request.issue_id = $2 AND request.human_user_id = $3
+    AND request.authority = 'human' AND request.status = 'open'
+)::bool;
+
+-- name: ListAdmittedAskRepairRootAsks :many
+-- CHE-11131: the asks behind the other admitted roots on an issue. The caller
+-- finds each ask's person (member, or the one member its source mentions).
+SELECT event.member_id, COALESCE(event.source_text, '')::text AS source
+FROM ask_repair_root root
+JOIN ask_guard_event event ON event.id = root.id AND event.workspace_id = root.workspace_id
+WHERE root.workspace_id = $1 AND root.issue_id = $2 AND root.state = 'admitted' AND root.id <> sqlc.arg('root_id');
+
+-- name: ClearSupersededAskGuardEvent :exec
+-- CHE-11131: the server clears an ask that a newer answered card superseded.
+-- No request id is recorded: the unique index on the clearing request is for
+-- --recovers only, and one card can supersede several asks.
+UPDATE ask_guard_event SET cleared_at = clock_timestamp()
+WHERE id = $1 AND workspace_id = $2 AND cleared_at IS NULL;

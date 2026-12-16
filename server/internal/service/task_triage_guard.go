@@ -197,6 +197,11 @@ func guardIssueRunGate(ctx context.Context, q *db.Queries, issueID pgtype.UUID, 
 	if err := guardLoopBreaker(ctx, q, issueID, target); err != nil {
 		return ReviewGate{}, err
 	}
+	// Before the budget: a bounced blocked issue's handler run is refused
+	// whatever the budget has left (CHE-12599).
+	if err := guardPingPong(ctx, q, issueID, target); err != nil {
+		return ReviewGate{}, err
+	}
 	// Before the budget: a member's status move reopens a budget window, never
 	// this one (CHE-5720).
 	if err := guardWeeklyRuns(ctx, q, issueID, target); err != nil {
@@ -230,7 +235,7 @@ func guardIntakeHold(ctx context.Context, q *db.Queries, issueID pgtype.UUID, ta
 		}
 		return fmt.Errorf("intake hold: %w", err)
 	}
-	if err := intakehold.Enforce(loaded, "run:"+target.Trigger, "agent", util.UUIDToString(target.AgentID)); err != nil {
+	if err := intakehold.EnforceContext(ctx, loaded, "run:"+target.Trigger, "agent", util.UUIDToString(target.AgentID)); err != nil {
 		return ErrIntakeHold
 	}
 	return nil

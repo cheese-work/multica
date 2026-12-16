@@ -142,7 +142,7 @@ func newAdminEnv(t *testing.T) *adminEnv {
 	e := &adminEnv{pool: pool, ws: uuid.NewString(), actor: uuid.NewString(), owner: "o", name: "r" + uuid.NewString()[:8]}
 	t.Cleanup(func() {
 		ctx := context.Background()
-		for _, tbl := range []string{"ci_watch_config", "ci_watch_config_audit", "ci_watch_action", "ci_failure_event", "ci_watch_event"} {
+		for _, tbl := range []string{"ci_watch_config", "ci_watch_config_audit", "ci_watch_action", "ci_failure_event", "ci_watch_event", "system1_observation"} {
 			_, _ = pool.Exec(ctx, `DELETE FROM `+tbl+` WHERE workspace_id=$1`, e.ws)
 		}
 		pool.Close()
@@ -399,7 +399,7 @@ func TestListEvents_EnrichedWithClassProtocolActionOutcome(t *testing.T) {
 		VALUES ($1,$2,$3,201,2,'CI','main','push','failure'), ($1,$2,$3,202,1,'CI','main','push','failure')`, e.ws, e.owner, e.name); err != nil {
 		t.Fatal(err)
 	}
-	subj := subjectID(Run{RepoOwner: e.owner, RepoName: e.name, RunID: 201, RunAttempt: 2})
+	subj := subjectID(Run{WorkspaceID: e.ws, RepoOwner: e.owner, RepoName: e.name, RunID: 201, RunAttempt: 2})
 	if _, err := e.pool.Exec(ctx, `INSERT INTO system1_observation (workspace_id, kind, subject_id, class, choice_key, outcome_label)
 		VALUES ($1,'ci_event',$2,'flake','P1','rerun_green')`, e.ws, subj); err != nil {
 		t.Fatal(err)
@@ -430,7 +430,7 @@ func TestListEvents_WouldDoIsRoutedProtocolUnlessActed(t *testing.T) {
 		t.Fatal(err)
 	}
 	obs := func(run int64, choice, inputs string) {
-		subj := subjectID(Run{RepoOwner: e.owner, RepoName: e.name, RunID: run, RunAttempt: 1})
+		subj := subjectID(Run{WorkspaceID: e.ws, RepoOwner: e.owner, RepoName: e.name, RunID: run, RunAttempt: 1})
 		if _, err := e.pool.Exec(ctx, `INSERT INTO system1_observation (workspace_id, kind, subject_id, class, choice_key, inputs)
 			VALUES ($1,'ci_event',$2,'flake',$3,$4::jsonb)`, e.ws, subj, choice, inputs); err != nil {
 			t.Fatal(err)

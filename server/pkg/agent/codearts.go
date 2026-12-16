@@ -131,7 +131,7 @@ func (b *codeartsBackend) Execute(ctx context.Context, prompt string, opts ExecO
 		cmd.Dir = opts.Cwd
 	}
 
-	env := buildCodeArtsEnv(b.cfg.Env)
+	env := buildCodeArtsEnvForConfig(b.cfg, b.cfg.Env)
 	// Override PWD as well as cmd.Dir because the underlying CodeArts engine
 	// consults it while resolving project configuration and skills.
 	if opts.Cwd != "" {
@@ -728,6 +728,10 @@ type codeartsErrData struct {
 // launcher when the daemon bypasses its Windows batch shim. Agent custom_env
 // wins over these defaults, matching the rest of the backend contract.
 func buildCodeArtsEnv(extra map[string]string) []string {
+	return buildCodeArtsEnvForConfig(Config{}, extra)
+}
+
+func buildCodeArtsEnvForConfig(cfg Config, extra map[string]string) []string {
 	defaults := map[string]string{
 		"package_tag":                    "undefined",
 		"CODEAGENT_USE_MESSAGE_FEEDBACK": "false",
@@ -750,7 +754,7 @@ func buildCodeArtsEnv(extra map[string]string) []string {
 	for key, value := range extra {
 		defaults[key] = value
 	}
-	return mergeEnv(BaseEnviron(), defaults)
+	return mergeEnv(BaseEnvironForConfig(cfg), defaults)
 }
 
 // buildCodeArtsMCPConfigContent uses the configuration schema shared by the
@@ -803,7 +807,9 @@ func discoverCodeArtsModelsWithin(ctx context.Context, runtimeCmd Command, attem
 	return models, nil
 }
 
-var ansiControlSequenceRe = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))`)
+// The OSC body excludes ESC so a sequence ended by ST (ESC \) stops at its own
+// terminator instead of running on to the last one in the string.
+var ansiControlSequenceRe = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))`) //nolint:gocritic // [ -/] is the ECMA-48 intermediate byte range 0x20-0x2F
 
 func sanitizeCLIOutput(raw string) string {
 	raw = ansiControlSequenceRe.ReplaceAllString(raw, "")

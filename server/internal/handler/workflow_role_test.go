@@ -90,6 +90,7 @@ func seedReviewerTask(t *testing.T, issueID, agentID string) string {
 // task at the new step.
 func TestWorkflowRoleRowOnEnqueueAndChainAdvance(t *testing.T) {
 	projectID, issueID, agentID, taskID := seedRoleIssue(t)
+	setColumnHandoff(t, projectID, "in_review", map[string]any{"handler": map[string]any{"type": "agent", "id": agentID}, "chain_same_owner": true}).Want(http.StatusOK)
 	workflowID := projectWorkflowID(t, projectID)
 
 	rows := workflowRoleRows(t, issueID)
@@ -244,7 +245,8 @@ func TestWorkflowRoleRowsAreNotInTheTimeline(t *testing.T) {
 // reviewer row must never reach author work with no row saying so (RGS-1,
 // fail closed).
 func TestWorkflowRoleChainAdvanceFailsClosedWhenRowCannotBeWritten(t *testing.T) {
-	_, issueID, agentID, taskID := seedRoleIssue(t)
+	projectID, issueID, agentID, taskID := seedRoleIssue(t)
+	setColumnHandoff(t, projectID, "in_review", map[string]any{"handler": map[string]any{"type": "agent", "id": agentID}, "chain_same_owner": true}).Want(http.StatusOK)
 	// The run was queued as a reviewer: its only row says so.
 	dbfx.Exec(t, `UPDATE activity_log SET details = jsonb_set(details, '{role}', '"reviewer"') WHERE issue_id = $1 AND action = 'workflow_role'`, issueID)
 	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'running', started_at = now() WHERE id = $1`, taskID)

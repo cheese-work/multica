@@ -91,7 +91,7 @@ func TestProviderBreakerBurstCountsAsOneSignal(t *testing.T) {
 	last := r.task(t, "failed", pse, time.Second)
 	r.fail(t, last)
 	if state, _, _, ok := r.row(t); ok {
-		t.Fatalf("3 failures inside one 5s burst opened the breaker (state %q); a burst is one signal", state)
+		t.Fatalf("3 failures inside one burst window opened the breaker (state %q); a burst is one signal", state)
 	}
 
 	// Distinct signals spread over the window still trip.
@@ -100,6 +100,21 @@ func TestProviderBreakerBurstCountsAsOneSignal(t *testing.T) {
 	r.fail(t, last)
 	if state, _, _, ok := r.row(t); !ok || state != "open" {
 		t.Fatalf("3 distinct signals did not open the breaker (state %q, exists %v)", state, ok)
+	}
+}
+
+// CHE-12420: a completed task after the failures ends the failure run, so the
+// breaker stays closed. Read from the database, not just the pure rule.
+func TestProviderBreakerRecentSuccessKeepsBreakerClosed(t *testing.T) {
+	r := newBreakerRig(t)
+	const pse = "agent_error.provider_server_error"
+	r.task(t, "failed", pse, 2*time.Minute)
+	r.task(t, "failed", pse, time.Minute)
+	last := r.task(t, "failed", pse, 10*time.Second)
+	r.task(t, "completed", "", 5*time.Second)
+	r.fail(t, last)
+	if state, _, _, ok := r.row(t); ok {
+		t.Fatalf("a success after the failures did not keep the breaker closed (state %q)", state)
 	}
 }
 
@@ -295,5 +310,44 @@ func TestProviderBreakerRequeuedCanaryIsReelected(t *testing.T) {
 	}
 	if state, _, c, _ := r.row(t); state != "half_open" || c != first {
 		t.Fatalf("state %q canary %v; want half_open bound to the re-claimed task", state, c)
+	}
+}
+
+func TestProviderBreakerHalfOpenCanaryNon5xxFailureAndCancelReleaseImmediately(t *testing.T) {
+	for _, mode := range []string{"non_5xx_fail", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			r := newBreakerRig(t)
+			ctx := context.Background()
+			svc := &TaskService{Queries: db.New(r.pool), TxStarter: r.pool, Bus: events.New()}
+			first := r.task(t, "queued", "", 0)
+			second := r.task(t, "queued", "", 0)
+			r.breaker(t, "open", -time.Second, 300, pgtype.UUID{})
+
+			canary, err := svc.ClaimTask(ctx, r.agentID)
+			if err != nil || canary == nil || canary.ID != first {
+				t.Fatalf("canary claim = %v, %v; want %v", canary, err, first)
+			}
+
+			if mode == "non_5xx_fail" {
+				if _, err := svc.FailTask(ctx, canary.ID, "codex semantic inactivity", "", "", "", "codex_semantic_inactivity", false, "", ""); err != nil {
+					t.Fatalf("FailTask: %v", err)
+				}
+			} else {
+				if _, err := svc.CancelTask(ctx, canary.ID); err != nil {
+					t.Fatalf("CancelTask: %v", err)
+				}
+			}
+
+			state, _, c, _ := r.row(t)
+			if state != "half_open" || c.Valid {
+				t.Fatalf("after %s: state=%q canary_valid=%v; want half_open with cleared canary", mode, state, c.Valid)
+			}
+
+			// The next queued task must be claimable immediately instead of waiting 30m.
+			next, err := svc.ClaimTask(ctx, r.agentID)
+			if err != nil || next == nil || next.ID != second {
+				t.Fatalf("immediate next claim after %s = %v, %v; want %v", mode, next, err, second)
+			}
+		})
 	}
 }

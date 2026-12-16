@@ -27,6 +27,10 @@ func TestTaskClaimableWaitSecondsExcludesDeferredDelay(t *testing.T) {
 	if got := taskClaimableWaitSeconds(task); got != 603 {
 		t.Fatalf("immediate task claimable wait = %v, want 603", got)
 	}
+	task.EligibleAt = pgtype.Timestamptz{Time: fireAt, Valid: true}
+	if got := taskClaimableWaitSeconds(task); got != 3 {
+		t.Fatalf("ceiling-deferred eligible_at claimable wait = %v, want 3", got)
+	}
 }
 
 // stubWakeup records every call so the test can assert that notify

@@ -69,11 +69,19 @@ func pmProfileRequest(method, profileID string, body any) *http.Request {
 	return withURLParams(newRequest(method, path+"/"+profileID, body), "id", testWorkspaceID, "profileId", profileID)
 }
 
+func pmRegisterProfileMachine(t *testing.T) string {
+	t.Helper()
+	daemonID := "audit-profile-machine-" + uuid.NewString()
+	dbfx.Runtime(t, "Audit profile machine", testutil.Cols{"daemon_id": daemonID, "runtime_mode": "local"})
+	return daemonID
+}
+
 func pmCreateProfile(t *testing.T, displayName string) string {
 	t.Helper()
+	daemonID := pmRegisterProfileMachine(t)
 	w := httptest.NewRecorder()
 	testHandler.CreateRuntimeProfile(w, pmProfileRequest(http.MethodPost, "", map[string]any{
-		"display_name": displayName, "runtime_type": "codex", "command_name": "audit-codex",
+		"daemon_id": daemonID, "display_name": displayName, "runtime_type": "codex", "command_name": "audit-codex",
 	}))
 	if w.Code != http.StatusCreated {
 		t.Fatalf("create profile fixture: %d %s", w.Code, w.Body.String())
@@ -90,11 +98,12 @@ func TestCreateRuntimeProfile_WritesAuditRow(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("database not available")
 	}
+	daemonID := pmRegisterProfileMachine(t)
 	name := "che2774-profile-" + uuid.NewString()[:8]
 	w := httptest.NewRecorder()
 	testHandler.CreateRuntimeProfile(w, pmProfileRequest(http.MethodPost, "", map[string]any{
-		"display_name": name, "runtime_type": "codex", "command_name": "audit-codex",
-		"description": "internal wrapper", "fixed_args": []string{"--api-key=profile-secret-arg"},
+		"daemon_id": daemonID, "display_name": name, "runtime_type": "codex", "command_name": "audit-codex",
+		"description": "internal wrapper", "fixed_args": []string{"--profile-flag=profile-secret-arg"},
 	}))
 	if w.Code != http.StatusCreated {
 		t.Fatalf("CreateRuntimeProfile: %d %s", w.Code, w.Body.String())
@@ -124,11 +133,12 @@ func TestCreateRuntimeProfile_AuditInsertFailureRollsBack(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("database not available")
 	}
+	daemonID := pmRegisterProfileMachine(t)
 	name := "che2774-profile-fail-" + uuid.NewString()[:8]
 	pmFailAuditKind(t, "runtime_profile.create", testWorkspaceID)
 	w := httptest.NewRecorder()
 	testHandler.CreateRuntimeProfile(w, pmProfileRequest(http.MethodPost, "", map[string]any{
-		"display_name": name, "runtime_type": "codex", "command_name": "audit-codex",
+		"daemon_id": daemonID, "display_name": name, "runtime_type": "codex", "command_name": "audit-codex",
 	}))
 	pmRequireRetryable500(t, w, "CreateRuntimeProfile")
 	if got := dbfx.Count(t, `SELECT count(*) FROM runtime_profile WHERE display_name = $1`, name); got != 0 {
@@ -143,7 +153,7 @@ func TestUpdateRuntimeProfile_WritesAuditRow(t *testing.T) {
 	profileID := pmCreateProfile(t, "che2774-profile-update-"+uuid.NewString()[:8])
 	w := httptest.NewRecorder()
 	testHandler.UpdateRuntimeProfile(w, pmProfileRequest(http.MethodPatch, profileID, map[string]any{
-		"command_name": "audit-codex-2", "enabled": false, "fixed_args": []string{"--token=update-secret-arg"},
+		"command_name": "audit-codex-2", "enabled": false, "fixed_args": []string{"--profile-flag=update-secret-arg"},
 	}))
 	if w.Code != http.StatusOK {
 		t.Fatalf("UpdateRuntimeProfile: %d %s", w.Code, w.Body.String())

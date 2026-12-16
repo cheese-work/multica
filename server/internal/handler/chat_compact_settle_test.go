@@ -87,7 +87,7 @@ func TestCompactSettle_NoSummaryOfItsOwnStillPostsTheFailureNotice(t *testing.T)
 	})
 	dm.fail(t, task.ID)
 	if n := dm.failedNotices(t); n != 1 {
-		t.Fatalf("%d failure notices, want 1", n)
+		t.Fatalf("%d failure notices, want 1: %q", n, dm.messages(t, "compact_notice"))
 	}
 }
 

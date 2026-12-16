@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -21,7 +23,7 @@ import (
 func init() {
 	brief := &cobra.Command{Use: "brief", Short: "Read agent-made decisions for the daily brief: records, delivery failures and pilot metrics", Args: cobra.NoArgs, RunE: runAgentDecisionBrief}
 	brief.Flags().String("format", "json", "json, or markdown for the brief section \"Agents decided — veto?\"")
-	brief.Flags().String("jev-shadow-log", "", "path to the Jev shadow log (JSONL); default $JEV_STATE_DIR/shadow.jsonl, the Jev decider's own log")
+	brief.Flags().String("jev-shadow-log", "", "path to the Jev shadow log (JSONL); default $JEV_STATE_DIR/shadow.jsonl, the decider's own log")
 	setting := &cobra.Command{Use: "agent-setting", Short: "Turn agent decisions on or off for the workspace (owner only; default off)", Args: cobra.NoArgs, RunE: runAgentDecisionSetting}
 	setting.Flags().Bool("enabled", false, "true turns agent decisions on, false turns them off")
 	_ = setting.MarkFlagRequired("enabled")
@@ -42,29 +44,26 @@ func runAgentDecisionBrief(command *cobra.Command, _ []string) error {
 		logPath = defaultJevShadowLog()
 	}
 	shadow := &jevShadowLog{}
-	path := "/api/agent-decisions/brief"
+	var ids []string
+	var sinceStr string
 	if _, statErr := os.Stat(logPath); explicit || statErr == nil {
 		rows, err := readJevShadowLog(logPath)
 		if err != nil {
 			return err
 		}
 		shadow.Rows = rows
-		ids := shadow.jevIDs()
+		ids = shadow.jevIDs()
 		if len(ids) > jevMaxAsks {
 			return fmt.Errorf("shadow log has %d Jev asks, the brief reads at most %d: pass a shorter log", len(ids), jevMaxAsks)
 		}
-		q := url.Values{"jev_ask": ids}
 		if since, ok := shadow.since(); ok {
-			q.Set("since", since.UTC().Format(time.RFC3339))
-		}
-		if enc := q.Encode(); enc != "" {
-			path += "?" + enc
+			sinceStr = since.UTC().Format(time.RFC3339)
 		}
 	} else {
 		shadow.Missing = logPath
 	}
-	var out map[string]any
-	if err := client.GetJSON(ctx, path, &out); err != nil {
+	out, err := fetchAgentDecisionBrief(ctx, client, ids, sinceStr)
+	if err != nil {
 		return err
 	}
 	format, _ := command.Flags().GetString("format")
@@ -86,6 +85,7 @@ var ictZone = time.FixedZone("ICT", 7*60*60)
 // never inside it. Times are ICT.
 func writeAgentDecisionMarkdown(w io.Writer, feed map[string]any, shadow *jevShadowLog) error {
 	records, _ := feed["decisions"].([]any)
+	jevDecisions, _ := feed["jev_decisions"].([]any)
 	failures, _ := feed["notice_failures"].([]any)
 	askFailures, _ := feed["ask_failures"].([]any)
 	stopped, isStopped := feed["stopped"].(map[string]any)
@@ -93,7 +93,7 @@ func writeAgentDecisionMarkdown(w io.Writer, feed map[string]any, shadow *jevSha
 	// earlier stay vetoable, so they and a stop or failed notice still print.
 	waivers, _ := feed["waivers"].([]any)
 	jev, _ := feed["jev"].(map[string]any)
-	if enabled, _ := feed["enabled"].(bool); !enabled && len(records) == 0 && len(failures) == 0 && len(askFailures) == 0 && !isStopped && len(waivers) == 0 && jevNumber(jev["decisions"]) == 0 && (shadow == nil || shadow.Missing != "") {
+	if enabled, _ := feed["enabled"].(bool); !enabled && len(records) == 0 && len(jevDecisions) == 0 && len(failures) == 0 && len(askFailures) == 0 && !isStopped && len(waivers) == 0 && jevNumber(jev["decisions"]) == 0 && (shadow == nil || shadow.Missing != "") {
 		return nil
 	}
 	var b strings.Builder
@@ -101,7 +101,7 @@ func writeAgentDecisionMarkdown(w io.Writer, feed map[string]any, shadow *jevSha
 	if isStopped {
 		fmt.Fprintf(&b, "Agent decisions are stopped: %v (%s).\n\n", stopped["reason"], ictTime(stopped["at"]))
 	}
-	if len(records) == 0 {
+	if len(records) == 0 && len(jevDecisions) == 0 {
 		b.WriteString("No agent decisions to review.\n")
 	}
 	for _, raw := range records {
@@ -123,6 +123,24 @@ func writeAgentDecisionMarkdown(w io.Writer, feed map[string]any, shadow *jevSha
 			continue
 		}
 		fmt.Fprintf(&b, "  Review by %s (a target, not an expiry).\n  To veto, comment on the issue:\n  `%v` followed by your reason.\n", ictTime(rec["review_target_at"]), rec["veto_line"])
+	}
+	if len(jevDecisions) > 0 {
+		b.WriteString("\nJev decisions:\n")
+		for _, raw := range jevDecisions {
+			rec, _ := raw.(map[string]any)
+			fmt.Fprintf(&b, "- %v · %v · %v\n  Record: %v\n", rec["identifier"], rec["option"], rec["state"], rec["link"])
+			if decider, _ := rec["decider"].(string); decider != "" {
+				if display, _ := rec["decider_display"].(string); display != "" {
+					decider = display
+				}
+				fmt.Fprintf(&b, "  Decided by %s (agent decision, confidence %v).\n", decider, rec["confidence"])
+			}
+			if rec["state"] == "disclaimed" {
+				fmt.Fprintf(&b, "  Disclaimed: %v\n", rec["disclaim_reason"])
+				continue
+			}
+			fmt.Fprintf(&b, "  Review by %s (a target, not an expiry).\n", ictTime(rec["review_target_at"]))
+		}
 	}
 	if len(failures) > 0 {
 		b.WriteString("\nNotice delivery failed:\n")
@@ -172,10 +190,88 @@ func runAgentDecisionSetting(command *cobra.Command, _ []string) error {
 
 const (
 	jevMaxAsks      = 1000
+	jevGetChunkSize = 100
 	jevGateMinAsks  = 20
 	jevGateAgreePct = 90
 	jevDecideWithin = 10 * time.Minute
 )
+
+func fetchAgentDecisionBrief(ctx context.Context, client *cli.APIClient, ids []string, since string) (map[string]any, error) {
+	const endpoint = "/api/agent-decisions/brief"
+	var out map[string]any
+	if len(ids) == 0 && since == "" {
+		if err := client.GetJSON(ctx, endpoint, &out); err != nil {
+			return nil, err
+		}
+		return out, nil
+	}
+	body := struct {
+		JevAsk []string `json:"jev_ask,omitempty"`
+		Since  string   `json:"since,omitempty"`
+	}{JevAsk: ids, Since: since}
+	err := client.PostJSON(ctx, endpoint, body, &out)
+	if err == nil {
+		return out, nil
+	}
+	var httpErr *cli.HTTPError
+	if !errors.As(err, &httpErr) || (httpErr.StatusCode != http.StatusNotFound && httpErr.StatusCode != http.StatusMethodNotAllowed) {
+		return nil, err
+	}
+	return fetchAgentDecisionBriefChunkedGet(ctx, client, endpoint, ids, since)
+}
+
+func fetchAgentDecisionBriefChunkedGet(ctx context.Context, client *cli.APIClient, endpoint string, ids []string, since string) (map[string]any, error) {
+	if len(ids) == 0 {
+		q := url.Values{}
+		if since != "" {
+			q.Set("since", since)
+		}
+		var out map[string]any
+		path := endpoint
+		if enc := q.Encode(); enc != "" {
+			path += "?" + enc
+		}
+		if err := client.GetJSON(ctx, path, &out); err != nil {
+			return nil, err
+		}
+		return out, nil
+	}
+	var merged map[string]any
+	var allAsks []any
+	for start := 0; start < len(ids); start += jevGetChunkSize {
+		end := start + jevGetChunkSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		q := url.Values{"jev_ask": ids[start:end]}
+		if since != "" {
+			q.Set("since", since)
+		}
+		var chunk map[string]any
+		if err := client.GetJSON(ctx, endpoint+"?"+q.Encode(), &chunk); err != nil {
+			return nil, err
+		}
+		if asks, ok := chunk["jev_asks"].([]any); ok {
+			allAsks = append(allAsks, asks...)
+		}
+		if merged == nil {
+			merged = chunk
+			continue
+		}
+		// Keep the widest window across chunks if an older logged ask pulled start earlier.
+		if cw := jevWindowOf(chunk); cw != nil {
+			mw := jevWindowOf(merged)
+			if mw == nil || cw.Since.Before(mw.Since) {
+				merged["jev_since"] = chunk["jev_since"]
+				merged["jev_in_scope"] = chunk["jev_in_scope"]
+			}
+		}
+	}
+	if merged != nil && allAsks != nil {
+		merged["jev_asks"] = allAsks
+	}
+	return merged, nil
+}
 
 // A row of the Jev shadow log (scripts/jev_decider.py). Route "jev" means Jev
 // picked; "cheese" means the ask stayed with Cheese. Reason "excluded" is a

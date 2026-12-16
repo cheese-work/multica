@@ -103,6 +103,28 @@ multica workflow webhook list <workflow-id>                    # never shows sec
 `--name` is the name written in `webhook(name)`: 1-32 characters of
 `a-z`, `0-9`, `_` or `-`. `--rate-per-min` is 1-6000.
 
+## Gate evaluations
+
+A step that names a `plugin(<key>, <hook>)` entry gate writes one evidence row
+per entry gate per status write: the verdict (`allow`, `deny`, `error`,
+`stale`), the reason, and how the write ended (`committed`, `refused`, `stale`,
+`error`). Rows are kept 30 days. Any member may read them; rows of issues in a
+project the caller cannot see are left out.
+
+```bash
+multica workflow gate-evaluations <workflow-id> [--since 72h] [--until <time>] [--limit 1000]
+multica workflow gate-evaluations <workflow-id> --since 72h --compare <core-gate> '<plugin-gate>' --output json
+```
+
+`--since` and `--until` take an RFC 3339 time or a duration back from now. With
+`--compare` the core gate and the plugin gate are paired per attempt. Each
+attempt prints `match` (equal verdicts), `mismatch`, `error` (a gate or its
+plugin failed, or the attempt has no row for one of the two), `stale` (the write
+was refused with 409) or `gap` (a committed move into the step with no row,
+from issue activity). The same read is
+`GET /api/issue-workflows/<id>/gate-evaluations?since=&until=` (also under
+`/api/workflows/<id>/...`).
+
 ## Route, description history, urgent orphans
 
 - `multica issue route <id> --status <key> --reason "<1-500 chars>" --confidence <0-1> [--owner <name> | --owner-id <uuid>] [--expected-revision <n>] [--no-start]`
@@ -111,7 +133,9 @@ multica workflow webhook list <workflow-id>                    # never shows sec
   with `issue status`; an explicit owner (member, agent or squad) replaces it.
   Keeping the status and changing only the owner is allowed; the same status
   and owner is refused with 409. `--no-start` starts no run, not even the
-  handler's. `--expected-revision` refuses the route if the issue changed.
+  handler's, unless the caller is an agent run on this issue and the handler is
+  another agent: that route is the handoff, so the handler's run starts.
+  `--expected-revision` refuses the route if the issue changed.
 - `multica issue description history <id> [--output json]` lists the recorded
   description revisions. `multica issue description diff <id> --from N --to M`
   prints the unified diff between two of them. Read these before you rewrite a

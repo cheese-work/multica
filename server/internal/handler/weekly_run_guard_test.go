@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -109,5 +110,25 @@ func TestWeeklyRunGuardIncidentIsRecordedOnceAndReachesTheBrief(t *testing.T) {
 		if !strings.Contains(line, want) {
 			t.Fatalf("brief line %q lacks %q", line, want)
 		}
+	}
+}
+
+func TestOverdueRunReachesBrief(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	c := weeklyCase(t, 5720006)
+	dbfx.Exec(t, `INSERT INTO activity_log(workspace_id,issue_id,action,details) SELECT workspace_id,id,'overdue_run','{"due_date":"2026-12-03"}'::jsonb FROM issue WHERE id=$1`, c.issueID)
+	var wsID string
+	var number int
+	if err := testPool.QueryRow(context.Background(), `SELECT workspace_id::text, number FROM issue WHERE id=$1`, c.issueID).Scan(&wsID, &number); err != nil {
+		t.Fatal(err)
+	}
+	line, err := testHandler.weeklyRunGuardBrief(context.Background(), parseUUID(wsID), time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(line, fmt.Sprintf("-%d", number)) || !strings.Contains(line, "2026-12-03") {
+		t.Fatalf("overdue brief missing issue or due date: %q", line)
 	}
 }

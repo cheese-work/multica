@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -590,6 +591,77 @@ func TestScheduledCreateIssueAutopilotIgnoresLaterCommentAndRerunTasks(t *testin
 	}
 }
 
+// A scheduled run's initial task belongs to the run even after the autopilot
+// was reassigned: an old provider failure must not stay "latest" just because
+// the later completed runs were executed by the previous assignee.
+func TestScheduledAutopilotLatestTaskSurvivesAssigneeChange(t *testing.T) {
+	f, ownerID := newPrincipalFixture(t)
+	previousAgentID := f.privateAgentOwnedBy(t, ownerID, "brief-previous")
+	currentAgentID := f.privateAgentOwnedBy(t, ownerID, "brief-current")
+	autopilotID := f.Insert(t, "autopilot", testutil.Cols{
+		"workspace_id":    f.WorkspaceID,
+		"title":           "morning-brief",
+		"assignee_type":   "agent",
+		"assignee_id":     currentAgentID,
+		"status":          "active",
+		"execution_mode":  "create_issue",
+		"created_by_type": "member",
+		"created_by_id":   ownerID,
+	})
+	triggerID := f.trigger(t, autopilotID, "member", ownerID)
+
+	scheduledRun := func(agentID, runStatus, taskStatus, completedAgo string) string {
+		t.Helper()
+		run, err := f.q.CreateAutopilotRun(context.Background(), db.CreateAutopilotRunParams{
+			ID: dbid.NewV7(), AutopilotID: parseTestUUID(t, autopilotID), TriggerID: parseTestUUID(t, triggerID),
+			Source: "schedule", Status: "issue_created", TriggerPayload: []byte(`{}`),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Cleanup(t, "DELETE FROM autopilot_run WHERE id=$1", util.UUIDToString(run.ID))
+		issueID := f.Issue(t, "Scheduled brief")
+		if _, err := f.q.UpdateAutopilotRunIssueCreated(context.Background(), db.UpdateAutopilotRunIssueCreatedParams{
+			ID: run.ID, IssueID: parseTestUUID(t, issueID),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		cols := testutil.Cols{
+			"issue_id":     issueID,
+			"runtime_id":   testutil.Raw("(SELECT runtime_id FROM agent WHERE id='" + agentID + "')"),
+			"status":       taskStatus,
+			"completed_at": testutil.Raw("now()-interval '" + completedAgo + "'"),
+		}
+		if taskStatus == "failed" {
+			cols["failure_reason"] = "agent_error.provider_server_error"
+		}
+		taskID := f.Task(t, agentID, cols)
+		f.Exec(t, `UPDATE autopilot_run SET status=$2, task_id=$3 WHERE id=$1`, util.UUIDToString(run.ID), runStatus, taskID)
+		return taskID
+	}
+
+	scheduledRun(currentAgentID, "failed", "failed", "9 days")
+	completedTaskID := scheduledRun(previousAgentID, "completed", "completed", "1 day")
+
+	row, err := f.q.FindLatestScheduledAutopilotTaskForTrigger(context.Background(), db.FindLatestScheduledAutopilotTaskForTriggerParams{
+		TriggerID: parseTestUUID(t, triggerID), ConditionKey: "",
+	})
+	if err != nil {
+		t.Fatalf("FindLatestScheduledAutopilotTaskForTrigger: %v", err)
+	}
+	if util.UUIDToString(row.ID) != completedTaskID || row.Status != "completed" {
+		t.Fatalf("latest scheduled task = %+v, want the completed task %s run by the previous assignee", row, completedTaskID)
+	}
+
+	service := &TaskService{Queries: f.q}
+	attempt, err := service.prepareProviderFailureRecovery(context.Background(), f.q, providerFailureRecoveryScope{
+		Kind: "autopilot_schedule", TriggerID: parseTestUUID(t, triggerID), ConditionKey: "",
+	})
+	if err != nil || attempt != nil {
+		t.Fatalf("recovery decision = %+v, err=%v, want none: a later completed run clears the old provider failure", attempt, err)
+	}
+}
+
 func TestUnconfiguredHTTPProviderFailureProbeReportsNotConfigured(t *testing.T) {
 	f, _ := newPrincipalFixture(t)
 	wakeupID := dbid.NewV7()
@@ -800,4 +872,72 @@ func TestAutopilotScheduleSkipsWhenProbeAnswers502AndFailureIsRecent(t *testing.
 	autopilotID, triggerID, _ := seedAutopilotProviderFailure(t, f, ownerID, "2 hours")
 	f.svc.TaskSvc.ProviderFailureProbe = &providerFailureProbeStub{evidence: ProviderFailureProbeEvidence{CheckedAt: time.Now().UTC(), StatusCode: http.StatusBadGateway}}
 	requireCooldownSkip(t, f, autopilotID, triggerID, "probe 502, recent failure")
+}
+
+// CHE-12421: a gateway whose /v1/models is healthy while the provider behind it
+// fails must not look recovered. ProbeProvider exercises the provider itself,
+// authenticated, and only 2xx is healthy.
+func TestHTTPProviderRecoveryProbeJudgesTheProviderNotTheGateway(t *testing.T) {
+	var messagesStatus int
+	var gotAuth, gotMethod, gotPath, gotBody string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			w.WriteHeader(http.StatusOK) // the gateway is up
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		gotAuth, gotMethod, gotPath, gotBody = r.Header.Get("Authorization"), r.Method, r.URL.Path, string(b)
+		w.WriteHeader(messagesStatus)
+	}))
+	defer server.Close()
+
+	plain, err := NewHTTPProviderFailureProbe(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.SupportsProvider("anthropic") {
+		t.Fatal("a probe with no model and token must not claim to judge anthropic")
+	}
+	if probe := providerScopedProbe(plain, "anthropic"); probe != nil {
+		t.Fatalf("scoped probe = %v without an inference configuration", probe)
+	}
+	if plain.WithRecoveryInference("claude-x", "").SupportsProvider("anthropic") || plain.WithRecoveryInference("", "tok").SupportsProvider("anthropic") {
+		t.Fatal("inference probe needs both a model and a token")
+	}
+	probe := plain.WithRecoveryInference("claude-x", "tok")
+	if probe.SupportsProvider("openai") || providerScopedProbe(probe, "openai") != nil {
+		t.Fatal("the inference probe judges anthropic only")
+	}
+	if providerScopedProbe(probe, "anthropic") == nil {
+		t.Fatal("configured probe should judge anthropic")
+	}
+
+	evidence, err := probe.Probe(context.Background())
+	if err != nil || evidence.StatusCode != http.StatusOK {
+		t.Fatalf("gateway probe = %+v, %v", evidence, err)
+	}
+	for status, healthy := range map[int]bool{200: true, 401: false, 403: false, 429: false, 502: false} {
+		messagesStatus = status
+		e, err := probe.ProbeProvider(context.Background(), "anthropic")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := providerProbeHealthy(e, nil); got != healthy {
+			t.Fatalf("HTTP %d from the provider route: healthy = %v, want %v (gateway /v1/models stays 200)", status, got, healthy)
+		}
+	}
+	if gotMethod != http.MethodPost || gotPath != "/v1/messages" || gotAuth != "Bearer tok" || !strings.Contains(gotBody, `"max_tokens":1`) || !strings.Contains(gotBody, `"model":"claude-x"`) {
+		t.Fatalf("inference request = %s %s auth %q body %s", gotMethod, gotPath, gotAuth, gotBody)
+	}
+	if _, err := probe.ProbeProvider(context.Background(), "openai"); !errors.Is(err, errProviderRecoveryProbeNotConfigured) {
+		t.Fatalf("unsupported provider err = %v", err)
+	}
+	// The unauthenticated gateway check never carries the inference token.
+	var modelsAuth string
+	server2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { modelsAuth = r.Header.Get("Authorization") }))
+	defer server2.Close()
+	p2, _ := NewHTTPProviderFailureProbe(server2.URL)
+	if _, err := p2.WithRecoveryInference("m", "tok").Probe(context.Background()); err != nil || modelsAuth != "" {
+		t.Fatalf("gateway probe auth %q err %v, want none", modelsAuth, err)
+	}
 }

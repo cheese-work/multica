@@ -204,6 +204,15 @@ func (h *Handler) normalizeStoredAvatarURL(raw string) string {
 // accepted without re-validation: clients round-trip whole objects, and a
 // value that is already persisted grants nothing new.
 func (h *Handler) acceptAvatarURL(w http.ResponseWriter, r *http.Request, raw, current string) (string, bool) {
+	value, ok := h.authorizedAvatarURL(r.Context(), raw, current)
+	if !ok {
+		writeError(w, http.StatusForbidden, "avatar_url must reference a standalone image upload, not a file attached to an issue, comment, or chat")
+		return "", false
+	}
+	return value, true
+}
+
+func (h *Handler) authorizedAvatarURL(ctx context.Context, raw, current string) (string, bool) {
 	value := h.normalizeStoredAvatarURL(strings.TrimSpace(raw))
 	if h.Storage == nil || value == strings.TrimSpace(current) {
 		return value, true
@@ -215,8 +224,7 @@ func (h *Handler) acceptAvatarURL(w http.ResponseWriter, r *http.Request, raw, c
 	if key == "" {
 		return value, true
 	}
-	if !h.avatarKeyIsPublishable(r.Context(), key) {
-		writeError(w, http.StatusForbidden, "avatar_url must reference a standalone image upload, not a file attached to an issue, comment, or chat")
+	if !h.avatarKeyIsPublishable(ctx, key) {
 		return "", false
 	}
 	return value, true

@@ -15,7 +15,7 @@ const acquireProviderBreakerCanary = `-- name: AcquireProviderBreakerCanary :exe
 UPDATE provider_breaker
 SET state = 'half_open', canary_task_id = $1,
     next_probe_at = now() + make_interval(secs => $2::int),
-    version = version + 1
+    last_probe_at = now(), probe_mode = 'canary', version = version + 1
 WHERE workspace_id = $3 AND provider = $4
   AND state IN ('open', 'half_open')
   AND (next_probe_at IS NULL OR next_probe_at <= now())
@@ -50,10 +50,42 @@ func (q *Queries) AcquireProviderBreakerCanary(ctx context.Context, arg AcquireP
 	return result.RowsAffected(), nil
 }
 
+const beginProviderBreakerLightProbe = `-- name: BeginProviderBreakerLightProbe :execrows
+UPDATE provider_breaker
+SET state = 'half_open', canary_task_id = NULL, opened_at = COALESCE(opened_at, now()),
+    next_probe_at = now() + make_interval(secs => $1::int),
+    last_probe_at = now(), probe_mode = 'probe', version = version + 1
+WHERE workspace_id = $2 AND provider = $3
+  AND state IN ('open', 'half_open') AND version = $4
+`
+
+type BeginProviderBreakerLightProbeParams struct {
+	ProbeDeadlineSeconds int32       `json:"probe_deadline_seconds"`
+	WorkspaceID          pgtype.UUID `json:"workspace_id"`
+	Provider             string      `json:"provider"`
+	ExpectedVersion      int64       `json:"expected_version"`
+}
+
+// A due open (or half_open without a verdict) breaker goes half_open with no
+// canary task while the bounded lightweight probe runs (CHE-12421).
+// next_probe_at moves ahead so no claim treats the breaker as due meanwhile.
+func (q *Queries) BeginProviderBreakerLightProbe(ctx context.Context, arg BeginProviderBreakerLightProbeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, beginProviderBreakerLightProbe,
+		arg.ProbeDeadlineSeconds,
+		arg.WorkspaceID,
+		arg.Provider,
+		arg.ExpectedVersion,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const beginProviderBreakerProbe = `-- name: BeginProviderBreakerProbe :execrows
 UPDATE provider_breaker
 SET state = 'half_open', canary_task_id = $1, opened_at = COALESCE(opened_at, now()),
-    next_probe_at = now(), version = version + 1
+    next_probe_at = now(), last_probe_at = now(), probe_mode = 'canary', version = version + 1
 WHERE workspace_id = $2 AND provider = $3
   AND state IN ('open', 'half_open') AND version = $4
 `
@@ -148,6 +180,44 @@ func (q *Queries) CloseProviderBreakerOnCanary(ctx context.Context, arg ClosePro
 	return result.RowsAffected(), nil
 }
 
+const closeProviderBreakerOnLightProbe = `-- name: CloseProviderBreakerOnLightProbe :execrows
+UPDATE provider_breaker
+SET state = CASE WHEN EXISTS (
+        SELECT 1 FROM agent_task_queue h JOIN agent a ON a.id = h.agent_id
+        WHERE a.workspace_id = provider_breaker.workspace_id AND h.status = 'deferred'
+          AND h.context->'provider_hold'->>'provider' = provider_breaker.provider
+    ) THEN 'draining' ELSE 'closed' END,
+    drain_cutoff_at = now(), canary_task_id = NULL, opened_at = NULL, next_probe_at = NULL,
+    cool_off_s = $1, canary_cool_off_s = $1,
+    next_canary_at = NULL, last_success_at = now(), last_probe_at = now(), probe_mode = 'probe',
+    version = version + 1
+WHERE provider_breaker.workspace_id = $2 AND provider_breaker.provider = $3
+  AND provider_breaker.state = 'half_open' AND provider_breaker.canary_task_id IS NULL
+  AND provider_breaker.version = $4
+`
+
+type CloseProviderBreakerOnLightProbeParams struct {
+	DefaultCoolOffSeconds int32       `json:"default_cool_off_seconds"`
+	WorkspaceID           pgtype.UUID `json:"workspace_id"`
+	Provider              string      `json:"provider"`
+	ExpectedVersion       int64       `json:"expected_version"`
+}
+
+// A healthy probe starts the drain when provider-held rows wait, else closes
+// the breaker; the same exit as CloseProviderBreakerOnCanary.
+func (q *Queries) CloseProviderBreakerOnLightProbe(ctx context.Context, arg CloseProviderBreakerOnLightProbeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, closeProviderBreakerOnLightProbe,
+		arg.DefaultCoolOffSeconds,
+		arg.WorkspaceID,
+		arg.Provider,
+		arg.ExpectedVersion,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const ensureProviderBreaker = `-- name: EnsureProviderBreaker :exec
 INSERT INTO provider_breaker (workspace_id, provider)
 VALUES ($1, $2)
@@ -166,8 +236,18 @@ func (q *Queries) EnsureProviderBreaker(ctx context.Context, arg EnsureProviderB
 	return err
 }
 
+const ensureUnresolvedProviderRelease = `-- name: EnsureUnresolvedProviderRelease :exec
+INSERT INTO unresolved_provider_release (workspace_id) VALUES ($1)
+ON CONFLICT (workspace_id) DO NOTHING
+`
+
+func (q *Queries) EnsureUnresolvedProviderRelease(ctx context.Context, workspaceID pgtype.UUID) error {
+	_, err := q.db.Exec(ctx, ensureUnresolvedProviderRelease, workspaceID)
+	return err
+}
+
 const getProviderBreaker = `-- name: GetProviderBreaker :one
-SELECT pb.workspace_id, pb.provider, pb.state, pb.opened_at, pb.next_probe_at, pb.cool_off_s, pb.canary_task_id, pb.trip_evidence, pb.last_5xx_at, pb.last_success_at, pb.version, pb.canary_cool_off_s, pb.next_canary_at, pb.canary_starts, pb.last_release_at, pb.drain_cutoff_at, (
+SELECT pb.workspace_id, pb.provider, pb.state, pb.opened_at, pb.next_probe_at, pb.cool_off_s, pb.canary_task_id, pb.trip_evidence, pb.last_5xx_at, pb.last_success_at, pb.version, pb.canary_cool_off_s, pb.next_canary_at, pb.canary_starts, pb.last_release_at, pb.drain_cutoff_at, pb.last_probe_at, pb.probe_mode, (
     (pb.next_probe_at IS NULL OR pb.next_probe_at <= now())
     AND NOT EXISTS (
         SELECT 1 FROM agent_task_queue t
@@ -198,6 +278,8 @@ type GetProviderBreakerRow struct {
 	CanaryStarts   []pgtype.Timestamptz `json:"canary_starts"`
 	LastReleaseAt  pgtype.Timestamptz   `json:"last_release_at"`
 	DrainCutoffAt  pgtype.Timestamptz   `json:"drain_cutoff_at"`
+	LastProbeAt    pgtype.Timestamptz   `json:"last_probe_at"`
+	ProbeMode      pgtype.Text          `json:"probe_mode"`
 	ProbeDue       bool                 `json:"probe_due"`
 }
 
@@ -228,7 +310,28 @@ func (q *Queries) GetProviderBreaker(ctx context.Context, arg GetProviderBreaker
 		&i.CanaryStarts,
 		&i.LastReleaseAt,
 		&i.DrainCutoffAt,
+		&i.LastProbeAt,
+		&i.ProbeMode,
 		&i.ProbeDue,
+	)
+	return i, err
+}
+
+const getUnresolvedProviderRelease = `-- name: GetUnresolvedProviderRelease :one
+SELECT workspace_id, canary_task_id, canary_cool_off_s, next_canary_at, canary_starts, last_release_at, version FROM unresolved_provider_release WHERE workspace_id = $1
+`
+
+func (q *Queries) GetUnresolvedProviderRelease(ctx context.Context, workspaceID pgtype.UUID) (UnresolvedProviderRelease, error) {
+	row := q.db.QueryRow(ctx, getUnresolvedProviderRelease, workspaceID)
+	var i UnresolvedProviderRelease
+	err := row.Scan(
+		&i.WorkspaceID,
+		&i.CanaryTaskID,
+		&i.CanaryCoolOffS,
+		&i.NextCanaryAt,
+		&i.CanaryStarts,
+		&i.LastReleaseAt,
+		&i.Version,
 	)
 	return i, err
 }
@@ -262,7 +365,7 @@ func (q *Queries) InsertProviderBreakerAudit(ctx context.Context, arg InsertProv
 }
 
 const listProviderBreakers = `-- name: ListProviderBreakers :many
-SELECT workspace_id, provider, state, opened_at, next_probe_at, cool_off_s, canary_task_id, trip_evidence, last_5xx_at, last_success_at, version, canary_cool_off_s, next_canary_at, canary_starts, last_release_at, drain_cutoff_at FROM provider_breaker WHERE workspace_id = $1 ORDER BY provider
+SELECT workspace_id, provider, state, opened_at, next_probe_at, cool_off_s, canary_task_id, trip_evidence, last_5xx_at, last_success_at, version, canary_cool_off_s, next_canary_at, canary_starts, last_release_at, drain_cutoff_at, last_probe_at, probe_mode FROM provider_breaker WHERE workspace_id = $1 ORDER BY provider
 `
 
 func (q *Queries) ListProviderBreakers(ctx context.Context, workspaceID pgtype.UUID) ([]ProviderBreaker, error) {
@@ -291,6 +394,8 @@ func (q *Queries) ListProviderBreakers(ctx context.Context, workspaceID pgtype.U
 			&i.CanaryStarts,
 			&i.LastReleaseAt,
 			&i.DrainCutoffAt,
+			&i.LastProbeAt,
+			&i.ProbeMode,
 		); err != nil {
 			return nil, err
 		}
@@ -307,7 +412,7 @@ SELECT a.workspace_id, (t.context->'provider_hold'->>'provider')::text AS provid
 FROM agent_task_queue t JOIN agent a ON a.id = t.agent_id
 WHERE t.status = 'deferred' AND t.issue_id IS NOT NULL AND t.context ? 'provider_hold'
 UNION
-SELECT workspace_id, provider FROM provider_breaker WHERE state = 'draining'
+SELECT workspace_id, provider FROM provider_breaker WHERE state IN ('draining', 'open', 'half_open')
 `
 
 type ListProviderHeldGroupsRow struct {
@@ -315,8 +420,9 @@ type ListProviderHeldGroupsRow struct {
 	Provider    string      `json:"provider"`
 }
 
-// Groups with held rows, plus draining breakers: a drain with no rows left must
-// still be visited so it can close.
+// Groups with held rows, plus draining breakers (a drain with no rows left must
+// still be visited so it can close) and open or half_open breakers (the
+// lightweight recovery probe runs even when only queued, not deferred, tasks wait).
 func (q *Queries) ListProviderHeldGroups(ctx context.Context) ([]ListProviderHeldGroupsRow, error) {
 	rows, err := q.db.Query(ctx, listProviderHeldGroups)
 	if err != nil {
@@ -387,6 +493,47 @@ func (q *Queries) ListProviderHeldRows(ctx context.Context, arg ListProviderHeld
 			&i.FailedAt,
 			&i.IsRecovery,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRecentProviderCompletions = `-- name: ListRecentProviderCompletions :many
+SELECT a.model, t.completed_at::timestamptz AS completed_at
+FROM agent_task_queue t
+JOIN agent a ON a.id = t.agent_id
+WHERE a.workspace_id = $1
+  AND t.status = 'completed'
+  AND t.completed_at >= now() - make_interval(secs => $2::int)
+ORDER BY t.completed_at DESC
+`
+
+type ListRecentProviderCompletionsParams struct {
+	WorkspaceID   pgtype.UUID `json:"workspace_id"`
+	WindowSeconds int32       `json:"window_seconds"`
+}
+
+type ListRecentProviderCompletionsRow struct {
+	Model       pgtype.Text        `json:"model"`
+	CompletedAt pgtype.Timestamptz `json:"completed_at"`
+}
+
+// Healthy outcomes for the breaker's failure-ratio rule (CHE-12420).
+func (q *Queries) ListRecentProviderCompletions(ctx context.Context, arg ListRecentProviderCompletionsParams) ([]ListRecentProviderCompletionsRow, error) {
+	rows, err := q.db.Query(ctx, listRecentProviderCompletions, arg.WorkspaceID, arg.WindowSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRecentProviderCompletionsRow{}
+	for rows.Next() {
+		var i ListRecentProviderCompletionsRow
+		if err := rows.Scan(&i.Model, &i.CompletedAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -531,6 +678,25 @@ func (q *Queries) RecordProviderSuccess(ctx context.Context, arg RecordProviderS
 	return result.RowsAffected(), nil
 }
 
+const releaseProviderBreakerCanaryByTasks = `-- name: ReleaseProviderBreakerCanaryByTasks :execrows
+UPDATE provider_breaker
+SET canary_task_id = NULL,
+    next_probe_at = now(),
+    version = version + 1
+WHERE state = 'half_open'
+  AND canary_task_id = ANY($1::uuid[])
+`
+
+// Clears a half_open canary when its task settles via cancellation or non-5xx
+// failure so next_probe_at does not remain locked for the 30m canary deadline.
+func (q *Queries) ReleaseProviderBreakerCanaryByTasks(ctx context.Context, taskIds []pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, releaseProviderBreakerCanaryByTasks, taskIds)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const releaseProviderHeldRow = `-- name: ReleaseProviderHeldRow :one
 WITH target AS MATERIALIZED (
     SELECT t.id, (t.context->>'wakeup_id' IS NULL OR (
@@ -554,7 +720,7 @@ SET context = t.context - 'provider_hold',
                    THEN COALESCE(t.fire_at, $1::timestamptz) ELSE t.fire_at END
 FROM target
 WHERE t.id = target.id
-RETURNING t.id, t.agent_id, t.issue_id, t.status, t.priority, t.dispatched_at, t.started_at, t.completed_at, t.result, t.error, t.created_at, t.context, t.runtime_id, t.session_id, t.work_dir, t.trigger_comment_id, t.chat_session_id, t.autopilot_run_id, t.attempt, t.max_attempts, t.parent_task_id, t.failure_reason, t.trigger_summary, t.force_fresh_session, t.is_leader_task, t.wait_reason, t.initiator_user_id, t.handoff_note, t.prepare_lease_expires_at, t.squad_id, t.runtime_mcp_overlay, t.escalation_for_task_id, t.fire_at, t.originator_user_id, t.runtime_connected_apps, t.coalesced_comment_ids, t.delivered_comment_ids, t.chat_input_task_id, t.chat_finalize_deferred_at, t.originator_source, t.delegated_from_task_id, t.retry_of_task_id, t.rerun_of_task_id, t.rule_version_id, t.trigger_evidence_kind, t.trigger_evidence_ref_id, t.accountable_user_id, t.session_rollout_missing, t.retired_session_id, t.quick_actions_disabled, t.regenerate_quick_actions_for, t.branch_name, t.durable_work_dir, t.channel_context_revision, t.comment_thread_id, t.cancelled_by_type, t.cancelled_by_id, t.cancelled_by_name, t.issue_snapshot, t.context_tokens, t.context_window, t.task_kind, t.compact_reason, t.compact_trigger_tokens, t.workflow_step, t.claimed_model, t.chat_compaction_epoch, t.preset_name, t.preset_source, t.preset_skips, t.claimed_thinking_level, t.claimed_service_tier, t.claimed_context_args, t.cancel_acked_at, t.stop_unconfirmed_at, t.pull_request_id, t.replacement_released_at, t.stop_hold_issue_wide, t.taint_ids, t.applied_model, t.applied_thinking_level, t.applied_service_tier, t.applied_context_args, t.applied_reported_at, t.external_read, t.purpose, t.cancel_ack_reason, t.source_chat_session_id, t.trigger_kind, t.handoff_dispatch_id, t.first_dispatched_at, t.usage_squad_id, t.doc_id, t.doc_thread_id, t.doc_comment_id
+RETURNING t.id, t.agent_id, t.issue_id, t.status, t.priority, t.dispatched_at, t.started_at, t.completed_at, t.result, t.error, t.created_at, t.context, t.runtime_id, t.session_id, t.work_dir, t.trigger_comment_id, t.chat_session_id, t.autopilot_run_id, t.attempt, t.max_attempts, t.parent_task_id, t.failure_reason, t.trigger_summary, t.force_fresh_session, t.is_leader_task, t.wait_reason, t.initiator_user_id, t.handoff_note, t.prepare_lease_expires_at, t.squad_id, t.runtime_mcp_overlay, t.escalation_for_task_id, t.fire_at, t.originator_user_id, t.runtime_connected_apps, t.coalesced_comment_ids, t.delivered_comment_ids, t.chat_input_task_id, t.chat_finalize_deferred_at, t.originator_source, t.delegated_from_task_id, t.retry_of_task_id, t.rerun_of_task_id, t.rule_version_id, t.trigger_evidence_kind, t.trigger_evidence_ref_id, t.accountable_user_id, t.session_rollout_missing, t.retired_session_id, t.quick_actions_disabled, t.regenerate_quick_actions_for, t.branch_name, t.durable_work_dir, t.channel_context_revision, t.comment_thread_id, t.cancelled_by_type, t.cancelled_by_id, t.cancelled_by_name, t.issue_snapshot, t.context_tokens, t.context_window, t.task_kind, t.compact_reason, t.compact_trigger_tokens, t.workflow_step, t.claimed_model, t.chat_compaction_epoch, t.preset_name, t.preset_source, t.preset_skips, t.claimed_thinking_level, t.claimed_service_tier, t.claimed_context_args, t.cancel_acked_at, t.stop_unconfirmed_at, t.pull_request_id, t.replacement_released_at, t.stop_hold_issue_wide, t.taint_ids, t.applied_model, t.applied_thinking_level, t.applied_service_tier, t.applied_context_args, t.applied_reported_at, t.external_read, t.purpose, t.cancel_ack_reason, t.source_chat_session_id, t.trigger_kind, t.handoff_dispatch_id, t.first_dispatched_at, t.usage_squad_id, t.doc_id, t.doc_thread_id, t.doc_comment_id, t.transcript_purged_at, t.transcript_purged_by, t.eligible_at
 `
 
 type ReleaseProviderHeldRowParams struct {
@@ -671,6 +837,9 @@ func (q *Queries) ReleaseProviderHeldRow(ctx context.Context, arg ReleaseProvide
 		&i.DocID,
 		&i.DocThreadID,
 		&i.DocCommentID,
+		&i.TranscriptPurgedAt,
+		&i.TranscriptPurgedBy,
+		&i.EligibleAt,
 	)
 	return i, err
 }
@@ -699,6 +868,37 @@ func (q *Queries) ReopenProviderBreaker(ctx context.Context, arg ReopenProviderB
 		arg.WorkspaceID,
 		arg.Provider,
 		arg.TaskID,
+		arg.ExpectedVersion,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const reopenProviderBreakerOnLightProbe = `-- name: ReopenProviderBreakerOnLightProbe :execrows
+UPDATE provider_breaker
+SET state = 'open', canary_task_id = NULL, opened_at = now(),
+    cool_off_s = LEAST(cool_off_s * 2, $1::int),
+    next_probe_at = now() + make_interval(secs => LEAST(cool_off_s * 2, $1::int)),
+    last_probe_at = now(), probe_mode = 'probe', version = version + 1
+WHERE workspace_id = $2 AND provider = $3
+  AND state = 'half_open' AND canary_task_id IS NULL AND version = $4
+`
+
+type ReopenProviderBreakerOnLightProbeParams struct {
+	MaxCoolOffSeconds int32       `json:"max_cool_off_seconds"`
+	WorkspaceID       pgtype.UUID `json:"workspace_id"`
+	Provider          string      `json:"provider"`
+	ExpectedVersion   int64       `json:"expected_version"`
+}
+
+// A failed probe reopens the breaker with the doubled cool-off.
+func (q *Queries) ReopenProviderBreakerOnLightProbe(ctx context.Context, arg ReopenProviderBreakerOnLightProbeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, reopenProviderBreakerOnLightProbe,
+		arg.MaxCoolOffSeconds,
+		arg.WorkspaceID,
+		arg.Provider,
 		arg.ExpectedVersion,
 	)
 	if err != nil {
@@ -759,6 +959,40 @@ func (q *Queries) SaveProviderReleaseState(ctx context.Context, arg SaveProvider
 		arg.LastReleaseAt,
 		arg.WorkspaceID,
 		arg.Provider,
+		arg.ExpectedVersion,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const saveUnresolvedProviderRelease = `-- name: SaveUnresolvedProviderRelease :execrows
+UPDATE unresolved_provider_release
+SET canary_task_id = $1, canary_cool_off_s = $2,
+    next_canary_at = $3, canary_starts = $4::timestamptz[],
+    last_release_at = $5, version = version + 1
+WHERE workspace_id = $6 AND version = $7
+`
+
+type SaveUnresolvedProviderReleaseParams struct {
+	CanaryTaskID    pgtype.UUID          `json:"canary_task_id"`
+	CanaryCoolOffS  int32                `json:"canary_cool_off_s"`
+	NextCanaryAt    pgtype.Timestamptz   `json:"next_canary_at"`
+	CanaryStarts    []pgtype.Timestamptz `json:"canary_starts"`
+	LastReleaseAt   pgtype.Timestamptz   `json:"last_release_at"`
+	WorkspaceID     pgtype.UUID          `json:"workspace_id"`
+	ExpectedVersion int64                `json:"expected_version"`
+}
+
+func (q *Queries) SaveUnresolvedProviderRelease(ctx context.Context, arg SaveUnresolvedProviderReleaseParams) (int64, error) {
+	result, err := q.db.Exec(ctx, saveUnresolvedProviderRelease,
+		arg.CanaryTaskID,
+		arg.CanaryCoolOffS,
+		arg.NextCanaryAt,
+		arg.CanaryStarts,
+		arg.LastReleaseAt,
+		arg.WorkspaceID,
 		arg.ExpectedVersion,
 	)
 	if err != nil {

@@ -70,7 +70,19 @@ func clearAskGuardEvent(ctx context.Context, queries *db.Queries, issue db.Issue
 	// second card would repeat it (CHE-8752). The server names the first one.
 	earlier, err := queries.GetEarlierRequestOfTaskForMember(ctx, db.GetEarlierRequestOfTaskForMemberParams{WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, HumanUserID: member, TaskID: event.TaskID, ID: requestID})
 	if err == nil {
-		return decisionIntentRefusal{http.StatusConflict, "recovers names an event whose run already asked this person on this issue: decision request " + uuidToString(earlier) + " serves it; do not open another"}
+		refusal := decisionIntentRefusal{http.StatusConflict, "recovers names an event whose run already asked this person on this issue: decision request " + uuidToString(earlier) + " serves it; do not open another"}
+		// The run's earlier card of any kind refuses the request (CHE-8752), but
+		// it settles the event only when it carries this very ask and is open or
+		// recently answered (CHE-12522): a cancelled card or one for another
+		// question of the run must not drop the ask.
+		card, _, relatedErr := relatedAskCard(ctx, queries, event, member)
+		if relatedErr != nil {
+			return relatedErr
+		}
+		if card.Valid {
+			return duplicateAskRefusal{refusal}
+		}
+		return refusal
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return err
@@ -81,6 +93,24 @@ func clearAskGuardEvent(ctx context.Context, queries *db.Queries, issue db.Issue
 		return decisionIntentRefusal{http.StatusBadRequest, "this request already recovers another guard event"}
 	}
 	return err
+}
+
+// serveAskGuardEventByOpenCard is --recovers for a request that another run's
+// open card already answers: the same checks as clearAskGuardEvent (this issue,
+// the card's person, the repair run for a memberless event), then the event
+// clears without a clearing request, so the card's own event is not displaced.
+func serveAskGuardEventByOpenCard(ctx context.Context, queries *db.Queries, issue db.Issue, eventID, member, taskID pgtype.UUID) error {
+	if !eventID.Valid {
+		return nil
+	}
+	_, err := queries.GetAskGuardEventForMember(ctx, db.GetAskGuardEventForMemberParams{ID: eventID, WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, MemberID: member, TaskID: taskID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return decisionIntentRefusal{http.StatusBadRequest, "recovers names no guard event for this issue and the person this request asks"}
+	}
+	if err != nil {
+		return err
+	}
+	return queries.ServeAskGuardEventByOpenCard(ctx, eventID)
 }
 
 // clearNotifyOnlyAskEvents (CHE-7438) closes the no-member events that a
@@ -105,9 +135,21 @@ func clearNotifyOnlyAskEvents(ctx context.Context, queries *db.Queries, issue db
 	return nil
 }
 
-// serveAskGuardEvents is the other half of the same rule: a decision request from
-// a run to a person on an issue serves that run's open events for that person
-// and issue, so recovery sends no repair run and the person gets no second card.
-func serveAskGuardEvents(ctx context.Context, queries *db.Queries, issue db.Issue, member, taskID pgtype.UUID) error {
-	return queries.ServeAskGuardEventsForRequest(ctx, db.ServeAskGuardEventsForRequestParams{WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, TaskID: taskID, MemberID: member})
+// serveAskGuardEvents clears older asks for the request's person across runs.
+func serveAskGuardEvents(ctx context.Context, queries *db.Queries, issue db.Issue, member pgtype.UUID, requestedAt pgtype.Timestamptz) error {
+	if err := queries.ServeAskGuardEventsForRequest(ctx, db.ServeAskGuardEventsForRequestParams{WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, MemberID: member, RequestedAt: requestedAt}); err != nil {
+		return err
+	}
+	events, err := queries.ListMemberlessAskEventsForRequest(ctx, db.ListMemberlessAskEventsForRequestParams{WorkspaceID: issue.WorkspaceID, IssueID: issue.ID, RequestedAt: requestedAt})
+	if err != nil {
+		return err
+	}
+	for _, event := range events {
+		if askRepairPerson(pgtype.UUID{}, event.Source) == member {
+			if err := queries.ClearSupersededAskGuardEvent(ctx, db.ClearSupersededAskGuardEventParams{WorkspaceID: issue.WorkspaceID, ID: event.ID}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

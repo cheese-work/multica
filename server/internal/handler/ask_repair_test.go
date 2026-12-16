@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -311,7 +312,10 @@ func TestAskRepairSkipsChatLaneRuns(t *testing.T) {
 // brief with its agent and a source excerpt for a workspace member.
 func TestAskRepairFailureListedInBrief(t *testing.T) {
 	fixture := newIntentFixture(t)
-	eventID := repairEvent(t, fixture, "comment", nil, "please pick the plan")
+	// A recipient without access still goes to repair; a memberless ask would
+	// now be delivered to the default recipient instead.
+	outsider := dbfx.User(t, "Outsider", "outsider-"+uuid.NewString()+"@test.invalid")
+	eventID := repairEvent(t, fixture, "comment", outsider, "please pick the plan")
 	dbfx.Exec(t, `UPDATE agent SET archived_at = clock_timestamp() WHERE id = $1`, fixture.agentID)
 	admitRepairs(t)
 
@@ -387,19 +391,60 @@ func TestAskRepairMessageNamesClass(t *testing.T) {
 	}
 }
 
-// TestAskRepairDoesNotUseReviewException: the producing agent is the reviewer of
-// an in_review issue whose budget is spent and whose head is unreviewed. A repair
-// is not a review, so the budget refuses it and no head admission is consumed.
-func TestAskRepairDoesNotUseReviewException(t *testing.T) {
+// TestAskRepairMessageOmitsPlaceholderPerson: an event without a member gives a
+// command with no --for and no placeholder, since the server picks the person.
+func TestAskRepairMessageOmitsPlaceholderPerson(t *testing.T) {
+	issue := db.Issue{ID: parseUUID(uuid.NewString())}
+	if message := askRepairMessage(db.AskGuardEvent{ID: parseUUID(uuid.NewString())}, issue); strings.Contains(message, "--for") || strings.Contains(message, "<person") {
+		t.Fatalf("run message names a person it does not have:\n%s", message)
+	}
+	member := uuid.NewString()
+	if message := askRepairMessage(db.AskGuardEvent{ID: parseUUID(uuid.NewString()), MemberID: parseUUID(member)}, issue); !strings.Contains(message, "--for "+member) {
+		t.Fatalf("run message lacks the named person:\n%s", message)
+	}
+}
+
+// TestAskRepairBypassesSpentBudgetWithoutUsingReviewException: the producing
+// agent is the reviewer of an in_review issue whose budget is spent. The bounded
+// repair is admitted, but it does not consume the reviewer's head admission.
+func TestAskRepairBypassesSpentBudgetWithoutUsingReviewException(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("database not available")
 	}
 	c := newEdgeCase(t, 3363001, mergeEdgeSteps)
-	issue := spendBudget(t, c, 2, "in_review")
+	setWorkspaceSettings(t, `{"run_budget":{"mode":"off"}}`)
+	if _, err := testPool.Exec(context.Background(), `UPDATE issue_workflow SET max_runs_per_issue=2, run_budget_since=now()-interval '1 hour' WHERE id=$1`, c.workflowID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := testPool.Exec(context.Background(), `UPDATE issue SET status='in_progress', assignee_type='agent', assignee_id=$2 WHERE id=$1`, c.issueID, seededReadyAgentID(t)); err != nil {
+		t.Fatal(err)
+	}
+	issue, err := testHandler.Queries.GetIssue(context.Background(), parseUUID(c.issueID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := testHandler.TaskService.EnqueueTaskForIssue(context.Background(), issue); err != nil {
+			t.Fatalf("setup run %d: %v", i+1, err)
+		}
+		finishRuns(t, c)
+	}
+	setWorkspaceSettings(t, `{"run_budget":{"mode":"block"}}`)
+	if _, err := testHandler.TaskService.EnqueueTaskForIssue(context.Background(), issue); !errors.Is(err, service.ErrRunBudgetExhausted) {
+		t.Fatalf("ordinary enqueue over the cap = %v, want ErrRunBudgetExhausted", err)
+	}
+	c.enter(t, "in_review")
+	issue, err = testHandler.Queries.GetIssue(context.Background(), parseUUID(c.issueID))
+	if err != nil {
+		t.Fatal(err)
+	}
 	linkPR(t, c.issueID, 3363, "head-repair")
-	_, err := testHandler.TaskService.EnqueueAskRepairTaskInTx(context.Background(), testHandler.Queries, issue, issue.AssigneeID, "repair")
-	if !errors.Is(err, service.ErrRunBudgetExhausted) {
-		t.Fatalf("repair over the cap = %v, want ErrRunBudgetExhausted", err)
+	task, err := testHandler.TaskService.EnqueueAskRepairTaskInTx(context.Background(), testHandler.Queries, issue, issue.AssigneeID, "repair")
+	if err != nil {
+		t.Fatalf("bounded repair over the cap refused: %v", err)
+	}
+	if !task.ID.Valid {
+		t.Fatal("bounded repair returned no task")
 	}
 	if n := dbfx.Count(t, `SELECT count(*) FROM issue_review_admission WHERE issue_id = $1`, c.issueID); n != 0 {
 		t.Fatalf("repair consumed %d head admissions", n)
@@ -479,5 +524,466 @@ func TestAskRepairFailedRootCannotBeRecovered(t *testing.T) {
 	testutil.Call(t, testHandler.RequestDecision, request).Want(http.StatusBadRequest)
 	if eventCleared(t, eventID) {
 		t.Fatal("a failed root's event was cleared")
+	}
+}
+
+// staleAsk ends one earlier run of the fixture's agent on its issue with one
+// unserved ask for person, routed to repair. A nil member with a source that
+// mentions the person is a comment ask; otherwise the event names the member.
+func staleAsk(t *testing.T, fixture intentFixture, member, source any) string {
+	t.Helper()
+	return staleAskBy(t, fixture, fixture.agentID, member, source)
+}
+
+func staleAskBy(t *testing.T, fixture intentFixture, agentID string, member, source any) string {
+	t.Helper()
+	setAskGuardMode(t, "block")
+	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed' WHERE id = $1`, fixture.taskID)
+	task := dbfx.Task(t, agentID, testutil.Cols{"issue_id": fixture.issueID, "status": "completed", "runtime_id": handlerTestRuntimeID(t)})
+	kind := "intent_target"
+	if member == nil {
+		kind = "comment"
+	}
+	eventID := insertRepairEvent(t, fixture, task, kind, member, source)
+	deliverRecoveries(t)
+	return eventID
+}
+
+// staleMemberlessAsk is an unserved ask with no recorded member that recovery
+// sent to repair. Recovery now delivers a memberless ask to the default
+// recipient, so the repair state is set directly.
+func staleMemberlessAsk(t *testing.T, fixture intentFixture, source string) string {
+	t.Helper()
+	setAskGuardMode(t, "block")
+	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed' WHERE id = $1`, fixture.taskID)
+	task := dbfx.Task(t, fixture.agentID, testutil.Cols{"issue_id": fixture.issueID, "status": "completed", "runtime_id": handlerTestRuntimeID(t)})
+	eventID := insertRepairEvent(t, fixture, task, "comment", nil, source)
+	dbfx.Exec(t, `UPDATE ask_guard_event SET repair_reason = $2 WHERE id = $1`, eventID, askRecoveryNotSingle)
+	return eventID
+}
+
+// askCard seeds a decision request on the fixture's issue for person. A zero
+// created time keeps the database default (now).
+func askCard(t *testing.T, fixture intentFixture, person, status string, created time.Time) string {
+	t.Helper()
+	cols := testutil.Cols{
+		"workspace_id": testWorkspaceID, "issue_id": fixture.issueID, "asking_agent_id": fixture.agentID, "human_user_id": person,
+		"chat_session_id": dbfx.ChatSession(t, fixture.agentID, testutil.Cols{"creator_id": person}),
+		"ask":             "Keep approved r2?", "escalation_class": "product_direction", "origin": "asked", "status": status,
+	}
+	if !created.IsZero() {
+		cols["created_at"] = created
+	}
+	id := dbfx.Insert(t, "decision_request", cols)
+	dbfx.Cleanup(t, `DELETE FROM decision_request WHERE id = $1`, id)
+	return id
+}
+
+// askCardOf seeds a card on the fixture's issue that carries the ask of an
+// event: its decision intent belongs to the comment the event was refused on, as
+// a card opened for that ask does. sameTaskOnly seeds a card of the same run
+// for another comment instead: another question from the same run.
+func askCardOf(t *testing.T, fixture intentFixture, person, status string, created time.Time, eventID string, sameTaskOnly bool) string {
+	t.Helper()
+	commentID := dbfx.Comment(t, fixture.issueID, "asking", testutil.Cols{"author_type": "agent", "author_id": fixture.agentID})
+	taskID := fixture.taskID
+	if sameTaskOnly {
+		dbfx.QueryRow(t, `SELECT task_id::text FROM ask_guard_event WHERE id = $1`, eventID).Scan(&taskID)
+	}
+	dbfx.Exec(t, `UPDATE ask_guard_event SET comment_id = $2 WHERE id = $1`, eventID, commentID)
+	if sameTaskOnly {
+		commentID = dbfx.Comment(t, fixture.issueID, "another question", testutil.Cols{"author_type": "agent", "author_id": fixture.agentID})
+	}
+	intentID := dbfx.Insert(t, "decision_intent", testutil.Cols{"workspace_id": testWorkspaceID, "issue_id": fixture.issueID, "task_id": taskID, "agent_id": fixture.agentID, "comment_id": commentID, "expires_at": time.Now().Add(3 * time.Minute)})
+	cols := testutil.Cols{
+		"workspace_id": testWorkspaceID, "issue_id": fixture.issueID, "asking_agent_id": fixture.agentID, "human_user_id": person,
+		"chat_session_id": dbfx.ChatSession(t, fixture.agentID, testutil.Cols{"creator_id": person}),
+		"ask":             "Keep approved r2?", "escalation_class": "product_direction", "origin": "asked", "status": status,
+		"decision_intent_id": intentID,
+	}
+	if !created.IsZero() {
+		cols["created_at"] = created
+	}
+	id := dbfx.Insert(t, "decision_request", cols)
+	dbfx.Cleanup(t, `DELETE FROM decision_request WHERE id = $1`, id)
+	return id
+}
+
+func repairRuns(t *testing.T, fixture intentFixture) int {
+	t.Helper()
+	return dbfx.Count(t, `SELECT count(*) FROM ask_repair_root WHERE issue_id = $1 AND repair_task_id IS NOT NULL`, fixture.issueID)
+}
+
+func eventHeld(t *testing.T, eventID string) bool {
+	t.Helper()
+	return askGuardEventCount(t, "id = $1 AND cleared_at IS NULL AND repair_handled_at IS NULL", eventID) == 1 &&
+		dbfx.Count(t, `SELECT count(*) FROM ask_repair_root WHERE id = $1`, eventID) == 0
+}
+
+func staleAskMention(person string) string {
+	return "[@Asked human](mention://member/" + person + ") keep approved r2 or change the watchdog route?"
+}
+
+// TestAskRepairCoalescesStaleAsksPerPerson (CHE-11131): four unserved asks from
+// earlier runs for the same person on the same issue admit one repair run. The
+// rest wait while that run and its card are open, and the server clears them
+// once the person answers the newer card. The person gets one card, not four.
+func TestAskRepairCoalescesStaleAsksPerPerson(t *testing.T) {
+	fixture := newIntentFixture(t)
+	events := []string{
+		staleAsk(t, fixture, fixture.humanID, nil),
+		staleAsk(t, fixture, fixture.humanID, nil),
+		staleMemberlessAsk(t, fixture, staleAskMention(fixture.humanID)),
+		staleAsk(t, fixture, fixture.humanID, nil),
+	}
+	admitRepairs(t)
+	admitRepairs(t)
+	if n := repairRuns(t, fixture); n != 1 {
+		t.Fatalf("repair runs = %d, want 1 for one person on one issue", n)
+	}
+	// The one admitted ask moves first; the other three wait.
+	var admitted string
+	dbfx.QueryRow(t, `SELECT id::text FROM ask_repair_root WHERE issue_id = $1 AND state = 'admitted'`, fixture.issueID).Scan(&admitted)
+	for i, id := range events {
+		if id == admitted {
+			events[0], events[i] = events[i], events[0]
+		}
+	}
+	if events[0] != admitted {
+		t.Fatalf("admitted root %s is none of the stale asks", admitted)
+	}
+	for _, id := range events[1:] {
+		if !eventHeld(t, id) {
+			t.Fatalf("ask %s was not held behind the admitted repair run", id)
+		}
+	}
+
+	// The repair run asks once with --recovers and ends; its card is open.
+	var repairTask string
+	dbfx.QueryRow(t, `SELECT repair_task_id::text FROM ask_repair_root WHERE id = $1`, events[0]).Scan(&repairTask)
+	card := askCard(t, fixture, fixture.humanID, "open", time.Time{})
+	dbfx.Exec(t, `UPDATE ask_guard_event SET cleared_at = clock_timestamp(), cleared_by_request_id = $2 WHERE id = $1`, events[0], card)
+	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed' WHERE id = $1`, repairTask)
+	settleRepairs(t)
+	admitRepairs(t)
+	if n := repairRuns(t, fixture); n != 1 {
+		t.Fatalf("repair runs = %d while the card is open, want still 1", n)
+	}
+	for _, id := range events[1:] {
+		if !eventHeld(t, id) {
+			t.Fatalf("ask %s was not held while the person's card is open", id)
+		}
+	}
+
+	dbfx.Exec(t, `UPDATE decision_request SET status = 'answered' WHERE id = $1`, card)
+	admitRepairs(t)
+	admitRepairs(t)
+	if n := repairRuns(t, fixture); n != 1 {
+		t.Fatalf("repair runs = %d after the answer, want still 1", n)
+	}
+	for _, id := range events[1:] {
+		if !eventCleared(t, id) {
+			t.Fatalf("ask %s stayed open after the person answered a newer card", id)
+		}
+	}
+	if state, _ := rootState(t, events[0]); state != "settled" {
+		t.Fatalf("root = %q, want settled", state)
+	}
+	if got := systemComments(t, fixture); len(got) != 0 {
+		t.Fatalf("system comments = %v, want none", got)
+	}
+}
+
+// TestAskRepairAnsweredCardSupersedes (CHE-12522): only an answered card that
+// carries this very ask, for the same person on the same issue, opened inside
+// the re-ask window before the ask or any time after, clears it without a
+// repair run. An answered card for another question never does, whether it is
+// older, newer or from the same run: the ask still gets its repair run.
+func TestAskRepairAnsweredCardSupersedes(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		otherPerson bool
+		card        string // "ask" carries the ask; "other" is another question; "run" is another question of the same run
+		status      string
+		age         time.Duration // how long before the ask the card opened; 0 keeps the database default (after the ask)
+		runs        int
+	}{
+		{"newer answered card of this ask clears", false, "ask", "answered", 0, 0},
+		{"older answered card of this ask inside the re-ask window clears", false, "ask", "answered", time.Hour, 0},
+		{"answered card of this ask outside the re-ask window does not", false, "ask", "answered", decisionReaskWindow + time.Hour, 1},
+		{"newer answered card of another question does not", false, "other", "answered", 0, 1},
+		{"older answered card of another question does not", false, "other", "answered", time.Hour, 1},
+		{"newer answered card of another question from the same run does not", false, "run", "answered", 0, 1},
+		{"cancelled card of this ask does not", false, "ask", "cancelled", 0, 1},
+		{"another person's card of this ask does not", true, "ask", "answered", 0, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fixture := newIntentFixture(t)
+			eventID := staleAsk(t, fixture, fixture.humanID, nil)
+			person := fixture.humanID
+			if c.otherPerson {
+				person = dbfx.User(t, "Other human", "other-"+uuid.NewString()+"@test.invalid")
+			}
+			created := time.Time{}
+			if c.age > 0 {
+				created = time.Now().Add(-c.age)
+			}
+			if c.card == "other" {
+				askCard(t, fixture, person, c.status, created)
+			} else {
+				askCardOf(t, fixture, person, c.status, created, eventID, c.card == "run")
+			}
+			admitRepairs(t)
+			if n := repairRuns(t, fixture); n != c.runs {
+				t.Fatalf("repair runs = %d, want %d", n, c.runs)
+			}
+			if cleared := eventCleared(t, eventID); cleared != (c.runs == 0) {
+				t.Fatalf("event cleared = %v, want %v", cleared, c.runs == 0)
+			}
+			if got := systemComments(t, fixture); len(got) != 0 {
+				t.Fatalf("system comments = %v, want none", got)
+			}
+		})
+	}
+}
+
+// TestAskRepairOpenCardSettlesAskWithoutRun (CHE-12522): the person already has
+// an open card that carries this very ask, so the unserved ask settles at once:
+// no repair run, no held event for the sweeper to revisit.
+func TestAskRepairOpenCardSettlesAskWithoutRun(t *testing.T) {
+	fixture := newIntentFixture(t)
+	eventID := staleAsk(t, fixture, fixture.humanID, nil)
+	askCardOf(t, fixture, fixture.humanID, "open", time.Time{}, eventID, false)
+	admitRepairs(t)
+	admitRepairs(t)
+	if n := repairRuns(t, fixture); n != 0 {
+		t.Fatalf("repair runs = %d, want 0 while the person's card is open", n)
+	}
+	if !eventCleared(t, eventID) {
+		t.Fatal("the ask stayed open behind the card that carries it")
+	}
+	if got := systemComments(t, fixture); len(got) != 0 {
+		t.Fatalf("system comments = %v, want none", got)
+	}
+}
+
+// TestAskRepairOpenCardOfAnotherQuestionKeepsAsk (CHE-12522): an open card for
+// another question on the same issue and person, even from the same run, does
+// not settle the ask. The ask is held, not cleared, so it is not lost; it gets
+// its run once that card closes without carrying it.
+func TestAskRepairOpenCardOfAnotherQuestionKeepsAsk(t *testing.T) {
+	fixture := newIntentFixture(t)
+	eventID := staleAsk(t, fixture, fixture.humanID, nil)
+	card := askCardOf(t, fixture, fixture.humanID, "open", time.Time{}, eventID, true)
+	admitRepairs(t)
+	if n := repairRuns(t, fixture); n != 0 {
+		t.Fatalf("repair runs = %d, want 0 while the other card is open", n)
+	}
+	if eventCleared(t, eventID) || !eventHeld(t, eventID) {
+		t.Fatal("the other card settled an ask it did not carry")
+	}
+	dbfx.Exec(t, `UPDATE decision_request SET status = 'cancelled' WHERE id = $1`, card)
+	admitRepairs(t)
+	if n := repairRuns(t, fixture); n != 1 {
+		t.Fatalf("repair runs = %d, want 1 once the other card closed", n)
+	}
+}
+
+// repairRunRequest is the repair run's --recovers request for an event, made
+// by the one repair task its root admitted, with a scope key of the caller's.
+func repairRunRequest(t *testing.T, fixture singleCallFixture, eventID, scopeKey string) (*testutil.Response, string) {
+	t.Helper()
+	repairTask := onlyRepairTask(t, fixture.intentFixture)
+	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'running' WHERE id = $1`, repairTask)
+	body := scopedBody(fixture, scopeKey)
+	body["recovers"] = eventID
+	request := fixture.call(body)
+	request.Header.Set("X-Task-ID", repairTask)
+	return testutil.Call(t, testHandler.RequestDecision, request), repairTask
+}
+
+// TestAskRepairDuplicateRefusalSettlesEvent (CHE-12522): the repair run's
+// request is refused because its agent already asked this person the same open
+// question under another scope key. The refusal stays, but the recovered event
+// settles, so the root settles when the run ends and nothing dispatches another
+// run.
+func TestAskRepairDuplicateRefusalSettlesEvent(t *testing.T) {
+	fixture := newSingleCallFixture(t)
+	testutil.Call(t, testHandler.RequestDecision, fixture.call(scopedBody(fixture, "ask-recovery:first"))).Want(http.StatusCreated)
+	eventID := repairEvent(t, fixture.intentFixture, "wakeup", nil, nil)
+	admitRepairs(t)
+
+	response, repairTask := repairRunRequest(t, fixture, eventID, "ask-recovery:second")
+	response.Want(http.StatusConflict)
+	if !eventCleared(t, eventID) {
+		t.Fatal("the duplicate refusal left the recovered event open")
+	}
+
+	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed' WHERE id = $1`, repairTask)
+	settleRepairs(t)
+	admitRepairs(t)
+	if state, reason := rootState(t, eventID); state != "settled" {
+		t.Fatalf("root = %q (%s), want settled", state, reason)
+	}
+	if n := repairRuns(t, fixture.intentFixture); n != 1 {
+		t.Fatalf("repair runs = %d, want 1", n)
+	}
+	if got := systemComments(t, fixture.intentFixture); len(got) != 0 {
+		t.Fatalf("system comments = %v, want none", got)
+	}
+}
+
+// TestAskRepairReplaySettlesEventWithoutNewCard (CHE-12522): the repair run's
+// request repeats the same scope key, so the server replays the existing card:
+// 200 with the original card id, no second card, and the event settles.
+func TestAskRepairReplaySettlesEventWithoutNewCard(t *testing.T) {
+	fixture := newSingleCallFixture(t)
+	var first map[string]any
+	testutil.Call(t, testHandler.RequestDecision, fixture.call(scopedBody(fixture, "ask-recovery:same"))).Want(http.StatusCreated).JSON(&first)
+	eventID := repairEvent(t, fixture.intentFixture, "wakeup", nil, nil)
+	admitRepairs(t)
+
+	var replayed map[string]any
+	response, repairTask := repairRunRequest(t, fixture, eventID, "ask-recovery:same")
+	response.Want(http.StatusOK).JSON(&replayed)
+	if replayed["id"] != first["id"] {
+		t.Fatalf("replayed card = %v, want the original %v", replayed["id"], first["id"])
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM decision_request WHERE issue_id = $1`, fixture.issueID); n != 1 {
+		t.Fatalf("cards = %d, want 1", n)
+	}
+	if !eventCleared(t, eventID) {
+		t.Fatal("the replayed card left the recovered event open")
+	}
+
+	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed' WHERE id = $1`, repairTask)
+	settleRepairs(t)
+	admitRepairs(t)
+	if state, reason := rootState(t, eventID); state != "settled" {
+		t.Fatalf("root = %q (%s), want settled", state, reason)
+	}
+	if n := repairRuns(t, fixture.intentFixture); n != 1 {
+		t.Fatalf("repair runs = %d, want 1", n)
+	}
+}
+
+// TestAskRepairRefusalDoesNotSettleAnotherQuestion (CHE-12522): the run that
+// left the ask already opened a card to the person, but for another question,
+// or one that is cancelled. The repair request is still refused as a repeat
+// (CHE-8752), yet the ask it recovers stays open: the second question is not
+// lost. A card of this very ask, open or answered, does settle it.
+func TestAskRepairRefusalDoesNotSettleAnotherQuestion(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		sameRun bool // the card is another question of the same run
+		status  string
+		settled bool
+	}{
+		{"open card of another question of the run", true, "open", false},
+		{"answered card of another question of the run", true, "answered", false},
+		{"cancelled card of this ask", false, "cancelled", false},
+		{"open card of this ask", false, "open", true},
+		{"answered card of this ask", false, "answered", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fixture := newSingleCallFixture(t)
+			eventID := repairEvent(t, fixture.intentFixture, "wakeup", nil, nil)
+			admitRepairs(t)
+			askCardOf(t, fixture.intentFixture, fixture.humanID, c.status, time.Time{}, eventID, c.sameRun)
+			response, _ := repairRunRequest(t, fixture, eventID, "ask-recovery:repair")
+			response.Want(http.StatusConflict)
+			if got := eventCleared(t, eventID); got != c.settled {
+				t.Fatalf("event cleared = %v, want %v", got, c.settled)
+			}
+		})
+	}
+}
+
+// TestAskRepairOldOpenCardOfThisAskSettles (CHE-12522): the re-ask window bounds
+// only an answered card. An open card that carries the ask settles it however
+// long ago it opened, with no repair run.
+func TestAskRepairOldOpenCardOfThisAskSettles(t *testing.T) {
+	fixture := newIntentFixture(t)
+	eventID := staleAsk(t, fixture, fixture.humanID, nil)
+	askCardOf(t, fixture, fixture.humanID, "open", time.Now().Add(-decisionReaskWindow-time.Hour), eventID, false)
+	admitRepairs(t)
+	if n := repairRuns(t, fixture); n != 0 {
+		t.Fatalf("repair runs = %d, want 0 behind the open card", n)
+	}
+	if !eventCleared(t, eventID) {
+		t.Fatal("an old open card of this ask left it unsettled")
+	}
+}
+
+// TestAskRepairOtherPersonIsNotHeld (CHE-11131): the merge is per person. An
+// ask for a second person on the same issue gets its own repair run while the
+// first person's run is admitted. The second ask comes from another agent: one
+// agent has one pending run per issue, which is a separate gate.
+func TestAskRepairOtherPersonIsNotHeld(t *testing.T) {
+	fixture := newIntentFixture(t)
+	other := dbfx.User(t, "Other human", "other-"+uuid.NewString()+"@test.invalid")
+	dbfx.Insert(t, "member", testutil.Cols{"workspace_id": testWorkspaceID, "user_id": other, "role": "member"})
+	first := staleAsk(t, fixture, fixture.humanID, nil)
+	second := staleAskBy(t, fixture, createHandlerTestAgent(t, "ask-repair-other-"+uuid.NewString()[:8], []byte("[]")), other, nil)
+	admitRepairs(t)
+	for _, id := range []string{first, second} {
+		if state, _ := rootState(t, id); state != "admitted" {
+			t.Fatalf("root %s = %q, want admitted", id, state)
+		}
+	}
+}
+
+// TestAskRepairHeldAsksDoNotStarveOthers (CHE-11131): more held asks than one
+// batch do not stop a later ask for another person from being admitted.
+func TestAskRepairHeldAsksDoNotStarveOthers(t *testing.T) {
+	fixture := newIntentFixture(t)
+	askCard(t, fixture, fixture.humanID, "open", time.Time{})
+	for range askRepairBatch + 1 {
+		staleAsk(t, fixture, fixture.humanID, nil)
+	}
+	other := dbfx.User(t, "Other human", "other-"+uuid.NewString()+"@test.invalid")
+	dbfx.Insert(t, "member", testutil.Cols{"workspace_id": testWorkspaceID, "user_id": other, "role": "member"})
+	late := staleAskBy(t, fixture, createHandlerTestAgent(t, "ask-repair-late-"+uuid.NewString()[:8], []byte("[]")), other, nil)
+	admitRepairs(t)
+	if state, _ := rootState(t, late); state != "admitted" {
+		t.Fatalf("late ask root = %q, want admitted past the held batch", state)
+	}
+	if n := repairRuns(t, fixture); n != 1 {
+		t.Fatalf("repair runs = %d, want 1 (only the other person)", n)
+	}
+}
+
+// TestAskRepairRequestClearsOlderEventsAcrossRuns exercises the real request path.
+func TestAskRepairRequestClearsOlderEventsAcrossRuns(t *testing.T) {
+	setAskGuardMode(t, "block")
+	fixture := newSingleCallFixture(t)
+	other := dbfx.User(t, "Other human", "older-"+uuid.NewString()+"@test.invalid")
+	dbfx.Insert(t, "member", testutil.Cols{"workspace_id": testWorkspaceID, "user_id": other, "role": "member"})
+	var older []string
+	for range 4 {
+		task := dbfx.Task(t, fixture.agentID, testutil.Cols{"issue_id": fixture.issueID, "status": "completed", "runtime_id": handlerTestRuntimeID(t)})
+		older = append(older, taskEvent(t, fixture.issueID, task, fixture.humanID))
+	}
+	legacy := taskEvent(t, fixture.issueID, fixture.taskID, fixture.humanID)
+	dbfx.Exec(t, `UPDATE ask_guard_event SET member_id = NULL, source_text = $2 WHERE id = $1`, legacy, staleAskMention(fixture.humanID))
+	ambiguous := taskEvent(t, fixture.issueID, fixture.taskID, fixture.humanID)
+	dbfx.Exec(t, `UPDATE ask_guard_event SET member_id = NULL, source_text = $2 WHERE id = $1`, ambiguous, staleAskMention(fixture.humanID)+staleAskMention(other))
+	otherPerson := taskEvent(t, fixture.issueID, fixture.taskID, other)
+	otherIssue := taskEvent(t, dbfx.Issue(t, "other issue", nil), fixture.taskID, fixture.humanID)
+	newer := taskEvent(t, fixture.issueID, fixture.taskID, fixture.humanID)
+	dbfx.Exec(t, `UPDATE ask_guard_event SET created_at = clock_timestamp() + interval '1 hour' WHERE id = $1`, newer)
+
+	body := fixture.body()
+	body["recovers"] = older[0]
+	testutil.Call(t, testHandler.RequestDecision, fixture.call(body)).Want(http.StatusCreated)
+	for _, id := range append(older, legacy) {
+		if !eventCleared(t, id) {
+			t.Errorf("older event %s remains open", id)
+		}
+	}
+	for _, id := range []string{otherPerson, otherIssue, newer, ambiguous} {
+		if eventCleared(t, id) {
+			t.Errorf("unrelated or newer event %s was cleared", id)
+		}
 	}
 }

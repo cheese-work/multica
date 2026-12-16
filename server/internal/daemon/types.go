@@ -26,10 +26,12 @@ type AgentEntry struct {
 
 // Runtime represents a registered daemon runtime.
 type Runtime struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Provider string `json:"provider"`
-	Status   string `json:"status"`
+	ID          string          `json:"id"`
+	WorkspaceID string          `json:"workspace_id,omitempty"`
+	Name        string          `json:"name"`
+	Provider    string          `json:"provider"`
+	Status      string          `json:"status"`
+	Metadata    json.RawMessage `json:"metadata,omitempty"`
 	// ProfileID is non-empty when this runtime was registered from a
 	// workspace custom runtime profile (MUL-3284). It links the runtime row
 	// back to the profile so the daemon can resolve the profile's
@@ -40,9 +42,10 @@ type Runtime struct {
 
 // RepoData holds repository information from the workspace.
 type RepoData struct {
-	URL         string `json:"url"`
-	Description string `json:"description,omitempty"`
-	Ref         string `json:"ref,omitempty"`
+	URL         string   `json:"url"`
+	Description string   `json:"description,omitempty"`
+	Ref         string   `json:"ref,omitempty"`
+	SparsePaths []string `json:"sparse_paths,omitempty"`
 }
 
 // ProjectResourceData mirrors handler.ProjectResourceData — a single project
@@ -111,6 +114,9 @@ type Task struct {
 	IntakeRun    bool   `json:"intake_run,omitempty"`
 	PinnedBranch string `json:"pinned_branch,omitempty"`
 	PinnedRepo   string `json:"pinned_repo,omitempty"`
+	// ContinuePR marks PinnedBranch/PinnedRepo as the issue's open PR that this
+	// run continues (CHE-12232), not an intake pin.
+	ContinuePR bool `json:"continue_pr,omitempty"`
 	// RemoteMCPDaemonToken stays inside the daemon and authenticates the local
 	// broker's credential-resolution calls. It must never enter agent env/config.
 	RemoteMCPDaemonToken string `json:"remote_mcp_daemon_token,omitempty"`
@@ -146,7 +152,7 @@ type Task struct {
 	ProjectResources              []ProjectResourceData  `json:"project_resources,omitempty"`                // project-scoped resources to expose to the agent
 	IsLeaderTask                  bool                   `json:"is_leader_task,omitempty"`                   // true when executing in the squad-leader coordinator role
 	LeaderRoleResolved            bool                   `json:"leader_role_resolved,omitempty"`             // server capability: IsLeaderTask/SquadID authoritatively answer "is this a leader run". Absent on servers predating it — those before #4951 never sent is_leader_task at all, later ones send it without this guarantee — so taskIsSquadLeader falls back to the briefing marker for both (MUL-5811)
-	DocsEnabled                   bool                   `json:"docs_enabled,omitempty"`                     // the server's docs_v1 flag. Absent on servers predating it, which reads as false: the brief leaves out the `multica doc` and mention://doc lines
+	DocsEnabled                   bool                   `json:"docs_enabled,omitempty"`                     // whether the server serves Docs; current servers always send true. Absent on servers predating it, or false where an older server's docs_v1 flag was off: the brief leaves out the `multica doc` and mention://doc lines
 	PriorSessionID                string                 `json:"prior_session_id,omitempty"`                 // Claude session ID from a previous task on this issue
 	PriorWorkDir                  string                 `json:"prior_work_dir,omitempty"`                   // work_dir from a previous task on this issue
 	PriorSessionResumeUnavailable bool                   `json:"prior_session_resume_unavailable,omitempty"` // MUL-5305: server signals a more recent Codex session was withheld (rollout missing) and PriorSessionID (if any) is an older fallback; the run must disclose the continuity gap even if that older session resumes cleanly. Absent/false on old servers.
@@ -155,6 +161,8 @@ type Task struct {
 	CoalescedCommentIDs           []string               `json:"coalesced_comment_ids,omitempty"`            // MUL-4195: earlier comments folded into this run while it was still queued; the agent must address these in addition to the (newest) triggering comment. Empty for old servers / non-merged runs
 	CoalescedComments             []CoalescedCommentData `json:"coalesced_comments,omitempty"`               // MUL-4195: full detail of the folded comments (thread_id/author/created_at/content) so the prompt can address each without assuming a shared thread. Empty for old servers / non-merged runs
 	TriggerThreadID               string                 `json:"trigger_thread_id,omitempty"`                // root comment ID for the triggering thread; falls back to trigger_comment_id on old servers
+	TriggerReplyOverride          bool                   `json:"trigger_reply_override,omitempty"`           // when true, route replies to TriggerReplyParentID (or top-level when empty) instead of nesting under TriggerCommentID
+	TriggerReplyParentID          string                 `json:"trigger_reply_parent_id,omitempty"`          // explicit --parent target when TriggerReplyOverride is true; empty means top-level comment
 	TriggerCommentContent         string                 `json:"trigger_comment_content,omitempty"`          // content of the triggering comment
 	TriggerThreadContext          string                 `json:"trigger_thread_context,omitempty"`           // CHE-2070: bounded plain-text transcript (root + last replies) of the triggering thread, excluding the trigger itself; empty on old servers
 	TriggerAuthorType             string                 `json:"trigger_author_type,omitempty"`              // "agent" or "member" — author kind for the triggering comment
@@ -256,6 +264,15 @@ type Task struct {
 	InitiatorEmail string `json:"initiator_email,omitempty"`
 	// CancelAckProof is echoed in the cancel-ack to prove this daemon ran the task.
 	CancelAckProof string `json:"cancel_ack_proof,omitempty"`
+	// Agent Git identity fields (MUL-10855). Omitted by older servers.
+	RuntimeOwnerID       string `json:"runtime_owner_id,omitempty"`
+	AccountableUserID    string `json:"accountable_user_id,omitempty"`
+	InitiatorGitHubLogin string `json:"initiator_github_login,omitempty"`
+	InitiatorGitName     string `json:"initiator_git_name,omitempty"`
+	InitiatorGitEmail    string `json:"initiator_git_email,omitempty"`
+	AgentGitIdentityMode string `json:"agent_git_identity_mode,omitempty"`
+	GitHubBotName        string `json:"github_bot_name,omitempty"`
+	GitHubBotEmail       string `json:"github_bot_email,omitempty"`
 	// AuthToken is the task-scoped credential the server mints at claim time.
 	// The daemon injects it into the spawned agent as MULTICA_TOKEN so the
 	// agent never sees the daemon's own (often workspace-owner) credential.
@@ -275,19 +292,31 @@ type ChatAttachmentMeta struct {
 	ContentType string `json:"content_type,omitempty"`
 }
 
+// TaskSupplementAttachment is one attachment on a steered comment or chat
+// message. The mirror struct on the server side lives in
+// internal/handler/task_supplement.go with the same JSON field names.
+type TaskSupplementAttachment struct {
+	ID          string `json:"id"`
+	Filename    string `json:"filename"`
+	ContentType string `json:"content_type,omitempty"`
+	SizeBytes   int64  `json:"size_bytes,omitempty"`
+}
+
 // CoalescedCommentData mirrors the server-side struct (handler.CoalescedCommentData):
 // the full detail of a comment folded into this run while it was still queued
 // (MUL-4195). The prompt embeds each one directly so the agent addresses every
 // folded comment without assuming they all live in the triggering thread.
 type CoalescedCommentData struct {
-	ID         string `json:"id"`
-	ThreadID   string `json:"thread_id,omitempty"`
-	AuthorType string `json:"author_type,omitempty"`
-	AuthorName string `json:"author_name,omitempty"`
-	Content    string `json:"content"`
-	CreatedAt  string `json:"created_at,omitempty"`
-	EditedAt   string `json:"edited_at,omitempty"` // MUL-8218: set when this comment was edited after the resumed session's run started; empty on old servers / unedited comments
-	Revision   int64  `json:"revision,omitempty"`  // MUL-8218: current revision, sent alongside EditedAt
+	ID                  string `json:"id"`
+	ThreadID            string `json:"thread_id,omitempty"`
+	AuthorType          string `json:"author_type,omitempty"`
+	AuthorName          string `json:"author_name,omitempty"`
+	Content             string `json:"content"`
+	CreatedAt           string `json:"created_at,omitempty"`
+	EditedAt            string `json:"edited_at,omitempty"` // MUL-8218: set when this comment was edited after the resumed session's run started; empty on old servers / unedited comments
+	Revision            int64  `json:"revision,omitempty"`  // MUL-8218: current revision, sent alongside EditedAt
+	ReplyParentOverride bool   `json:"reply_parent_override,omitempty"`
+	ReplyParentID       string `json:"reply_parent_id,omitempty"`
 }
 
 // ParentIssueData mirrors handler.ClaimParentIssue. Identifier is empty when
@@ -388,6 +417,41 @@ type TaskUsageEntry struct {
 	// server then leaves the column NULL and the client estimates from the
 	// pricing table instead. See agent.TokenUsage.CostUSDTicks.
 	CostUSDTicks int64 `json:"cost_usd_ticks,omitempty"`
+	// ContextTier is an explicit request-level context tier ("standard" or
+	// "over_200k") when the provider reports per-request prompt sizes.
+	ContextTier string `json:"context_tier,omitempty"`
+}
+
+func cloneTaskUsageEntries(entries []TaskUsageEntry) []TaskUsageEntry {
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make([]TaskUsageEntry, len(entries))
+	for i, e := range entries {
+		if e.CacheWrite1hTokens != nil {
+			v := *e.CacheWrite1hTokens
+			e.CacheWrite1hTokens = &v
+		}
+		out[i] = e
+	}
+	return out
+}
+
+func (e TaskUsageEntry) equal(other TaskUsageEntry) bool {
+	if e.Provider != other.Provider ||
+		e.Model != other.Model ||
+		e.InputTokens != other.InputTokens ||
+		e.OutputTokens != other.OutputTokens ||
+		e.CacheReadTokens != other.CacheReadTokens ||
+		e.CacheWriteTokens != other.CacheWriteTokens ||
+		e.CostUSDTicks != other.CostUSDTicks ||
+		e.ContextTier != other.ContextTier {
+		return false
+	}
+	if (e.CacheWrite1hTokens == nil) != (other.CacheWrite1hTokens == nil) {
+		return false
+	}
+	return e.CacheWrite1hTokens == nil || *e.CacheWrite1hTokens == *other.CacheWrite1hTokens
 }
 
 // TaskScript is the script a script-mode autopilot task asks the daemon to run.
@@ -427,6 +491,7 @@ type TaskResult struct {
 	// precisely when the abandoned id would otherwise stay selectable.
 	RetiredSessionID string           `json:"-"`
 	Usage            []TaskUsageEntry `json:"usage,omitempty"` // per-model token usage
+	undeliveredUsage []TaskUsageEntry `json:"-"`               // final usage retained for durable terminal replay when initial POST failed
 	// ContextTokens / ContextWindow: prompt size of the run's last model call
 	// and the model's context window, 0 when the backend cannot say. Forwarded
 	// on the /complete callback only.

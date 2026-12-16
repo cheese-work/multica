@@ -36,18 +36,22 @@ def plan_deletions(
             continue
         family = cache["key"]
         managed = family.startswith(
-            ("turbo-", "go-build-race-", "release-go-", "golangci-lint.cache-", "go-job-")
+            ("turbo-", "go-build-race-", "release-go-", "golangci-lint.cache-", "go-job-", "index-")
         )
         if managed:
-            family = family.split("-refs/", 1)[0]
-            family = re.sub(r"-(?:[a-f0-9]{40}|[a-f0-9]{64})$", "", family)
+            if family.startswith("index-"):
+                family = re.sub(r"#\d+$", "", family)
+            else:
+                family = family.split("-refs/", 1)[0]
+                family = re.sub(r"-(?:[a-f0-9]{40}|[a-f0-9]{64})$", "", family)
         group = (cache["ref"], family, None if managed else cache.get("version"))
         if group in newest:
             deleted.append(cache["id"])
         else:
             newest[group] = cache
     # BuildKit layer blobs and indexes are rebuilt by the next web build, so a main entry is
-    # never protected: LRU deletes the oldest first (CHE-9063).
+    # never protected: LRU deletes the oldest blobs first, keeping default-branch index
+    # manifests until last so surviving blobs remain reachable (CHE-9063, CHE-11959).
     protected = {
         cache["id"]
         for cache in newest.values()
@@ -60,7 +64,14 @@ def plan_deletions(
         )
     remaining = list(newest.values())
     size = sum(cache["size_in_bytes"] for cache in remaining)
-    for cache in sorted(remaining, key=lambda entry: (entry["last_accessed_at"], entry["id"])):
+    for cache in sorted(
+        remaining,
+        key=lambda entry: (
+            entry["ref"] == default_ref and entry["key"].startswith("index-"),
+            entry["last_accessed_at"],
+            entry["id"],
+        ),
+    ):
         if size <= max(target, required):
             break
         if cache["id"] not in protected:

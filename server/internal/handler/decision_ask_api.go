@@ -54,11 +54,18 @@ func (handler *Handler) AskDecision(writer http.ResponseWriter, request *http.Re
 		writeError(writer, http.StatusInternalServerError, "failed to load task issue")
 		return
 	}
-	// The requester decides; an issue an agent created for itself has no person
-	// to pick, and guessing a recipient is worse than refusing.
+	// The requester decides; an issue an agent created for itself goes to its
+	// requester, else the workspace owner.
 	human := issue.RequestedByID
 	if !human.Valid && issue.CreatorType == "member" {
 		human = issue.CreatorID
+	}
+	if !human.Valid {
+		var err error
+		if human, err = defaultAskRecipient(request.Context(), handler.Queries, issue); err != nil {
+			writeError(writer, http.StatusInternalServerError, "failed to resolve decision ask recipient")
+			return
+		}
 	}
 	if !human.Valid {
 		writeError(writer, http.StatusConflict, "decision ask found no person to ask on this issue; use decision request with --for")

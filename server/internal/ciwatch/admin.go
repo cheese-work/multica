@@ -515,7 +515,7 @@ func ListEvents(ctx context.Context, q rowsQuerier, ws, owner, name string, limi
 	return out, enrichEvents(ctx, q, ws, owner, name, out, attempts)
 }
 
-// enrichEvents adds what the watcher classified (system-1 observation) and did
+// enrichEvents adds what the watcher classified and did
 // (latest ledger action) to each failure event. Two bounded lookups, keyed by
 // the page's run ids; events without a match keep empty fields.
 func enrichEvents(ctx context.Context, q rowsQuerier, ws, owner, name string, evs []WatchEvent, attempts []int32) error {
@@ -525,7 +525,7 @@ func enrichEvents(ctx context.Context, q rowsQuerier, ws, owner, name string, ev
 		if e.Kind != "ci_failure" {
 			continue
 		}
-		subjects = append(subjects, subjectID(Run{RepoOwner: owner, RepoName: name, RunID: e.RunID, RunAttempt: attempts[i]}))
+		subjects = append(subjects, subjectID(Run{WorkspaceID: ws, RepoOwner: owner, RepoName: name, RunID: e.RunID, RunAttempt: attempts[i]}))
 		runs = append(runs, e.RunID)
 	}
 	if len(runs) == 0 {
@@ -534,7 +534,7 @@ func enrichEvents(ctx context.Context, q rowsQuerier, ws, owner, name string, ev
 	type obs struct{ class, protocol, outcome, route string }
 	bySubject := map[pgtype.UUID]obs{}
 	orows, err := q.Query(ctx, `SELECT DISTINCT ON (subject_id) subject_id, class, COALESCE(choice_key,''), COALESCE(outcome_label,''), COALESCE(inputs->>'route','')
-		FROM system1_observation WHERE workspace_id=$1::uuid AND kind='ci_event' AND subject_id = ANY($2::uuid[])
+		FROM ci_event WHERE workspace_id=$1::uuid AND subject_id = ANY($2::uuid[])
 		ORDER BY subject_id, created_at DESC`, ws, subjects)
 	if err != nil {
 		return err
@@ -578,7 +578,7 @@ func enrichEvents(ctx context.Context, q rowsQuerier, ws, owner, name string, ev
 		if e.Kind != "ci_failure" {
 			continue
 		}
-		o := bySubject[subjectID(Run{RepoOwner: owner, RepoName: name, RunID: e.RunID, RunAttempt: attempts[i]})]
+		o := bySubject[subjectID(Run{WorkspaceID: ws, RepoOwner: owner, RepoName: name, RunID: e.RunID, RunAttempt: attempts[i]})]
 		e.Class, e.Protocol, e.Outcome = o.class, o.protocol, o.outcome
 		a, acted := byRun[e.RunID]
 		if !acted && o.protocol != "" && o.protocol != "P0" {

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -47,10 +48,33 @@ type ProviderFailureProbe interface {
 	Probe(context.Context) (ProviderFailureProbeEvidence, error)
 }
 
+// ProviderRecoveryProbe is evidence about one provider, not about the gateway
+// in front of it. A gateway can answer 2xx or 401 for /v1/models while its
+// upstream is down, so only a probe that exercises the provider itself may
+// replace the canary task (CHE-12421). SupportsProvider says whether the probe
+// can judge that provider; ProbeProvider's evidence is healthy only on 2xx.
+type ProviderRecoveryProbe interface {
+	SupportsProvider(provider string) bool
+	ProbeProvider(ctx context.Context, provider string) (ProviderFailureProbeEvidence, error)
+}
+
+// providerScopedProbe returns the probe as a ProviderRecoveryProbe when it can
+// judge provider, else nil (the caller keeps the single-task canary).
+func providerScopedProbe(p ProviderFailureProbe, provider string) ProviderRecoveryProbe {
+	sp, ok := p.(ProviderRecoveryProbe)
+	if !ok || sp == nil || !sp.SupportsProvider(provider) {
+		return nil
+	}
+	return sp
+}
+
 type HTTPProviderFailureProbe struct {
-	url    string
-	client *http.Client
-	token  string
+	url         string
+	messagesURL string
+	client      *http.Client
+	token       string
+	model       string // inference probe model for the anthropic provider; empty = none
+	inferToken  string // bearer token for the inference probe only; Probe stays unauthenticated
 }
 
 var errProviderRecoveryProbeNotConfigured = errors.New("provider recovery probe is not configured")
@@ -71,6 +95,8 @@ func NewHTTPProviderFailureProbe(baseURL string) (*HTTPProviderFailureProbe, err
 	if basePath == "" {
 		basePath = "/v1"
 	}
+	messages := *parsed
+	messages.Path, messages.RawPath = path.Join(basePath, "messages"), ""
 	parsed.Path = path.Join(basePath, "models")
 	parsed.RawPath = ""
 	client := &http.Client{
@@ -79,7 +105,7 @@ func NewHTTPProviderFailureProbe(baseURL string) (*HTTPProviderFailureProbe, err
 			return http.ErrUseLastResponse
 		},
 	}
-	return &HTTPProviderFailureProbe{url: parsed.String(), client: client}, nil
+	return &HTTPProviderFailureProbe{url: parsed.String(), messagesURL: messages.String(), client: client}, nil
 }
 
 func (p *HTTPProviderFailureProbe) Probe(ctx context.Context) (ProviderFailureProbeEvidence, error) {
@@ -98,6 +124,57 @@ func (p *HTTPProviderFailureProbe) Probe(ctx context.Context) (ProviderFailurePr
 		}
 		request.Header.Set("Authorization", "Bearer "+p.token)
 	}
+	response, err := p.client.Do(request)
+	if err != nil {
+		return ProviderFailureProbeEvidence{}, fmt.Errorf("request provider recovery probe: %w", err)
+	}
+	defer response.Body.Close()
+	_, _ = io.CopyN(io.Discard, response.Body, 1024)
+	return ProviderFailureProbeEvidence{CheckedAt: time.Now().UTC(), StatusCode: response.StatusCode}, nil
+}
+
+// WithRecoveryInference returns a copy that can judge the anthropic provider by
+// one 1-token POST /v1/messages for model, authenticated with token. The token
+// is used for that request only: Probe (GET /v1/models) stays unauthenticated,
+// because the failure guard reads its 401 as "gateway up".
+func (p *HTTPProviderFailureProbe) WithRecoveryInference(model, token string) *HTTPProviderFailureProbe {
+	cp := *p
+	cp.model, cp.inferToken = strings.TrimSpace(model), strings.TrimSpace(token)
+	return &cp
+}
+
+// SupportsProvider: only anthropic, and only with an authenticated probe and a
+// configured model. Everything else keeps the canary.
+func (p *HTTPProviderFailureProbe) SupportsProvider(provider string) bool {
+	return p != nil && provider == "anthropic" && p.model != "" && p.inferToken != "" && p.messagesURL != ""
+}
+
+// ProbeProvider sends one authenticated 1-token inference request through the
+// gateway. A 2xx means the upstream answered; 401, 403, 429 and 5xx do not.
+func (p *HTTPProviderFailureProbe) ProbeProvider(ctx context.Context, provider string) (ProviderFailureProbeEvidence, error) {
+	if !p.SupportsProvider(provider) {
+		return ProviderFailureProbeEvidence{}, errProviderRecoveryProbeNotConfigured
+	}
+	ctx, cancel := context.WithTimeout(ctx, providerFailureRecoveryTimeout)
+	defer cancel()
+	body, err := json.Marshal(map[string]any{
+		"model":      p.model,
+		"max_tokens": 1,
+		"messages":   []map[string]string{{"role": "user", "content": "ping"}},
+	})
+	if err != nil {
+		return ProviderFailureProbeEvidence{}, fmt.Errorf("encode provider recovery probe: %w", err)
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, p.messagesURL, bytes.NewReader(body))
+	if err != nil {
+		return ProviderFailureProbeEvidence{}, fmt.Errorf("create provider recovery probe: %w", err)
+	}
+	if !tokenSafeURL(request.URL) {
+		return ProviderFailureProbeEvidence{}, errBearerOverPlainHTTP
+	}
+	request.Header.Set("Authorization", "Bearer "+p.inferToken)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("anthropic-version", "2023-06-01")
 	response, err := p.client.Do(request)
 	if err != nil {
 		return ProviderFailureProbeEvidence{}, fmt.Errorf("request provider recovery probe: %w", err)
@@ -262,7 +339,7 @@ func providerSuccessAfter(ctx context.Context, q *db.Queries, failedTaskID pgtyp
 	if err != nil {
 		return time.Time{}, false, fmt.Errorf("load failed provider task agent: %w", err)
 	}
-	provider, ok := ResolveModelProvider(agent.Model.String)
+	provider, ok := ResolveBreakerProvider(agent.Model.String)
 	if !ok {
 		return time.Time{}, false, nil
 	}

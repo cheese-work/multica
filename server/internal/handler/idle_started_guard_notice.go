@@ -159,7 +159,7 @@ func (handler *Handler) admitIdleGuardNotice(ctx context.Context, settings idleG
 }
 
 func idleGuardLeaderNote(issue db.Issue, receipt idleGuardReceipt) string {
-	return fmt.Sprintf("Idle started-issue guard: issue %s was idle in %s since %s with no run, wakeup or sub-issue left to continue it, so it moved to %s (%s). Decide whether to continue it, re-route it, or open a decision request if a person must choose. This alert grants no new decision, merge or deploy authority.",
+	return fmt.Sprintf("Idle started-issue guard: issue %s was idle in %s since %s with no run or wakeup left to continue it (any open sub-issue has no active run, wakeup, pending PR check or open decision under 72 hours old), so it moved to %s (%s). Decide whether to continue it, re-route it, or open a decision request if a person must choose. This alert grants no new decision, merge or deploy authority.",
 		uuidToString(issue.ID), receipt.From, idleGuardWhen(receipt.IdleSince), receipt.To, receipt.Kind)
 }
 
@@ -184,6 +184,16 @@ func (handler *Handler) admitIdleGuardLeaderTask(ctx context.Context, q *db.Quer
 	}
 	if leader.ArchivedAt.Valid {
 		return db.AgentTaskQueue{}, errors.New("idle guard: squad leader is archived")
+	}
+	if leader.SchedulingPausedAt.Valid {
+		assignee, assigneeErr := guardAssigneeAgent(ctx, q, issue)
+		if assigneeErr != nil {
+			return db.AgentTaskQueue{}, fmt.Errorf("idle guard: squad leader is paused and issue assignee fallback is unavailable: %w", assigneeErr)
+		}
+		if assignee.ID == leader.ID || assignee.SchedulingPausedAt.Valid {
+			return db.AgentTaskQueue{}, errors.New("idle guard: squad leader is paused and issue assignee fallback is not active")
+		}
+		return handler.TaskService.EnqueueGuardLeaderTaskInTx(ctx, q, issue, assignee.ID, pgtype.UUID{}, note, "idle started guard", "Idle started issue moved")
 	}
 	return handler.TaskService.EnqueueGuardLeaderTaskInTx(ctx, q, issue, leader.ID, squad.ID, note, "idle started guard", "Idle started issue moved")
 }
@@ -226,7 +236,7 @@ func (handler *Handler) settleIdleGuardEpisodes(ctx context.Context) error {
 	var failures error
 	for _, workspace := range workspaces {
 		var settings idleGuardSettings
-		if err := json.Unmarshal(workspace.Settings, &settings); err != nil || settings.Guard.Mode != "act" {
+		if err := json.Unmarshal(workspace.Settings, &settings); err != nil || settings.effectiveMode(workspace.Settings) != "act" {
 			continue
 		}
 		episodes, err := handler.Queries.ListIdleStartedGuardEpisodes(ctx, workspace.ID)

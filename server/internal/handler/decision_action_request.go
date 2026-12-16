@@ -172,6 +172,31 @@ func snapshotDecisionAction(ctx context.Context, queries *db.Queries, workspaceI
 		return agent, err
 	}
 	switch draft.Type {
+	case "agent.create":
+		var params struct {
+			RuntimeID string   `json:"runtime_id"`
+			SkillIDs  []string `json:"skill_ids"`
+		}
+		if err := json.Unmarshal(draft.Params, &params); err != nil {
+			return nil, err
+		}
+		runtimeID, err := parseUUIDStrict(params.RuntimeID)
+		if err != nil {
+			return nil, decisionIntentRefusal{http.StatusForbidden, "runtime_unavailable: the requested runtime is not in this workspace"}
+		}
+		if _, err := queries.GetAgentRuntimeForWorkspace(ctx, db.GetAgentRuntimeForWorkspaceParams{ID: runtimeID, WorkspaceID: workspaceID}); err != nil {
+			return nil, decisionIntentRefusal{http.StatusForbidden, "runtime_unavailable: the requested runtime is not in this workspace"}
+		}
+		for _, rawID := range params.SkillIDs {
+			id, err := parseUUIDStrict(rawID)
+			if err != nil {
+				return nil, decisionIntentRefusal{http.StatusForbidden, "target_skill_mismatch: a proposed skill is not in this workspace"}
+			}
+			if _, err := queries.GetSkillInWorkspace(ctx, db.GetSkillInWorkspaceParams{ID: id, WorkspaceID: workspaceID}); err != nil {
+				return nil, decisionIntentRefusal{http.StatusForbidden, "target_skill_mismatch: a proposed skill is not in this workspace"}
+			}
+		}
+		return map[string]any{"runtime_id": params.RuntimeID}, nil
 	case "agent.env.patch":
 		var params struct {
 			AgentID string `json:"agent_id"`
@@ -389,6 +414,34 @@ func actionPreconditions(ctx context.Context, queries *db.Queries, issue db.Issu
 		}
 		return map[string]any{"workspace_id": uuidToString(workspace.ID)}, nil
 	case decisionaction.TargetNone:
+		if draft.Type == "agent.create" {
+			preconditions, err := snapshotDecisionAction(ctx, queries, issue.WorkspaceID, draft)
+			if err != nil {
+				return nil, err
+			}
+			var params decisionaction.AgentCreateParams
+			if err := json.Unmarshal(draft.Params, &params); err != nil {
+				return nil, err
+			}
+			fields, err := agentCreatePreviewFields(ctx, queries, issue.WorkspaceID, params)
+			if err != nil {
+				return nil, err
+			}
+			preview, err := newActionPreview(fields)
+			if err != nil {
+				return nil, err
+			}
+			rawPreview, err := json.Marshal(preview.Fields)
+			if err != nil {
+				return nil, err
+			}
+			canonical, err := decisionaction.Canonical(rawPreview)
+			if err != nil {
+				return nil, err
+			}
+			preconditions["preview"], preconditions["preview_sha256"] = json.RawMessage(canonical), preview.SHA256
+			return preconditions, nil
+		}
 		return map[string]any{}, nil
 	}
 	return snapshotDecisionAction(ctx, queries, issue.WorkspaceID, draft)

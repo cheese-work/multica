@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/multica-ai/multica/server/internal/testutil"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 // ensureParkCatalog lists need_decision and a Readiness property with a
@@ -71,8 +73,8 @@ func TestDecisionRequestParksTheIssue(test *testing.T) {
 	if result.ParkedActivity == nil {
 		test.Fatal("result does not report the park")
 	}
-	if status, readiness, from := fixture.state(test); status != "need_decision" || readiness != "gate" || from != "in_progress" {
-		test.Fatalf("status=%q readiness=%q parked_from=%q, want need_decision/gate/in_progress", status, readiness, from)
+	if status, readiness, from := fixture.state(test); status != "need_decision" || readiness != "ready" || from != "in_progress" {
+		test.Fatalf("status=%q readiness=%q parked_from=%q, want need_decision/ready/in_progress", status, readiness, from)
 	}
 	wantDecisionStatusRows(test, fixture.issueID, 1)
 }
@@ -139,8 +141,8 @@ func TestDecisionAnswerRestoresTheParkedIssue(test *testing.T) {
 		dbfx.QueryRow(test, `SELECT status, COALESCE(properties ->> $1, '') FROM issue WHERE id = $2`, readinessID, fixture.issueID).Scan(&status, &readiness)
 	}
 	read()
-	if status != "need_decision" || readiness != "gate" {
-		test.Fatalf("after the ask: status=%q readiness=%q, want need_decision/gate", status, readiness)
+	if status != "need_decision" || readiness != "" {
+		test.Fatalf("after the ask: status=%q readiness=%q, want need_decision and untouched Readiness", status, readiness)
 	}
 	if _, err := fixture.answerOnCard(decisionCardAnswerInput{Option: "Option A"}); err != nil {
 		test.Fatal(err)
@@ -400,5 +402,60 @@ func TestAgentStatusWriteAfterTheSystemUnparkIsNotLost(test *testing.T) {
 	agentUpdateIssue(test, fixture.issueID, fixture.agentID, fixture.taskID, map[string]any{"status": "in_review"}).Want(http.StatusOK)
 	if status := fixture.status(test); status != "in_review" {
 		test.Fatalf("after the agent's write: status = %q, want in_review", status)
+	}
+}
+
+func TestDecisionCancellationDrainsLegacyReadinessParkRow(test *testing.T) {
+	fixture := newParkFixture(test)
+	if _, err := testHandler.createDecisionRequest(fixture.request(), fixture.issue, fixture.input()); err != nil {
+		test.Fatal(err)
+	}
+	dbfx.Exec(test, `UPDATE issue SET properties = jsonb_build_object($1::text, 'gate') WHERE id = $2`, fixture.readinessID, fixture.issueID)
+	dbfx.Exec(test, `UPDATE issue_decision_park SET readiness_id = $1, prior_readiness = '"ready"'::jsonb, set_value = '"gate"'::jsonb WHERE issue_id = $2`, fixture.readinessID, fixture.issueID)
+	dbfx.Exec(test, `UPDATE decision_request SET status = 'cancelled', cancel_reason = 'lane_archived' WHERE issue_id = $1`, fixture.issueID)
+	parked, _ := testHandler.Queries.GetIssue(context.Background(), parseUUID(fixture.issueID))
+	if err := testHandler.checkDecisionWait(context.Background(), parked); err != nil {
+		test.Fatal(err)
+	}
+	if status, readiness, from := fixture.state(test); status != "in_progress" || readiness != "ready" || from != "" {
+		test.Fatalf("status=%q readiness=%q parked_from=%q, want in_progress/ready and no record", status, readiness, from)
+	}
+}
+
+// CHE-12589: an issue that sits in need_decision with no park row (an agent or
+// guard moved it there) leaves the wait when its only card is answered and the
+// answer is delivered, instead of waiting for nobody.
+func TestDecisionAnswerLeavesNeedDecisionWithoutAParkRow(test *testing.T) {
+	resetDecisionLease(test)
+	ensureParkCatalog(test)
+	fixture := newCardFixture(test)
+	dbfx.Exec(test, `DELETE FROM issue_decision_park WHERE issue_id = $1`, fixture.issueID)
+	dbfx.Exec(test, `UPDATE issue SET status = 'need_decision' WHERE id = $1`, fixture.issueID)
+	result, err := fixture.answerOnCard(decisionCardAnswerInput{Option: "Option A"})
+	if err != nil {
+		test.Fatal(err)
+	}
+	dbfx.Exec(test, `UPDATE agent_task_queue SET status = 'completed' WHERE id IN ($1, $2)`, fixture.taskID, fixture.chatTaskID)
+	_, runner := newDecisionRunnerFixture(test)
+	decisionPass(test, runner)
+	// The handler wakes with the recorded answer: a delivered answer, and a
+	// queued run triggered by the comment that quotes the chosen option.
+	stored, err := testHandler.Queries.GetDecisionAnswer(context.Background(), db.GetDecisionAnswerParams{WorkspaceID: fixture.issue.WorkspaceID, ID: result.Answer.ID})
+	if err != nil {
+		test.Fatal(err)
+	}
+	if !stored.WokenAt.Valid || stored.WakeOutcome.String != "run_enqueued" {
+		test.Fatalf("answer wake=%v outcome=%q, want a delivered run", stored.WokenAt.Valid, stored.WakeOutcome.String)
+	}
+	if !strings.Contains(result.Comment.Content, "Option A") {
+		test.Fatalf("wake comment %q lacks the recorded answer", result.Comment.Content)
+	}
+	if count := dbfx.Count(test, `SELECT count(*) FROM agent_task_queue WHERE issue_id = $1 AND agent_id = $2 AND status = 'queued' AND (trigger_comment_id = $3 OR $3 = ANY(coalesced_comment_ids))`, fixture.issueID, fixture.agentID, result.Comment.ID); count != 1 {
+		test.Fatalf("handler wake runs = %d, want 1", count)
+	}
+	var status string
+	dbfx.QueryRow(test, `SELECT status FROM issue WHERE id = $1`, fixture.issueID).Scan(&status)
+	if status != "in_progress" {
+		test.Fatalf("after the answer: status = %q, want in_progress", status)
 	}
 }

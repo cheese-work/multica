@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/multica-ai/multica/server/internal/system1"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -106,9 +105,9 @@ func TestObserveSkipsDroppedAndLabelOnly(t *testing.T) {
 func TestJevShadowOnlyWhenEnabledAndNeverActs(t *testing.T) {
 	ev := &FailureEvent{Conclusion: "failure", Evidence: EvidenceFull, FailedJobCount: 1, Jobs: []JobEvidence{{Name: "t", Excerpt: "--- FAIL: TestX"}}}
 	calls := 0
-	jev := func(context.Context, map[string]any) (system1.Prediction, error) {
+	jev := func(context.Context, map[string]any) (Prediction, error) {
 		calls++
-		return system1.Prediction{Key: "P3", Confidence: 0.7, Precedents: 12}, nil
+		return Prediction{Key: "P3", Confidence: 0.7, Precedents: 12}, nil
 	}
 	w := &fakeObs{}
 	// Disabled: the predictor is not called, no prediction columns.
@@ -126,8 +125,8 @@ func TestJevShadowOnlyWhenEnabledAndNeverActs(t *testing.T) {
 	}
 	// A failing Jev never fails or changes the rule row.
 	w = &fakeObs{}
-	bad := func(context.Context, map[string]any) (system1.Prediction, error) {
-		return system1.Prediction{}, errors.New("down")
+	bad := func(context.Context, map[string]any) (Prediction, error) {
+		return Prediction{}, errors.New("down")
 	}
 	if err := (Observer{W: w, Jev: bad, JevEnabled: true}).Observe(context.Background(), obsRun(), Result{Kind: KindEvidence, Event: ev}, History{}); err != nil || len(w.got) != 1 || w.got[0].PredictedKey.Valid {
 		t.Errorf("jev error: err=%v rows=%d", err, len(w.got))

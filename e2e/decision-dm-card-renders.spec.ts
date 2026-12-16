@@ -2,6 +2,7 @@ import "./env";
 
 import { devices, expect, test } from "@playwright/test";
 import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createTestApi } from "./helpers";
@@ -78,6 +79,7 @@ const TYPES: Record<string, Propose> = {
   "project.status.set": async (_seed, api) => ({ project_id: (await api.createProject("CHE-9125 card")).id, status: "paused" }),
   "agent.env.patch": async (seed) => ({ agent_id: seed.agentId, set: { CARD_RENDER_CHECK: "1" } }),
   "agent.copy": async (seed) => ({ source_agent_id: seed.agentId, name: "Card copy", runtime_id: await runtimeOf(seed), description: "" }),
+  "agent.create": async (seed) => ({ name: "Card create", runtime_id: await runtimeOf(seed), instructions: "create preview", model: "", skill_ids: [] }),
   "issue.run_guard.allow": async (seed) => {
     const refusalId = randomUUID();
     await withDb((db) =>
@@ -89,17 +91,24 @@ const TYPES: Record<string, Propose> = {
   "agent.pause": async (seed) => ({ agent_id: seed.agentId }),
   "agent.resume": async (seed) => ({ agent_id: seed.agentId }),
   "doop.deploy_lift": async () => ({ marker_value: "train-card-check", repo: "cheese-work/doop" }),
+  "github.repo.create": async (seed) => ({ workspace_id: seed.workspaceId, org: "cheese-work", name: "multica", visibility: "private" }),
 };
 
 let api: TestApiClient;
 let seed: DmBudgetSeed;
 
+// A test tagged this seeds nothing and talks to no API: it exercises the proxy alone.
+const NO_SEED = "@no-seed";
+const seeds = (testInfo: { tags: string[] }) => !testInfo.tags.includes(NO_SEED);
+
 test.beforeEach(async ({}, testInfo) => {
+  if (!seeds(testInfo)) return;
   api = await createTestApi();
   seed = await seedDmBudgetIssue(api, `card-${testInfo.workerIndex}-${Date.now().toString(36)}`);
 });
 
-test.afterEach(async () => {
+test.afterEach(async ({}, testInfo) => {
+  if (!seeds(testInfo)) return;
   await withDb(async (db) => {
     await db.query(`DELETE FROM weekly_run_guard_refusal WHERE issue_id = $1`, [seed.issueId]);
     await db.query(`DELETE FROM issue_workflow WHERE name LIKE 'Wider %' AND workspace_id = $1`, [seed.workspaceId]);
@@ -145,7 +154,54 @@ for (const [type, params] of Object.entries(TYPES)) {
     await expect(page.getByTestId("decision-request-card")).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId("decision-request-action-preview").locator("dt").first()).toBeVisible();
     await expect(page.getByText("Details unavailable")).toHaveCount(0);
+    if (type === "github.repo.create") {
+      await expect(page.getByTestId("decision-request-action-preview")).toContainText("cheese-work/multica");
+    }
     // The card's own Approve choice; it is disabled while the details are unavailable.
     await expect(page.getByRole("radio", { name: "Approve", exact: true })).toBeEnabled();
   });
 }
+
+// CHE-12991: serveOverHttps fetched every request with route.fetch, which does not retry. Next.js
+// closing an idle keep-alive socket mid-burst failed a browser case with `route.fetch: socket hang
+// up`. This upstream hangs up on the first request to every path, as that socket does, and the page
+// must still load all of its chunks. A 500 is an answer, not a dropped socket: it must arrive once.
+test("serveOverHttps recovers a GET and a HEAD whose upstream socket hangs up", { tag: NO_SEED }, async ({ page }) => {
+  const hits = new Map<string, number>();
+  const chunks = Array.from({ length: 12 }, (_, i) => `/chunk-${i}.js`);
+  const upstream = createServer((req, res) => {
+    const key = `${req.method} ${req.url}`;
+    const count = (hits.get(key) ?? 0) + 1;
+    hits.set(key, count);
+    if (req.url !== "/boom" && count === 1) return req.socket.destroy();
+    if (req.url === "/boom") {
+      res.writeHead(500, { "content-type": "text/plain" });
+      return res.end("boom");
+    }
+    if (req.url === "/") {
+      res.writeHead(200, { "content-type": "text/html" });
+      return res.end(`<!doctype html><script>window.loaded=[]</script>${chunks.map((c) => `<script src="${c}"></script>`).join("")}`);
+    }
+    res.writeHead(200, { "content-type": req.url === "/probe" ? "text/plain" : "text/javascript" });
+    res.end(chunks.includes(req.url ?? "") ? `window.loaded.push(${JSON.stringify(req.url)})` : "ok");
+  });
+  await new Promise<void>((done) => upstream.listen(0, "127.0.0.1", done));
+  try {
+    const { port } = upstream.address() as { port: number };
+    await serveOverHttps(page.context(), undefined, { webOrigin: `http://127.0.0.1:${port}` });
+    await page.goto(`${HTTPS_ORIGIN}/`, { waitUntil: "load" });
+    expect(await page.evaluate(() => (window as unknown as { loaded: string[] }).loaded.length)).toBe(chunks.length);
+    const answers = await page.evaluate(async () => {
+      const head = await fetch("/probe", { method: "HEAD" });
+      const boom = await fetch("/boom");
+      return { head: head.status, boom: boom.status, text: await boom.text() };
+    });
+    expect(answers).toEqual({ head: 200, boom: 500, text: "boom" });
+    expect(hits.get("HEAD /probe")).toBe(2);
+    expect(hits.get("GET /boom")).toBe(1);
+    for (const chunk of chunks) expect(hits.get(`GET ${chunk}`), chunk).toBe(2);
+  } finally {
+    upstream.closeAllConnections();
+    upstream.close();
+  }
+});

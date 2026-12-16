@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/multica-ai/multica/server/internal/issuestatus"
@@ -22,6 +23,12 @@ type Agent struct {
 	Archived       bool
 	Paused         bool // scheduling paused
 	Hidden         bool // the caller may not see this agent or its runtime
+	// SandboxIsolated is the runtime's reported daemon_sandbox.isolated; nil
+	// when the runtime reports none (legacy or offline runtimes). WF016 reads it.
+	SandboxIsolated *bool
+	// Presets are the names of the agent's presets; nil when the caller did
+	// not load them (WF017 skips), non-nil and empty when it has none.
+	Presets []string
 }
 
 // Usage says where a workflow is used (WF013).
@@ -47,6 +54,70 @@ type Env struct {
 	// author for. It turns on WF015. Nil skips it; an empty map means the
 	// workspace routes no author.
 	AuthorRoutes map[string]bool
+	// PRMergeStatus is the workspace's pr_merge_status: the status key a merged
+	// PR moves its issue to. The setting enters that step, not an edge (the
+	// save contract even refuses a pr.merged edge while it is set), so WF008
+	// does not call the step unreachable. Empty or "none" changes nothing.
+	PRMergeStatus string
+	// Workflows holds every workflow of the workspace by id, with the state a
+	// sub-workflow reference depends on. It turns on the sub-workflow half of
+	// WF016. Nil skips it.
+	Workflows map[string]WorkflowRef
+	// AuthorAgents maps each agent capability_routing names as an author to the
+	// issue types it authors, and RouterAgents maps each Router agent to its
+	// role ("primary", "fallback" or "overrides.<key>"). Both turn on WF018;
+	// nil skips it.
+	AuthorAgents map[string][]string
+	RouterAgents map[string]string
+}
+
+// WorkflowRef is what a sub-workflow reference needs to know about the
+// workflow it names. The caller builds it with RefOf.
+type WorkflowRef struct {
+	// Retired: the workflow can never run a step. Its stored steps do not
+	// decode, or every agent that handles one of its steps is archived.
+	Retired bool
+	// Paused: the workflow cannot run a step for now. Every agent that handles
+	// one of its steps is scheduling-paused or archived, and one is only paused.
+	Paused bool
+}
+
+// RefOf reads the state of a workflow from its definition and the agents the
+// caller loaded. A nil def is a workflow whose steps do not decode. A step with
+// any handler other than a concrete agent keeps the workflow live. Agents the
+// caller may not see (Hidden) and agents it did not load count as live, so a
+// reference is never flagged on facts the caller cannot read.
+func RefOf(def *issueworkflow.Definition, agents map[string]Agent) WorkflowRef {
+	if def == nil {
+		return WorkflowRef{Retired: true}
+	}
+	var handlers, archived, paused int
+	for _, s := range def.Steps {
+		if s.Handler.Type == "" || s.Handler.Type == issueworkflow.HandlerNone {
+			continue
+		}
+		if s.Handler.Type != issueworkflow.HandlerAgent || s.Handler.ID == "" {
+			// A person, a squad, or a dynamic handler (author, reviewer,
+			// project lead, ...) resolves at run time and can run the
+			// step, so the workflow is neither retired nor paused.
+			return WorkflowRef{}
+		}
+		handlers++
+		a, ok := agents[s.Handler.ID]
+		switch {
+		case ok && !a.Hidden && a.Archived:
+			archived++
+		case ok && !a.Hidden && a.Paused:
+			paused++
+		}
+	}
+	switch {
+	case handlers > 0 && archived == handlers:
+		return WorkflowRef{Retired: true}
+	case handlers > 0 && archived+paused == handlers:
+		return WorkflowRef{Paused: true}
+	}
+	return WorkflowRef{}
 }
 
 // The two JSON files below are the only place that names a qualified runtime
@@ -59,7 +130,7 @@ var qualifiedJSON []byte
 var labJSON []byte
 
 type qualifiedEntry struct {
-	Version   string `json:"version"`
+	Version   string `json:"version"`              // exact "1.5.27", minor wildcard "1.5.x", or range ">=1.5.27 <1.6.0"
 	RuntimeID string `json:"runtime_id,omitempty"` // empty: any runtime of the provider
 	Note      string `json:"note,omitempty"`
 }
@@ -78,6 +149,31 @@ type labMap struct {
 
 var labs = mustLoad[labMap](labJSON)
 
+// sandbox_compat.json is the reviewed list of providers whose runtime cannot
+// run in the daemon's isolated sandbox (WF016, CHE-12607). A provider that is
+// not listed is not checked. A change to the file is a reviewed PR.
+//
+//go:embed sandbox_compat.json
+var sandboxJSON []byte
+
+type sandboxEntry struct {
+	Isolated string `json:"isolated"` // "incompatible": the provider cannot run isolated
+	Note     string `json:"note,omitempty"`
+}
+
+type sandboxCompat struct {
+	Providers map[string]sandboxEntry `json:"providers"`
+}
+
+var sandboxCompatByProvider = mustLoad[sandboxCompat](sandboxJSON)
+
+// isolatedIncompatible reports whether provider is listed as unable to run in
+// an isolated sandbox.
+func (c sandboxCompat) isolatedIncompatible(provider string) (sandboxEntry, bool) {
+	e, ok := c.Providers[strings.ToLower(provider)]
+	return e, ok && e.Isolated == "incompatible"
+}
+
 func mustLoad[T any](b []byte) T {
 	var v T
 	if err := json.Unmarshal(b, &v); err != nil {
@@ -91,13 +187,93 @@ var versionRe = regexp.MustCompile(`\d+(?:\.\d+)+`)
 // version pulls the version number out of what a runtime reports.
 func version(reported string) string { return versionRe.FindString(reported) }
 
+// versionParts splits "1.5.27" into [1 5 27]. It reports false for anything
+// that is not dot-separated unsigned integers.
+func versionParts(v string) ([]int, bool) {
+	if v == "" {
+		return nil, false
+	}
+	var out []int
+	for _, p := range strings.Split(v, ".") {
+		n, err := strconv.ParseUint(p, 10, 31)
+		if err != nil {
+			return nil, false
+		}
+		out = append(out, int(n))
+	}
+	return out, true
+}
+
+// compareVersions orders two part lists; a missing part counts as 0.
+func compareVersions(a, b []int) int {
+	for i := 0; i < len(a) || i < len(b); i++ {
+		var x, y int
+		if i < len(a) {
+			x = a[i]
+		}
+		if i < len(b) {
+			y = b[i]
+		}
+		if x != y {
+			if x < y {
+				return -1
+			}
+			return 1
+		}
+	}
+	return 0
+}
+
+// versionMatches reports whether the reported version v satisfies a qualified
+// version pattern (CHE-12194). A pattern is one of:
+//
+//	"1.5.27"          an exact pin
+//	"1.5.x"           any version whose leading parts are 1.5 and that has a further part
+//	">=1.5.27 <1.6.0" a lower bound (inclusive) and an upper bound (exclusive)
+//
+// Anything else, including "*", never matches (fail closed).
+func versionMatches(pattern, v string) bool {
+	if v == "" {
+		return false
+	}
+	if pattern == v {
+		return true
+	}
+	got, ok := versionParts(v)
+	if !ok {
+		return false
+	}
+	if prefix, found := strings.CutSuffix(pattern, ".x"); found {
+		want, ok := versionParts(prefix)
+		if !ok || len(got) <= len(want) {
+			return false
+		}
+		return compareVersions(got[:len(want)], want) == 0
+	}
+	f := strings.Fields(pattern)
+	if len(f) != 2 {
+		return false
+	}
+	lo, okLo := strings.CutPrefix(f[0], ">=")
+	hi, okHi := strings.CutPrefix(f[1], "<")
+	if !okLo || !okHi {
+		return false
+	}
+	loP, ok1 := versionParts(lo)
+	hiP, ok2 := versionParts(hi)
+	if !ok1 || !ok2 {
+		return false
+	}
+	return len(got) >= len(loP) && compareVersions(got, loP) >= 0 && compareVersions(got, hiP) < 0
+}
+
 // qualifies reports whether the agent's runtime may write. It fails closed:
-// a provider with no entry, or no entry matching its exact version, is not
-// qualified.
+// a provider with no entry, or no entry whose version pattern matches the
+// reported version, is not qualified. A bare version is an exact pin.
 func (q qualifiedRuntimes) qualifies(a Agent) bool {
 	v := version(a.RuntimeVersion)
 	for _, e := range q[a.Provider] {
-		if (v != "" && v == e.Version) && (e.RuntimeID == "" || e.RuntimeID == a.RuntimeID) {
+		if versionMatches(e.Version, v) && (e.RuntimeID == "" || e.RuntimeID == a.RuntimeID) {
 			return true
 		}
 	}
@@ -117,15 +293,18 @@ func (m labMap) of(a Agent) (string, bool) {
 	return lab, ok
 }
 
-// LintWith is Lint plus the agent, runtime and usage rules (WF004-006, 009, 010, 012, 013, 015).
+// LintWith is Lint plus the agent, runtime and usage rules (WF004-006, 009, 010, 012, 013, 015-018).
 func LintWith(def issueworkflow.Definition, env Env) []Finding {
-	l := linter{def: def, reached: reachedStatuses(def)}
+	l := linter{def: def, env: env, reached: reachedStatuses(def)}
 	for _, s := range def.Steps {
 		l.lintStep(s)
 		l.lintHandler(s, env)
 		l.lintInstructions(s, env)
 		l.lintAuthor(s, env)
+		l.lintSandboxAndRefs(s, env)
+		l.lintPreset(s, env)
 	}
+	l.lintRouterOverlap(env)
 	l.lintRunBudget()
 	l.lintLabs(env)
 	l.lintUsage(env)
@@ -225,4 +404,42 @@ func (l *linter) lintAuthor(s issueworkflow.Step, env Env) {
 	}
 	l.add("WF015", LevelWarning, &s, fmt.Sprintf("%q hands off to the author, but capability_routing names no author, so a new issue entering it has no assignee.", s.StatusKey),
 		"Set capability_routing for the issue types this workflow serves, or pick a concrete handler.")
+}
+
+// lintSandboxAndRefs is WF016 (CHE-12607), two checks on what a step depends on
+// outside its own definition:
+//
+//   - the handler agent's runtime reports daemon_sandbox.isolated=true while
+//     sandbox_compat.json lists its provider as unable to run isolated, so every
+//     run of the step fails at launch;
+//   - a sub-workflow step names a workflow that no longer exists, is retired
+//     (its steps do not decode or all its agents are archived) or is paused
+//     (all its agents have scheduling paused).
+//
+// Both skip when the caller supplies no facts (nil SandboxIsolated, nil
+// Workflows) or may not see the agent.
+func (l *linter) lintSandboxAndRefs(s issueworkflow.Step, env Env) {
+	if env.Agents != nil && s.Handler.Type == issueworkflow.HandlerAgent && s.Handler.ID != "" {
+		if a, ok := env.Agents[s.Handler.ID]; ok && !a.Hidden && a.SandboxIsolated != nil && *a.SandboxIsolated {
+			if entry, bad := sandboxCompatByProvider.isolatedIncompatible(a.Provider); bad {
+				l.add("WF016", LevelError, &s, fmt.Sprintf("The %s runtime of %q runs in an isolated sandbox, which sandbox_compat.json lists as incompatible with this provider.", a.Provider, s.StatusKey),
+					"Pick an agent on a runtime that runs unisolated, or turn the daemon sandbox isolation off for this runtime. "+entry.Note)
+			}
+		}
+	}
+	if env.Workflows == nil || s.SubWorkflow == nil {
+		return
+	}
+	ref, exists := env.Workflows[s.SubWorkflow.WorkflowID]
+	switch {
+	case !exists:
+		l.add("WF016", LevelError, &s, fmt.Sprintf("The sub-workflow of %q names workflow %q, which does not exist.", s.StatusKey, s.SubWorkflow.WorkflowID),
+			"Point the step at a workflow that exists, or remove the sub-workflow.")
+	case ref.Retired:
+		l.add("WF016", LevelError, &s, fmt.Sprintf("The sub-workflow of %q names workflow %q, which is retired: its steps do not decode or every agent handling them is archived.", s.StatusKey, s.SubWorkflow.WorkflowID),
+			"Point the step at a live workflow, or remove the sub-workflow.")
+	case ref.Paused:
+		l.add("WF016", LevelWarning, &s, fmt.Sprintf("The sub-workflow of %q names workflow %q, which is paused: every agent handling its steps has scheduling paused or is archived, so it starts no run.", s.StatusKey, s.SubWorkflow.WorkflowID),
+			"Resume scheduling for its agents, or point the step at another workflow.")
+	}
 }

@@ -89,7 +89,7 @@ func resolveOpenCodeExecutable(cfg Config) (string, error) {
 }
 
 func openCodeEnvironment(cfg Config, opts ExecOptions) ([]string, error) {
-	env := buildEnv(cfg.Env)
+	env := buildEnvForConfig(cfg, cfg.Env)
 	// Keep daemon-mode runs non-interactive without relying on
 	// OPENCODE_PERMISSION. OpenCode deep-merges that env override into user
 	// config while preserving existing key order, so a pre-existing

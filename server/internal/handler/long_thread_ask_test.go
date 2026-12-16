@@ -430,7 +430,7 @@ func TestLongThreadMemberAskRowsAreInvisibleToTheWorkerQueries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	repair, err := testHandler.Queries.ListAskRepairEvents(ctx, 100)
+	repair, err := testHandler.Queries.ListAskRepairEvents(ctx, db.ListAskRepairEventsParams{BatchSize: 100})
 	if err != nil {
 		t.Fatal(err)
 	}

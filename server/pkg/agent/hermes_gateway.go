@@ -31,7 +31,7 @@ func startHermesTaskGateway(ctx context.Context, cfg Config, home string, reserv
 	runCtx, cancel := context.WithCancel(ctx)
 	cmd := cfg.commandAt(cfg.ExecutablePath).exec(runCtx, "--profile", "default", "gateway", "run", "--quiet", "--external-supervisor")
 	hideAgentWindow(cmd)
-	cmd.Env = buildEnv(cfg.Env)
+	cmd.Env = buildEnvForConfig(cfg, cfg.Env)
 	cmd.Env = append(cmd.Env, "HERMES_DISABLE_LAZY_INSTALLS=1", "PYTHONIOENCODING=utf-8", "HERMES_GATEWAY_DETACHED=1")
 	cmd.WaitDelay = 2 * time.Second
 	cmd.Cancel = func() error {
@@ -120,7 +120,7 @@ func StopHermesTaskGateway(cfg Config, home string) error {
 		}
 		cmd := cfg.commandAt(cfg.ExecutablePath).exec(ctx, args...)
 		hideAgentWindow(cmd)
-		cmd.Env = buildEnv(cfg.Env)
+		cmd.Env = buildEnvForConfig(cfg, cfg.Env)
 		cmd.Env = append(cmd.Env, "HERMES_DISABLE_LAZY_INSTALLS=1")
 		return combinedOutputOwned(cmd, cfg.Logger)
 	}

@@ -1,13 +1,12 @@
 "use client";
 
-import { useEffect, useRef, type ReactNode } from "react";
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { motion, useIsPresent } from "motion/react";
 import { useReducedMotion } from "@multica/core/appearance";
 import type { AgentAvailability } from "@multica/core/agents";
 import { errorCode } from "@multica/core/api";
 import type { ChatMessage, ChatPendingTask, ChatQuickAction, ChatSession } from "@multica/core/types";
-import { chatMessagesPageOptions } from "@multica/core/chat/queries";
+import { useChatMessageRows } from "@multica/core/chat/use-chat-message-rows";
 import { hideQueuedChatMessages } from "@multica/core/chat/pending";
 import { useRegenerateChatQuickActions } from "@multica/core/chat/mutations";
 import { ChatMessageList, ChatMessageSkeleton } from "./chat-message-list";
@@ -25,10 +24,12 @@ export function ChatWindowMessages({
   pendingTaskLoading,
   availability,
   onQuickAction,
+  onEditQuickAction,
   quickActionsDisabled,
   quickActionsPendingMessageId,
   onQuoteMessage,
   onReady,
+  onTrailingWakeupsChange,
   children,
 }: {
   sessionId: string | null;
@@ -48,30 +49,31 @@ export function ChatWindowMessages({
   pendingTaskLoading: boolean;
   availability: AgentAvailability | undefined;
   onQuickAction: (action: ChatQuickAction) => void | Promise<unknown>;
+  onEditQuickAction?: (action: ChatQuickAction) => void;
   quickActionsDisabled: boolean;
   quickActionsPendingMessageId: string | null;
   onQuoteMessage?: (content: string) => void;
   /** This area has something to show — the window can fade in around it. */
   onReady?: () => void;
+  onTrailingWakeupsChange?: (ids: string[]) => void;
   children: ReactNode;
 }) {
   const isPresent = useIsPresent();
   const prefersReducedMotion = useReducedMotion();
+  const [sessionReveal, setSessionReveal] = useState({ sessionId, isSwitch: false });
+  if (sessionReveal.sessionId !== sessionId) {
+    setSessionReveal({
+      sessionId,
+      isSwitch: sessionReveal.sessionId !== null && sessionId !== null,
+    });
+  }
   const wakeups = useChatWakeups(sessionId);
   const regenerateQuickActions = useRegenerateChatQuickActions();
   const {
-    data,
-    isLoading,
-    error,
-    fetchNextPage,
-    hasNextPage,
-    isFetchingNextPage,
-  } = useInfiniteQuery(chatMessagesPageOptions(sessionId ?? ""));
-  const pages = sessionId ? data?.pages ?? [] : [];
-  const messages = hideQueuedChatMessages(
-    [...pages].reverse().flatMap((page) => page.messages),
-    pendingTask ?? undefined,
-  );
+    query: { isLoading, error, fetchNextPage, hasNextPage, isFetchingNextPage },
+    messages: storedMessages,
+  } = useChatMessageRows(sessionId ?? "");
+  const messages = hideQueuedChatMessages(storedMessages, pendingTask ?? undefined);
   const loginRequired =
     interactiveLoginRequired || errorCode(error) === "interactive_login_required";
   const hasSessionLinks = !!(
@@ -118,6 +120,7 @@ export function ChatWindowMessages({
           key={sessionId}
           active={isPresent}
           revealKey={sessionId}
+          enterTransition={sessionReveal.isSwitch ? "fade" : null}
           onRevealed={onReady}
           messages={messages}
           continuedFromSessionId={session?.continued_from_session_id}
@@ -133,6 +136,7 @@ export function ChatWindowMessages({
           isFetchingOlderMessages={isFetchingNextPage}
           onLoadOlderMessages={() => void fetchNextPage()}
           onQuickAction={onQuickAction}
+          onEditQuickAction={onEditQuickAction}
           quickActionsDisabled={quickActionsDisabled}
           onRegenerateQuickActions={(message) => sessionId
             ? regenerateQuickActions.mutateAsync({ sessionId, messageId: message.id })
@@ -140,6 +144,7 @@ export function ChatWindowMessages({
           quickActionsPendingMessageId={quickActionsPendingMessageId}
           onQuoteMessage={onQuoteMessage}
           wakeups={wakeups}
+          onTrailingWakeupsChange={onTrailingWakeupsChange}
         />
       ) : children}
     </motion.div>

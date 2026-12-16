@@ -137,8 +137,9 @@ func runAgentCopy(cmd *cobra.Command, args []string) error {
 	}
 
 	body := map[string]any{
-		"name":       name,
-		"runtime_id": targetRuntimeID,
+		"name":                 name,
+		"runtime_id":           targetRuntimeID,
+		"_multica_action_type": "agent.copy",
 	}
 
 	// Plain-text fields: copy from source, override with the matching flag.

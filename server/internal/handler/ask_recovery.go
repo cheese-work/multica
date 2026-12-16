@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/multica-ai/multica/server/internal/decisiontx"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/dbid"
@@ -35,6 +36,9 @@ const (
 	askRecoveryNoAccess      = "recipient_no_access"
 	askRecoveryNoAgent       = "agent_unavailable"
 	askRecoveryLaneNotUsable = "lane_unavailable"
+	// askRecoveryAgentOwned: the stored ask hands a person a step an agent owns
+	// (CHE-12607). No notice is sent; the event waits for repair.
+	askRecoveryAgentOwned = "agent_owned_step"
 )
 
 // deliverAskRecoveries sends one recovery notice per open block event whose
@@ -89,6 +93,23 @@ func (handler *Handler) deliverAskRecovery(ctx context.Context, listed db.AskGua
 		}
 		return transaction.Commit(ctx)
 	}
+	// The event is about a comment whose ask the run already sent to this member
+	// as a decision request, and the refused edit adds no member link, command,
+	// file or UI step the delivered text lacked: the ask reached them, so a notice
+	// would repeat it. An event that opened after the request was not served when
+	// the request was created, so close it here. A distinct ask stays open.
+	if event.MemberID.Valid && event.CommentID.Valid {
+		snapshots, err := queries.ListDeliveredAskSnapshots(ctx, db.ListDeliveredAskSnapshotsParams{WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, HumanUserID: event.MemberID, TaskID: event.TaskID, SourceCommentID: event.CommentID})
+		if err != nil {
+			return err
+		}
+		if editAddsNothingTo(snapshots, event.SourceText.String) {
+			if _, err := queries.ServeAskGuardEvent(ctx, db.ServeAskGuardEventParams{ID: event.ID, WorkspaceID: event.WorkspaceID}); err != nil {
+				return err
+			}
+			return transaction.Commit(ctx)
+		}
+	}
 	source, err := queries.GetAskGuardEventSource(ctx, db.GetAskGuardEventSourceParams{ID: event.ID, WorkspaceID: event.WorkspaceID})
 	if err != nil {
 		return err
@@ -96,20 +117,32 @@ func (handler *Handler) deliverAskRecovery(ctx context.Context, listed db.AskGua
 	if source == "" {
 		return repair(askRecoveryNoSource)
 	}
-	if !event.MemberID.Valid {
-		return repair(askRecoveryNotSingle)
-	}
-	// ponytail: access is active workspace membership; the repo has no per-issue ACL.
-	if _, err := queries.LockDecisionMember(ctx, db.LockDecisionMemberParams{WorkspaceID: event.WorkspaceID, UserID: event.MemberID}); errors.Is(err, pgx.ErrNoRows) {
-		return repair(askRecoveryNoAccess)
-	} else if err != nil {
-		return err
+	// The same check as a card or a comment, before any notice reaches a person.
+	if problem, refused := decisiontx.AgentOwnedAsk(source); refused {
+		slog.Info("ask recovery withheld: agent-owned step", "event_id", uuidToString(event.ID), "problem", problem)
+		return repair(askRecoveryAgentOwned)
 	}
 	issue, err := queries.GetIssueInWorkspace(ctx, db.GetIssueInWorkspaceParams{WorkspaceID: event.WorkspaceID, ID: event.IssueID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return repair(askRecoveryNoAccess)
 	}
 	if err != nil {
+		return err
+	}
+	// An ask that names no single member goes to the issue's requester, else the
+	// workspace owner, so it is delivered instead of sent to repair.
+	if !event.MemberID.Valid {
+		if event.MemberID, err = defaultAskRecipient(ctx, queries, issue); err != nil {
+			return err
+		}
+		if !event.MemberID.Valid {
+			return repair(askRecoveryNotSingle)
+		}
+	}
+	// ponytail: access is active workspace membership; the repo has no per-issue ACL.
+	if _, err := queries.LockDecisionMember(ctx, db.LockDecisionMemberParams{WorkspaceID: event.WorkspaceID, UserID: event.MemberID}); errors.Is(err, pgx.ErrNoRows) {
+		return repair(askRecoveryNoAccess)
+	} else if err != nil {
 		return err
 	}
 	task, err := queries.GetAgentTask(ctx, event.TaskID)
@@ -263,4 +296,19 @@ func (handler *Handler) askRecoveryNoticeAnswer(writer http.ResponseWriter, requ
 		return notice, false, false
 	}
 	return notice, true, true
+}
+
+// editAddsNothingTo reports whether the refused edit text brings in no member
+// link and no command, file or UI step that one of the delivered texts lacked.
+// No delivered text, or an event without a stored text, never matches.
+func editAddsNothingTo(delivered []string, edit string) bool {
+	if edit == "" {
+		return false
+	}
+	for _, text := range delivered {
+		if !addsMemberMention(text, edit) && !decisiontx.AddsAskItem(text, edit) {
+			return true
+		}
+	}
+	return false
 }

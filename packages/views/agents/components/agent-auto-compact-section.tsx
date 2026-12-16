@@ -28,10 +28,13 @@ function savedTokens(agent: Agent, field: TokenField): number | null {
  */
 export function AgentAutoCompactSection({
   agent,
+  provider,
   canEdit,
   onUpdate,
 }: {
   agent: Agent;
+  /** The agent runtime's provider; Antigravity has one limit instead of two. */
+  provider?: string;
   canEdit: boolean;
   onUpdate: (id: string, data: Record<string, unknown>) => Promise<void>;
 }) {
@@ -58,7 +61,7 @@ export function AgentAutoCompactSection({
     }
   };
 
-  const row = (field: TokenField, max: number, label: string, invalidText: string) => {
+  const row = (field: TokenField, max: number, label: string, invalidText: string, placeholder?: string) => {
     const saved = savedTokens(agent, field);
     const text = drafts[field] ?? (saved === null ? "" : String(saved));
     const invalid =
@@ -77,7 +80,7 @@ export function AgentAutoCompactSection({
           step={1}
           aria-label={label}
           aria-invalid={invalid || undefined}
-          placeholder={t(($) => $.auto_compact.inherit_placeholder)}
+          placeholder={placeholder ?? t(($) => $.auto_compact.inherit_placeholder)}
           value={text}
           disabled={!canEdit}
           onChange={(event) => setDrafts((d) => ({ ...d, [field]: event.target.value }))}
@@ -96,6 +99,24 @@ export function AgentAutoCompactSection({
       </div>
     );
   };
+
+  if (provider === "antigravity") {
+    return (
+      <section className="space-y-3">
+        <div>
+          <h3 className="text-body font-medium">{t(($) => $.auto_compact.title)}</h3>
+          <p className="text-caption text-muted-foreground">{t(($) => $.auto_compact.antigravity_hint)}</p>
+        </div>
+        {row(
+          "threshold_tokens_1m",
+          AUTO_COMPACT_MAX_TOKENS_1M,
+          t(($) => $.auto_compact.antigravity_label),
+          ts(($) => $.workspace.auto_compact_tokens_1m_invalid),
+          String(AUTO_COMPACT_MAX_TOKENS_1M),
+        )}
+      </section>
+    );
+  }
 
   return (
     <section className="space-y-3">

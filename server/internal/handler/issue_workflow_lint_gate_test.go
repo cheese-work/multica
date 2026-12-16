@@ -183,7 +183,8 @@ func TestWorkflowLintOverrideLogKeepsEveryReason(t *testing.T) {
 	if len(reasons) != 2 || reasons[0] != "first reason" || reasons[1] != "second reason" {
 		t.Fatalf("log = %v, want both reasons in order", reasons)
 	}
-	if !strings.HasPrefix(v1, versions[0]) {
+	wantRFC3339 := strings.TrimRight(strings.TrimRight(versions[0], "0"), ".") + "Z"
+	if v1 != wantRFC3339 && !strings.HasPrefix(v1, versions[0]) {
 		t.Fatalf("first log row is for version %s, want the saved version %s", versions[0], v1)
 	}
 }

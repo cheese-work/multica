@@ -133,30 +133,39 @@ func (q *Queries) HasOpenDecisionRequestCoveringIssue(ctx context.Context, arg H
 	return column_1, err
 }
 
+const isDecisionIssueInactive = `-- name: IsDecisionIssueInactive :one
+SELECT decision_issue_inactive($1::uuid, $2::uuid)::boolean
+`
+
+type IsDecisionIssueInactiveParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	IssueID     pgtype.UUID `json:"issue_id"`
+}
+
+// True while the issue's project is paused, cancelled or completed, or the
+// issue's Readiness is parked: the same test the open-decisions scope uses.
+func (q *Queries) IsDecisionIssueInactive(ctx context.Context, arg IsDecisionIssueInactiveParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isDecisionIssueInactive, arg.WorkspaceID, arg.IssueID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const listDecisionWaitGuardIssues = `-- name: ListDecisionWaitGuardIssues :many
-SELECT i.id, i.workspace_id, i.title, i.description, i.status, i.priority, i.assignee_type, i.assignee_id, i.creator_type, i.creator_id, i.parent_issue_id, i.acceptance_criteria, i.context_refs, i.position, i.due_date, i.created_at, i.updated_at, i.number, i.project_id, i.origin_type, i.origin_id, i.first_executed_at, i.start_date, i.metadata, i.stage, i.properties, i.revision, i.last_activity_at, i.triage_state, i.duplicate_of_issue_id, i.workflow_id, i.requested_by_id, i.max_runs_override, i.description_external_read, i.created_via, i.requester_user_id, i.description_revision FROM issue i
+SELECT i.id, i.workspace_id, i.title, i.description, i.status, i.priority, i.assignee_type, i.assignee_id, i.creator_type, i.creator_id, i.parent_issue_id, i.acceptance_criteria, i.context_refs, i.position, i.due_date, i.created_at, i.updated_at, i.number, i.project_id, i.origin_type, i.origin_id, i.first_executed_at, i.start_date, i.metadata, i.stage, i.properties, i.revision, i.last_activity_at, i.triage_state, i.duplicate_of_issue_id, i.workflow_id, i.requested_by_id, i.max_runs_override, i.description_external_read, i.created_via, i.requester_user_id, i.description_revision, i.wip_owner_id, i.wip_started_at FROM issue i
 WHERE i.metadata ?| ARRAY['decision_wait_started_at', 'decision_wait_alert_id',
                           'decision_wait_missing_request', 'decision_wait_route_error']
    OR EXISTS (SELECT 1 FROM issue_decision_park dp WHERE dp.issue_id = i.id)
-   OR (i.status NOT IN ('in_review', 'done', 'cancelled')
+   OR (i.status = 'need_decision'
        AND NOT EXISTS (
          SELECT 1 FROM issue_status s
          WHERE s.workspace_id = i.workspace_id AND s.key = i.status
            AND s.category IN ('done', 'closed')
-       )
-       AND (i.status = 'need_decision' OR EXISTS (
-    SELECT 1 FROM issue_property p
-    WHERE p.workspace_id = i.workspace_id AND lower(p.name) = 'readiness'
-      AND p.archived_at IS NULL
-      AND (i.properties ->> p.id::text = 'gated-human' OR EXISTS (
-        SELECT 1 FROM jsonb_array_elements(p.config->'options') option
-        WHERE option->>'name' = 'gated-human' AND i.properties ->> p.id::text = option->>'id'
-      ))
-)))
+       ))
 `
 
 // Include existing episodes so a resolved wait is cleared even after assignment
-// or status changes. Property identifiers are resolved from each workspace.
+// or status changes.
 func (q *Queries) ListDecisionWaitGuardIssues(ctx context.Context) ([]Issue, error) {
 	rows, err := q.db.Query(ctx, listDecisionWaitGuardIssues)
 	if err != nil {
@@ -204,6 +213,8 @@ func (q *Queries) ListDecisionWaitGuardIssues(ctx context.Context) ([]Issue, err
 			&i.CreatedVia,
 			&i.RequesterUserID,
 			&i.DescriptionRevision,
+			&i.WipOwnerID,
+			&i.WipStartedAt,
 		); err != nil {
 			return nil, err
 		}

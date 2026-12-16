@@ -18,7 +18,7 @@ import (
 func init() { rootCmd.AddCommand(newWakeupDefinitionCommand()) }
 
 func newWakeupDefinitionCommand() *cobra.Command {
-	root := &cobra.Command{Use: "wakeup-definition", Short: "Manage workspace and project wakeup rules"}
+	root := &cobra.Command{Use: "wakeup-definition", Short: "Manage workspace and project wakeup rules", GroupID: groupCore}
 	create := &cobra.Command{
 		Use:   "create",
 		Short: "Create a workspace or project wakeup rule",

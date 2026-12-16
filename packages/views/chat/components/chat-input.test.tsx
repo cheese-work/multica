@@ -10,7 +10,8 @@ import enEditor from "../../locales/en/editor.json";
 import enIssues from "../../locales/en/issues.json";
 import { useCommentDraftStore } from "@multica/core/issues/stores";
 import type { ReplyAnnotation } from "@multica/core/drafts/reply-annotation";
-import type { ChatMessage } from "@multica/core/types";
+import type { ChatMessage, ChatWakeup } from "@multica/core/types";
+import { ChatWakeupStrip } from "./chat-wakeups";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { WorkspaceSlugProvider } from "@multica/core/paths";
 import { useChatAnnotations } from "./use-chat-annotations";
@@ -21,7 +22,13 @@ import { useChatAnnotations } from "./use-chat-annotations";
 // link/markdownLink fields are ignored by the engine, which re-derives them).
 const mockApiUploadFile = vi.hoisted(() => vi.fn());
 const mockToastInfo = vi.hoisted(() => vi.fn());
+const cancelWakeup = vi.hoisted(() => vi.fn());
+vi.mock("@multica/core/chat/mutations", () => ({
+  useCancelChatWakeup: () => ({ mutate: cancelWakeup }),
+  useRetryChatWakeup: () => ({ mutate: vi.fn(), isPending: false }),
+}));
 const voiceOptions = vi.hoisted(() => ({ last: null as { scope?: string; hidden?: boolean } | null }));
+const voiceOverride = vi.hoisted(() => ({ showStrip: undefined as boolean | undefined }));
 
 vi.mock("../../voice/use-composer-voice", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../voice/use-composer-voice")>();
@@ -29,7 +36,8 @@ vi.mock("../../voice/use-composer-voice", async (importOriginal) => {
     ...actual,
     useComposerVoice: (options: Parameters<typeof actual.useComposerVoice>[0]) => {
       voiceOptions.last = options;
-      return actual.useComposerVoice(options);
+      const voice = actual.useComposerVoice(options);
+      return voiceOverride.showStrip === undefined ? voice : { ...voice, showStrip: voiceOverride.showStrip };
     },
   };
 });
@@ -88,6 +96,7 @@ const editorState = vi.hoisted(() => ({
   cleared: 0,
   blurred: 0,
   focused: 0,
+  focusedAt: [] as (string | undefined)[],
   adopted: [] as string[],
 }));
 
@@ -146,8 +155,9 @@ vi.mock("./deferred-content-editor", () => ({
       blur: () => {
         editorState.blurred += 1;
       },
-      focus: () => {
+      focus: (position?: string) => {
         editorState.focused += 1;
+        editorState.focusedAt.push(position);
       },
       uploadFile: async (file: File) => {
         uploadingRef.current += 1;
@@ -280,6 +290,7 @@ beforeEach(() => {
   editorState.cleared = 0;
   editorState.blurred = 0;
   editorState.focused = 0;
+  editorState.focusedAt = [];
   editorState.adopted = [];
   const state = useChatStore.getState() as unknown as {
     activeSessionId: string | null;
@@ -404,6 +415,17 @@ function element(props: Partial<React.ComponentProps<typeof ChatInput>>) {
   );
 }
 
+it("hands the caller's skills to the `/` picker", () => {
+  const skills = [{ id: "s1", name: "review-patch", description: "" }];
+  renderInput({ slashSkills: skills });
+  expect(editorProps.last?.enableSlashCommands).toBe(true);
+  expect(editorProps.last?.slashSkills).toBe(skills);
+});
+
+it("has no `/` picker when the caller passes no skills (Agent Builder)", () => {
+  renderInput({ draftKeyOverride: "agent-builder:builder-session" });
+  expect(editorProps.last?.enableSlashCommands).toBe(false);
+});
 // MUL-4864: an uncreated chat has ONE draft per workspace. `selectedAgentId`
 // picks where the first send goes; it does not own the draft. Switching agent
 // mid-compose must therefore change nothing the user can see.
@@ -1096,6 +1118,50 @@ describe("ChatInput project context", () => {
     expect(screen.queryByText("Start after this run")).not.toBeInTheDocument();
   });
 
+  it("places the run-mode hint in the bottom toolbar directly before Send", () => {
+    const props = { isRunning: true, allowSubmitWhileRunning: true, canSteerWhileRunning: false };
+    renderInput(props);
+    fireEvent.change(screen.getByTestId("editor"), { target: { value: "also check this" } });
+    const hint = screen.getByRole("status");
+    const send = screen.getByTestId("chat-send-button");
+    expect(hint).toHaveTextContent("Start after this run");
+    // Same action container as Send, ahead of it, and after the editor.
+    expect(hint.parentElement).toBe(send.parentElement);
+    expect(hint.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(hint.nextElementSibling).toBe(send);
+    const editor = screen.getByTestId("editor");
+    expect(editor.compareDocumentPosition(hint) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(hint.className).toContain("truncate");
+  });
+
+  it("hides the run-mode hint while the voice strip is active", () => {
+    const props = { isRunning: true, allowSubmitWhileRunning: true, canSteerWhileRunning: true };
+    voiceOverride.showStrip = true;
+    try {
+      renderInput(props);
+      fireEvent.change(screen.getByTestId("editor"), { target: { value: "also check this" } });
+      // The hint stays in the toolbar, which is aria-hidden + inert while the
+      // strip is up, so it is neither announced nor focusable.
+      const hint = document.querySelector('[data-slot="chat-run-hint"]');
+      expect(hint).not.toBeNull();
+      const toolbar = hint!.parentElement!;
+      expect(toolbar).toHaveAttribute("aria-hidden", "true");
+      expect(toolbar).toHaveAttribute("inert");
+      expect(toolbar.className).toContain("opacity-0");
+    } finally {
+      voiceOverride.showStrip = undefined;
+    }
+  });
+
+  it("clears the run-mode hint when the draft is cleared", () => {
+    renderInput({ isRunning: true, allowSubmitWhileRunning: true, canSteerWhileRunning: true });
+    const editor = screen.getByTestId("editor");
+    fireEvent.change(editor, { target: { value: "also check this" } });
+    expect(screen.getByRole("status")).toBeInTheDocument();
+    fireEvent.change(editor, { target: { value: "" } });
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
   it("shows queuing for a selected skill and restores steering when it is removed", async () => {
     const onSend = vi.fn<ChatInputOnSend>(async () => true);
     const props = { isRunning: true, allowSubmitWhileRunning: true, canSteerWhileRunning: true, onSend };
@@ -1114,7 +1180,7 @@ describe("ChatInput project context", () => {
     expect(screen.getByRole("status")).toHaveTextContent("Add to current run");
   });
 
-  it("keeps Stop available and explains queuing while content is uploading", async () => {
+  it("keeps Stop available while content is uploading", async () => {
     let resolveUpload!: (value: UploadResult) => void;
     mockApiUploadFile.mockImplementation(
       () => new Promise<UploadResult>((resolve) => (resolveUpload = resolve)),
@@ -1136,7 +1202,6 @@ describe("ChatInput project context", () => {
     });
 
     const stopButton = await screen.findByRole("button", { name: "Stop" });
-    expect(screen.getByRole("status")).toHaveTextContent("Start after this run");
     expect(screen.queryByRole("button", { name: "Queue message" })).not.toBeInTheDocument();
     fireEvent.click(stopButton);
     expect(onStop).toHaveBeenCalledTimes(1);
@@ -1153,6 +1218,30 @@ describe("ChatInput project context", () => {
     });
 
     expect(await screen.findByRole("button", { name: "Send" })).not.toBeDisabled();
+  });
+
+  // Attachments no longer force the queue — a running turn takes
+  // them (the server inlines the references), so the draft keeps the steer
+  // hint and the send carries the attachment ids.
+  it("keeps steering a running turn when the draft carries attachments", async () => {
+    const onSend = vi.fn<ChatInputOnSend>(async () => true);
+    renderInput({ isRunning: true, allowSubmitWhileRunning: true, canSteerWhileRunning: true, onSend });
+
+    await act(async () => {
+      dropHandlers.onDrop?.([new File(["x"], "run.png", { type: "image/png" })]);
+      await Promise.resolve();
+    });
+    await screen.findByRole("button", { name: "Send" });
+    fireEvent.change(screen.getByTestId("editor"), {
+      target: { value: "check ![shot](/api/attachments/att-1/download)" },
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("Add to current run");
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    const [content, ids] = onSend.mock.calls[0]!;
+    expect(ids).toEqual(["att-1"]);
+    expect(String(content)).toContain("/api/attachments/att-1/download");
   });
 
   it("shows only Stop while an older server is running", () => {
@@ -2093,6 +2182,55 @@ describe("ChatInput DM comments", () => {
     expect(screen.queryByRole("button", { name: /comments?$/ })).not.toBeInTheDocument();
   });
 
+  it("keeps the real wakeup pill and comment chip on one non-wrapping row, with a long title truncating", async () => {
+    const now = Date.now();
+    const longTitle = "Wait for the very long pull request title that would otherwise fill the whole 390px composer width";
+    const wakeups = [{
+      id: "w1", chat_session_id: "session-1", agent_id: "agent-1", title: longTitle, instruction: "Report",
+      kind: "condition", condition: { type: "pull_request" }, interval_seconds: null, fire_at: null,
+      next_eval_at: new Date(now + 30_000).toISOString(), expires_at: new Date(now + 20 * 3_600_000).toISOString(),
+      status: "active", end_reason: null, ended_at: null, check_count: 0, last_check_note: null, last_checked_at: null,
+      last_task_id: null, last_fired_at: null, last_error: null, source_message_id: null, source_task_id: "t1",
+      created_at: new Date(now - 3_600_000).toISOString(), updated_at: new Date(now).toISOString(),
+    }] as unknown as ChatWakeup[];
+    renderInput({
+      annotationScope: scope(),
+      composerStrip: <ChatWakeupStrip sessionId="session-1" wakeups={wakeups} />,
+    });
+    const chip = screen.getByTestId("chat-annotation-chip");
+    const strip = document.querySelector<HTMLElement>("[data-slot='chat-wakeup-strip']")!;
+    const row = chip.closest<HTMLElement>("[data-slot='chat-composer-strip']")!;
+    expect(row).toContainElement(strip);
+    expect(document.querySelectorAll("[data-slot='chat-composer-strip']")).toHaveLength(1);
+    // One 24px row: it never wraps, the chip keeps its size, and only the wakeup pill gives way.
+    expect(row).toHaveClass("flex", "flex-nowrap", "items-center");
+    expect(row).not.toHaveClass("flex-wrap");
+    expect(chip).toHaveClass("h-[var(--button-height-xs)]", "shrink-0");
+    expect(strip).toHaveClass("h-6", "min-w-0", "max-w-full", "shrink");
+    const title = screen.getByText(`Waiting: ${longTitle}`);
+    expect(title).toHaveClass("min-w-0", "truncate");
+    expect(screen.getByText(/^· /)).toHaveClass("shrink-0");
+    // Timing and the cancel button stay reachable beside the truncated title.
+    fireEvent.click(screen.getByRole("button", { name: "Cancel wakeup" }));
+    expect(cancelWakeup).toHaveBeenCalledWith({ sessionId: "session-1", wakeupId: "w1" }, expect.anything());
+    // Both popovers open and the chip's Remove still works.
+    fireEvent.click(screen.getByRole("button", { name: "Wakeups" }));
+    expect(await screen.findByRole("dialog", { name: "Wakeups" })).toBeInTheDocument();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    fireEvent.click(chip);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove comment 1" }));
+    await waitFor(() => expect(useCommentDraftStore.getState().getAnnotations(draftKey)).toHaveLength(1));
+  });
+
+  it("renders the strip alone, and the chip alone, without an empty row", () => {
+    const { unmount } = renderInput({ composerStrip: <div data-testid="chat-wakeup-strip" /> });
+    expect(screen.getByTestId("chat-wakeup-strip").closest("[data-slot='chat-composer-strip']")).not.toBeNull();
+    unmount();
+    useCommentDraftStore.setState({ drafts: {} });
+    renderInput({ annotationScope: scope() });
+    expect(document.querySelector("[data-slot='chat-composer-strip']")).toBeNull();
+  });
+
   it("sends the comments as readable Markdown quotes above the typed text", async () => {
     const onSend = vi.fn();
     renderInput({ annotationScope: scope(), onSend });
@@ -2287,7 +2425,6 @@ describe("ChatInput send disabled reason", () => {
     expect(sendButton()).not.toHaveAttribute("aria-disabled");
   });
 });
-
 // CHE-2823: a comment saved on a decision card must not outlive the card and
 // turn the next ordinary message into a reply to it (or block the send).
 describe("ChatInput after a decision card closes", () => {
@@ -2355,11 +2492,62 @@ describe("ChatInput keyboard height cap", () => {
     setViewport(400);
     renderInput();
     expect(screen.getByTestId("chat-composer").style.maxHeight).toBe("160px");
+    expect(screen.getByTestId("chat-composer")).toHaveClass("pb-1", "md:pb-3");
   });
 
   it("leaves the CSS cap alone when the keyboard is closed", () => {
     setViewport(800);
     renderInput();
     expect(screen.getByTestId("chat-composer").style.maxHeight).toBe("");
+    expect(screen.getByTestId("chat-composer")).toHaveClass("pb-[max(0px,calc(4px-env(safe-area-inset-bottom)))]", "md:pb-3");
+  });
+});
+
+describe("ChatInput draft insert request", () => {
+  const request = { id: 1, content: "Help me implement this approach" };
+
+  beforeEach(() => {
+    insertMarkdownSpy.mockClear();
+  });
+
+  it("puts the text into an empty draft and focuses its end without sending", async () => {
+    const onDraftInsertApplied = vi.fn();
+    const { onSend } = renderInput({ draftInsertRequest: request, onDraftInsertApplied });
+
+    await act(async () => {});
+    expect(editorState.adopted).toEqual([request.content]);
+    expect(useChatStore.getState().inputDrafts["__draft_new__"]).toBe(request.content);
+    expect(editorState.focusedAt).toContain("end");
+    expect(onDraftInsertApplied).toHaveBeenCalledTimes(1);
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("appends to an existing draft instead of replacing it", async () => {
+    const onSend = vi.fn();
+    const { rerender } = renderInput({ onSend });
+    fireEvent.change(screen.getByTestId("editor"), {
+      target: { value: "unfinished local text" },
+    });
+    rerender(element({ onSend, draftInsertRequest: request }));
+
+    await act(async () => {});
+    expect(editorState.adopted).toEqual([]);
+    expect(insertMarkdownSpy).toHaveBeenCalledWith(request.content);
+    expect(useChatStore.getState().inputDrafts["__draft_new__"]).toBe(
+      `unfinished local text\n\n${request.content}`,
+    );
+    expect(editorState.focusedAt).toContain("end");
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("applies each request only once across rerenders", async () => {
+    const onDraftInsertApplied = vi.fn();
+    const { rerender } = renderInput({ draftInsertRequest: request, onDraftInsertApplied });
+    rerender(element({ draftInsertRequest: request, onDraftInsertApplied }));
+
+    await act(async () => {});
+    expect(editorState.adopted).toEqual([request.content]);
+    expect(insertMarkdownSpy).not.toHaveBeenCalled();
+    expect(onDraftInsertApplied).toHaveBeenCalledTimes(1);
   });
 });

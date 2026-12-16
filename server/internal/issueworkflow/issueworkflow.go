@@ -634,7 +634,7 @@ func NormalizeHandoff(s Step) Step {
 		s.Handler.Step = ""
 	}
 	s.Handler.Preset = strings.TrimSpace(s.Handler.Preset)
-	if s.Handler.Type != HandlerAgent && s.Handler.Type != HandlerSquad {
+	if s.Handler.Type != HandlerAgent && s.Handler.Type != HandlerSquad && s.Handler.Type != HandlerAuthor && s.Handler.Type != HandlerReviewer {
 		s.Handler.Preset = ""
 	}
 	s.Instructions = strings.TrimSpace(s.Instructions)

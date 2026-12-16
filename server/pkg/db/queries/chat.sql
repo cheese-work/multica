@@ -1213,11 +1213,6 @@ WHERE id = sqlc.arg(id)
   AND role = 'user'
   AND channel_ingested;
 
--- name: LinkChatMessageToTask :exec
-UPDATE chat_message
-SET task_id = $2
-WHERE id = $1 AND role = 'user';
-
 -- name: LinkUnownedChannelChatMessagesToTask :exec
 -- Seals the trailing channel-message batch to its task. The task row and these
 -- links are committed together, so an older in-flight task cannot absorb a
@@ -1791,6 +1786,10 @@ WHERE chat_session_id = $1 AND client_message_id = $2;
 SELECT * FROM chat_message
 WHERE id = $1;
 
+-- name: DeleteInterimChatMessage :exec
+DELETE FROM chat_message
+WHERE id = $1 AND chat_session_id = $2 AND role = 'assistant' AND task_id IS NULL;
+
 -- name: CreateChatTask :one
 -- Fenced against workspace teardown: lock_task_owner_rows (migration 284)
 -- locks the owners' workspace rows in the writer's own transaction and returns
@@ -1800,10 +1799,11 @@ WHERE id = $1;
 -- attribution provenance is stamped so this path is not a NULL-source enqueue
 -- bypass (MUL-4302 §2).
 WITH enqueue_agent AS MATERIALIZED (
-    SELECT a.id, COALESCE(a.runtime_id, sqlc.narg(runtime_id)::uuid) AS runtime_id
+    -- CHE-12133: the passed runtime wins only when the session was switched to it.
+    SELECT a.id, chat_task_effective_runtime(COALESCE(a.runtime_id, sqlc.narg(runtime_id)::uuid), sqlc.narg(runtime_id)::uuid, sqlc.narg(chat_session_id)::uuid) AS runtime_id
     FROM agent a
     WHERE a.id = sqlc.arg(agent_id)
-      AND lock_task_owner_rows(a.id, NULL, COALESCE(a.runtime_id, sqlc.narg(runtime_id)::uuid))
+      AND lock_task_owner_rows(a.id, NULL, chat_task_effective_runtime(COALESCE(a.runtime_id, sqlc.narg(runtime_id)::uuid), sqlc.narg(runtime_id)::uuid, sqlc.narg(chat_session_id)::uuid))
     FOR KEY SHARE OF a
 )
 INSERT INTO agent_task_queue (
@@ -1988,11 +1988,18 @@ WHERE session_id NOT IN (SELECT session_id FROM retired_sessions)
     status IN ('completed', 'cancelled')
     OR (
       status = 'failed'
-      AND COALESCE(failure_reason, '') NOT IN ('iteration_limit', 'agent_fallback_message', 'api_invalid_request', 'codex_semantic_inactivity', 'agent_error.context_overflow', 'codex_resume_oversized', 'opencode_clock_skew')
-      AND NOT (COALESCE(error, '') ILIKE '%400%' AND COALESCE(error, '') ILIKE '%invalid_request_error%')
+      AND COALESCE(failure_reason, '') NOT IN ('iteration_limit', 'agent_fallback_message', 'codex_semantic_inactivity', 'agent_error.context_overflow', 'codex_resume_oversized', 'opencode_clock_skew', 'idle_watchdog')
+      -- Older daemons also labeled an explicit provider filter api_invalid_request.
+      -- Only override the generic 400 guard; independent history failures still apply.
+      AND CASE WHEN error ILIKE '%400%' AND error ILIKE '%invalid_request_error%'
+               THEN error ~* $filter$(?:^|[^a-z0-9_])(?:finish_reason|reason|code)["']?\s*[:=]\s*(?:"content_filter"|'content_filter'|content_filter(?:$|[\s"')},;\]]))$filter$
+                    AND NOT starts_with(lower(error), 'claude ended the turn with stop_reason=refusal')
+               ELSE COALESCE(failure_reason, '') <> 'api_invalid_request'
+          END
       AND NOT (COALESCE(error, '') ILIKE '%response protection is unavailable%')
       AND NOT (COALESCE(error, '') ILIKE '%agent executor error%' AND COALESCE(error, '') ILIKE '%requested entity was not found%')
       AND NOT (COALESCE(error, '') ILIKE '%improperly formatted function call%')
+      AND NOT (error ILIKE '%image dimensions exceed max allowed size%' AND error ILIKE '%image.source.base64.data%')
       -- Mirrors the GetLastTaskSession auth-resolution guard: a provider that
       -- cannot resolve its auth method fails deterministically on resume, and
       -- the classification is agent_error.unknown (resume-safe), so only this
@@ -2660,17 +2667,25 @@ WHERE chat_session_id = ANY($1::uuid[])
   AND status IN ('queued', 'dispatched', 'running', 'waiting_local_directory', 'deferred');
 
 -- name: ListLatestRunContextForChatSessions :many
--- CHE-1808: the context meter reads the LATEST completed run of each DM. A run
--- that reported nothing stays in the result with NULL columns, so the meter
+-- CHE-1808 / CHE-12146: the context meter reads the LATEST completed run of each DM.
+-- A run that reported nothing stays in the result with NULL columns, so the meter
 -- hides instead of showing an older run's stale numbers. Runs of an earlier
 -- compaction epoch do not count: the meter hides until the first post-compact run.
-SELECT DISTINCT ON (t.chat_session_id) t.chat_session_id, t.context_tokens, t.context_window
-FROM agent_task_queue t
-JOIN chat_session cs ON cs.id = t.chat_session_id
-WHERE t.chat_session_id = ANY($1::uuid[])
-  AND t.status = 'completed'
-  AND COALESCE(t.chat_compaction_epoch, 0) = cs.compaction_epoch
-ORDER BY t.chat_session_id, t.completed_at DESC, t.id DESC;
+-- LATERAL LIMIT 1 probes idx_agent_task_queue_chat_completed_epoch_latest once per
+-- requested session instead of scanning all historical rows across epochs.
+SELECT latest.chat_session_id, latest.context_tokens, latest.context_window
+FROM chat_session cs
+CROSS JOIN LATERAL (
+    SELECT t.chat_session_id, t.context_tokens, t.context_window
+    FROM agent_task_queue t
+    WHERE t.chat_session_id = cs.id
+      AND t.status = 'completed'
+      AND COALESCE(t.chat_compaction_epoch, 0) = cs.compaction_epoch
+    ORDER BY t.completed_at DESC, t.id DESC
+    LIMIT 1
+) latest
+WHERE cs.id = ANY($1::uuid[])
+ORDER BY cs.id;
 
 -- name: CancelCompactionTasksByWorkspace :many
 -- CHE-2908 (SEC-1 rule 4): a compact chain change cancels every live compaction
@@ -2719,3 +2734,47 @@ SELECT * FROM chat_message
 WHERE chat_session_id = $1 AND message_kind = 'compaction_summary'
 ORDER BY created_at DESC, id DESC
 LIMIT 1;
+
+-- name: SetChatSessionRuntimeOverride :one
+-- CHE-12133: points the session at another runtime (or back at the agent's with
+-- NULL). Does not touch updated_at: it is not chat activity.
+UPDATE chat_session SET runtime_override_id = sqlc.narg('runtime_override_id')
+WHERE id = @id
+RETURNING *;
+
+-- name: ClearChatSessionRuntimeOverrides :exec
+-- CHE-12133: the override column has no FK (row lock order, MUL-9501), so the
+-- runtime delete paths clear it here AFTER their transaction commits. A value
+-- left behind (crash between) falls back to the agent's runtime on read and on
+-- enqueue. Does not touch updated_at.
+UPDATE chat_session SET runtime_override_id = NULL
+WHERE runtime_override_id = ANY(@runtime_ids::uuid[]);
+
+-- name: AgentHasChatRuntimeOverrideOnRuntime :one
+-- CHE-12133: true when one of the agent's queued chat tasks is bound to this
+-- runtime by its session's override. The claim's runtime fence uses it to let
+-- a poll from a runtime that is not the agent's binding through.
+SELECT EXISTS (
+    SELECT 1 FROM agent_task_queue atq
+    JOIN chat_session cs ON cs.id = atq.chat_session_id
+    WHERE atq.agent_id = @agent_id
+      AND atq.runtime_id = @runtime_id
+      AND atq.status = 'queued'
+      AND cs.runtime_override_id = @runtime_id
+) AS has_override;
+
+-- name: ListChatSessionEffectiveRuntimes :many
+-- CHE-12133: where each session's next turn runs, COALESCE(runtime_override_id,
+-- agent.runtime_id), for the chat header's runtime pill.
+SELECT cs.id AS chat_session_id,
+       r.id AS runtime_id,
+       COALESCE(r.custom_name, r.name)::text AS name,
+       r.device_info::text AS host,
+       r.status::text AS status,
+       r.provider::text AS provider,
+       (ov.id IS NOT NULL)::bool AS overridden
+FROM chat_session cs
+JOIN agent a ON a.id = cs.agent_id
+LEFT JOIN agent_runtime ov ON ov.id = cs.runtime_override_id
+JOIN agent_runtime r ON r.id = COALESCE(ov.id, a.runtime_id)
+WHERE cs.id = ANY(@ids::uuid[]);

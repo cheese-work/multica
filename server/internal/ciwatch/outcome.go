@@ -74,7 +74,7 @@ func (l *Labeler) rerunCompleted(ctx context.Context, run Run, now time.Time) er
 	var id, class, sha, sig string
 	var created time.Time
 	err := l.pool.QueryRow(ctx, `SELECT id::text, class, created_at, coalesce(inputs->>'head_sha',''), coalesce(inputs->>'signature_hash','')
-		FROM system1_observation WHERE workspace_id=$1 AND kind='ci_event' AND subject_id=$2`,
+		FROM ci_event WHERE workspace_id=$1 AND subject_id=$2`,
 		run.WorkspaceID, subjectID(prev)).Scan(&id, &class, &created, &sha, &sig)
 	if err != nil {
 		return noRows(err) // no failure observation for the previous attempt: nothing to label
@@ -176,8 +176,8 @@ func (l *Labeler) shaFlips(ctx context.Context, run Run, now time.Time) error {
 	}
 	rows.Close()
 	var sig string
-	err = l.pool.QueryRow(ctx, `SELECT inputs->>'signature_hash' FROM system1_observation
-		WHERE workspace_id=$1 AND kind='ci_event' AND class <> $5
+	err = l.pool.QueryRow(ctx, `SELECT inputs->>'signature_hash' FROM ci_event
+		WHERE workspace_id=$1 AND class <> $5
 		  AND inputs->>'repo' = $2 || '/' || $3 AND inputs->>'workflow_path' = $4 AND inputs->>'head_sha' = $6
 		  AND coalesce(inputs->>'signature_hash','') <> ''
 		ORDER BY created_at DESC LIMIT 1`,
@@ -251,19 +251,19 @@ type SignatureCount struct {
 func (l *Labeler) ShadowReport(ctx context.Context, workspaceID string, from, to time.Time) (Report, error) {
 	var r Report
 	var err error
-	const win = `workspace_id=$1 AND kind='ci_event' AND created_at >= $2 AND created_at < $3`
-	if r.ClassMix, err = l.mix(ctx, `SELECT class, count(*) FROM system1_observation WHERE `+win+` GROUP BY 1`, workspaceID, from, to); err != nil {
+	const win = `workspace_id=$1 AND created_at >= $2 AND created_at < $3`
+	if r.ClassMix, err = l.mix(ctx, `SELECT class, count(*) FROM ci_event WHERE `+win+` GROUP BY 1`, workspaceID, from, to); err != nil {
 		return r, err
 	}
 	for _, n := range r.ClassMix {
 		r.Events += n
 	}
-	if r.ProtocolMix, err = l.mix(ctx, `SELECT coalesce(choice_key,''), count(*) FROM system1_observation WHERE `+win+` GROUP BY 1`, workspaceID, from, to); err != nil {
+	if r.ProtocolMix, err = l.mix(ctx, `SELECT coalesce(choice_key,''), count(*) FROM ci_event WHERE `+win+` GROUP BY 1`, workspaceID, from, to); err != nil {
 		return r, err
 	}
 	if err := l.pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE predicted_key IS NOT NULL),
 		count(*) FILTER (WHERE predicted_key = choice_key), count(*) FILTER (WHERE reversed_at IS NOT NULL)
-		FROM system1_observation WHERE `+win, workspaceID, from, to).Scan(&r.JevPredicted, &r.JevAgreed, &r.Overrides); err != nil {
+		FROM ci_event WHERE `+win, workspaceID, from, to).Scan(&r.JevPredicted, &r.JevAgreed, &r.Overrides); err != nil {
 		return r, err
 	}
 	if r.Cancelled, err = l.mix(ctx, `SELECT coalesce(nullif(reason,''),'unspecified'), count(*) FROM ci_watch_action
@@ -271,7 +271,7 @@ func (l *Labeler) ShadowReport(ctx context.Context, workspaceID string, from, to
 		return r, err
 	}
 	r.Capped = r.Cancelled[reasonCap]
-	rows, err := l.pool.Query(ctx, `SELECT inputs->>'signature_hash', count(*) c FROM system1_observation
+	rows, err := l.pool.Query(ctx, `SELECT inputs->>'signature_hash', count(*) c FROM ci_event
 		WHERE `+win+` AND coalesce(inputs->>'signature_hash','') <> '' GROUP BY 1 ORDER BY c DESC, 1 LIMIT 5`, workspaceID, from, to)
 	if err != nil {
 		return r, err

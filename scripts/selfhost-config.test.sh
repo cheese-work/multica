@@ -88,10 +88,10 @@ if grep -q '^  collab:' <<<"$config"; then
 fi
 require_config "$config" 'COLLAB_INTERNAL_URL: ""'
 collab_env="$tmp_dir/.env.collab"
-sed 's/^# COLLAB_SECRET=$/COLLAB_SECRET=collab-secret-from-env/;s/^# COMPOSE_PROFILES=collab$/COMPOSE_PROFILES=collab/;s/^# FF_DOCS_V1=true$/FF_DOCS_V1=true/' \
+sed 's/^# COLLAB_SECRET=$/COLLAB_SECRET=collab-secret-from-env/;s/^# COMPOSE_PROFILES=collab$/COMPOSE_PROFILES=collab/;s/^# FF_ISSUE_DESCRIPTION_LIVE=true$/FF_ISSUE_DESCRIPTION_LIVE=true/' \
   "$tmp_env" >"$collab_env"
 # Feature flags reach the backend only when set: an empty FF_ value pins the
-# flag off (Docs stays off, and a kill switch turns its feature off), so a flag
+# flag off (a kill switch then turns its feature off), so a flag
 # left unset must not appear in the container at all.
 backend_flags() {
   local env_file=$1
@@ -120,7 +120,7 @@ fi
 kill_switch_env="$tmp_dir/.env.kill-switch"
 sed 's/^# FF_LOCAL_SEARCH_INDEX=off$/FF_LOCAL_SEARCH_INDEX=off/' "$tmp_env" >"$kill_switch_env"
 require_env "$(backend_flags "$kill_switch_env")" 'FF_LOCAL_SEARCH_INDEX=off'
-collab_config="$(env -u COLLAB_SECRET -u COLLAB_INTERNAL_URL -u COMPOSE_PROFILES -u FF_DOCS_V1 \
+collab_config="$(env -u COLLAB_SECRET -u COLLAB_INTERNAL_URL -u COMPOSE_PROFILES -u FF_ISSUE_DESCRIPTION_LIVE \
   docker compose --env-file "$collab_env" -f docker-compose.selfhost.yml config --format json)"
 node -e '
   const config = JSON.parse(process.argv[1]);
@@ -133,9 +133,9 @@ node -e '
   want("backend COLLAB_INTERNAL_URL", backend.COLLAB_INTERNAL_URL, "http://collab:8095");
   want("backend COLLAB_SECRET", backend.COLLAB_SECRET, "collab-secret-from-env");
   want("collab COLLAB_SECRET", collab.environment.COLLAB_SECRET, "collab-secret-from-env");
-  want("collab MULTICA_API_URL", collab.environment.MULTICA_API_URL, "http://backend:8080");
+  want("collab MULTICA_API_URL", collab.environment.MULTICA_API_URL, "http://backend:8096");
   want("collab image", collab.image, "ghcr.io/multica-ai/multica-collab:latest");
-  want("backend FF_DOCS_V1", backend.FF_DOCS_V1, "true");
+  want("backend FF_ISSUE_DESCRIPTION_LIVE", backend.FF_ISSUE_DESCRIPTION_LIVE, "true");
   if (collab.ports && collab.ports.length) throw new Error("collab must not publish a port; editors reach it through the backend");
 ' "$collab_config"
 
@@ -151,6 +151,49 @@ require_config "$config" 'MULTICA_LLM_DEFAULT_MODEL: model-from-env'
 require_config "$config" 'MULTICA_LLM_MAX_RETRIES: "3"'
 require_config "$config" 'DATABASE_MAX_CONNS: "50"'
 require_config "$config" 'DATABASE_MIN_CONNS: ""'
+
+# CHE-11444 / CHE-10669: MULTICA_GITHUB_TOKEN_SOURCE must be forwarded to every
+# backend slot (base, A/B, and A/B + flags) and default to "" (off) when unset.
+check_token_source_compose() {
+  local mode=$1 expected=$2
+  local flags_file="$ROOT_DIR/deploy/cd/fixtures/jev-feature-flags.synthetic.yaml"
+  local -a vars=(
+    JWT_SECRET=test-secret-for-config-test
+    MULTICA_FEATURE_FLAGS_FILE="$flags_file"
+    MULTICA_JEV_FLAGS_FILE="$flags_file"
+  )
+  [ "$mode" = unset ] || vars+=(MULTICA_GITHUB_TOKEN_SOURCE="$mode")
+
+  local base_json ab_json flags_json
+  base_json="$(env -i HOME="$HOME" PATH="$PATH" "${vars[@]}" docker compose \
+    --env-file /dev/null -f docker-compose.selfhost.yml config --format json)"
+  ab_json="$(env -i HOME="$HOME" PATH="$PATH" "${vars[@]}" docker compose \
+    --env-file /dev/null -f docker-compose.selfhost.yml -f deploy/cd/docker-compose.ab.yml config --format json)"
+  flags_json="$(env -i HOME="$HOME" PATH="$PATH" "${vars[@]}" docker compose \
+    --env-file /dev/null -f docker-compose.selfhost.yml -f deploy/cd/docker-compose.ab.yml -f deploy/cd/docker-compose.flags.yml config --format json)"
+
+  node -e '
+    const assert = require("node:assert/strict");
+    const [expected, baseRaw, abRaw, flagsRaw] = process.argv.slice(1);
+    const checks = [
+      ["base", JSON.parse(baseRaw), ["backend"]],
+      ["ab", JSON.parse(abRaw), ["backend", "backend-blue", "backend-green"]],
+      ["ab+flags", JSON.parse(flagsRaw), ["backend-blue", "backend-green"]],
+    ];
+    for (const [label, model, services] of checks) {
+      for (const svc of services) {
+        const env = model.services?.[svc]?.environment ?? {};
+        assert.ok("MULTICA_GITHUB_TOKEN_SOURCE" in env, `${label} ${svc}: MULTICA_GITHUB_TOKEN_SOURCE missing`);
+        assert.equal(env.MULTICA_GITHUB_TOKEN_SOURCE, expected, `${label} ${svc}: MULTICA_GITHUB_TOKEN_SOURCE`);
+        for (const companion of ["GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY"]) {
+          assert.ok(companion in env, `${label} ${svc}: ${companion} missing`);
+        }
+      }
+    }
+  ' "$expected" "$base_json" "$ab_json" "$flags_json"
+}
+check_token_source_compose unset ""
+check_token_source_compose on "on"
 
 # "Undecided" entries are tuning knobs the self-host stack does not offer yet.
 # Whether it should is an open product question, not an oversight; moving one
@@ -213,7 +256,7 @@ server_read_vars="$tmp_dir/server-read-vars"
   LC_ALL=C comm -12 "$documented_vars" "$server_literals"
   grep '^FF_' "$documented_vars" || true
 } | LC_ALL=C sort -u >"$server_read_vars"
-for anchor in DATABASE_URL JWT_SECRET FF_DOCS_V1; do
+for anchor in DATABASE_URL JWT_SECRET FF_ISSUE_DESCRIPTION_LIVE; do
   if ! grep -qx "$anchor" "$server_read_vars"; then
     echo "The server-read scan no longer finds $anchor; this check needs updating."
     exit 1

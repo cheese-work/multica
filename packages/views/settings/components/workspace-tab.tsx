@@ -37,7 +37,7 @@ import {
   workspaceListOptions,
 } from "@multica/core/workspace/queries";
 import { issueKeys } from "@multica/core/issues/queries";
-import { api } from "@multica/core/api";
+import { api, errorCode, WORKSPACE_SUBSCRIPTION_ACTIVE_CODE } from "@multica/core/api";
 import {
   resolvePostAuthDestination,
   useCurrentWorkspace,
@@ -62,6 +62,8 @@ import { AutoCompactTokensRow } from "./auto-compact-tokens-row";
 import { DelegatedWritesSection } from "./delegated-writes-section";
 import { DeleteWorkspaceDialog } from "./delete-workspace-dialog";
 import { PrivateProjectsSection } from "./private-projects-section";
+import { ProcessRoutingSection } from "./process-routing-section";
+import { PlanReviewSection } from "./plan-review-section";
 import { useT } from "../../i18n";
 import {
   SettingsCard,
@@ -73,6 +75,8 @@ import {
   type SettingsSaveStatus,
 } from "./settings-layout";
 import { IdleGuardRows } from "./idle-guard-rows";
+import { LivenessReconcilerRows } from "./liveness-reconciler-rows";
+import { RunGuardsEffectiveRow } from "./run-guards-effective-row";
 import { WorkspaceSchedulingRow } from "./workspace-scheduling-row";
 import { RuntimeProfileRow } from "./runtime-profile-row";
 import { useAutoSave } from "./use-auto-save";
@@ -398,8 +402,7 @@ export function WorkspaceTab() {
     if (!workspace) return;
     setActionId("delete-workspace");
     // Await the DELETE with the dialog in its loading state, and only
-    // navigate on success (CLAUDE.md: flows that navigate must await the
-    // server; no optimistic removal). The realtime `workspace:deleted`
+    // navigate on success (no optimistic removal). The realtime `workspace:deleted`
     // handler skips self-initiated deletes via the pending-delete registry,
     // so it can't race this navigation with its own full-page relocate.
     // On failure the dialog stays open, the cache was never touched, and
@@ -409,7 +412,13 @@ export function WorkspaceTab() {
       setDeleteDialogOpen(false);
       navigateAwayFromCurrentWorkspace();
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : t(($) => $.workspace.toast_delete_failed));
+      toast.error(
+        errorCode(e) === WORKSPACE_SUBSCRIPTION_ACTIVE_CODE
+          ? t(($) => $.workspace.toast_delete_subscription_active)
+          : e instanceof Error
+            ? e.message
+            : t(($) => $.workspace.toast_delete_failed),
+      );
     } finally {
       setActionId(null);
     }
@@ -681,6 +690,8 @@ export function WorkspaceTab() {
 
           {isOwner ? <AgentDecisionsRow wsId={workspace.id} /> : null}
           <IdleGuardRows workspace={workspace} canEdit={isOwner} />
+          <LivenessReconcilerRows workspace={workspace} canEdit={isOwner} />
+          <RunGuardsEffectiveRow workspace={workspace} />
           <WorkspaceSchedulingRow workspace={workspace} canManage={canManageWorkspace} />
 
           <SettingsRow
@@ -735,6 +746,13 @@ export function WorkspaceTab() {
 
       {membersFetched && (
         <DelegatedWritesSection wsId={workspace.id} canEdit={canManageWorkspace} />
+      )}
+
+      {membersFetched && (
+        <>
+          <ProcessRoutingSection workspace={workspace} canEdit={canManageWorkspace} />
+          <PlanReviewSection workspace={workspace} canEdit={canManageWorkspace} />
+        </>
       )}
 
       {membersFetched && isOwner ? <PrivateProjectsSection /> : null}

@@ -397,6 +397,7 @@ var issueColumnMutations = map[string]string{
 	"assignee_id":               "gen_random_uuid()",
 	"creator_type":              "CASE WHEN creator_type = 'member' THEN 'agent' ELSE 'member' END",
 	"creator_id":                "gen_random_uuid()",
+	"requester_user_id":         "gen_random_uuid()",
 	"parent_issue_id":           "gen_random_uuid()",
 	"acceptance_criteria":       "'[\"x\"]'::jsonb",
 	"context_refs":              "'[\"x\"]'::jsonb",
@@ -417,6 +418,9 @@ var issueColumnMutations = map[string]string{
 	"requested_by_id":           "gen_random_uuid()",
 	"max_runs_override":         "COALESCE(max_runs_override, 0) + 1",
 	"description_external_read": "NOT description_external_read",
+	"description_revision":      "description_revision + 1",
+	"wip_owner_id":              "gen_random_uuid()",
+	"wip_started_at":            "COALESCE(wip_started_at, now()) + interval '1 minute'",
 	"created_via":               "COALESCE(created_via, '') || 'x'",
 }
 

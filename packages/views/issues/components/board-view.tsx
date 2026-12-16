@@ -993,7 +993,11 @@ function BoardViewImpl({
 
       <DragOverlay dropAnimation={dropAnimation}>
         {activeIssue ? (
-          <div style={{ width: BOARD_CARD_WIDTH }} className={ISSUE_DRAG_OVERLAY_CLASS}>
+          <div
+            data-slot="issue-drag-overlay"
+            style={{ width: BOARD_CARD_WIDTH }}
+            className={ISSUE_DRAG_OVERLAY_CLASS}
+          >
             <BoardCardContent
               issue={activeIssue}
               childProgress={childProgressMap.get(activeIssue.id)}
@@ -1020,7 +1024,7 @@ function BoardViewImpl({
           {
             ...pending.updates,
             ...pending.anchors,
-            ...(stopPreviousRuns ? { stop_previous_assignee_runs: true } : {}),
+            stop_previous_assignee_runs: stopPreviousRuns,
             ...(preview ? { handoff_preview: preview } : {}),
           },
           beginSettle(),

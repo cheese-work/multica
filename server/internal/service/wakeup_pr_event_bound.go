@@ -93,10 +93,11 @@ func prEventExpired(parent, bounded context.Context, err error) bool {
 
 // Seam stages of the bridge transaction, for tests that hold it open.
 const (
+	prEventStageSettle = "settle"
 	prEventStageRead   = "read"
 	prEventStageBridge = "bridge"
 )
 
-// prEventSeam is called inside the transaction before the read (events nil) and
-// before the bridge (events set). Nil in production.
+// prEventSeam is called inside settlement and bridge transactions. Events are
+// set only before the bridge. Nil in production.
 type prEventSeam func(ctx context.Context, tx pgx.Tx, stage string, events []db.ListNextTurnPREventsRow) error

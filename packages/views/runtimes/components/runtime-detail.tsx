@@ -39,6 +39,7 @@ import {
   DropdownMenuTrigger,
 } from "@multica/ui/components/ui/dropdown-menu";
 import { cn } from "@multica/ui/lib/utils";
+import { Spinner } from "@multica/ui/components/ui/spinner";
 import { ActorAvatar } from "../../common/actor-avatar";
 import {
   OBJECT_PAGE_BODY,
@@ -61,6 +62,7 @@ import { RuntimeAccessEditor, RuntimeAccessReadout } from "./runtime-access-edit
 import { RuntimeConcurrencyField } from "./runtime-concurrency-field";
 import { DeleteRuntimeProfileDialog } from "./delete-runtime-profile-dialog";
 import { runtimeRowLabel } from "./runtime-machines";
+import { getBrokerState } from "./runtime-broker";
 import { useT, useTimeAgo } from "../../i18n";
 import { TruncatedTooltip } from "@multica/ui/components/common/truncated-tooltip";
 
@@ -340,6 +342,7 @@ function RuntimeProperties({
   const { t: tLayout } = useT("layout");
   const healthLabel = useHealthLabel();
   const daemonShort = shortDaemonId(runtime.daemon_id);
+  const broker = runtime.runtime_mode === "local" ? getBrokerState(runtime.metadata) : null;
 
   return (
     <div className="space-y-5">
@@ -383,6 +386,15 @@ function RuntimeProperties({
         {cliVersion && (
           <ObjectProperty label={t(($) => $.detail.fact_daemon_cli)}>
             <span className="truncate font-mono">{cliVersion}</span>
+          </ObjectProperty>
+        )}
+        {broker && (
+          <ObjectProperty label={t(($) => $.detail.fact_broker)}>
+            <span className="truncate">
+              {broker.ready
+                ? t(($) => $.detail.broker_ready)
+                : t(($) => $.detail.broker_not_ready, { state: broker.state })}
+            </span>
           </ObjectProperty>
         )}
         {daemonShort && (
@@ -454,9 +466,11 @@ export function ServingAgentList({
               {wl && detail && detail.workload !== "idle" && (
                 <span className={`inline-flex items-center gap-1 ${wl.textClass}`}>
                   <span className="text-muted-foreground">·</span>
-                  <wl.icon
-                    className={`h-3 w-3 ${detail.workload === "working" ? "animate-spin" : ""}`}
-                  />
+                  {detail.workload === "working" ? (
+                    <Spinner icon={wl.icon} aria-hidden className="size-3" />
+                  ) : (
+                    <wl.icon className="h-3 w-3" />
+                  )}
                   {tAgents(($) => $.workload[detail.workload])}
                   {running > 0 && (
                     <span className="text-muted-foreground">{t(($) => $.detail.running_chip, { count: running })}</span>

@@ -17,11 +17,11 @@ import {
  *
  * Store: `chatKeys.messageEntities()` holds one row per message id, and
  * `chatKeys.messageIds(sessionId)` holds the ordered ids of one session (per
- * fetched page, plus the flat Agent Builder list). `chatKeys.messagesPage` and
- * `chatKeys.messages` keep the row shape readers consume today; they are
- * derived from the store by `selectChatMessagePages` / `selectChatMessages`
- * and written only here and by the fetches below. B1a.2 moves readers onto the
- * selectors and deletes the derived copies.
+ * fetched page, plus the flat Agent Builder list). Readers resolve rows with
+ * `selectChatMessageRows` (see `useChatMessageRows`); `chatKeys.messagesPage`
+ * only carries the page order and cursors, so its `messages` are the fetched
+ * snapshot and no reader uses them. `chatKeys.messages` (Agent Builder) is a
+ * derived row copy written only here and by the fetch.
  *
  * Two rules, both order-independent, so the same message arriving twice by
  * different routes converges instead of duplicating or downgrading:
@@ -42,6 +42,8 @@ export interface ChatMessageIds {
   flat?: string[];
   /** Ids per fetched page, keyed by `pageParamKey`; each oldest first. */
   byPage: Record<string, string[]>;
+  /** A realtime append has not yet been confirmed by a first-page fetch. */
+  unreconciledUpsert?: boolean;
 }
 
 type PageParam = ChatMessagesPage["next_cursor"] | undefined;
@@ -57,30 +59,36 @@ function sameRows<T>(a: readonly T[], b: readonly T[]): boolean {
 }
 
 /**
- * Derived selector: rows in the shape readers use today. Page 0 is the newest
- * window and later pages are older cursor pages, so an id already shown by a
- * newer page is skipped on an older one.
+ * Rows of every fetched page, newest page first, each oldest first. Page 0 is
+ * the newest window and later pages are older cursor pages, so an id already
+ * shown by a newer page is skipped on an older one. `pageParams` is the page
+ * order of the infinite query; the rows come from the store, never from the
+ * page arrays.
  */
-export function selectChatMessagePages(
+export function selectChatMessagePageRows(
   entities: EntityTable<ChatMessage> | undefined,
   messageIds: ChatMessageIds | undefined,
-  data: InfiniteData<ChatMessagesPage>,
-): InfiniteData<ChatMessagesPage> {
+  pageParams: readonly unknown[] | undefined,
+): ChatMessage[][] {
   const seen = new Set<string>();
-  let changed = false;
-  const pages = data.pages.map((page, index) => {
-    const pageIds = messageIds?.byPage[pageParamKey(data.pageParams[index] as PageParam)];
-    if (!pageIds) return page;
+  return (pageParams ?? []).map((param) => {
+    const pageIds = messageIds?.byPage[pageParamKey(param as PageParam)] ?? [];
     const rows = resolveEntities(entities, pageIds.filter((id) => !seen.has(id)));
     rows.forEach((row) => seen.add(row.id));
-    if (sameRows(rows, page.messages)) return page;
-    changed = true;
-    return { ...page, messages: rows };
+    return rows;
   });
-  return changed ? { ...data, pages } : data;
 }
 
-export function selectChatMessages(
+/** The transcript, oldest first, resolved from the store. */
+export function selectChatMessageRows(
+  entities: EntityTable<ChatMessage> | undefined,
+  messageIds: ChatMessageIds | undefined,
+  pageParams: readonly unknown[] | undefined,
+): ChatMessage[] {
+  return selectChatMessagePageRows(entities, messageIds, pageParams).reverse().flat();
+}
+
+function selectChatMessages(
   entities: EntityTable<ChatMessage> | undefined,
   flatIds: readonly string[],
   current: ChatMessage[],
@@ -141,20 +149,19 @@ function adoptCaches(
   return { entities: nextEntities, ids: nextIds };
 }
 
-/** Rewrite the row-shaped caches from the store. Reference-stable when nothing moved. */
+/** Rewrite the flat row copy (Agent Builder) from the store. Reference-stable when nothing moved. */
 function project(
   qc: QueryClient,
   sessionId: string,
   entities: EntityTable<ChatMessage> | undefined,
   messageIds: ChatMessageIds,
 ) {
+  const keys = [chatKeys.messages(sessionId), chatKeys.messagesPage(sessionId)] as const;
+  const invalidated = keys.filter((key) => qc.getQueryState(key)?.isInvalidated);
   qc.setQueryData<ChatMessage[] | undefined>(chatKeys.messages(sessionId), (old) =>
     old && messageIds.flat ? selectChatMessages(entities, messageIds.flat, old) : old,
   );
-  qc.setQueryData<InfiniteData<ChatMessagesPage> | undefined>(
-    chatKeys.messagesPage(sessionId),
-    (old) => (old?.pages.length ? selectChatMessagePages(entities, messageIds, old) : old),
-  );
+  invalidated.forEach((queryKey) => { void qc.invalidateQueries({ queryKey, exact: true, refetchType: "none" }); });
 }
 
 /**
@@ -174,6 +181,7 @@ export function ingestChatMessagesPage(
   const nextEntities = upsertEntities(entities, page.messages, mergeSnapshot);
   const nextIds = {
     ...messageIds,
+    ...(!pageParam ? { unreconciledUpsert: false } : {}),
     byPage: { ...messageIds.byPage, [pageParamKey(pageParam)]: ids(page.messages) },
   };
   writeStore(qc, sessionId, nextEntities, nextIds);
@@ -249,31 +257,40 @@ export function upsertChatMessageToCaches(
     qc.getQueryState?.(queryKey)?.fetchStatus === "fetching",
   );
   const writeMessage = () => {
+    let seededPage = false;
     if (seedIfMissing) {
       if (!qc.getQueryData(keys[0])) qc.setQueryData<ChatMessage[]>(keys[0], []);
       if (!qc.getQueryData<InfiniteData<ChatMessagesPage>>(keys[1])?.pages.length) {
         qc.setQueryData(keys[1], emptySeedPage());
+        seededPage = true;
       }
     }
     // An event for a session this client never opened must leave no trace.
-    if (!qc.getQueryData(keys[0]) && !qc.getQueryData(keys[1])) return Promise.resolve([]);
+    if (!qc.getQueryData(keys[0]) && !qc.getQueryData(keys[1])) {
+      return Promise.all((recoveringKeys.length ? keys : []).map((queryKey) =>
+        qc.invalidateQueries({ queryKey, exact: true, refetchType: "active" }),
+      ));
+    }
     writeThroughStore(qc, sessionId, (entities, messageIds) => {
       const nextEntities = upsertEntities(entities, [message], mergeFillGaps);
       const firstPage = qc.getQueryData<InfiniteData<ChatMessagesPage>>(keys[1])?.pageParams[0];
       const firstKey = pageParamKey(firstPage as PageParam);
       const onSomePage = Object.values(messageIds.byPage).some((list) => list.includes(message.id));
+      const pageQuery = qc.getQueryCache().find({ queryKey: keys[1], exact: true });
+      const skipAppend = !seededPage && (pageQuery?.state.isInvalidated || recoveringKeys.length > 0) && !pageQuery?.isActive();
       const byPage =
-        !onSomePage && messageIds.byPage[firstKey]
+        !onSomePage && !skipAppend && messageIds.byPage[firstKey]
           ? { ...messageIds.byPage, [firstKey]: [...messageIds.byPage[firstKey]!, message.id] }
           : messageIds.byPage;
       return {
         entities: nextEntities,
-        ids: { flat: addId(messageIds.flat, message.id), byPage },
+        ids: { ...messageIds, flat: addId(messageIds.flat, message.id), byPage,
+          unreconciledUpsert: messageIds.unreconciledUpsert || (!onSomePage && !!messageIds.byPage[firstKey]) },
       };
     });
     return Promise.all(
-      recoveringKeys.map((queryKey) =>
-        qc.invalidateQueries({ queryKey, refetchType: "active" }),
+      (recoveringKeys.length ? keys : []).map((queryKey) =>
+        qc.invalidateQueries({ queryKey, exact: true, refetchType: "active" }),
       ),
     );
   };
@@ -311,6 +328,7 @@ export function removeChatMessageFromCaches(
   writeThroughStore(qc, sessionId, (entities, messageIds) => ({
     entities: removeEntity(entities, messageId),
     ids: {
+      ...messageIds,
       ...(messageIds.flat ? { flat: messageIds.flat.filter((id) => id !== messageId) } : {}),
       byPage: Object.fromEntries(
         Object.entries(messageIds.byPage).map(([key, list]) => [
@@ -320,4 +338,20 @@ export function removeChatMessageFromCaches(
       ),
     },
   }));
+}
+
+/** Every message id stored for a session, across the flat list and all pages. */
+function storedIds(messageIds: ChatMessageIds | undefined): string[] {
+  return [...(messageIds?.flat ?? []), ...Object.values(messageIds?.byPage ?? {}).flat()];
+}
+
+/** Rows the store holds for a session, whichever list they sit on. */
+export function storedChatMessages(qc: QueryClient, sessionId: string): ChatMessage[] {
+  const { entities, ids: messageIds } = readStore(qc, sessionId);
+  return resolveEntities(entities, storedIds(messageIds));
+}
+
+/** True when the session's id lists hold `messageId`. */
+export function hasStoredChatMessage(qc: QueryClient, sessionId: string, messageId: string): boolean {
+  return storedIds(readStore(qc, sessionId).ids).includes(messageId);
 }

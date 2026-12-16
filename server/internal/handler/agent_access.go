@@ -97,17 +97,23 @@ func (h *Handler) invokeAgentDecisionVia(ctx context.Context, queries *db.Querie
 	var lookupErr error
 	if effectiveUser != "" {
 		m, err := workspaceMemberVia(ctx, queries, effectiveUser, workspaceID)
-		switch {
-		case err == nil:
-			// Guests never run agents (MUL-9420), not even one they owned
-			// before becoming a guest.
-			if projectaccess.IsGuestRole(m.Role) {
-				return false, nil
-			}
-			isWorkspaceMember = true
-		case !errors.Is(err, pgx.ErrNoRows):
-			lookupErr = err
+		if errors.Is(err, pgx.ErrNoRows) {
+			// The human behind the chain has left the workspace. Nothing
+			// they started may trigger new runs, including a server-side
+			// replay of comments their agent posted while they were a
+			// member, so the workspace-internal exception below must not
+			// stand in for them.
+			return false, nil
 		}
+		if err != nil {
+			return false, err
+		}
+		// Guests never run agents (MUL-9420), not even one they owned
+		// before becoming a guest.
+		if projectaccess.IsGuestRole(m.Role) {
+			return false, nil
+		}
+		isWorkspaceMember = true
 	}
 
 	// The agent owner may always invoke their own agent.
@@ -270,8 +276,7 @@ func (h *Handler) invokeOriginatorFromRequest(r *http.Request, actorType, actorI
 // pat). The middleware rewrites the header from the verified credential, so a
 // client cannot forge one. A task token carries its runtime owner's user id
 // whoever triggered the run, so it qualifies only for a live task that this same
-// user started, on a runtime they still own. A cloud-node PAT has no task
-// binding or human trigger and never qualifies.
+// user started, with an agent they own, on a runtime they still own.
 //
 // A missing task or runtime is a plain (false, nil); any other lookup error is
 // returned so the caller can tell an outage from a denial.
@@ -300,6 +305,9 @@ func (h *Handler) requestRepresentsUser(r *http.Request, userID string, workspac
 	if isTerminalTaskStatus(task.Status) ||
 		!task.OriginatorUserID.Valid || uuidToString(task.OriginatorUserID) != userID ||
 		uuidToString(task.AgentID) != r.Header.Get("X-Agent-ID") {
+		return false, nil
+	}
+	if run, ok := h.taskRun(r); !ok || !run.ActsAs(task.OriginatorUserID) {
 		return false, nil
 	}
 	runtime, err := h.Queries.GetAgentRuntimeForWorkspace(r.Context(), db.GetAgentRuntimeForWorkspaceParams{

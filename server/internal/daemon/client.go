@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"runtime"
@@ -15,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/multica-ai/multica/server/internal/daemon/broker"
 	"github.com/multica-ai/multica/server/internal/daemon/initctx"
 	"github.com/multica-ai/multica/server/internal/daemon/localenv"
 	"github.com/multica-ai/multica/server/pkg/agent"
@@ -30,6 +32,9 @@ type requestError struct {
 	Path       string
 	StatusCode int
 	Body       string
+	// RetryAfter is the response's Retry-After header, kept so a throttle
+	// reaches the caller that has to wait.
+	RetryAfter string
 }
 
 func (e *requestError) Error() string {
@@ -129,11 +134,21 @@ type Client struct {
 func NewClient(baseURL string) *Client {
 	return &Client{
 		baseURL:      baseURL,
-		client:       &http.Client{Timeout: 30 * time.Second, Transport: httptransport.CloneDefault()},
-		bundleClient: &http.Client{Transport: httptransport.CloneDefault()},
+		client:       &http.Client{Timeout: 30 * time.Second, Transport: newAPITransport()},
+		bundleClient: &http.Client{Transport: newAPITransport()},
 		platform:     "daemon",
 		os:           normalizeGOOS(runtime.GOOS),
 	}
+}
+
+// newAPITransport clones the default transport and adds any extra trust roots
+// from MULTICA_CA_BUNDLE / SSL_CERT_FILE (see httptransport.RootCAs).
+func newAPITransport() http.RoundTripper {
+	rt := httptransport.CloneDefault()
+	if t, ok := rt.(*http.Transport); ok {
+		httptransport.ApplyRootCAs(t)
+	}
+	return rt
 }
 
 // CloseIdleConnections drops pooled daemon HTTP connections. The
@@ -209,6 +224,7 @@ func daemonCommonCapabilities() []string {
 		protocol.DaemonCapabilityForceRecheckV1,
 		protocol.DaemonCapabilitySkillBundlesV1,
 		protocol.DaemonCapabilityCoalescedCommentsV1,
+		protocol.DaemonCapabilityStepCoalescedCommentsV1,
 		protocol.DaemonCapabilityLocalWorktreeV1,
 		protocol.DaemonCapabilitySourceContextQuickCreateV1,
 		protocol.DaemonCapabilityRPCV1,
@@ -330,6 +346,18 @@ func (c *Client) ClaimTasks(ctx context.Context, daemonID string, runtimeIDs []s
 // the server bypasses their cached "empty" verdict for exactly this claim.
 func (c *Client) claimTasksWithHints(ctx context.Context, daemonID string, runtimeIDs []string, maxTasks int, forceRecheckIDs ...string) (claimTasksResult, error) {
 	return c.claimTasksWithLimit(ctx, daemonID, runtimeIDs, maxTasks, nil, forceRecheckIDs...)
+}
+
+// claimTasksWithBody posts an already-built batch-claim body, so the WS-first
+// policy can send the same body (including max_non_dm_tasks and held_task_ids) over HTTP.
+func (c *Client) claimTasksWithBody(ctx context.Context, body map[string]any) (claimTasksResult, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, batchClaimRequestTimeout)
+	defer cancel()
+	var resp claimTasksResult
+	if err := c.postJSON(reqCtx, "/api/daemon/tasks/claim", body, &resp); err != nil {
+		return claimTasksResult{}, err
+	}
+	return resp, nil
 }
 
 // claimTasksBody is the shared request body of the batch claim, over HTTP and
@@ -495,6 +523,10 @@ type TaskSupplement struct {
 	AuthorType string `json:"author_type"`
 	AuthorName string `json:"author_name"`
 	Content    string `json:"content"`
+	// Attachments bound to the steered comment or message. Older servers
+	// omit the field; the references inlined into the content stay the only
+	// attachment signal then.
+	Attachments []TaskSupplementAttachment `json:"attachments,omitempty"`
 }
 
 // TaskPREvent is a typed PR-event notice for a live run: structured fields
@@ -832,6 +864,15 @@ func (c *Client) ReportTaskUsage(ctx context.Context, taskID string, usage []Tas
 	}, nil)
 }
 
+func (c *Client) reportTaskUsageWithRetrySchedule(ctx context.Context, taskID string, usage []TaskUsageEntry, schedule []time.Duration) error {
+	if len(usage) == 0 {
+		return nil
+	}
+	return c.postJSONWithRetry(ctx, fmt.Sprintf("/api/daemon/tasks/%s/usage", taskID), map[string]any{
+		"usage": usage,
+	}, nil, schedule)
+}
+
 // ReportTaskUsageSnapshot posts the same rows mid-run, as a cumulative snapshot
 // of what the agent has spent so far (STOE-30). UpsertTaskUsage overwrites per
 // (task_id, provider, model), so snapshots cannot accumulate; the flag is what
@@ -1027,6 +1068,56 @@ func (c *Client) BrokerPolicy(workspaceID string) func(context.Context) ([]strin
 			return nil, err
 		}
 		return resp.Patterns, nil
+	}
+}
+
+// BrokerExceptions returns the push broker's Exceptions source for one task: it
+// reads the task's live one-time protected-path exceptions (CHE-13084) from the
+// server on every call, so a revoke applies to the next push. A failed read is
+// an error and the broker then covers nothing. An exception with an unreadable
+// end time, or no repository, is dropped: one without an end or a repository is no exception.
+func (c *Client) BrokerExceptions(taskID string) func(context.Context) ([]broker.Exception, error) {
+	path := fmt.Sprintf("/api/daemon/tasks/%s/protected-path-exceptions", taskID)
+	return func(ctx context.Context) ([]broker.Exception, error) {
+		var resp struct {
+			Exceptions []struct {
+				ID        string   `json:"id"`
+				RepoID    string   `json:"repo_id"`
+				Branch    string   `json:"branch"`
+				HeadSHA   string   `json:"head_sha"`
+				Paths     []string `json:"paths"`
+				ExpiresAt string   `json:"expires_at"`
+			} `json:"exceptions"`
+		}
+		if err := c.getJSON(ctx, path, &resp); err != nil {
+			return nil, err
+		}
+		out := make([]broker.Exception, 0, len(resp.Exceptions))
+		for _, e := range resp.Exceptions {
+			exp, err := time.Parse(time.RFC3339, e.ExpiresAt)
+			if err != nil || e.Branch == "" || e.RepoID == "" {
+				continue
+			}
+			out = append(out, broker.Exception{ID: e.ID, Repo: e.RepoID, Ref: "refs/heads/" + e.Branch, SHA: e.HeadSHA, Paths: e.Paths, ExpiresAt: exp})
+		}
+		return out, nil
+	}
+}
+
+// GitHubRateLimitReporter returns the broker hook that tells the server a task's
+// run hit a GitHub rate limit that resets at the given time, so the server can
+// wake the issue then (CHE-12263). It returns at once; the report is best-effort
+// and a failure is logged, never fatal to the run.
+func (c *Client) GitHubRateLimitReporter(taskID string, log *slog.Logger) func(time.Time) {
+	return func(resetAt time.Time) {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			body := map[string]string{"reset_at": resetAt.UTC().Format(time.RFC3339)}
+			if err := c.postJSON(ctx, fmt.Sprintf("/api/daemon/tasks/%s/github-rate-limit", taskID), body, nil); err != nil {
+				log.Warn("report github rate limit failed", "task_id", taskID, "error", err)
+			}
+		}()
 	}
 }
 
@@ -1379,11 +1470,14 @@ func (c *Client) Deregister(ctx context.Context, runtimeIDs []string, reasons ma
 
 // RegisterResponse holds the server's response to a daemon registration.
 type RegisterResponse struct {
-	Runtimes     []Runtime       `json:"runtimes"`
-	Repos        []RepoData      `json:"repos"`
-	ReposVersion string          `json:"repos_version"`
-	Settings     json.RawMessage `json:"settings,omitempty"`
-	CACerts      string          `json:"ca_certs,omitempty"`
+	Runtimes             []Runtime       `json:"runtimes"`
+	Repos                []RepoData      `json:"repos"`
+	ReposVersion         string          `json:"repos_version"`
+	Settings             json.RawMessage `json:"settings,omitempty"`
+	CACerts              string          `json:"ca_certs,omitempty"`
+	ScopedSandboxAck     bool            `json:"scoped_sandbox_ack,omitempty"`
+	DaemonToken          string          `json:"daemon_token,omitempty"`
+	DaemonTokenExpiresAt *time.Time      `json:"daemon_token_expires_at,omitempty"`
 }
 
 func (c *Client) Register(ctx context.Context, req map[string]any) (*RegisterResponse, error) {
@@ -1402,11 +1496,54 @@ type WorkspaceReposResponse struct {
 	// CACerts is the server's extra CA certificates (PEM) for git; see
 	// applyGitCACerts.
 	CACerts string `json:"ca_certs,omitempty"`
+	// GitHubRepoIDs maps lower-case owner/repo to the numeric GitHub repository
+	// ID the server resolved from the workspace's GitHub App installation. The
+	// broker reads it for repositories the host's local repo_ids does not name.
+	GitHubRepoIDs map[string]int64 `json:"github_repo_ids,omitempty"`
 }
 
 func (c *Client) GetWorkspaceRepos(ctx context.Context, workspaceID string) (*WorkspaceReposResponse, error) {
 	var resp WorkspaceReposResponse
 	if err := c.getJSON(ctx, fmt.Sprintf("/api/daemon/workspaces/%s/repos", workspaceID), &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// GitHubRepoTokenResponse mirrors POST /api/daemon/workspaces/{workspaceId}/github/repo-token.
+type GitHubRepoTokenResponse struct {
+	Managed            bool   `json:"managed"`
+	PermissionsMissing bool   `json:"permissions_missing,omitempty"`
+	Token              string `json:"token,omitempty"`
+	BotLogin           string `json:"bot_login,omitempty"`
+	BotEmail           string `json:"bot_email,omitempty"`
+	Owner              string `json:"owner,omitempty"`
+	Repo               string `json:"repo,omitempty"`
+}
+
+// IssueGitHubRepoToken requests a short-lived single-repository GitHub App
+// installation token for Managed Bot Git identity. Older servers that predate
+// the endpoint return 404/405, which degrades cleanly to Managed=false.
+func (c *Client) IssueGitHubRepoToken(ctx context.Context, workspaceID, repoURL string) (*GitHubRepoTokenResponse, error) {
+	return c.IssueGitHubReposToken(ctx, workspaceID, []string{repoURL})
+}
+
+// IssueGitHubReposToken requests a short-lived GitHub App installation token
+// scoped to one or more repositories sharing the same workspace installation.
+func (c *Client) IssueGitHubReposToken(ctx context.Context, workspaceID string, repoURLs []string) (*GitHubRepoTokenResponse, error) {
+	var resp GitHubRepoTokenResponse
+	body := map[string]any{}
+	if len(repoURLs) == 1 {
+		body["repo_url"] = repoURLs[0]
+	} else {
+		body["repo_urls"] = repoURLs
+	}
+	err := c.postJSON(ctx, fmt.Sprintf("/api/daemon/workspaces/%s/github/repo-token", workspaceID), body, &resp)
+	if err != nil {
+		var reqErr *requestError
+		if errors.As(err, &reqErr) && (reqErr.StatusCode == http.StatusNotFound || reqErr.StatusCode == http.StatusMethodNotAllowed) {
+			return &GitHubRepoTokenResponse{Managed: false}, nil
+		}
 		return nil, err
 	}
 	return &resp, nil
@@ -1685,7 +1822,7 @@ func (c *Client) postJSONWithToken(ctx context.Context, path, token string, reqB
 
 	if resp.StatusCode >= 400 {
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return &requestError{Method: http.MethodPost, Path: path, StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(data))}
+		return &requestError{Method: http.MethodPost, Path: path, StatusCode: resp.StatusCode, Body: strings.TrimSpace(string(data)), RetryAfter: resp.Header.Get("Retry-After")}
 	}
 	if respBody == nil {
 		io.Copy(io.Discard, resp.Body)
