@@ -147,6 +147,7 @@ func (b *Broker) ciRerun(parent context.Context, pin Pin, req CIRerunRequest) (r
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.activate(pin)
 
 	rsv, err := cfg.Budget.Reserve(parent, ciReadCalls+ciMaxRuns)
 	if err != nil {
@@ -279,7 +280,7 @@ func (b *Broker) ciRerunOne(ctx context.Context, pin Pin, cfg *CIRerunConfig, ca
 		return status, err
 	}
 	defer func() { b.finish(op, err) }()
-	rc := CIRerunReceipt{Task: pin.Task, Repo: pin.Repo, PR: pr.Number, HeadSHA: pr.Head.SHA, RunID: run.ID, Attempt: run.Attempt + 1}
+	rc := CIRerunReceipt{Task: pin.Task, Repo: pin.Slug, PR: pr.Number, HeadSHA: pr.Head.SHA, RunID: run.ID, Attempt: run.Attempt + 1}
 	save := func(phase, outcome, reason string) error {
 		rc.Phase, rc.Outcome, rc.Reason, rc.Time = phase, outcome, reason, time.Now().UTC()
 		return cfg.Receipt(context.WithoutCancel(ctx), rc)
