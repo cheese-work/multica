@@ -719,7 +719,11 @@
       "batch_item_show": "Show",
       "batch_item_hide": "Hide",
       "counts": "Characters: {{before}} → {{after}}",
-      "counts_cap": "Characters: {{before}} → {{after}} of {{cap}} allowed"
+      "counts_cap": "Characters: {{before}} → {{after}} of {{cap}} allowed",
+      "technical_details": "Технические подробности",
+      "target_id": "ID цели",
+      "digest": "Хеш (SHA256)",
+      "field_agent_skills_trim_batch": "Сокращение навыков агента"
     },
     "agent_note": "Agent's note (not verified)",
     "answer_send_passkey": "Send with passkey",
@@ -771,7 +775,12 @@
     },
     "batch_choose_few": "Choose {{count}} more items",
     "batch_choose_many": "Choose {{count}} more items",
-    "batch_choose_other": "Choose {{count}} more items"
+    "batch_choose_other": "Choose {{count}} more items",
+    "approve_passkey": "Подтвердить ключом доступа",
+    "comment_toggle": "Комментарий / Обсудить",
+    "comment_send": "Отправить комментарий",
+    "issue_fallback": "эта задача",
+    "comment_send_hint": "Отправка записывает ваше сообщение как ответ. Запрос закрывается без одобрения."
   },
   "wakeup": {
     "panel_title": "Напоминания",

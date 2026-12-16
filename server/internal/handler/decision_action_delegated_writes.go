@@ -134,7 +134,59 @@ func readDelegatedWrites(ctx context.Context, queries *db.Queries, workspaceID p
 		return read, err
 	}
 	read.Before, read.After = before, after
+	// The approver reads names, never ids: the diff is lines of named grants (CHE-13224). The raw setting stays in Before and After.
+	names := delegatedAgentNames(ctx, queries, workspaceID, before, after)
+	read.BeforeLines, read.AfterLines = delegatedWritesLines(before, names), delegatedWritesLines(after, names)
 	return read, nil
+}
+
+// delegatedFieldLabels name the governed fields in the words the card uses elsewhere.
+var delegatedFieldLabels = map[string]string{
+	"workflow.steps": "Workflow steps", "workflow.instructions": "Workflow step instructions", "workspace.context": "Workspace context",
+	"squad.instructions": "Squad instructions", "agent.instructions": "Agent instructions", "project.description": "Project description",
+	"workflow.budget": "Workflow run budget", "issue.workflow": "Issue workflow",
+}
+
+// delegatedAgentNames maps each agent id in either setting to the agent's name in this workspace.
+// An agent that no longer resolves is absent: the lines then call it a removed agent.
+func delegatedAgentNames(ctx context.Context, queries *db.Queries, workspaceID pgtype.UUID, settings ...DelegatedWritesConfig) map[string]string {
+	names := map[string]string{}
+	for _, cfg := range settings {
+		for _, id := range cfg.AllowedAgents {
+			if _, seen := names[id]; seen {
+				continue
+			}
+			if agentID, err := parseUUIDString(id); err == nil {
+				if agent, err := queries.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{ID: agentID, WorkspaceID: workspaceID}); err == nil {
+					names[id] = agent.Name
+				}
+			}
+		}
+	}
+	return names
+}
+
+// delegatedWritesLines is the setting as one line per grant, in the words an approver reads.
+func delegatedWritesLines(cfg DelegatedWritesConfig, names map[string]string) []string {
+	lines := make([]string, 0, len(cfg.AllowedAgents)+len(cfg.AllowedFields)+1)
+	for _, id := range cfg.AllowedAgents {
+		name := names[id]
+		if name == "" {
+			name = "Removed agent"
+		}
+		lines = append(lines, "Agent may propose: "+name)
+	}
+	for _, field := range cfg.AllowedFields {
+		label := delegatedFieldLabels[field]
+		if label == "" {
+			label = field
+		}
+		lines = append(lines, "Field may be proposed: "+label)
+	}
+	if cfg.RequiresHumanDecision {
+		return append(lines, "A person decides every change")
+	}
+	return append(lines, "Changes apply without a person deciding")
 }
 
 // delegatedFieldsOf is what the setting lets agent write.

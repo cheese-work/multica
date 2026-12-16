@@ -97,7 +97,7 @@ function IssueMentionLink({ issueId, fallbackLabel }: IssueMentionCardProps) {
     <AppLink
       href={p.issueDetail(issueRouteRef({ id: issueId, identifier: issue?.identifier }))}
       newTabTitle={fallbackLabel}
-      className="issue-mention align-middle"
+      className="issue-mention inline-flex w-fit max-w-full align-middle"
       data-peeked={peeked ? "" : undefined}
       onContextMenu={
         issue
