@@ -73,6 +73,12 @@ vi.mock("../projects/components/project-chip", () => ({
   ),
 }));
 
+vi.mock("../issues/components/pull-request-mention-card", () => ({
+  PullRequestMentionCard: ({ pr }: { pr: { owner: string; repo: string; number: number } }) => (
+    <span data-testid="pr-chip">{`${pr.owner}/${pr.repo}#${pr.number}`}</span>
+  ),
+}));
+
 vi.mock("../editor/link-hover-card", () => ({
   useLinkHover: () => ({}),
   LinkHoverCard: () => null,
@@ -231,10 +237,31 @@ describe("bare entity URLs in readonly content", () => {
 
   it("leaves an external URL as a plain link", () => {
     const { queryByTestId, container } = renderContent(
-      `https://github.com/multica-ai/multica/pull/1`,
+      `https://github.com/multica-ai/multica/issues/1`,
     );
     expect(queryByTestId("project-chip")).toBeNull();
     expect(queryByTestId("issue-chip")).toBeNull();
+    expect(container.querySelector("a")).not.toBeNull();
+  });
+
+  const PR = "https://github.com/acme/app/pull/12";
+  it.each([
+    ["a bare PR URL", PR],
+    ["a link labelled with the URL", `[${PR}](${PR})`],
+    ["a link labelled PR #N", `[PR #12](${PR})`],
+    ["a link labelled #N", `[#12](${PR})`],
+  ])("renders %s as a PR chip", (_n, md) => {
+    const { getByTestId } = renderContent(md);
+    expect(getByTestId("pr-chip").textContent).toBe("acme/app#12");
+  });
+
+  it.each([
+    ["an authored label", `[the fix](${PR})`],
+    ["a mismatched number", `[PR #13](${PR})`],
+    ["a PR sub-page", "https://github.com/acme/app/pull/12/files"],
+  ])("keeps %s as a plain link", (_n, md) => {
+    const { queryByTestId, container } = renderContent(md);
+    expect(queryByTestId("pr-chip")).toBeNull();
     expect(container.querySelector("a")).not.toBeNull();
   });
 });
