@@ -39,6 +39,7 @@ import { useLocale, useT, useTimeAgo } from "../../i18n";
 import { ActorAvatar } from "../../common/actor-avatar";
 import { LabelChip } from "../../labels/label-chip";
 import { selectIssueTasks } from "../surface/activity";
+import { ISSUE_MENTION_TRIGGER_CLASS } from "./issue-chip-shell";
 import { useIsIssuePeeked, useIssuePeekActions, type IssuePeekOrigin } from "../surface/peek-context";
 import { descriptionPreview } from "./description-preview";
 import { PriorityIcon } from "./priority-icon";
@@ -130,7 +131,7 @@ export function IssueHoverCard({
     >
       {/* Rendered as a span, not the trigger's default anchor: the children are
           already an AppLink, and an anchor inside an anchor is invalid. */}
-      <HoverCardTrigger delay={delay} render={<span />}>
+      <HoverCardTrigger delay={delay} render={<span className={ISSUE_MENTION_TRIGGER_CLASS} />}>
         {children}
       </HoverCardTrigger>
       <HoverCardContent
