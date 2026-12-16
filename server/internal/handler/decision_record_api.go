@@ -89,7 +89,8 @@ func (handler *Handler) routeDecisionRecordMentions(request *http.Request, issue
 	comment := result.Comment
 	comment.Content = content
 	if !result.Answer.EffectiveAt.Time.After(time.Now()) {
-		return handler.triggerTasksForComment(ctx, issue, comment, nil, "agent", agentID, originatorUserID, nil, commentSteerRequest{})
+		outcomes, _ := handler.triggerTasksForComment(ctx, issue, comment, nil, "agent", agentID, originatorUserID, nil, commentSteerRequest{})
+		return outcomes
 	}
 	triggers, targets := handler.computeCommentAgentTriggers(ctx, issue, content, nil, "agent", agentID, commentTriggerComputeOptions{
 		ExcludeTriggerCommentID: comment.ID,

@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/cibroker/mint"
+	"github.com/multica-ai/multica/server/internal/testutil"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -347,9 +348,11 @@ func TestRequestDaemonGitHubTokenWorkflowsBoundToException(t *testing.T) {
 	// The minted event cannot be written: the token is revoked, never returned,
 	// and the exception stays used.
 	exec(`CREATE OR REPLACE FUNCTION wf_token_audit_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'forced audit failure'; END $$`)
-	exec(`CREATE TRIGGER wf_token_audit_fail BEFORE INSERT ON workspace_audit_event FOR EACH ROW WHEN (NEW.kind = 'issue.protected_path_exception.workflows_token_minted' AND NEW.target_id = '` + issueID + `') EXECUTE FUNCTION wf_token_audit_fail()`)
+	if err := testutil.ExecDDL(t.Context(), testPool, `CREATE TRIGGER wf_token_audit_fail BEFORE INSERT ON workspace_audit_event FOR EACH ROW WHEN (NEW.kind = 'issue.protected_path_exception.workflows_token_minted' AND NEW.target_id = '`+issueID+`') EXECUTE FUNCTION wf_token_audit_fail()`); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() {
-		_, _ = testPool.Exec(context.Background(), `DROP TRIGGER IF EXISTS wf_token_audit_fail ON workspace_audit_event`)
+		_ = testutil.ExecDDL(context.Background(), testPool, `DROP TRIGGER IF EXISTS wf_token_audit_fail ON workspace_audit_event`)
 		_, _ = testPool.Exec(context.Background(), `DROP FUNCTION IF EXISTS wf_token_audit_fail()`)
 	})
 	unrecorded := fresh()

@@ -97,25 +97,21 @@ func (a *auditBot) wantOne(t *testing.T) {
 	}
 }
 
-// Lease expiry is database time, which auditClock cannot move, so cases that
-// exercise a takeover expire the lease in the database (lapseLeases) instead
-// of waiting it out. The lease also sizes every provider call's budget (a
-// third of it, see callContext), and that budget covers real Postgres writes
-// and a local HTTP round trip. A short lease made the budget so small that a
-// loaded -race runner exhausted it, which failed the case with "outcome
-// unknown" (MUL-7547, CHE-4224); a long lease that is never waited on avoids
-// both the flake and the wall-clock sleep.
-const testLeaseTTL = 30 * time.Second
-
-// lapseLeases expires every Telegram delivery lease, as if testLeaseTTL had
-// passed since it was taken. Cases use different installations, so it is scoped
-// by channel (other packages share the table), not by installation.
-func lapseLeases(t *testing.T) {
+// lapseDeliveryLease expires the turn's lease in the database, as if its holder
+// had stopped and the lease had run out. Lease expiry is database time, which
+// auditClock cannot move, so cases that exercise a takeover lapse the lease
+// here instead of waiting one out. A lease short enough to wait for would also
+// shrink every provider call's budget (a third of it, see callContext) to a
+// fraction of a second, which a Postgres write or a fake Bot API round trip on
+// a loaded -race runner can exceed (MUL-7547); a missed budget then ends
+// delivery early, often without an error.
+func lapseDeliveryLease(t *testing.T, turnID pgtype.UUID) {
 	t.Helper()
-	if _, err := testPool.Exec(context.Background(),
+	tag, err := testPool.Exec(context.Background(),
 		`UPDATE channel_reply_delivery SET owner_expires_at = now() - interval '1 second'
-		 WHERE channel_type = 'telegram' AND owner_expires_at > now()`); err != nil {
-		t.Fatalf("lapse delivery leases: %v", err)
+		 WHERE turn_id = $1 AND owner_token IS NOT NULL`, turnID)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("lapse delivery lease: rows=%d err=%v", tag.RowsAffected(), err)
 	}
 }
 
@@ -140,7 +136,7 @@ func auditSetup(t *testing.T, bot *auditBot) (*Outbound, *fakeTelegramOutboundQu
 }
 
 func auditPartial(e events.Event) events.Event {
-	return events.Event{Type: protocol.EventTaskMessage, TaskID: e.TaskID,
+	return events.Event{Type: protocol.EventTaskMessage, TaskID: e.TaskID, ChatSessionID: e.ChatSessionID,
 		Payload: protocol.TaskMessagePayload{TaskID: e.TaskID, Type: "text", Content: chatDoneContent(e.Payload)}}
 }
 
@@ -343,7 +339,7 @@ func TestAuditAutomaticRetryPreservesSingleReply(t *testing.T) {
 	retryTask := telegramTestEventFor(3, 5, "").TaskID
 	seedRetryChain(t, first.TaskID, retryTask)
 	o.handleTaskMessage(auditPartial(first))
-	o.handleTaskFailed(events.Event{TaskID: first.TaskID, Type: protocol.EventTaskFailed,
+	o.handleTaskFailed(events.Event{TaskID: first.TaskID, ChatSessionID: first.ChatSessionID, Type: protocol.EventTaskFailed,
 		Payload: map[string]any{"retry_pending": true}})
 	c.advance(privateEditInterval + time.Millisecond)
 	retry := telegramTestEventFor(3, 5, chatDoneContent(first.Payload))
@@ -414,10 +410,6 @@ func TestAuditReplayAfterInterruptionBetweenChunks(t *testing.T) {
 	a, base, c, srv := auditSetup(t, bot)
 	q := &auditLedgerQueries{fakeTelegramOutboundQueries: base, row: db.ChatMessage{ID: telegramTestUUID(9)}}
 	a.q = q
-	// The interrupted process never releases its lease — it stops existing.
-	// Expiry is what frees the turn, and expiry is database time, so the test
-	// expires the lease in the database (lapseLeases).
-	a.leaseTTL = testLeaseTTL
 	e := telegramTestEventFor(3, 2, strings.Repeat("A", maxMessageUnits)+"tail")
 	a.enqueueTerminalReply(e)
 	reply := a.terminalSessions[e.ChatSessionID].queue[0]
@@ -433,12 +425,13 @@ func TestAuditReplayAfterInterruptionBetweenChunks(t *testing.T) {
 	if reply.chunkIndex != 1 {
 		t.Fatal("first chunk was never sent")
 	}
-	// Simulate losing process memory before the next chunk. A replay-capable
-	// caller delivers the same completion against the same durable database.
-	lapseLeases(t)
+	// Simulate losing process memory before the next chunk. The interrupted
+	// process never releases its lease — it stops existing — so expiry is what
+	// frees the turn. A replay-capable caller then delivers the same completion
+	// against the same durable database.
+	lapseDeliveryLease(t, reply.lease.turnID)
 	b := NewOutbound(q, nil, srv.URL, srv.Client(), nil)
 	b.now = c.now
-	b.leaseTTL = testLeaseTTL
 	b.enqueueTerminalReply(e)
 	auditDrain(t, b, c, e.ChatSessionID)
 	bot.mu.Lock()

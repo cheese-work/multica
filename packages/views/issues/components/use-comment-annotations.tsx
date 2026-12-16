@@ -129,7 +129,7 @@ export function useCommentAnnotations({ issueId, draftKey, sources, enabled, onA
     selectionFailed: t(($) => $.reply.annotations.selection_failed),
     quoteLimit: (count) => t(($) => $.reply.annotations.quote_limit, { count }),
     countLimit: (count) => t(($) => $.reply.annotations.count_limit, { count }),
-    add: t(($) => editable ? $.reply.annotations.add_comment : $.reply.annotations.add),
+    add: t(($) => draftKey.startsWith("new:") ? $.reply.annotations.add_comment : $.reply.annotations.add),
     confirmAdd: t(($) => $.reply.annotations.confirm_add),
     save: t(($) => $.reply.annotations.save),
     noteLabel: () => t(($) => $.reply.annotations.note_label),
@@ -275,12 +275,19 @@ export function useCommentAnnotations({ issueId, draftKey, sources, enabled, onA
 
   // A drag can end anywhere (padding, gutter, another element), so a press inside the message arms
   // a document-level pointerup; captureCommentSelection then decides from the selection alone.
-  const armed = useRef(false);
+  // The pointer that pressed; only its release (or cancel) settles the gesture.
+  const armed = useRef<{ id: number } | null>(null);
   const captureRef = useRef(capture);
   captureRef.current = capture;
   useEffect(() => {
-    const onUp = () => { if (armed.current) { armed.current = false; captureRef.current(); } };
-    const disarm = () => { armed.current = false; };
+    const onUp = (event: PointerEvent) => {
+      if (!armed.current || armed.current.id !== event.pointerId) return;
+      armed.current = null;
+      captureRef.current();
+    };
+    const disarm = (event: PointerEvent) => {
+      if (armed.current?.id === event.pointerId) armed.current = null;
+    };
     document.addEventListener("pointerup", onUp);
     document.addEventListener("pointercancel", disarm);
     return () => { document.removeEventListener("pointerup", onUp); document.removeEventListener("pointercancel", disarm); };
@@ -644,7 +651,8 @@ export function useCommentAnnotations({ issueId, draftKey, sources, enabled, onA
       onPointerDown: (event: React.PointerEvent) => {
         // Any press in the card may start a drag that ends in the text; the selection decides on release.
         armed.current = !editable && event.target instanceof Element &&
-          !event.target.closest("button, input, textarea, [contenteditable=true], [data-reply-annotation-overlay]");
+          !event.target.closest("button, input, textarea, [contenteditable=true], [data-reply-annotation-overlay]")
+          ? { id: event.pointerId } : null;
       },
       onKeyUp: (event: React.KeyboardEvent) => {
         if (editable) return;

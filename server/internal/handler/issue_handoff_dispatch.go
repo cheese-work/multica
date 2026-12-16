@@ -241,6 +241,11 @@ func (h *Handler) settleHandoffIntentInTx(ctx context.Context, q *db.Queries, in
 		taskID, after, err = th.enqueueWorkflowSquadLeaderRunWithOverlayInTx(ctx, q, issue, pgtype.UUID{}, intent.ActorType, util.UUIDToString(intent.ActorID), overlay)
 	} else if intent.TargetType == "squad" {
 		taskID, after, err = th.enqueueSquadLeaderRunWithOverlayInTx(ctx, q, issue, pgtype.UUID{}, intent.ActorType, util.UUIDToString(intent.ActorID), overlay)
+	} else if directWorkflowHandoff(intent) {
+		// A handoff into a step the agent handles (MUL-10597): its unclaimed
+		// runs move to the step and one covers it, otherwise the step queues its
+		// own run behind a claimed one.
+		taskID, after, err = th.TaskService.EnqueueWorkflowHandoffRunInTx(ctx, q, issue, actorUser, overlay)
 	} else {
 		taskID, after, err = th.TaskService.EnqueueIssueRunInTx(ctx, q, issue, pgtype.UUID{}, actorUser, overlay)
 	}
@@ -248,6 +253,18 @@ func (h *Handler) settleHandoffIntentInTx(ctx context.Context, q *db.Queries, in
 	case err == nil:
 		if err := q.LinkTaskToHandoffDispatch(ctx, db.LinkTaskToHandoffDispatchParams{DispatchID: intent.ID, TaskID: taskID}); err != nil {
 			return db.IssueHandoffDispatch{}, nil, fmt.Errorf("link run to intent: %w", err)
+		}
+		row, err := dispatched(taskID)
+		return row, after, err
+	case errors.Is(err, service.ErrDuplicatePendingTask) && directWorkflowHandoff(intent):
+		// The run exists already: one the handoff moved to the step, or one an
+		// earlier attempt of this write made. Zero means a newer write overtook
+		// the handoff and decided the issue's run.
+		if !taskID.Valid {
+			return skipped("superseded")
+		}
+		if err := q.LinkTaskToHandoffDispatch(ctx, db.LinkTaskToHandoffDispatchParams{DispatchID: intent.ID, TaskID: taskID}); err != nil {
+			return db.IssueHandoffDispatch{}, nil, fmt.Errorf("link covering run to intent: %w", err)
 		}
 		row, err := dispatched(taskID)
 		return row, after, err
@@ -269,6 +286,14 @@ func (h *Handler) settleHandoffIntentInTx(ctx context.Context, q *db.Queries, in
 		return skipped(err.Error())
 	}
 	return db.IssueHandoffDispatch{}, nil, err
+}
+
+// directWorkflowHandoff reports whether the intent is a status handoff into a
+// step an agent handles, which admits its run by moving the agent's unclaimed
+// runs to the step. A watchdog or recovery re-dispatch is not a step entry.
+func directWorkflowHandoff(intent db.IssueHandoffDispatch) bool {
+	return intent.TargetType == "agent" &&
+		!strings.HasPrefix(intent.HandoffWrite, "watchdog:") && !strings.HasPrefix(intent.HandoffWrite, "recovery:")
 }
 
 // handoffRunRefused is an admission refusal: the run was not inserted and will not

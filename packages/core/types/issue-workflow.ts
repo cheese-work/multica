@@ -56,6 +56,12 @@ export interface IssueWorkflowStep {
   entry?: IssueWorkflowEntryGate[];
   /** Entering the step starts a child issue on another workflow; a `children_done` edge joins. */
   sub_workflow?: IssueWorkflowSubWorkflow;
+  /**
+   * The handler picks where the issue goes next from the instructions, which
+   * may reference statuses as `{{status:<key>}}`; no next or back status is
+   * set and nothing defaults to the next column. Agent and squad steps only.
+   */
+  route_by_instructions?: boolean;
 }
 
 export interface IssueWorkflowSubWorkflow {
@@ -236,4 +242,5 @@ export interface SetWorkflowHandoffRequest {
   /** TEMPORARY, CHE-5024: see IssueWorkflowStep. */
   keep_other_assignee?: boolean;
   edges?: IssueWorkflowEdge[];
+  route_by_instructions?: boolean;
 }

@@ -30,8 +30,9 @@ If a configuration already exists, you will be prompted before overwriting.
 Use 'multica setup self-host' to connect to a self-hosted server instead.
 
 The browser callback listens on loopback only. If you run this command over SSH
-on a remote machine, follow the SSH tunnel hint printed during browser login
-(ssh -L <port>:127.0.0.1:<port> <user>@<remote-host>).
+on a remote machine, pass --remote to sign in by opening a URL on any device
+and pasting back the code it shows, or follow the SSH tunnel hint printed during
+browser login (ssh -L <port>:127.0.0.1:<port> <user>@<remote-host>).
 
 Use --profile to create an isolated configuration for a separate environment:
   multica setup self-host --profile staging --server-url https://api-staging.co`,
@@ -44,8 +45,9 @@ var setupCloudCmd = &cobra.Command{
 	Long: `Explicitly configures the CLI to connect to Multica Cloud (multica.ai).
 
 The browser callback listens on loopback only. If you run this command over SSH
-on a remote machine, follow the SSH tunnel hint printed during browser login
-(ssh -L <port>:127.0.0.1:<port> <user>@<remote-host>).
+on a remote machine, pass --remote to sign in by opening a URL on any device
+and pasting back the code it shows, or follow the SSH tunnel hint printed during
+browser login (ssh -L <port>:127.0.0.1:<port> <user>@<remote-host>).
 
 This is equivalent to running 'multica setup' without a subcommand.`,
 	RunE: runSetupCloud,
@@ -60,8 +62,9 @@ By default, connects to http://localhost:8080 (backend) and http://localhost:300
 Use --server-url and --app-url to specify a custom server (e.g. an on-premise deployment).
 
 The browser callback listens on loopback only. If the browser runs on a different
-machine than this CLI, forward the callback port with the ssh -L hint printed
-during browser login, or sign in with --token.
+machine than this CLI, pass --remote to sign in by opening a URL on any device
+and pasting back the code it shows, forward the callback port with the ssh -L
+hint printed during browser login, or sign in with --token.
 
 Examples:
   multica setup self-host
@@ -79,6 +82,9 @@ func init() {
 	setupSelfHostCmd.Flags().Int("port", 8080, "Backend server port (used when --server-url is not set)")
 	setupSelfHostCmd.Flags().Int("frontend-port", 3000, "Frontend port (used when --app-url is not set)")
 	setupSelfHostCmd.Flags().String(callbackHostFlag, "", callbackHostFlagHelp)
+	for _, cmd := range []*cobra.Command{setupCmd, setupCloudCmd, setupSelfHostCmd} {
+		addRemoteLoginFlag(cmd)
+	}
 
 	setupCmd.AddCommand(setupCloudCmd)
 	setupCmd.AddCommand(setupSelfHostCmd)
