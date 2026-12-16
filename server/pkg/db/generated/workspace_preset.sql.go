@@ -148,6 +148,36 @@ func (q *Queries) GetWorkspacePresetByName(ctx context.Context, arg GetWorkspace
 	return i, err
 }
 
+const getWorkspacePresetByNameForUpdate = `-- name: GetWorkspacePresetByNameForUpdate :one
+SELECT id, workspace_id, name, label, targets, required_tags, is_default, user_edited, created_by, created_at, updated_at FROM workspace_preset
+WHERE workspace_id = $1 AND name = $2
+FOR UPDATE
+`
+
+type GetWorkspacePresetByNameForUpdateParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	Name        string      `json:"name"`
+}
+
+func (q *Queries) GetWorkspacePresetByNameForUpdate(ctx context.Context, arg GetWorkspacePresetByNameForUpdateParams) (WorkspacePreset, error) {
+	row := q.db.QueryRow(ctx, getWorkspacePresetByNameForUpdate, arg.WorkspaceID, arg.Name)
+	var i WorkspacePreset
+	err := row.Scan(
+		&i.ID,
+		&i.WorkspaceID,
+		&i.Name,
+		&i.Label,
+		&i.Targets,
+		&i.RequiredTags,
+		&i.IsDefault,
+		&i.UserEdited,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const listWorkspacePresets = `-- name: ListWorkspacePresets :many
 SELECT id, workspace_id, name, label, targets, required_tags, is_default, user_edited, created_by, created_at, updated_at FROM workspace_preset
 WHERE workspace_id = $1
