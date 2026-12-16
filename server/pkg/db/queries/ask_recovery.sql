@@ -117,3 +117,16 @@ SELECT * FROM comment
 WHERE workspace_id = $1 AND issue_id = $2 AND source_task_id = $3 AND deleted_at IS NULL
 ORDER BY created_at DESC, id DESC
 LIMIT 1;
+
+-- name: ListMemberAskRecordComments :many
+-- The issue comments that carry a structured ask record for the member: the
+-- comment of each recovery notice sent to them and of each decision card asked
+-- of them, with when the record was made. A thread holding one is an ask thread
+-- for the member even when its text links nobody.
+SELECT notice.comment_id::uuid AS comment_id, notice.delivered_at::timestamptz AS at
+FROM ask_recovery_notice notice
+WHERE notice.workspace_id = $1 AND notice.issue_id = $2 AND notice.member_id = $3 AND notice.comment_id IS NOT NULL
+UNION ALL
+SELECT request.issue_comment_id::uuid, request.created_at::timestamptz
+FROM decision_request request
+WHERE request.workspace_id = $1 AND request.issue_id = $2 AND request.human_user_id = $3 AND request.issue_comment_id IS NOT NULL;

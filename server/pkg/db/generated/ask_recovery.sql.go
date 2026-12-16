@@ -364,6 +364,51 @@ func (q *Queries) ListDeliveredAskSnapshots(ctx context.Context, arg ListDeliver
 	return items, nil
 }
 
+const listMemberAskRecordComments = `-- name: ListMemberAskRecordComments :many
+SELECT notice.comment_id::uuid AS comment_id, notice.delivered_at::timestamptz AS at
+FROM ask_recovery_notice notice
+WHERE notice.workspace_id = $1 AND notice.issue_id = $2 AND notice.member_id = $3 AND notice.comment_id IS NOT NULL
+UNION ALL
+SELECT request.issue_comment_id::uuid, request.created_at::timestamptz
+FROM decision_request request
+WHERE request.workspace_id = $1 AND request.issue_id = $2 AND request.human_user_id = $3 AND request.issue_comment_id IS NOT NULL
+`
+
+type ListMemberAskRecordCommentsParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	IssueID     pgtype.UUID `json:"issue_id"`
+	MemberID    pgtype.UUID `json:"member_id"`
+}
+
+type ListMemberAskRecordCommentsRow struct {
+	CommentID pgtype.UUID        `json:"comment_id"`
+	At        pgtype.Timestamptz `json:"at"`
+}
+
+// The issue comments that carry a structured ask record for the member: the
+// comment of each recovery notice sent to them and of each decision card asked
+// of them, with when the record was made. A thread holding one is an ask thread
+// for the member even when its text links nobody.
+func (q *Queries) ListMemberAskRecordComments(ctx context.Context, arg ListMemberAskRecordCommentsParams) ([]ListMemberAskRecordCommentsRow, error) {
+	rows, err := q.db.Query(ctx, listMemberAskRecordComments, arg.WorkspaceID, arg.IssueID, arg.MemberID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListMemberAskRecordCommentsRow{}
+	for rows.Next() {
+		var i ListMemberAskRecordCommentsRow
+		if err := rows.Scan(&i.CommentID, &i.At); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockAskGuardEvent = `-- name: LockAskGuardEvent :one
 SELECT id, workspace_id, issue_id, task_id, operation_kind, payload_sha256, mode, created_at, intent_id, member_id, cleared_at, cleared_by_request_id, source_text, delivered_at, repair_reason, root_id, repair_handled_at, cleared_by_comment_id, comment_id, parent_comment_id FROM ask_guard_event WHERE id = $1 AND workspace_id = $2 FOR UPDATE
 `

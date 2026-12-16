@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sort"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -131,7 +133,6 @@ func (handler *Handler) deliverAskRecovery(ctx context.Context, listed db.AskGua
 	}
 	// An ask that names no single member goes to the issue's requester, else the
 	// workspace owner, so it is delivered instead of sent to repair.
-	namedMember := event.MemberID.Valid
 	if !event.MemberID.Valid {
 		if event.MemberID, err = defaultAskRecipient(ctx, queries, issue); err != nil {
 			return err
@@ -149,7 +150,7 @@ func (handler *Handler) deliverAskRecovery(ctx context.Context, listed db.AskGua
 	// One tag per ask (CHE-10352): the member was already pinged, so a notice
 	// would tag them again. The event is closed, not repaired. The run's own
 	// earlier tag or card counts even once answered; so does any open ping.
-	covered, err := askAlreadyReached(ctx, queries, event, namedMember)
+	covered, err := askAlreadyReached(ctx, queries, event)
 	if err != nil {
 		return err
 	}
@@ -215,8 +216,8 @@ func (handler *Handler) deliverAskRecovery(ctx context.Context, listed db.AskGua
 // askRecoveryThreadParent returns the thread a recovery notice joins, so it never
 // opens a second top-level thread beside the one the ask is in (CHE-10352). In
 // order: the comment the refused reply sat under, the comment the event is
-// about, the thread the run last commented in, then the newest open thread
-// that tags the member. Invalid when none applies: the notice is a new thread.
+// about, the newest open ask thread of the member, then the thread the run last
+// commented in. Invalid when none applies: the notice is a new thread.
 func askRecoveryThreadParent(ctx context.Context, queries *db.Queries, event db.AskGuardEvent) (pgtype.UUID, error) {
 	for _, id := range []pgtype.UUID{event.ParentCommentID, event.CommentID} {
 		if !id.Valid {
@@ -236,26 +237,58 @@ func askRecoveryThreadParent(ctx context.Context, queries *db.Queries, event db.
 			return root, err
 		}
 	}
-	latest, err := queries.GetLatestTaskCommentOnIssue(ctx, db.GetLatestTaskCommentOnIssueParams{WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, SourceTaskID: event.TaskID})
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return pgtype.UUID{}, err
-	}
-	if err == nil && latest.ParentID.Valid {
-		if root, err := threadRoot(ctx, queries, latest); err != nil || root.Valid {
+	if event.MemberID.Valid {
+		if root, err := memberAskThread(ctx, queries, event); err != nil || root.Valid {
 			return root, err
 		}
 	}
-	if !event.MemberID.Valid {
+	latest, err := queries.GetLatestTaskCommentOnIssue(ctx, db.GetLatestTaskCommentOnIssueParams{WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, SourceTaskID: event.TaskID})
+	if errors.Is(err, pgx.ErrNoRows) {
 		return pgtype.UUID{}, nil
 	}
+	if err != nil {
+		return pgtype.UUID{}, err
+	}
+	if latest.ParentID.Valid {
+		return threadRoot(ctx, queries, latest)
+	}
+	return pgtype.UUID{}, nil
+}
+
+// memberAskThread returns the root of the newest open thread that is an ask
+// thread for the event's member: one holding an agent comment that links them,
+// a recovery notice sent to them, or a decision card asked of them.
+func memberAskThread(ctx context.Context, queries *db.Queries, event db.AskGuardEvent) (pgtype.UUID, error) {
+	type candidate struct {
+		id pgtype.UUID
+		at time.Time
+	}
+	var found []candidate
 	linked, err := linkComments(ctx, queries, event.WorkspaceID, event.IssueID, event.MemberID, pgtype.UUID{}, pgtype.Timestamptz{})
 	if err != nil {
 		return pgtype.UUID{}, err
 	}
 	for _, row := range linked {
-		comment, err := queries.GetComment(ctx, row.ID)
+		found = append(found, candidate{row.ID, row.CreatedAt.Time})
+	}
+	records, err := queries.ListMemberAskRecordComments(ctx, db.ListMemberAskRecordCommentsParams{WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, MemberID: event.MemberID})
+	if err != nil {
+		return pgtype.UUID{}, err
+	}
+	for _, row := range records {
+		found = append(found, candidate{row.CommentID, row.At.Time})
+	}
+	sort.SliceStable(found, func(i, j int) bool { return found[i].at.After(found[j].at) })
+	for _, c := range found {
+		comment, err := queries.GetComment(ctx, c.id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
 		if err != nil {
 			return pgtype.UUID{}, err
+		}
+		if comment.IssueID != event.IssueID {
+			continue
 		}
 		if root, err := threadRoot(ctx, queries, comment); err != nil || root.Valid {
 			return root, err
@@ -288,10 +321,10 @@ func threadRoot(ctx context.Context, queries *db.Queries, comment db.Comment) (p
 }
 
 // askAlreadyReached reports whether the ask of the event already reached its
-// member through another route: the run tagged them in a comment or, for an ask
-// that named nobody, opened a card for them; they hold an open ping on the
+// member through another route: the run tagged them in a comment or opened a
+// card for them (not for an edit, see below); they hold an open ping on the
 // issue; or the event is a wait notice of a run that commented on the issue.
-func askAlreadyReached(ctx context.Context, queries *db.Queries, event db.AskGuardEvent, namedMember bool) (bool, error) {
+func askAlreadyReached(ctx context.Context, queries *db.Queries, event db.AskGuardEvent) (bool, error) {
 	if event.OperationKind == moveNoticeKind {
 		_, err := queries.GetLatestTaskCommentOnIssue(ctx, db.GetLatestTaskCommentOnIssueParams{WorkspaceID: event.WorkspaceID, IssueID: event.IssueID, SourceTaskID: event.TaskID})
 		if err == nil {
@@ -301,7 +334,10 @@ func askAlreadyReached(ctx context.Context, queries *db.Queries, event db.AskGua
 			return false, err
 		}
 	}
-	if sameRun, err := taskPingedMember(ctx, queries, event, event.MemberID, !namedMember); err != nil || sameRun {
+	// A card the run opened for the member serves a new ask of theirs, answered or
+	// not. A refused edit is judged by the text the card delivered instead
+	// (editAddsNothingTo), so a card does not close it here.
+	if sameRun, err := taskPingedMember(ctx, queries, event, event.MemberID, event.OperationKind != "comment_edit"); err != nil || sameRun {
 		return sameRun, err
 	}
 	return memberPinged(ctx, queries, event.WorkspaceID, event.IssueID, event.MemberID)

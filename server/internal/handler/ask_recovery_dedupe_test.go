@@ -103,6 +103,32 @@ func TestAskRecoverySkipsDefaultRecipientTheRunAlreadyAsked(t *testing.T) {
 	}
 }
 
+// A named recipient is covered by the card the run opened for them, even once
+// answered: a refused repeat tag of the same member later sends no notice.
+func TestAskRecoverySkipsNamedMemberTheRunAlreadyAskedByCard(t *testing.T) {
+	setAskGuardMode(t, "block")
+	fixture := newSingleCallFixture(t)
+	guard := askGuardCommentFixture{fixture.intentFixture}
+	testutil.Call(t, testHandler.RequestDecision, fixture.call(fixture.body())).Want(http.StatusCreated)
+	dbfx.Exec(t, `UPDATE decision_request SET status = 'answered' WHERE issue_id = $1`, fixture.issueID)
+	guard.memberAnswers(t)
+	guard.post(t, map[string]any{"content": "Please decide whether to waive or rewrite it: " + guard.mention()}).Want(http.StatusUnprocessableEntity)
+	event := openBlockEventID(t, guard)
+	if n := dbfx.Count(t, `SELECT count(*) FROM ask_guard_event WHERE id = $1 AND member_id = $2`, event, fixture.humanID); n != 1 {
+		t.Fatal("the refused comment must name the member")
+	}
+	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed' WHERE id = $1`, fixture.taskID)
+	t.Cleanup(func() {
+		testPool.Exec(context.Background(), `DELETE FROM ask_recovery_notice WHERE event_id = $1`, event)
+	})
+
+	deliverRecoveries(t)
+
+	if n := recoveryNotices(t, event); n != 0 {
+		t.Fatalf("recovery notices = %d, want 0", n)
+	}
+}
+
 // Case 3: a --waiting-on move after the run commented on the issue, tagged or
 // not, sends no wait_notice.
 func TestWaitingMoveSendsNoNoticeAfterTheRunCommented(t *testing.T) {
@@ -258,12 +284,14 @@ func TestAskRecoveryNoticeJoinsThreadOfTheRefusedReply(t *testing.T) {
 }
 
 // With no explicit parent, the notice joins the newest open thread that tags
-// the member.
+// the member, not the thread of an unrelated reply the run wrote last.
 func TestAskRecoveryNoticeJoinsLatestOpenMemberThread(t *testing.T) {
 	f := dedupeFixture(t)
 	root := memberRoot(t, f, "Root thread.")
+	other := memberRoot(t, f, "Unrelated thread.")
 	otherTask := dbfx.Task(t, f.agentID, map[string]any{"issue_id": f.issueID, "status": "completed", "runtime_id": handlerTestRuntimeID(t)})
 	dbfx.Insert(t, "comment", testutil.Cols{"workspace_id": testWorkspaceID, "issue_id": f.issueID, "author_type": "agent", "author_id": f.agentID, "source_task_id": otherTask, "parent_id": root, "content": "Earlier FYI " + f.mention()})
+	dbfx.Insert(t, "comment", testutil.Cols{"workspace_id": testWorkspaceID, "issue_id": f.issueID, "author_type": "agent", "author_id": f.agentID, "source_task_id": f.taskID, "parent_id": other, "content": "Unrelated reply."})
 	f.memberAnswers(t) // the earlier ping is answered, so the new ask is sent
 	event := insertRepairEvent(t, f.intentFixture, f.taskID, "comment_ask", f.humanID, "A question for the member.")
 	f.endRun(t)
@@ -271,6 +299,27 @@ func TestAskRecoveryNoticeJoinsLatestOpenMemberThread(t *testing.T) {
 
 	if parent := noticeParent(t, event); parent == nil || *parent != root {
 		t.Fatalf("notice parent = %v, want the member thread %s", parent, root)
+	}
+}
+
+// An earlier recovery notice for the member makes its thread an ask thread even
+// though its text tags nobody.
+func TestAskRecoveryNoticeJoinsThreadOfEarlierNotice(t *testing.T) {
+	f := dedupeFixture(t)
+	first := insertRepairEvent(t, f.intentFixture, f.taskID, "comment_ask", f.humanID, "First question for the member.")
+	f.endRun(t)
+	deliverRecoveries(t)
+	var noticeComment string
+	dbfx.QueryRow(t, `SELECT comment_id::text FROM ask_recovery_notice WHERE event_id = $1`, first).Scan(&noticeComment)
+	dbfx.Exec(t, `UPDATE ask_recovery_notice SET delivered_at = delivered_at - interval '1 minute' WHERE event_id = $1`, first)
+	f.memberAnswers(t)
+	other := memberRoot(t, f, "Unrelated thread.")
+	dbfx.Insert(t, "comment", testutil.Cols{"workspace_id": testWorkspaceID, "issue_id": f.issueID, "author_type": "agent", "author_id": f.agentID, "source_task_id": f.taskID, "parent_id": other, "content": "Unrelated reply."})
+	second := insertRepairEvent(t, f.intentFixture, f.taskID, "comment_ask", f.humanID, "Second question for the member.")
+	deliverRecoveries(t)
+
+	if parent := noticeParent(t, second); parent == nil || *parent != noticeComment {
+		t.Fatalf("notice parent = %v, want the earlier notice thread %s", parent, noticeComment)
 	}
 }
 
