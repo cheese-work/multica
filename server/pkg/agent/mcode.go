@@ -277,6 +277,9 @@ func (b *mcodeBackend) Execute(ctx context.Context, prompt string, opts ExecOpti
 		startTime := time.Now()
 		finalStatus := "completed"
 		var finalError string
+		// promptStopReason is the session/prompt stopReason, judged by
+		// failACPRunOnStopReason once every more specific outcome check ran.
+		var promptStopReason string
 		var sessionID string
 		var resumeRejected bool
 
@@ -441,12 +444,10 @@ func (b *mcodeBackend) Execute(ctx context.Context, prompt string, opts ExecOpti
 			select {
 			case result := <-promptDone:
 				c.mergeUsage(result.usage)
+				promptStopReason = result.stopReason
 				if result.stopReason == "cancelled" {
 					finalStatus = "aborted"
 					finalError = "execution cancelled"
-				} else if result.stopReason == "max_turn_requests" {
-					finalStatus = "failed"
-					finalError = "mcode reached its maximum turn requests"
 				}
 			default:
 			}
@@ -467,6 +468,9 @@ func (b *mcodeBackend) Execute(ctx context.Context, prompt string, opts ExecOpti
 			fullOutput,
 			providerErr,
 		)
+		// session/prompt also answers successfully for a refused or capped turn;
+		// fail it here unless a more specific check above already explained it.
+		finalStatus, finalError = failACPRunOnStopReason("mcode", finalStatus, finalError, promptStopReason)
 		var usage map[string]TokenUsage
 		if accumulated := c.accumulatedUsage(); acpUsagePresent(accumulated) {
 			usage = map[string]TokenUsage{"unknown": accumulated}

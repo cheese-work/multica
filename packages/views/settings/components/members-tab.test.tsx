@@ -576,7 +576,8 @@ describe("MembersTab", () => {
       await user.click(screen.getByRole("button", { name: "Invite member" }));
       const dialog = await screen.findByRole("dialog", { name: "Invite member" });
       const guest = within(dialog).getByRole("radio", { name: /^Guest/ });
-      expect(guest).toHaveAccessibleName(expect.stringContaining("Pro and Business"));
+      expect(guest).toHaveAccessibleName(expect.stringContaining("Business"));
+      expect(guest).not.toHaveAccessibleName(expect.stringContaining("Pro"));
       expect(within(dialog).queryByText("Free · no seat")).toBeNull();
     });
 
@@ -678,7 +679,7 @@ describe("MembersTab", () => {
 
       await waitFor(() =>
         expect(toast.error).toHaveBeenCalledWith(
-          "This workspace has reached its guest limit. Add seats or upgrade to add more guests.",
+          "This workspace has reached its guest limit. Remove a guest or contact us for higher limits.",
         ),
       );
       expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: GUEST_LIMIT_KEY });
@@ -708,7 +709,7 @@ describe("MembersTab", () => {
       );
       await waitFor(() =>
         expect(toast.error).toHaveBeenCalledWith(
-          "This workspace has reached its guest limit. Add seats or upgrade to add more guests.",
+          "This workspace has reached its guest limit. Remove a guest or contact us for higher limits.",
         ),
       );
       expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: GUEST_LIMIT_KEY });

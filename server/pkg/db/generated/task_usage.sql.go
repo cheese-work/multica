@@ -1164,7 +1164,8 @@ type ListTaskUsageByIDsRow struct {
 	CreditsMicros      pgtype.Int8 `json:"credits_micros"`
 }
 
-// Only called with task IDs selected through an authorized issue scope.
+// Only called with task IDs the caller already selected through an authorized
+// scope (an issue subtree, or one page of an agent's run history).
 func (q *Queries) ListTaskUsageByIDs(ctx context.Context, taskIds []pgtype.UUID) ([]ListTaskUsageByIDsRow, error) {
 	rows, err := q.db.Query(ctx, listTaskUsageByIDs, taskIds)
 	if err != nil {

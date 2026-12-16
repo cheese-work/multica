@@ -4,6 +4,7 @@
 export const specificEvents = new Set([
   "workspace:updated",
   "issue:updated", "issue:created", "issue:deleted", "issue_attachments:changed", "issue_labels:changed", "issue_unread:changed", "issue_metadata:changed", "issue_properties:changed", "property:created", "property:updated", "inbox:new",
+  "environment:changed",
   "comment:created", "comment:updated", "comment:deleted",
   "comment:resolved", "comment:unresolved", "decision_answer:updated", "decision_delegation:created",
   "activity:created",
@@ -19,6 +20,10 @@ export const specificEvents = new Set([
   // every message would flood the network. Specific chat handlers below
   // still receive it via ws.on() (a separate subscription channel).
   "task:message",
+  // task:progress only carries a run's summary text. It changes no task
+  // state, so it refreshes neither run history nor any aggregate. No web
+  // or desktop surface subscribes to it.
+  "task:progress",
   // task:completed / task:failed deliberately NOT here. They go through
   // both the task-prefix invalidate (refreshes the agent-task-snapshot
   // cache) AND the chat-specific ws.on() handlers below. The two
