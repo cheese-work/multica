@@ -114,6 +114,10 @@ const TYPES: Record<string, Propose> = {
   "agent.pause": async (seed) => ({ agent_id: seed.agentId }),
   "agent.resume": async (seed) => ({ agent_id: seed.agentId }),
   "doop.deploy_lift": async () => ({ marker_value: "train-card-check", repo: "cheese-work/doop" }),
+  "issue.protected_path.allow_once": async (seed) => ({
+    issue_id: seed.issueId, repo_id: "129714106", branch: "agent/card-check/che-13086", head_sha: "0123456789abcdef0123456789abcdef01234567",
+    paths: ["AGENTS.md"], ttl_seconds: 1800, reason: "card render check",
+  }),
   "github.repo.create": async (seed) => ({ workspace_id: seed.workspaceId, org: "cheese-work", name: "multica", visibility: "private" }),
 };
 

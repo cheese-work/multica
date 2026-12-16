@@ -19,6 +19,7 @@ const PREVIEWED_ACTION_TYPES = [
   "agent.resume",
   "doop.deploy_lift",
   "github.repo.create",
+  "issue.protected_path.allow_once",
 ] as const;
 
 /** The Run budget group: actions that change how many runs an issue may use. */

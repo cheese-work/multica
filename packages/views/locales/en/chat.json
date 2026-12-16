@@ -621,6 +621,7 @@
     "send_discuss": "Discuss more ({{shortcut}})",
     "send_approve": "Approve with passkey ({{shortcut}})",
     "send_reject": "Confirm Reject ({{shortcut}})",
+    "allow_once_cta": "Allow once for this branch/commit",
     "choice_item": "Decision for {{issue}}",
     "batch_choose_one": "Choose {{count}} more item",
     "batch_choose_other": "Choose {{count}} more items",

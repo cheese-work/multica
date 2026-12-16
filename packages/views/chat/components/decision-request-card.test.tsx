@@ -808,16 +808,65 @@ describe("DecisionRequestCard answering", () => {
       }));
     });
 
+    describe("issue.protected_path.allow_once", () => {
+      const allowOnce = {
+        ...action,
+        action_type: "issue.protected_path.allow_once",
+        owner_only: true,
+        preview: {
+          fields: [
+            { label: "Push", current: "refused on protected paths", proposed: "allowed once: commit 0123456789ab to agent/x/task" },
+            { label: "Workspace policy", current: "unchanged", proposed: "unchanged" },
+          ],
+          sha256: "f".repeat(64),
+        },
+      };
+
+      beforeEach(() => {
+        sessionStorage.clear();
+        member.role = "owner";
+        challengeDecisionAction.mockReset().mockResolvedValue({ challenge_id: "ch" });
+        signPasskeyChallenge.mockReset().mockResolvedValue({ id: "cred" });
+        approveDecisionAction.mockReset().mockResolvedValue({ id: "action", state: "executed" });
+      });
+
+      it("one click on Allow once starts the passkey approval of the displayed scope", async () => {
+        show(allowOnce);
+        const region = await screen.findByTestId("decision-request-action-preview");
+        expect(region).toHaveTextContent("allowed once: commit 0123456789ab to agent/x/task");
+        await userEvent.setup().click(await screen.findByRole("button", { name: "Allow once for this branch/commit" }));
+        await waitFor(() => expect(approveDecisionAction).toHaveBeenCalledOnce());
+        expect(approveDecisionAction).toHaveBeenCalledWith("action", {
+          payload_sha256: "payload", assertion: { id: "cred" }, preview_sha256: "f".repeat(64),
+        });
+      });
+
+      it("offers the button to the workspace owner only", async () => {
+        member.role = "admin";
+        show(allowOnce);
+        await screen.findByTestId("decision-request-action-preview");
+        expect(screen.queryByRole("button", { name: "Allow once for this branch/commit" })).toBeNull();
+        member.role = "owner";
+      });
+
+      it("keeps the button off other actions", async () => {
+        show({ ...action, action_type: "agent.create", owner_only: true });
+        await screen.findByRole("button", { name: "Approve with passkey" });
+        expect(screen.queryByRole("button", { name: "Allow once for this branch/commit" })).toBeNull();
+      });
+    });
+
     it.each([
       ["issue.run_guard.allow", "Weekly run limit", "100", "110"],
       ["agent.pause", "Scheduling", "Running", "Paused"],
       ["agent.resume", "Scheduling", "Paused", "Running"],
+      ["issue.protected_path.allow_once", "Push", "refused on protected paths", "allowed once: commit 0123456789ab to agent/x/task"],
     ])("shows the server preview of %s and enables Approve", async (action_type, label, current, proposed) => {
       show({ ...action, action_type, preview: { fields: [{ label, current, proposed }], sha256: "d".repeat(64) } });
       const region = await screen.findByTestId("decision-request-action-preview");
       expect(region).toHaveTextContent(label);
       expect(region).toHaveTextContent(proposed);
-      expect(await screen.findByRole("button", { name: "Approve with passkey" })).toBeEnabled();
+      expect(await screen.findByRole("button", { name: action_type === "issue.protected_path.allow_once" ? "Allow once for this branch/commit" : "Approve with passkey" })).toBeEnabled();
       expect(screen.queryByText("Details unavailable")).toBeNull();
     });
 
