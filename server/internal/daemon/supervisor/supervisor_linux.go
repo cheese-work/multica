@@ -348,13 +348,22 @@ func (s *Supervisor) Run(ctx context.Context) (runErr error) {
 		defer close(srvDone)
 		_ = srv.Serve(ln)
 	}()
+	// Shutdown, not Close: a reply already being written (the /shutdown
+	// answer) finishes before its connection closes.
+	srvClosed := make(chan struct{})
 	go func() {
+		defer close(srvClosed)
 		<-srvCtx.Done()
-		_ = srv.Close()
+		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if srv.Shutdown(sctx) != nil {
+			_ = srv.Close()
+		}
 	}()
 	defer func() {
 		srvCancel()
 		<-srvDone
+		<-srvClosed
 	}()
 
 	supID, err := CurrentProcessIdentity()
@@ -775,6 +784,44 @@ func (s *Supervisor) shutdownWorker(sess *workerSession) error {
 	return errors.New("worker required SIGKILL during shutdown")
 }
 
+// taskTotals reports the single-process daemon's task counters for every
+// generation together, active worker and drainers alike, from the admission
+// budget that charges each claimed task to its generation:
+//
+//   - active_task_count: every claimed task, parked or not.
+//   - resource_wait_task_count: tasks parked behind a directory lock.
+//   - running_task_count: provider sessions, which only the worker observes. It
+//     is null here, never zero.
+//
+// The totals are complete only when every open generation has published
+// complete ownership facts and no claim is in flight. Otherwise a task may
+// exist that the budget does not show, so the active count is reported as at
+// least one, never as no work, and the wait count is null.
+func (s *Supervisor) taskTotals() map[string]any {
+	out := map[string]any{"running_task_count": nil}
+	if s.budget == nil {
+		out["active_task_count"] = 1
+		out["resource_wait_task_count"] = nil
+		out["task_totals_complete"] = false
+		return out
+	}
+	b := s.budget.Snapshot()
+	complete := s.ownership.Union(s.budget, "").Complete
+	active := b.ActiveTotal
+	out["task_totals_complete"] = complete
+	if complete {
+		out["resource_wait_task_count"] = b.ActiveTotal - b.ActiveNonParked
+	} else {
+		out["resource_wait_task_count"] = nil
+		active = max(active, 1)
+	}
+	out["active_task_count"] = active
+	out["reserved_chat_slots"] = b.ReservedChatSlots
+	// Same rule as the daemon: chat runs are the tasks that are not issue runs.
+	out["reserved_chat_slots_free"] = max(0, b.ReservedChatSlots-(b.ActiveTotal-b.ActiveNonDM))
+	return out
+}
+
 func (s *Supervisor) healthMux() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
@@ -812,6 +859,9 @@ func (s *Supervisor) healthMux() http.Handler {
 		}
 		resp["generations"] = gens
 		resp["generation_count"] = len(gens)
+		for k, v := range s.taskTotals() {
+			resp[k] = v
+		}
 		if snap.Maintenance {
 			resp["maintenance_held"] = true
 		}
@@ -827,7 +877,11 @@ func (s *Supervisor) healthMux() http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "shutting down"})
-		go s.Stop()
+		// The reply must be on the wire before the stop closes the listener.
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		s.Stop()
 	})
 	return mux
 }

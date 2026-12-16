@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -187,4 +188,170 @@ func TestSupervisorShutdownEndpointStopsAllGenerations(t *testing.T) {
 		t.Fatalf("lock still held after Run: %v", err)
 	}
 	lock.Close()
+}
+
+func healthNumber(t *testing.T, health map[string]any, key string) float64 {
+	t.Helper()
+	v, ok := health[key].(float64)
+	if !ok {
+		t.Fatalf("health[%q] = %v (%T), want a number", key, health[key], health[key])
+	}
+	return v
+}
+
+// During an overlap the totals cover the active worker and the drainer: every
+// claimed task, and the tasks parked behind a directory lock. What the
+// supervisor cannot observe (provider sessions) is reported as unknown, never
+// as zero.
+func TestSupervisorHealthTotalsCoverOverlapGenerations(t *testing.T) {
+	e := newHoEnv(t)
+	cfg := e.config("A", hoHoldTaskEnv+"=task-A", hoParkTaskEnv+"=1", hoPublishEnv+"=1")
+	cfg.ReservedChatSlots = 1
+	r := startHo(t, cfg)
+	cfg2 := e.target("B", hoHoldTaskEnv+"=task-B", hoPublishEnv+"=1")
+	hoWaitEvent(t, e.events, "A", "task-parked")
+
+	if err := r.sup.RequestHandover(cfg2); err != nil {
+		t.Fatal(err)
+	}
+	if rec := r.waitReceipt(1, 20*time.Second); rec.Outcome != HandoverCompleted {
+		t.Fatalf("handover = %q (%s)", rec.Outcome, rec.Reason)
+	}
+	hoWaitEvent(t, e.events, "B", "task-start")
+
+	var health map[string]any
+	hoWait(t, 10*time.Second, "overlap totals", func() bool {
+		health = getHealth(t, r.sup.Snapshot().HealthPort)
+		return health["active_task_count"] == float64(2)
+	})
+	if got := healthNumber(t, health, "resource_wait_task_count"); got != 1 {
+		t.Errorf("resource_wait_task_count = %v, want the one parked task of the drainer", got)
+	}
+	if v, present := health["running_task_count"]; !present || v != nil {
+		t.Errorf("running_task_count = %v (present %v), want null: the supervisor cannot observe provider sessions", v, present)
+	}
+	if health["task_totals_complete"] != true {
+		t.Errorf("task_totals_complete = %v, want true with every generation's facts published", health["task_totals_complete"])
+	}
+	if got := healthNumber(t, health, "reserved_chat_slots"); got != 1 {
+		t.Errorf("reserved_chat_slots = %v, want 1", got)
+	}
+	gens, _ := health["generations"].([]any)
+	roles := map[string]bool{}
+	for _, g := range gens {
+		roles[g.(map[string]any)["role"].(string)] = true
+	}
+	if len(gens) != 2 || !roles[RoleActive] || !roles[RoleDrainer] {
+		t.Errorf("generations = %v, want an active worker and a drainer", gens)
+	}
+	if health["drainer_generation"] == nil {
+		t.Error("drainer_generation missing during overlap")
+	}
+}
+
+// An unproven total is never reported as no work: a generation that cannot
+// vouch for what it owns keeps the active count above zero and flags it.
+func TestSupervisorHealthTotalsAreNeverZeroWhenUnproven(t *testing.T) {
+	sup, errCh, cancel := startHelperSupervisor(t, Config{Profile: "p", MaxConcurrentTasks: 2})
+	defer func() { cancel(); <-errCh }()
+	genID := sup.Snapshot().ActiveWorker.GenerationID
+	if err := sup.Ownership().Publish(genID, OwnershipFacts{Seq: 1 << 40, Complete: false}); err != nil {
+		t.Fatalf("publish incomplete facts: %v", err)
+	}
+	health := getHealth(t, sup.Snapshot().HealthPort)
+	if health["task_totals_complete"] != false {
+		t.Errorf("task_totals_complete = %v, want false", health["task_totals_complete"])
+	}
+	if got := healthNumber(t, health, "active_task_count"); got < 1 {
+		t.Errorf("active_task_count = %v, want at least 1 while unproven", got)
+	}
+	if v := health["resource_wait_task_count"]; v != nil {
+		t.Errorf("resource_wait_task_count = %v, want null while unproven", v)
+	}
+}
+
+type orderRecorder struct {
+	*httptest.ResponseRecorder
+	flushedAtStop bool
+}
+
+// The shutdown reply is on the wire before the stop begins.
+func TestSupervisorShutdownHandlerFlushesBeforeStop(t *testing.T) {
+	rec := &orderRecorder{ResponseRecorder: httptest.NewRecorder()}
+	s := &Supervisor{}
+	s.stopRun = func() { rec.flushedAtStop = rec.Flushed }
+	s.healthMux().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/shutdown", nil))
+	if !rec.flushedAtStop {
+		t.Fatal("stop began before the shutdown response was flushed")
+	}
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "shutting down") {
+		t.Fatalf("response = %d %q", rec.Code, rec.Body.String())
+	}
+}
+
+// POST /shutdown during an overlap: the client reads the whole 200 reply, both
+// generations run cleanup, both processes are gone, and the exit hook runs
+// with the profile lock still held.
+func TestSupervisorShutdownEndpointCleansOverlapGenerations(t *testing.T) {
+	e := newHoEnv(t)
+	var exitErr error
+	var lockHeldAtExit bool
+	exited := make(chan struct{})
+	cfg := e.config("A", hoHoldTaskEnv+"=task-A")
+	cfg.OnExit = func(err error) {
+		exitErr = err
+		lock, lerr := acquireExclusiveLock(filepath.Join(e.state, "daemon.lock"))
+		if lerr == nil {
+			lock.Close()
+		}
+		lockHeldAtExit = lerr != nil
+		close(exited)
+	}
+	r := startHo(t, cfg)
+	hoWaitEvent(t, e.events, "A", "task-start")
+	old := r.sup.Snapshot().ActiveWorker
+	if err := r.sup.RequestHandover(e.target("B", hoHoldTaskEnv+"=task-B")); err != nil {
+		t.Fatal(err)
+	}
+	if rec := r.waitReceipt(1, 20*time.Second); rec.Outcome != HandoverCompleted {
+		t.Fatalf("handover = %q (%s)", rec.Outcome, rec.Reason)
+	}
+	snap := r.sup.Snapshot()
+	if snap.Drainer == nil {
+		t.Fatal("no drainer during overlap")
+	}
+	active := snap.ActiveWorker
+
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+	resp, err := client.Post("http://127.0.0.1:"+strconv.Itoa(snap.HealthPort)+"/shutdown", "application/json", nil)
+	if err != nil {
+		t.Fatalf("POST /shutdown: %v", err)
+	}
+	var body map[string]string
+	derr := json.NewDecoder(resp.Body).Decode(&body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || derr != nil || body["status"] != "shutting down" {
+		t.Fatalf("shutdown reply = %d %v (decode %v), want the full 200 reply", resp.StatusCode, body, derr)
+	}
+
+	select {
+	case <-exited:
+	case <-time.After(20 * time.Second):
+		t.Fatal("supervisor did not stop")
+	}
+	if exitErr != context.Canceled { //nolint:errorlint // exactly Canceled means every generation stopped cleanly
+		t.Errorf("exit receipt = %v, want a clean stop", exitErr)
+	}
+	if !lockHeldAtExit {
+		t.Error("profile lock released before the exit receipt")
+	}
+	for _, label := range []string{"A", "B"} {
+		if _, err := os.Stat(filepath.Join(e.markers, label+"-shutdown")); err != nil {
+			t.Errorf("generation %s did not run cleanup: %v", label, err)
+		}
+	}
+	hoWait(t, 10*time.Second, "worker processes gone", func() bool { return len(hoWorkerPIDs(t)) == 0 })
+	if hoAlive(old.Process) || hoAlive(active.Process) {
+		t.Error("a worker process outlived the shutdown")
+	}
 }

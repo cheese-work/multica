@@ -5,6 +5,7 @@ import (
 	"context"
 	"net"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -84,7 +85,16 @@ func TestDaemonForegroundRoutesOnSupervisorFlag(t *testing.T) {
 		cmd.Flags().String("profile", profile, "")
 		cmd.Flags().String("server-url", "http://127.0.0.1:1", "")
 		cmd.Flags().Bool("supervisor", tc.set, "")
-		if err := runDaemonForeground(cmd); err != nil {
+		err := runDaemonForeground(cmd)
+		if tc.set && runtime.GOOS != "linux" {
+			// The supervisor host is Linux only: elsewhere the flag is refused
+			// and neither path runs.
+			if err == nil || !strings.Contains(err.Error(), "Linux only") || legacy != 0 || host != 0 {
+				t.Fatalf("%s on %s: err = %v, legacy runs = %d, host runs = %d; want a Linux-only refusal and no run", tc.name, runtime.GOOS, err, legacy, host)
+			}
+			continue
+		}
+		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
 		if legacy != tc.wantLegacy || host != tc.wantHostRuns {

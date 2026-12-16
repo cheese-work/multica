@@ -33,6 +33,8 @@ const (
 	hoQuiesceEnv   = "H_QUIESCE"  // ok | slow
 	hoActivateEnv  = "H_ACTIVATE" // ok | hang
 	hoHoldTaskEnv  = "H_HOLD_TASK"
+	hoParkTaskEnv  = "H_PARK_TASK"
+	hoPublishEnv   = "H_PUBLISH"
 	hoReleaseEnv   = "H_RELEASE_FILE"
 	hoFloodEnv     = "H_FLOOD"
 	hoSyncCallEnv  = "H_SYNC_CALL"
@@ -104,6 +106,14 @@ func runHandoverHelperWorker() int {
 					ev("sync-call-ok")
 				}
 			}
+			if os.Getenv(hoPublishEnv) != "" {
+				cctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				err := client.PublishOwnership(cctx, OwnershipFacts{Seq: 1, Complete: true})
+				cancel()
+				if err != nil {
+					ev("publish-error " + err.Error())
+				}
+			}
 			if os.Getenv(hoFloodEnv) != "" {
 				go hoFlood(label)
 			}
@@ -117,6 +127,13 @@ func runHandoverHelperWorker() int {
 					return
 				}
 				ev("task-start " + task)
+				if os.Getenv(hoParkTaskEnv) != "" {
+					if err := client.ParkTask(context.Background(), task); err != nil {
+						ev("task-error " + err.Error())
+						return
+					}
+					ev("task-parked " + task)
+				}
 				release := os.Getenv(hoReleaseEnv)
 				for {
 					if _, err := os.Stat(release); err == nil {
@@ -231,7 +248,7 @@ func (e *hoEnvT) workerEnv(label string, extra ...string) []string {
 // target resets every behaviour knob the incumbent was given, so a candidate
 // only misbehaves when the test says so.
 func (e *hoEnvT) target(label string, extra ...string) Target {
-	reset := []string{hoPrepareEnv + "=", hoQuiesceEnv + "=", hoActivateEnv + "=", hoHoldTaskEnv + "=", hoFloodEnv + "=", hoSyncCallEnv + "="}
+	reset := []string{hoParkTaskEnv + "=", hoPublishEnv + "=", hoPrepareEnv + "=", hoQuiesceEnv + "=", hoActivateEnv + "=", hoHoldTaskEnv + "=", hoFloodEnv + "=", hoSyncCallEnv + "="}
 	return Target{WorkerBinary: e.exe, ExpectedHash: e.digest, WorkerEnv: e.workerEnv(label, append(reset, extra...)...)}
 }
 
