@@ -52,7 +52,8 @@ const (
 	GuardPlugin = "plugin"
 )
 
-// GuardIntakeSimple and GuardQAProof are in intake.go; GuardIntakePO and
+// GuardIntakeSimple and GuardQAProof are in intake.go, GuardRedProof is in
+// red_proof.go; GuardIntakePO and
 // GuardOutcomeMeasured are in po_gates.go.
 
 // Edge is one exit of a step. Timeout and OnTimeout are required for guards
@@ -74,7 +75,7 @@ var guardArity = map[string]int{
 	GuardAgentDone: 0, GuardAgentVerdict: 1, GuardPRChecksGreen: 0, GuardPRChecksRed: 0, GuardPRChecksInfraRed: 0, GuardPRChecksFlaky: 0, GuardPRReady: 0,
 	GuardPRMerged: 0, GuardPRClosedUnmerged: 0, GuardPRReviewChanges: 0, GuardPRReviewApproved: 0, GuardPRNoneOpen: 0, GuardChildrenDone: 0, GuardIssueStatus: 2,
 	GuardWebhook: 1, GuardAdoptionLinked: 0, GuardUpstreamChecked: 0,
-	GuardIntakeSimple: 0, GuardQAProof: 0, GuardIntakePO: 0, GuardOutcomeMeasured: 0, GuardRootIssue: 0, GuardHumanDone: 0, GuardPRAllMerged: 0, GuardPlugin: 2,
+	GuardIntakeSimple: 0, GuardQAProof: 0, GuardRedProof: 0, GuardIntakePO: 0, GuardOutcomeMeasured: 0, GuardRootIssue: 0, GuardHumanDone: 0, GuardPRAllMerged: 0, GuardPlugin: 2,
 }
 
 // webhookNameRe is the endpoint name a webhook guard may reference.
@@ -186,7 +187,7 @@ func validateEdges(s Step, def Definition) error {
 		if err != nil {
 			return invalid("%v", err)
 		}
-		if g.Kind == GuardAdoptionLinked || g.Kind == GuardUpstreamChecked || g.Kind == GuardIntakeSimple || g.Kind == GuardQAProof || g.Kind == GuardIntakePO || g.Kind == GuardOutcomeMeasured || g.Kind == GuardPRNoneOpen || g.Kind == GuardRootIssue || g.Kind == GuardPlugin {
+		if g.Kind == GuardAdoptionLinked || g.Kind == GuardUpstreamChecked || g.Kind == GuardIntakeSimple || g.Kind == GuardQAProof || g.Kind == GuardRedProof || g.Kind == GuardIntakePO || g.Kind == GuardOutcomeMeasured || g.Kind == GuardPRNoneOpen || g.Kind == GuardRootIssue || g.Kind == GuardPlugin {
 			return invalid("%s is an entry gate, not an edge guard", g.Kind)
 		}
 		if g.Kind == GuardPRChecksGreen && !CanAdvanceOnCIGreen(s.StatusKey) {
@@ -257,6 +258,8 @@ type Facts struct {
 	// nil when no such gate asked for them.
 	Intake *IntakeFacts
 	QA     *QAFacts
+	// RED is what the red_proof entry gate reads; nil when no such gate asked.
+	RED *REDFacts
 	// IntakePO and Outcome are what the intake_po and outcome_measured entry
 	// gates read; nil when no such gate asked for them.
 	IntakePO *POIntakeFacts
