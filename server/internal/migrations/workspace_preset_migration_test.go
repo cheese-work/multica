@@ -32,13 +32,19 @@ func TestWorkspacePresetMigrationRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect to Postgres: %v", err)
 	}
-	defer admin.Close()
+	// Registered before the drop below, so it runs after it (cleanups run last
+	// in, first out): the drop needs the admin pool open.
+	t.Cleanup(admin.Close)
 
 	scratch := fmt.Sprintf("wp_roundtrip_%d", time.Now().UnixNano())
 	if _, err := admin.Exec(ctx, "CREATE DATABASE "+scratch); err != nil {
 		t.Fatalf("create scratch database: %v", err)
 	}
-	t.Cleanup(func() { admin.Exec(ctx, "DROP DATABASE IF EXISTS "+scratch+" WITH (FORCE)") })
+	t.Cleanup(func() {
+		if _, err := admin.Exec(ctx, "DROP DATABASE IF EXISTS "+scratch+" WITH (FORCE)"); err != nil {
+			t.Errorf("drop scratch database %s: %v", scratch, err)
+		}
+	})
 
 	u, err := url.Parse(adminURL)
 	if err != nil {
