@@ -60,6 +60,7 @@ import { NEVER_COALESCE_ACTIONS, NO_TIME_LIMIT_ACTIONS } from "./timeline-coales
 import type { ImageSequenceBlock } from "@multica/core/attachments/image-sequence";
 import { DescriptionDisclosure } from "./description-disclosure";
 import { StatusSummary, statusSummaryOf } from "./status-summary";
+import { BlockedReasonBadge } from "./blocked-reason";
 import { IssueDecisionBanner } from "./issue-decision-banner";
 import { FileUploadButton } from "@multica/ui/components/common/file-upload-button";
 import {
@@ -4884,6 +4885,7 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
             {!guest && (
               <div className="flex items-center gap-1 empty:hidden after:ml-1 after:h-4 after:w-px after:bg-border">
                 <GitHubRateLimitIndicator issueId={id} variant="header" />
+                <BlockedReasonBadge status={issue.status} metadata={issue.metadata} />
                 <IssueWakeupHeaderChip issueId={id} onOpen={openWakeups} />
                 {descLive && (
                   <IssuePresenceHeaderChip

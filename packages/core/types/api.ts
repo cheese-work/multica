@@ -1,4 +1,4 @@
-import type { Issue, IssueMetadata, IssueStatus, IssueStatusCategory, IssuePriority, IssueAssigneeType } from "./issue";
+import type { BlockedReasonCode, Issue, IssueMetadata, IssueStatus, IssueStatusCategory, IssuePriority, IssueAssigneeType } from "./issue";
 import type { IssuePropertyValues, PropertyFilterValue } from "./property";
 import type { MemberRole } from "./workspace";
 import type { Project, ProjectStatus } from "./project";
@@ -77,6 +77,14 @@ export interface UpdateIssueRequest {
   project_id?: string | null;
   /** Ordered stage (>= 1); null clears it (unstaged). */
   stage?: number | null;
+  /** Why a move to `blocked` happens, from a closed set the server routes
+   *  without a recovery run where it can (CHE-13181). Accepted only on a move
+   *  to blocked. Control field — strip from optimistic cache patches. */
+  reason_code?: BlockedReasonCode;
+  /** What a `dependency` block waits for (`issue:<id>`, `pr:merged`, ...).
+   *  Accepted only on a move to blocked; `dependency` requires it. Control
+   *  field — strip from optimistic cache patches. */
+  blocked_on?: string;
   /** Attachment IDs to bind to this issue alongside the description update.
    *  Used by the description editor to register newly uploaded files so they
    *  surface in `issueAttachments` and keep their preview Eye on refresh. */

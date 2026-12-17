@@ -938,7 +938,11 @@
     "commented": "commented",
     "commented_preview": "commented: {{preview}}",
     "replied": "replied",
-    "replied_preview": "replied: {{preview}}"
+    "replied_preview": "replied: {{preview}}",
+    "blocked_reason_recorded": "recorded the block reason: {{reason}}",
+    "blocked_reason_loop_breaker": "skipped a repeat recovery run for block reason: {{reason}}",
+    "blocked_reason_dependency_unbound": "found no wakeup for the dependency, so a run starts",
+    "blocked_reason_run": "started a recovery run for block reason: {{reason}}"
   },
   "comment": {
     "show_full": "Show full comment",
@@ -2633,5 +2637,38 @@
     "project_updated": "Project updated",
     "issue_moved": "Issue moved",
     "issue_updated": "Issue updated"
+  },
+  "blocked_reason": {
+    "codes": {
+      "human": "Needs a person",
+      "dependency": "Waiting on a dependency",
+      "host": "Needs another host",
+      "access": "Needs access",
+      "review_gate": "Review gate",
+      "obsolete": "Obsolete",
+      "other": "Other"
+    },
+    "hints": {
+      "human": "Opens a decision request for the owner.",
+      "dependency": "Stays with the owner until the wakeup fires.",
+      "host": "Stays blocked.",
+      "access": "Opens a decision request for the owner.",
+      "review_gate": "Picks an independent reviewer, or opens a decision request if none is available.",
+      "obsolete": "Cancels the issue.",
+      "other": "Allows one recovery run per day."
+    },
+    "badge": "Blocked: {{reason}}",
+    "badge_aria": "Blocked reason: {{reason}}",
+    "dialog": {
+      "title": "Why is this issue blocked?",
+      "reason_group": "Reason",
+      "no_reason": "No reason",
+      "blocked_on_label": "Waiting for",
+      "blocked_on_hint": "The owner needs a live wakeup on this ref first.",
+      "blocked_on_required": "Name what the issue waits for.",
+      "blocked_on_invalid": "Use a ref such as pr:merged, children, issue:<id> or decision:<id>.",
+      "confirm": "Move to Blocked",
+      "cancel": "Cancel"
+    }
   }
 }

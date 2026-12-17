@@ -911,7 +911,11 @@
     "commented": "发表了评论",
     "commented_preview": "评论了：{{preview}}",
     "replied": "回复了评论",
-    "replied_preview": "回复了：{{preview}}"
+    "replied_preview": "回复了：{{preview}}",
+    "blocked_reason_recorded": "记录了阻塞原因：{{reason}}",
+    "blocked_reason_loop_breaker": "跳过了阻塞原因 {{reason}}的重复恢复运行",
+    "blocked_reason_dependency_unbound": "未找到依赖对应的唤醒，因此启动一次运行",
+    "blocked_reason_run": "为阻塞原因 {{reason}}启动了恢复运行"
   },
   "comment": {
     "show_full": "显示完整评论",
@@ -2525,5 +2529,38 @@
     "project_updated": "项目已更新",
     "issue_moved": "任务已移动",
     "issue_updated": "任务已更新"
+  },
+  "blocked_reason": {
+    "codes": {
+      "human": "需要人工处理",
+      "dependency": "等待依赖",
+      "host": "需要其他主机",
+      "access": "需要访问权限",
+      "review_gate": "评审关卡",
+      "obsolete": "已过时",
+      "other": "其他"
+    },
+    "hints": {
+      "human": "为负责人创建决策请求。",
+      "dependency": "在唤醒触发前保持由负责人持有。",
+      "host": "保持阻塞。",
+      "access": "为负责人创建决策请求。",
+      "review_gate": "选择独立评审者；没有可用评审者时创建决策请求。",
+      "obsolete": "取消该任务。",
+      "other": "每天允许一次恢复运行。"
+    },
+    "badge": "阻塞：{{reason}}",
+    "badge_aria": "阻塞原因：{{reason}}",
+    "dialog": {
+      "title": "为什么阻塞此任务？",
+      "reason_group": "原因",
+      "no_reason": "无原因",
+      "blocked_on_label": "等待对象",
+      "blocked_on_hint": "负责人需要先为该引用设置有效的唤醒。",
+      "blocked_on_required": "请填写任务等待的对象。",
+      "blocked_on_invalid": "请使用 pr:merged、children、issue:<id> 或 decision:<id> 这类引用。",
+      "confirm": "移到阻塞",
+      "cancel": "取消"
+    }
   }
 }

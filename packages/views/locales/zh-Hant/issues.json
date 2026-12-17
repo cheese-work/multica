@@ -859,7 +859,11 @@
     "commented": "發表了評論",
     "commented_preview": "評論了：{{preview}}",
     "replied": "回覆了評論",
-    "replied_preview": "回覆了：{{preview}}"
+    "replied_preview": "回覆了：{{preview}}",
+    "blocked_reason_recorded": "記錄了封鎖原因：{{reason}}",
+    "blocked_reason_loop_breaker": "略過了封鎖原因「{{reason}}」的重複復原執行",
+    "blocked_reason_dependency_unbound": "找不到相依項目對應的喚醒，因此啟動一次執行",
+    "blocked_reason_run": "為封鎖原因「{{reason}}」啟動了復原執行"
   },
   "comment": {
     "show_full": "顯示完整評論",
@@ -2525,5 +2529,38 @@
     "project_updated": "專案已更新",
     "issue_moved": "任務已移動",
     "issue_updated": "任務已更新"
+  },
+  "blocked_reason": {
+    "codes": {
+      "human": "需要人工處理",
+      "dependency": "等待相依項目",
+      "host": "需要其他主機",
+      "access": "需要存取權限",
+      "review_gate": "審查關卡",
+      "obsolete": "已過時",
+      "other": "其他"
+    },
+    "hints": {
+      "human": "為負責人建立決策請求。",
+      "dependency": "在喚醒觸發前由負責人持有。",
+      "host": "維持封鎖。",
+      "access": "為負責人建立決策請求。",
+      "review_gate": "選擇獨立審查者；沒有可用審查者時建立決策請求。",
+      "obsolete": "取消此任務。",
+      "other": "每天允許一次復原執行。"
+    },
+    "badge": "封鎖：{{reason}}",
+    "badge_aria": "封鎖原因：{{reason}}",
+    "dialog": {
+      "title": "為什麼封鎖此任務？",
+      "reason_group": "原因",
+      "no_reason": "無原因",
+      "blocked_on_label": "等待對象",
+      "blocked_on_hint": "負責人需要先為此參照設定有效的喚醒。",
+      "blocked_on_required": "請填寫任務等待的對象。",
+      "blocked_on_invalid": "請使用 pr:merged、children、issue:<id> 或 decision:<id> 這類參照。",
+      "confirm": "移到封鎖",
+      "cancel": "取消"
+    }
   }
 }

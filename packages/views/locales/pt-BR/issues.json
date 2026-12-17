@@ -938,7 +938,11 @@
     "commented": "comentou",
     "commented_preview": "comentou: {{preview}}",
     "replied": "respondeu",
-    "replied_preview": "respondeu: {{preview}}"
+    "replied_preview": "respondeu: {{preview}}",
+    "blocked_reason_recorded": "registrou o motivo do bloqueio: {{reason}}",
+    "blocked_reason_loop_breaker": "ignorou uma execução de recuperação repetida para o motivo de bloqueio: {{reason}}",
+    "blocked_reason_dependency_unbound": "não encontrou um despertar para a dependência, então uma execução é iniciada",
+    "blocked_reason_run": "iniciou uma execução de recuperação para o motivo de bloqueio: {{reason}}"
   },
   "comment": {
     "show_full": "Show full comment",
@@ -2633,5 +2637,38 @@
     "project_updated": "Projeto atualizado",
     "issue_moved": "Tarefa movida",
     "issue_updated": "Tarefa atualizada"
+  },
+  "blocked_reason": {
+    "codes": {
+      "human": "Precisa de uma pessoa",
+      "dependency": "Aguardando uma dependência",
+      "host": "Precisa de outro host",
+      "access": "Precisa de acesso",
+      "review_gate": "Portão de revisão",
+      "obsolete": "Obsoleta",
+      "other": "Outro"
+    },
+    "hints": {
+      "human": "Abre uma solicitação de decisão para o responsável.",
+      "dependency": "Fica com o responsável até o despertar disparar.",
+      "host": "Continua bloqueada.",
+      "access": "Abre uma solicitação de decisão para o responsável.",
+      "review_gate": "Escolhe um revisor independente ou abre uma solicitação de decisão se não houver.",
+      "obsolete": "Cancela a tarefa.",
+      "other": "Permite uma execução de recuperação por dia."
+    },
+    "badge": "Bloqueada: {{reason}}",
+    "badge_aria": "Motivo do bloqueio: {{reason}}",
+    "dialog": {
+      "title": "Por que esta tarefa está bloqueada?",
+      "reason_group": "Motivo",
+      "no_reason": "Sem motivo",
+      "blocked_on_label": "Aguardando",
+      "blocked_on_hint": "O responsável precisa antes de um despertar ativo para esta referência.",
+      "blocked_on_required": "Informe o que a tarefa aguarda.",
+      "blocked_on_invalid": "Use uma referência como pr:merged, children, issue:<id> ou decision:<id>.",
+      "confirm": "Mover para Bloqueada",
+      "cancel": "Cancelar"
+    }
   }
 }

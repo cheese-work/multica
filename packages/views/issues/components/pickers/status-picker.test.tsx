@@ -463,3 +463,102 @@ describe("StatusPicker on an issue outside any project (MUL-8121)", () => {
     expect(rows()).toEqual(["Todo", "In Review", "QA", "已合并", "Done", "Cancelled"]);
   });
 });
+
+describe("StatusPicker blocked reason (CHE-13188)", () => {
+  const issue = { id: "issue-1", identifier: "TES-1" };
+  const blockedWorkflow = (handler: IssueWorkflow["steps"][number]["handler"]) =>
+    ({
+      id: "wf", workspace_id: "workspace-1", name: "Delivery", description: "", is_default: false, owner_id: null, project_ids: [],
+      created_at: "", updated_at: "",
+      steps: [
+        { status_key: "todo", handler: { type: "none" }, instructions: "" },
+        { status_key: "blocked", handler, instructions: "" },
+      ],
+    }) as IssueWorkflow;
+
+  it("asks for the reason before moving one issue to Blocked, and sends it", () => {
+    const onUpdate = vi.fn();
+    renderWithI18n(
+      <StatusPicker status="todo" issue={issue} onUpdate={onUpdate} open onOpenChange={() => {}} />,
+    );
+
+    fireEvent.click(optionRow("Blocked"));
+    expect(onUpdate).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("radio", { name: /Needs another host/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Move to Blocked" }));
+
+    expect(onUpdate).toHaveBeenCalledWith({ status: "blocked", reason_code: "host" });
+  });
+
+  it("still allows an uncoded block", () => {
+    const onUpdate = vi.fn();
+    renderWithI18n(
+      <StatusPicker status="todo" issue={issue} onUpdate={onUpdate} open onOpenChange={() => {}} />,
+    );
+
+    fireEvent.click(optionRow("Blocked"));
+    fireEvent.click(screen.getByRole("button", { name: "Move to Blocked" }));
+
+    expect(onUpdate).toHaveBeenCalledWith({ status: "blocked" });
+  });
+
+  it("writes nothing when the person cancels", () => {
+    const onUpdate = vi.fn();
+    renderWithI18n(
+      <StatusPicker status="todo" issue={issue} onUpdate={onUpdate} open onOpenChange={() => {}} />,
+    );
+
+    fireEvent.click(optionRow("Blocked"));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    expect(onUpdate).not.toHaveBeenCalled();
+    expect(screen.queryByRole("radiogroup")).toBeNull();
+  });
+
+  it("does not ask on surfaces that edit no single issue", () => {
+    const onUpdate = vi.fn();
+    renderWithI18n(<StatusPicker status="todo" onUpdate={onUpdate} open onOpenChange={() => {}} />);
+
+    fireEvent.click(optionRow("Blocked"));
+
+    expect(onUpdate).toHaveBeenCalledWith({ status: "blocked" });
+  });
+
+  it("does not ask again for an issue that is already blocked", () => {
+    const onUpdate = vi.fn();
+    renderWithI18n(
+      <StatusPicker status="blocked" issue={issue} onUpdate={onUpdate} open onOpenChange={() => {}} />,
+    );
+
+    fireEvent.click(optionRow("Blocked"));
+
+    expect(onUpdate).toHaveBeenCalledWith({ status: "blocked" });
+  });
+
+  it("carries the reason through the handoff confirmation", () => {
+    catalogEntries = [entry({ id: "blocked", key: "blocked", name: "Blocked", is_system: true, position: 0 })];
+    projectWorkflow = blockedWorkflow({ type: "agent", id: "agent-1" });
+    const onUpdate = vi.fn();
+    renderWithI18n(
+      <StatusPicker status="todo" projectId="project-1" issue={issue} onUpdate={onUpdate} open onOpenChange={() => {}} />,
+    );
+
+    fireEvent.click(
+      Array.from(document.querySelectorAll<HTMLElement>("button[data-picker-item]")).find((el) =>
+        el.textContent?.includes("Blocked"),
+      )!,
+    );
+    fireEvent.click(screen.getByRole("radio", { name: /Needs access/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Move to Blocked" }));
+    expect(onUpdate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("confirm handoff"));
+
+    expect(onUpdate).toHaveBeenCalledWith({
+      status: "blocked",
+      reason_code: "access",
+      stop_previous_assignee_runs: true,
+      handoff_preview: HANDOFF_PREVIEW,
+    });
+  });
+});
