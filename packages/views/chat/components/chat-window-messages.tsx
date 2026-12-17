@@ -12,6 +12,7 @@ import { useRegenerateChatQuickActions } from "@multica/core/chat/mutations";
 import { ChatMessageList, ChatMessageSkeleton } from "./chat-message-list";
 import { InteractiveLoginBanner } from "./interactive-login-banner";
 import { useChatWakeups } from "./chat-wakeups";
+import { useEntryLastReadAt } from "./use-entry-last-read-at";
 
 /** Message-only observers leave with the fading list; the composer stays alive. */
 export function ChatWindowMessages({
@@ -67,6 +68,7 @@ export function ChatWindowMessages({
       isSwitch: sessionReveal.sessionId !== null && sessionId !== null,
     });
   }
+  const entryLastRead = useEntryLastReadAt(sessionId, session);
   const wakeups = useChatWakeups(sessionId);
   const regenerateQuickActions = useRegenerateChatQuickActions();
   const {
@@ -126,6 +128,7 @@ export function ChatWindowMessages({
           continuedFromSessionId={session?.continued_from_session_id}
           continuedIntoSessionId={session?.continued_into_session_id}
           sessionId={sessionId}
+          entryLastReadAt={entryLastRead}
           forkedFromSessionId={session?.forked_from_session_id}
           forkLastMessageId={session?.fork_last_message_id}
           forkMessageCount={session?.fork_message_count}

@@ -90,6 +90,8 @@
   },
   "message_list": {
     "jump_to_latest": "К последним сообщениям",
+    "last_read_divider": "Прочитано до сюда",
+    "jump_to_last_read": "К последнему прочитанному",
     "new_reply": "Новый ответ",
     "show_details": "Показать детали",
     "replied_in": "Ответ за {{elapsed}}",

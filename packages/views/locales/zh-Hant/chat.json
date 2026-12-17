@@ -172,6 +172,8 @@
   },
   "message_list": {
     "jump_to_latest": "跳到最新",
+    "last_read_divider": "上次讀到這裡",
+    "jump_to_last_read": "跳到上次閱讀位置",
     "new_reply": "新回覆",
     "show_details": "檢視詳情",
     "show_earlier_context": "顯示先前脈絡",

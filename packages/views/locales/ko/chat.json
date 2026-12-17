@@ -193,6 +193,8 @@
     "speaker_you": "나",
     "load_older_messages": "이전 메시지 더 보기",
     "jump_to_latest": "최신으로 이동",
+    "last_read_divider": "마지막으로 읽은 위치",
+    "jump_to_last_read": "마지막으로 읽은 위치로 이동",
     "new_reply": "새 답장",
     "show_details": "세부 정보 보기",
     "show_earlier_context": "이전 맥락 보기",

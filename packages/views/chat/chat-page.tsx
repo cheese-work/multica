@@ -47,6 +47,7 @@ import { canForkSession } from "./lib/can-fork-session";
 import { EmptyState } from "./components/chat-empty-state";
 import { NewChatButton } from "./components/new-chat-button";
 import { useChatController } from "./components/use-chat-controller";
+import { useEntryLastReadAt } from "./components/use-entry-last-read-at";
 import { useChatSessionPrefetch } from "./components/use-chat-session-prefetch";
 import { OfflineBanner } from "./components/offline-banner";
 import { NoAgentBanner } from "./components/no-agent-banner";
@@ -113,6 +114,12 @@ export function ChatPage() {
   const c = useChatController({
     isActive: isSurfaceActive,
   });
+  // Captured while this surface is the live one, so a retained inactive page
+  // never freezes a stale cursor; it captures afresh when the page returns.
+  const entryLastRead = useEntryLastReadAt(
+    isSurfaceActive ? c.activeSessionId : null,
+    c.currentSession,
+  );
   const prefetchSession = useChatSessionPrefetch({
     wsId: c.wsId,
     sessions: c.sessions,
@@ -621,6 +628,7 @@ export function ChatPage() {
           continuedFromSessionId={c.currentSession?.continued_from_session_id}
           continuedIntoSessionId={c.currentSession?.continued_into_session_id}
           sessionId={c.activeSessionId}
+          entryLastReadAt={entryLastRead}
           forkedFromSessionId={c.currentSession?.forked_from_session_id}
           forkLastMessageId={c.currentSession?.fork_last_message_id}
           forkMessageCount={c.currentSession?.fork_message_count}

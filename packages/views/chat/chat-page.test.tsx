@@ -26,7 +26,11 @@ const mockSignIn = vi.hoisted(() => vi.fn());
 vi.mock("../auth/use-logout", () => ({ useLogout: () => mockSignIn }));
 
 const lastMessageListProps = vi.hoisted(() => ({
-  current: null as null | { revealKey?: string | null; enterTransition?: string | null },
+  current: null as null | {
+    revealKey?: string | null;
+    enterTransition?: string | null;
+    entryLastReadAt?: string | null;
+  },
 }));
 const mockArchiveOutcome = vi.hoisted(() => ({
   current: { moved: false } as
@@ -61,14 +65,16 @@ vi.mock("./components/chat-message-list", async () => {
       onJumpSettled,
       revealKey,
       enterTransition,
+      entryLastReadAt,
     }: {
       continuedIntoSessionId?: string | null;
       jumpToMessageId?: string | null;
       onJumpSettled?: (outcome: "landed" | "missing") => void;
       revealKey?: string | null;
       enterTransition?: string | null;
+      entryLastReadAt?: string | null;
     }) => {
-      lastMessageListProps.current = { revealKey, enterTransition };
+      lastMessageListProps.current = { revealKey, enterTransition, entryLastReadAt };
       return (
         <div
           data-testid="chat-message-list"
@@ -124,7 +130,7 @@ vi.mock("./components/chat-thread-list", () => ({
   ),
 }));
 const mockCurrentSession = vi.hoisted(() => ({
-  current: null as { id: string; agent_id: string } | null,
+  current: null as { id: string; agent_id: string; has_unread?: boolean; last_read_at?: string | null } | null,
 }));
 
 vi.mock("./components/chat-session-header", () => ({
@@ -622,6 +628,36 @@ describe("ChatPage URL synchronization", () => {
 });
 
 // CHE-1807: while a DM compacts, the page's composer is disabled and says why.
+describe("ChatPage last-read entry cursor (CHE-12753)", () => {
+  const unread = {
+    id: "session-9",
+    agent_id: "agent-1",
+    has_unread: true,
+    last_read_at: "2026-05-28T00:00:00Z",
+  };
+
+  it("hands the list the read cursor of an unread DM and keeps it after the auto mark-read", () => {
+    mockHasMessages.current = true;
+    mockCurrentSession.current = unread;
+    seedSession("session-9");
+    const view = renderPage("");
+    expect(lastMessageListProps.current?.entryLastReadAt).toBe("2026-05-28T00:00:00Z");
+
+    // The auto mark-read clears has_unread and moves the cursor.
+    mockCurrentSession.current = { ...unread, has_unread: false, last_read_at: "2026-05-29T00:00:00Z" };
+    view.rerender();
+    expect(lastMessageListProps.current?.entryLastReadAt).toBe("2026-05-28T00:00:00Z");
+  });
+
+  it("passes no cursor for a DM with no unread replies", () => {
+    mockHasMessages.current = true;
+    mockCurrentSession.current = { ...unread, has_unread: false };
+    seedSession("session-9");
+    renderPage("");
+    expect(lastMessageListProps.current?.entryLastReadAt).toBeNull();
+  });
+});
+
 describe("ChatPage compacting composer", () => {
   it("disables the composer for a compacting DM and leaves other DMs alone", () => {
     seedSession("session-compacting");

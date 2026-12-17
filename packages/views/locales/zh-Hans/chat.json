@@ -193,6 +193,8 @@
     "speaker_you": "你",
     "load_older_messages": "加载更早的消息",
     "jump_to_latest": "跳到最新",
+    "last_read_divider": "上次读到这里",
+    "jump_to_last_read": "跳到上次阅读位置",
     "new_reply": "新回复",
     "show_details": "查看详情",
     "show_earlier_context": "显示之前的上下文",

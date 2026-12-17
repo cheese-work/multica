@@ -122,3 +122,80 @@ func TestMarkChatSessionUnread(t *testing.T) {
 		}
 	})
 }
+
+// The list response carries the read cursor so a client can capture it when a
+// DM opens, before the auto mark-read moves it.
+func TestListChatSessionsExposesLastReadAt(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+	ctx := context.Background()
+	agentID := createHandlerTestAgent(t, "ChatLastReadAtAgent", []byte("[]"))
+	sessionID := createHandlerTestChatSession(t, agentID)
+	t.Cleanup(func() { testPool.Exec(ctx, `DELETE FROM chat_session WHERE id = $1`, sessionID) })
+
+	if _, err := testPool.Exec(ctx,
+		`INSERT INTO chat_message (chat_session_id, role, content, created_at) VALUES ($1, 'assistant', 'm', '2026-01-02T00:00:00Z'::timestamptz)`,
+		sessionID); err != nil {
+		t.Fatalf("insert message: %v", err)
+	}
+	if _, err := testPool.Exec(ctx, `UPDATE chat_session SET last_read_at = '2026-01-01T00:00:00Z'::timestamptz WHERE id = $1`, sessionID); err != nil {
+		t.Fatalf("set last_read_at: %v", err)
+	}
+
+	list := func(t *testing.T, status string) ChatSessionResponse {
+		t.Helper()
+		w := httptest.NewRecorder()
+		testHandler.ListChatSessions(w, withChatTestWorkspaceCtx(t, newRequest("GET", "/api/chat/sessions?status="+status, nil)))
+		var resp []ChatSessionResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode list: %v", err)
+		}
+		for _, s := range resp {
+			if s.ID == sessionID {
+				return s
+			}
+		}
+		t.Fatalf("session %s not in %s list", sessionID, status)
+		return ChatSessionResponse{}
+	}
+	wantCursor := func(t *testing.T, s ChatSessionResponse) {
+		t.Helper()
+		if s.LastReadAt == nil || *s.LastReadAt != "2026-01-01T00:00:00Z" {
+			t.Fatalf("last_read_at = %v, want 2026-01-01T00:00:00Z", s.LastReadAt)
+		}
+	}
+
+	t.Run("unread session carries the cursor", func(t *testing.T) {
+		s := list(t, "all")
+		if !s.HasUnread {
+			t.Fatalf("has_unread = false, want true")
+		}
+		wantCursor(t, s)
+	})
+
+	t.Run("active-only list carries the cursor", func(t *testing.T) {
+		wantCursor(t, list(t, ""))
+	})
+
+	t.Run("read session keeps the cursor and no unread", func(t *testing.T) {
+		if _, err := testPool.Exec(ctx, `UPDATE chat_session SET last_read_at = '2026-01-03T00:00:00Z'::timestamptz WHERE id = $1`, sessionID); err != nil {
+			t.Fatal(err)
+		}
+		s := list(t, "all")
+		if s.HasUnread || s.LastReadAt == nil || *s.LastReadAt != "2026-01-03T00:00:00Z" {
+			t.Fatalf("has_unread=%v last_read_at=%v, want false / 2026-01-03T00:00:00Z", s.HasUnread, s.LastReadAt)
+		}
+	})
+
+	t.Run("archived session keeps the cursor with unread forced to 0", func(t *testing.T) {
+		if _, err := testPool.Exec(ctx, `UPDATE chat_session SET last_read_at = '2026-01-01T00:00:00Z'::timestamptz, status = 'archived' WHERE id = $1`, sessionID); err != nil {
+			t.Fatal(err)
+		}
+		s := list(t, "all")
+		if s.UnreadCount != 0 {
+			t.Fatalf("archived unread_count = %d, want 0", s.UnreadCount)
+		}
+		wantCursor(t, s)
+	})
+}

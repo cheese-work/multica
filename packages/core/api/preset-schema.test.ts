@@ -77,3 +77,13 @@ describe("task preset_run", () => {
     expect(t.preset_run).toBeUndefined();
   });
 });
+
+describe("chat session last_read_at", () => {
+  const session = { id: uuid };
+  it("keeps the read cursor, and tolerates old servers and a malformed value", () => {
+    expect(ChatSessionSchema.parse({ ...session, last_read_at: "2026-01-01T00:00:00Z" }).last_read_at).toBe("2026-01-01T00:00:00Z");
+    expect(ChatSessionSchema.parse({ ...session, last_read_at: null }).last_read_at).toBeNull();
+    expect(ChatSessionSchema.parse(session).last_read_at).toBeUndefined();
+    expect(ChatSessionSchema.parse({ ...session, last_read_at: 3 }).last_read_at).toBeUndefined();
+  });
+});

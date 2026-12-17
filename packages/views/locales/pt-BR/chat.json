@@ -204,6 +204,8 @@
     "speaker_you": "You",
     "load_older_messages": "Load older messages",
     "jump_to_latest": "Ir para a mais recente",
+    "last_read_divider": "Última leitura",
+    "jump_to_last_read": "Ir para a última leitura",
     "new_reply": "Nova resposta",
     "show_details": "Mostrar detalhes",
     "show_earlier_context": "Show earlier context",
