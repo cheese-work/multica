@@ -259,7 +259,7 @@ export function IssuePeekHost({
                 : undefined
             }
             className={cn(
-              "group/peek relative flex min-h-0 flex-1 [--issue-peek-width:520px]",
+              "group/peek relative flex min-h-0 min-w-0 flex-1 [--issue-peek-width:520px]",
               docked ? "flex-row" : "flex-col",
             )}
             onFocus={(event) => {
