@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { expect, it } from "vitest";
 import type { GuardStats } from "@multica/core/types";
-import { applyGuardEdit, buildGuardRows, parseGuardPolicy } from "./guard-model";
+import { applyGuardEdit, buildGuardRows, parseGuardPolicy, parseGuardTargets } from "./guard-model";
 
 const stats: GuardStats = {
   days: 7,
@@ -31,7 +31,7 @@ it("keeps what the page shows and drops unknown fields", () => {
   expect(policy).toEqual({
     version: 1,
     locked: true,
-    plugins: [{ key: "0:0:gh-pr", scope: "workspace", target: "", layerLocked: false, name: "gh-pr", tool: "gh", subcommand: ["pr"], action: "fix", message: "", failClosed: false, builtin: "gh-pr" }],
+    plugins: [{ key: "0:0:gh-pr", scope: "workspace", target: "", layerLocked: false, name: "gh-pr", tool: "gh", subcommand: ["pr"], action: "fix", message: "", failClosed: false, builtin: "gh-pr", targets: [] }],
     review: [{ scope: "workspace", target: "", repo: "cheese-work/*", github: "skip", reviewers: ["a"] }],
   });
 });
@@ -111,4 +111,24 @@ it("sets a non-empty message and returns null when the workspace has no such plu
   expect(next.plugins[1]).toMatchObject({ message: "tag added" });
   expect(applyGuardEdit(STORED, "gone", { action: "pass", message: "" })).toBeNull();
   expect(applyGuardEdit(null, "ci-wait", { action: "pass", message: "" })).toBeNull();
+});
+
+it("reads wakeup-route targets and keeps them across an action edit", () => {
+  const stored = { version: 1, plugins: [{ name: "route", match: { tool: "multica" }, action: "shadow", builtin: "wakeup-route", targets: ["a", "b", 3] }] };
+  expect(parseGuardPolicy({ guard_policy: stored })!.plugins[0]!.targets).toEqual(["a", "b"]);
+  const next = applyGuardEdit(stored, "route", { action: "deny", message: "" }) as typeof stored;
+  expect(next.plugins[0]).toMatchObject({ action: "deny", targets: ["a", "b", 3] });
+});
+
+it("rewrites targets only when the edit carries them, and drops the field when the list is empty", () => {
+  const stored = { version: 1, plugins: [{ name: "route", match: { tool: "multica" }, action: "deny", builtin: "wakeup-route", targets: ["a"] }] };
+  const set = applyGuardEdit(stored, "route", { action: "deny", message: "", targets: ["x", "y"] }) as typeof stored;
+  expect(set.plugins[0]).toMatchObject({ targets: ["x", "y"] });
+  const cleared = applyGuardEdit(stored, "route", { action: "deny", message: "", targets: [] }) as typeof stored;
+  expect("targets" in cleared.plugins[0]!).toBe(false);
+});
+
+it("splits typed targets on lines, commas and spaces and drops blanks and repeats", () => {
+  expect(parseGuardTargets(" a, b\n\nc  a ")).toEqual(["a", "b", "c"]);
+  expect(parseGuardTargets("")).toEqual([]);
 });

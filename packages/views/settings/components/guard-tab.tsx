@@ -377,6 +377,16 @@ function PluginDetail({
             <dd className="mb-2 break-words md:mb-0">
               {row.message ? <Code>{row.message}</Code> : <span className="text-muted-foreground">{t(($) => $.guard.message_builtin)}</span>}
             </dd>
+            {row.builtin === "wakeup-route" && (
+              <>
+                <dt className="text-muted-foreground">{t(($) => $.guard.targets)}</dt>
+                <dd className="mb-2 flex flex-wrap gap-1.5 break-all md:mb-0">
+                  {row.targets.length > 0
+                    ? row.targets.map((id) => <Code key={id}>{id}</Code>)
+                    : <span className="text-muted-foreground">{t(($) => $.guard.targets_none)}</span>}
+                </dd>
+              </>
+            )}
             <dt className="text-muted-foreground">{t(($) => $.guard.on_error)}</dt>
             <dd className="mb-2 md:mb-0">{row.failClosed ? t(($) => $.guard.fail_closed) : t(($) => $.guard.fail_open)}</dd>
           </>
