@@ -292,6 +292,7 @@
     "agent_status_running": "运行中",
     "agent_status_idle": "空闲",
     "section_read_state": "阅读状态",
+    "section_blocked_reason": "阻塞原因",
     "read_state_unread": "未读",
     "operator_label": "关系",
     "operator_is": "是",
@@ -912,6 +913,10 @@
     "commented_preview": "评论了：{{preview}}",
     "replied": "回复了评论",
     "replied_preview": "回复了：{{preview}}",
+    "blocked_reason_recorded": "记录了阻塞原因：{{reason}}",
+    "blocked_reason_loop_breaker": "跳过了阻塞原因 {{reason}}的重复恢复运行",
+    "blocked_reason_dependency_unbound": "未找到依赖对应的唤醒，因此启动一次运行",
+    "blocked_reason_run": "为阻塞原因 {{reason}}启动了恢复运行",
     "wip_parked": "被衰减搁置",
     "wip_parked_from": "被衰减搁置（原状态：{{from}}）"
   },
@@ -2051,6 +2056,8 @@
       "reassign_run": "负责人将从 {{from}} 改为 {{to}}，它会立即开始运行。",
       "reassign": "负责人将从 {{from}} 改为 {{to}}。",
       "same_handler_run": "负责人仍是 {{to}}，它会开始处理这一步。",
+      "same_handler_no_run": "负责人仍是 {{to}}。不会开始运行。",
+      "reassign_no_run": "负责人将从 {{from}} 改为 {{to}}。不会开始运行。",
       "unassigned": "未分配",
       "running_title": "{{name}} 还在运行（已运行 {{duration}}）",
       "stop_label": "停止 {{name}} 的运行",
@@ -2552,6 +2559,39 @@
     "project_updated": "项目已更新",
     "issue_moved": "任务已移动",
     "issue_updated": "任务已更新"
+  },
+  "blocked_reason": {
+    "codes": {
+      "human": "需要人工处理",
+      "dependency": "等待依赖",
+      "host": "需要其他主机",
+      "access": "需要访问权限",
+      "review_gate": "评审关卡",
+      "obsolete": "已过时",
+      "other": "其他"
+    },
+    "hints": {
+      "human": "为负责人创建决策请求。",
+      "dependency": "在唤醒触发前保持由负责人持有。",
+      "host": "保持阻塞。",
+      "access": "为负责人创建决策请求。",
+      "review_gate": "选择独立评审者；没有可用评审者时创建决策请求。",
+      "obsolete": "取消该任务。",
+      "other": "每天允许一次恢复运行。"
+    },
+    "badge": "阻塞：{{reason}}",
+    "badge_aria": "阻塞原因：{{reason}}",
+    "dialog": {
+      "title": "为什么阻塞此任务？",
+      "reason_group": "原因",
+      "no_reason": "无原因",
+      "blocked_on_label": "等待对象",
+      "blocked_on_hint": "负责人需要先为该引用设置有效的唤醒。",
+      "blocked_on_required": "请填写任务等待的对象。",
+      "blocked_on_invalid": "请使用 pr:merged、children、issue:<id> 或 decision:<id> 这类引用。",
+      "confirm": "移到阻塞",
+      "cancel": "取消"
+    }
   },
   "wip": {
     "chip": "WIP {{used}}/{{limit}}",

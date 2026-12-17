@@ -51,6 +51,22 @@ export interface IssueReaction {
  * present in responses (empty object when unset) so reads don't need a
  * nil guard on the parent field.
  */
+/** Why a move to `blocked` happens (CHE-13181); mirrors the server enum. */
+export type BlockedReasonCode =
+  | "human"
+  | "dependency"
+  | "host"
+  | "access"
+  | "review_gate"
+  | "obsolete"
+  | "other";
+
+/** The reason fields of a move to `blocked`: sent with the write and with its handoff preview. */
+export interface BlockedReasonSelection {
+  reason_code?: BlockedReasonCode;
+  blocked_on?: string;
+}
+
 export type IssueMetadataValue = string | number | boolean;
 export type IssueMetadata = Record<string, IssueMetadataValue>;
 

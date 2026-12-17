@@ -299,6 +299,7 @@
     "agent_status_running": "Em execução",
     "agent_status_idle": "Ocioso",
     "section_read_state": "Estado de leitura",
+    "section_blocked_reason": "Motivo do bloqueio",
     "read_state_unread": "Não lidas",
     "operator_label": "Corresponder",
     "operator_is": "é",
@@ -939,6 +940,10 @@
     "commented_preview": "comentou: {{preview}}",
     "replied": "respondeu",
     "replied_preview": "respondeu: {{preview}}",
+    "blocked_reason_recorded": "registrou o motivo do bloqueio: {{reason}}",
+    "blocked_reason_loop_breaker": "ignorou uma execução de recuperação repetida para o motivo de bloqueio: {{reason}}",
+    "blocked_reason_dependency_unbound": "não encontrou um despertar para a dependência, então uma execução é iniciada",
+    "blocked_reason_run": "iniciou uma execução de recuperação para o motivo de bloqueio: {{reason}}",
     "wip_parked": "foi estacionada por decaimento",
     "wip_parked_from": "estacionada por decaimento (estava em {{from}})"
   },
@@ -2140,6 +2145,8 @@
       "reassign_run": "O responsável muda de {{from}} para {{to}}, que começa a trabalhar imediatamente.",
       "reassign": "O responsável muda de {{from}} para {{to}}.",
       "same_handler_run": "{{to}} continua como responsável e inicia nesta etapa.",
+      "same_handler_no_run": "{{to}} continua como responsável. Nenhuma execução é iniciada.",
+      "reassign_no_run": "O responsável muda de {{from}} para {{to}}. Nenhuma execução é iniciada.",
       "unassigned": "Sem responsável",
       "running_title": "{{name}} ainda está em execução (há {{duration}})",
       "stop_label": "Parar execução de {{name}}",
@@ -2660,6 +2667,39 @@
     "project_updated": "Projeto atualizado",
     "issue_moved": "Tarefa movida",
     "issue_updated": "Tarefa atualizada"
+  },
+  "blocked_reason": {
+    "codes": {
+      "human": "Precisa de uma pessoa",
+      "dependency": "Aguardando uma dependência",
+      "host": "Precisa de outro host",
+      "access": "Precisa de acesso",
+      "review_gate": "Portão de revisão",
+      "obsolete": "Obsoleta",
+      "other": "Outro"
+    },
+    "hints": {
+      "human": "Abre uma solicitação de decisão para o responsável.",
+      "dependency": "Fica com o responsável até o despertar disparar.",
+      "host": "Continua bloqueada.",
+      "access": "Abre uma solicitação de decisão para o responsável.",
+      "review_gate": "Escolhe um revisor independente ou abre uma solicitação de decisão se não houver.",
+      "obsolete": "Cancela a tarefa.",
+      "other": "Permite uma execução de recuperação por dia."
+    },
+    "badge": "Bloqueada: {{reason}}",
+    "badge_aria": "Motivo do bloqueio: {{reason}}",
+    "dialog": {
+      "title": "Por que esta tarefa está bloqueada?",
+      "reason_group": "Motivo",
+      "no_reason": "Sem motivo",
+      "blocked_on_label": "Aguardando",
+      "blocked_on_hint": "O responsável precisa antes de um despertar ativo para esta referência.",
+      "blocked_on_required": "Informe o que a tarefa aguarda.",
+      "blocked_on_invalid": "Use uma referência como pr:merged, children, issue:<id> ou decision:<id>.",
+      "confirm": "Mover para Bloqueada",
+      "cancel": "Cancelar"
+    }
   },
   "wip": {
     "chip": "WIP {{used}}/{{limit}}",

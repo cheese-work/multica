@@ -292,6 +292,7 @@
     "agent_status_running": "実行中",
     "agent_status_idle": "待機中",
     "section_read_state": "既読状態",
+    "section_blocked_reason": "ブロック理由",
     "read_state_unread": "未読",
     "operator_label": "条件",
     "operator_is": "一致",
@@ -912,6 +913,10 @@
     "commented_preview": "コメントしました：{{preview}}",
     "replied": "返信しました",
     "replied_preview": "返信しました：{{preview}}",
+    "blocked_reason_recorded": "ブロックの理由を記録しました：{{reason}}",
+    "blocked_reason_loop_breaker": "ブロック理由「{{reason}}」の重複した復旧実行をスキップしました",
+    "blocked_reason_dependency_unbound": "依存先のウェイクアップが見つからないため実行を開始します",
+    "blocked_reason_run": "ブロック理由「{{reason}}」の復旧実行を開始しました",
     "wip_parked": "を自動保留しました",
     "wip_parked_from": "を自動保留しました（元: {{from}}）"
   },
@@ -2051,6 +2056,8 @@
       "reassign_run": "担当者が {{from}} から {{to}} に変わり、すぐに実行を始めます。",
       "reassign": "担当者が {{from}} から {{to}} に変わります。",
       "same_handler_run": "担当者は {{to}} のままで、このステップの実行を始めます。",
+      "same_handler_no_run": "担当者は {{to}} のままです。実行は始まりません。",
+      "reassign_no_run": "担当者が {{from}} から {{to}} に変わります。実行は始まりません。",
       "unassigned": "未割り当て",
       "running_title": "{{name}} はまだ実行中です（{{duration}} 経過）",
       "stop_label": "{{name}} の実行を停止",
@@ -2552,6 +2559,39 @@
     "project_updated": "プロジェクトを更新しました",
     "issue_moved": "イシューを移動しました",
     "issue_updated": "イシューを更新しました"
+  },
+  "blocked_reason": {
+    "codes": {
+      "human": "人の対応が必要",
+      "dependency": "依存先を待機中",
+      "host": "別のホストが必要",
+      "access": "アクセス権が必要",
+      "review_gate": "レビューゲート",
+      "obsolete": "不要になった",
+      "other": "その他"
+    },
+    "hints": {
+      "human": "担当者向けの意思決定リクエストを作成します。",
+      "dependency": "ウェイクアップが発火するまで担当者が保持します。",
+      "host": "ブロックされたままになります。",
+      "access": "担当者向けの意思決定リクエストを作成します。",
+      "review_gate": "独立したレビュアーを選びます。選べない場合は意思決定リクエストを作成します。",
+      "obsolete": "タスクをキャンセルします。",
+      "other": "1 日に 1 回だけ復旧実行を許可します。"
+    },
+    "badge": "ブロック：{{reason}}",
+    "badge_aria": "ブロックの理由：{{reason}}",
+    "dialog": {
+      "title": "このタスクがブロックされている理由",
+      "reason_group": "理由",
+      "no_reason": "理由なし",
+      "blocked_on_label": "待機対象",
+      "blocked_on_hint": "先に担当者がこの参照に有効なウェイクアップを設定する必要があります。",
+      "blocked_on_required": "タスクが待っている対象を入力してください。",
+      "blocked_on_invalid": "pr:merged、children、issue:<id>、decision:<id> のような参照を使ってください。",
+      "confirm": "ブロックに移動",
+      "cancel": "キャンセル"
+    }
   },
   "wip": {
     "chip": "WIP {{used}}/{{limit}}",

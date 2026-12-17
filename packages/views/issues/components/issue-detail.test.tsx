@@ -1695,6 +1695,32 @@ describe("IssueDetail (shared)", () => {
     vi.unstubAllGlobals();
   });
 
+  // CHE-13188: the server records why a move to blocked happened.
+  it("shows the recorded blocked reason in the header while the issue is blocked", async () => {
+    mockApiObj.getIssue.mockResolvedValue({
+      ...mockIssue,
+      status: "blocked",
+      metadata: { blocked_reason_code: "dependency" },
+    });
+
+    renderIssueDetail();
+
+    expect(await screen.findByLabelText("Blocked reason: Waiting on a dependency")).toBeInTheDocument();
+  });
+
+  it("shows no blocked reason once the issue has moved on", async () => {
+    mockApiObj.getIssue.mockResolvedValue({
+      ...mockIssue,
+      status: "in_progress",
+      metadata: { blocked_reason_code: "dependency" },
+    });
+
+    renderIssueDetail();
+
+    await screen.findByText(mockIssue.title);
+    expect(screen.queryByLabelText(/^Blocked reason:/)).not.toBeInTheDocument();
+  });
+
   // The peek's close button lives in the host's trailing controls, so every
   // state the peek can show must carry them (review of #8886).
   function renderPeek(issueId = "issue-1") {

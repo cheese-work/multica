@@ -6552,10 +6552,19 @@ export class ApiClient {
    * previews moving the issue into that project instead, entering the column
    * it lands on (`status` may then be empty).
    */
-  async previewWorkflowHandoff(issueId: string, status: string, projectId?: string): Promise<WorkflowHandoffPreview> {
+  async previewWorkflowHandoff(
+    issueId: string,
+    status: string,
+    projectId?: string,
+    blockedReason?: { reason_code?: string; blocked_on?: string },
+  ): Promise<WorkflowHandoffPreview> {
     const query = new URLSearchParams();
     if (status) query.set("status", status);
     if (projectId) query.set("project_id", projectId);
+    // A coded move to blocked routes before the workflow reads it; the server
+    // previews the routed handler only when told the same code and ref.
+    if (blockedReason?.reason_code) query.set("reason_code", blockedReason.reason_code);
+    if (blockedReason?.blocked_on) query.set("blocked_on", blockedReason.blocked_on);
     const raw = await this.fetch<unknown>(`/api/issues/${issueId}/workflow-handoff?${query.toString()}`);
     const parsed = parseWithFallback<WorkflowHandoffPreview | null>(raw, WorkflowHandoffPreviewSchema, null, {
       endpoint: "GET /api/issues/{id}/workflow-handoff",

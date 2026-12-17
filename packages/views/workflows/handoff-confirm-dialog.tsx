@@ -6,7 +6,8 @@ import { ArrowRight, ChevronDown, ChevronRight, TriangleAlert } from "@multica/u
 import { useWorkspaceId } from "@multica/core/hooks";
 import { useIssueStatuses } from "@multica/core/issue-statuses/hooks";
 import { workflowHandoffPreviewOptions } from "@multica/core/issue-workflows";
-import type { HandoffPreviewBinding, WorkflowHandoffPreview } from "@multica/core/types";
+import { ApiError } from "@multica/core/api";
+import type { BlockedReasonSelection, HandoffPreviewBinding, WorkflowHandoffPreview } from "@multica/core/types";
 import { useActorName } from "@multica/core/workspace/hooks";
 import { Button } from "@multica/ui/components/ui/button";
 import { Checkbox } from "@multica/ui/components/ui/checkbox";
@@ -88,6 +89,7 @@ export function WorkflowHandoffConfirmDialog({
   issue,
   toStatus,
   toProject,
+  blockedReason,
   onCancel,
   onConfirm,
   onOpenChangeComplete,
@@ -99,6 +101,9 @@ export function WorkflowHandoffConfirmDialog({
   /** The status being moved to; ignored with `toProject`. */
   toStatus: string;
   toProject?: { id: string; title: string } | null;
+  /** The reason a move to blocked carries. The server routes by it, so the
+   *  preview is asked for the same code and ref as the write (CHE-13188). */
+  blockedReason?: BlockedReasonSelection;
   onCancel: () => void;
   onConfirm: (options: HandoffConfirmOptions) => void;
   onOpenChangeComplete?: (open: boolean) => void;
@@ -112,28 +117,40 @@ export function WorkflowHandoffConfirmDialog({
   const [stop, setStop] = useState(true);
   const [briefOpen, setBriefOpen] = useState(false);
   const open = (openProp ?? true) && issue !== null;
-  const { data: fetched, isPending, isError, isFetching, dataUpdatedAt, refetch } = useQuery({
-    ...workflowHandoffPreviewOptions(wsId, issue?.id ?? "", toProject ? "" : toStatus, toProject?.id),
+  const routed = !toProject && !!blockedReason?.reason_code;
+  const { data: fetched, isPending, isError, error, isFetching, dataUpdatedAt, refetch } = useQuery({
+    ...workflowHandoffPreviewOptions(
+      wsId,
+      issue?.id ?? "",
+      toProject ? "" : toStatus,
+      toProject?.id,
+      routed ? blockedReason : undefined,
+    ),
     enabled: open,
   });
   // The preview cache outlives the dialog by 30 seconds, so opening it again can
   // find a result from before the workflow or the handler changed. Only a preview
   // fetched since this opening counts: it alone may apply the move on its own,
   // fill the dialog or enable the confirm button.
-  const openKey = open ? `${issue?.id}|${toStatus}|${toProject?.id ?? ""}` : "";
+  const openKey = open
+    ? `${issue?.id}|${toStatus}|${toProject?.id ?? ""}|${blockedReason?.reason_code ?? ""}|${blockedReason?.blocked_on ?? ""}`
+    : "";
   const [opening, setOpening] = useState({ key: "", at: 0 });
   if (opening.key !== openKey) setOpening({ key: openKey, at: openKey ? Date.now() : 0 });
   const fresh = open && opening.key === openKey && !isFetching && !isError && dataUpdatedAt >= opening.at;
   const preview = fresh ? fetched : undefined;
   const waiting = isPending || (open && !fresh && !isError);
-  const target = toProject ? (preview?.to_status ?? "") : toStatus;
+  // A project move or a coded block lands where the server routes it.
+  const target = toProject || routed ? (preview?.to_status ?? "") : toStatus;
+  // The server refused the code or its ref: its message says what to fix, and a retry cannot help.
+  const refusal = routed && error instanceof ApiError && error.status === 400 ? error.message : null;
 
   useEffect(() => {
     if (open) {
       setStop(true);
       setBriefOpen(false);
     }
-  }, [open, issue?.id, toStatus, toProject?.id]);
+  }, [open, issue?.id, toStatus, toProject?.id, blockedReason?.reason_code, blockedReason?.blocked_on]);
 
   // Nothing to confirm: apply as an ordinary status change, bound to that result.
   useEffect(() => {
@@ -176,13 +193,21 @@ export function WorkflowHandoffConfirmDialog({
   );
   const prevName = prevType && prevId ? getActorName(prevType, prevId) : "";
 
+  // A routed move can assign the handler without starting its run.
+  const noRun = preview?.run_suppressed === true;
   let sentence: ReactNode = null;
   if (preview?.handoff && handlerType && handlerId) {
     if (sameHandler) {
-      sentence = withChips(t(($) => $.workflows.confirm.same_handler_run, { to: TO }), { to: chip(handlerType, handlerId) });
+      sentence = withChips(
+        noRun
+          ? t(($) => $.workflows.confirm.same_handler_no_run, { to: TO })
+          : t(($) => $.workflows.confirm.same_handler_run, { to: TO }),
+        { to: chip(handlerType, handlerId) },
+      );
     } else {
-      const text =
-        handlerType === "member"
+      const text = noRun
+        ? t(($) => $.workflows.confirm.reassign_no_run, { from: FROM, to: TO })
+        : handlerType === "member"
           ? t(($) => $.workflows.confirm.reassign, { from: FROM, to: TO })
           : t(($) => $.workflows.confirm.reassign_run, { from: FROM, to: TO });
       sentence = withChips(text, {
@@ -203,7 +228,7 @@ export function WorkflowHandoffConfirmDialog({
           <DialogTitle>
             {toProject
               ? t(($) => $.workflows.confirm.project_title, { issue: issue?.identifier ?? "", project: toProject.title })
-              : t(($) => $.workflows.confirm.title, { issue: issue?.identifier ?? "", status: labelOf(toStatus) })}
+              : t(($) => $.workflows.confirm.title, { issue: issue?.identifier ?? "", status: labelOf(target || toStatus) })}
           </DialogTitle>
           <DialogDescription className="flex flex-wrap items-center gap-1.5">
             {preview && preview.from_status !== target && status(preview.from_status)}
@@ -224,10 +249,12 @@ export function WorkflowHandoffConfirmDialog({
           </div>
         ) : isError ? (
           <div role="alert" className="flex flex-wrap items-center gap-3">
-            <p className="text-body text-destructive">{t(($) => $.workflows.confirm.error)}</p>
-            <Button variant="outline" size="sm" onClick={() => void refetch()}>
-              {t(($) => $.workflows.editor.retry)}
-            </Button>
+            <p className="text-body text-destructive">{refusal ?? t(($) => $.workflows.confirm.error)}</p>
+            {!refusal && (
+              <Button variant="outline" size="sm" onClick={() => void refetch()}>
+                {t(($) => $.workflows.editor.retry)}
+              </Button>
+            )}
           </div>
         ) : (
           <div className="space-y-4">
@@ -289,7 +316,7 @@ export function WorkflowHandoffConfirmDialog({
           >
             {toProject
               ? t(($) => $.workflows.confirm.project_confirm, { project: toProject.title })
-              : t(($) => $.workflows.confirm.confirm, { status: labelOf(toStatus) })}
+              : t(($) => $.workflows.confirm.confirm, { status: labelOf(target || toStatus) })}
           </Button>
         </DialogFooter>
       </DialogContent>

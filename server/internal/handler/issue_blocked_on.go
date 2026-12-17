@@ -81,7 +81,9 @@ func recordBlockedOn(ctx context.Context, q *db.Queries, issue db.Issue, ref str
 	if issue.Status != "blocked" || ref == "" {
 		return issue, nil
 	}
-	if _, err := setIssueMetadataValue(ctx, q, issue.WorkspaceID, issue.ID, blockedOnMetadataKey, ref); err != nil {
+	// The same ref again changes nothing and the query returns no row: a repeat
+	// of the same move is not an error.
+	if _, err := setIssueMetadataValue(ctx, q, issue.WorkspaceID, issue.ID, blockedOnMetadataKey, ref); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return issue, err
 	}
 	return q.GetIssue(ctx, issue.ID)

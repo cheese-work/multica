@@ -38,6 +38,9 @@ type statusRecord struct {
 	routingExit bool
 	// blockedOn is the validated blocked_on ref of a move to blocked (CHE-6972).
 	blockedOn string
+	// reasonCode and reasonNote are the validated reason_code of a move to
+	// blocked and the note its route recorded (CHE-13181).
+	reasonCode, reasonNote string
 	// intakeRelease is the intake-hold entry source that a person's write
 	// releases the issue from. The write sets it under the issue lock (CHE-7072).
 	intakeRelease string

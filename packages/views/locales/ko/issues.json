@@ -292,6 +292,7 @@
     "agent_status_running": "실행 중",
     "agent_status_idle": "유휴",
     "section_read_state": "읽음 상태",
+    "section_blocked_reason": "차단 사유",
     "read_state_unread": "읽지 않음",
     "operator_label": "조건",
     "operator_is": "일치",
@@ -912,6 +913,10 @@
     "commented_preview": "댓글을 남겼습니다: {{preview}}",
     "replied": "답글을 남겼습니다",
     "replied_preview": "답글을 남겼습니다: {{preview}}",
+    "blocked_reason_recorded": "차단 사유를 기록했습니다: {{reason}}",
+    "blocked_reason_loop_breaker": "차단 사유 \"{{reason}}\"의 반복 복구 실행을 건너뛰었습니다",
+    "blocked_reason_dependency_unbound": "의존 항목의 웨이크업이 없어 실행을 시작합니다",
+    "blocked_reason_run": "차단 사유 \"{{reason}}\"의 복구 실행을 시작했습니다",
     "wip_parked": "자동 보류되었습니다",
     "wip_parked_from": "자동 보류되었습니다(이전: {{from}})"
   },
@@ -2051,6 +2056,8 @@
       "reassign_run": "담당자가 {{from}}에서 {{to}}(으)로 바뀌고 바로 실행을 시작합니다.",
       "reassign": "담당자가 {{from}}에서 {{to}}(으)로 바뀝니다.",
       "same_handler_run": "담당자는 {{to}} 그대로이며 이 단계를 시작합니다.",
+      "same_handler_no_run": "담당자는 {{to}} 그대로입니다. 실행은 시작되지 않습니다.",
+      "reassign_no_run": "담당자가 {{from}}에서 {{to}}(으)로 바뀝니다. 실행은 시작되지 않습니다.",
       "unassigned": "미할당",
       "running_title": "{{name}}이(가) 아직 실행 중입니다({{duration}} 경과)",
       "stop_label": "{{name}} 실행 중지",
@@ -2552,6 +2559,39 @@
     "project_updated": "프로젝트가 업데이트되었습니다",
     "issue_moved": "이슈가 이동되었습니다",
     "issue_updated": "이슈가 업데이트되었습니다"
+  },
+  "blocked_reason": {
+    "codes": {
+      "human": "사람의 조치 필요",
+      "dependency": "의존 항목 대기",
+      "host": "다른 호스트 필요",
+      "access": "접근 권한 필요",
+      "review_gate": "리뷰 게이트",
+      "obsolete": "더 이상 필요 없음",
+      "other": "기타"
+    },
+    "hints": {
+      "human": "담당자를 위한 결정 요청을 만듭니다.",
+      "dependency": "웨이크업이 실행될 때까지 담당자가 유지합니다.",
+      "host": "차단된 상태로 유지됩니다.",
+      "access": "담당자를 위한 결정 요청을 만듭니다.",
+      "review_gate": "독립 리뷰어를 고르고, 없으면 결정 요청을 만듭니다.",
+      "obsolete": "이슈를 취소합니다.",
+      "other": "하루 한 번 복구 실행을 허용합니다."
+    },
+    "badge": "차단됨: {{reason}}",
+    "badge_aria": "차단 사유: {{reason}}",
+    "dialog": {
+      "title": "이 이슈가 차단된 이유",
+      "reason_group": "사유",
+      "no_reason": "사유 없음",
+      "blocked_on_label": "대기 대상",
+      "blocked_on_hint": "담당자가 먼저 이 참조에 유효한 웨이크업을 만들어야 합니다.",
+      "blocked_on_required": "이슈가 기다리는 대상을 입력하세요.",
+      "blocked_on_invalid": "pr:merged, children, issue:<id>, decision:<id> 같은 참조를 사용하세요.",
+      "confirm": "차단됨으로 이동",
+      "cancel": "취소"
+    }
   },
   "wip": {
     "chip": "WIP {{used}}/{{limit}}",

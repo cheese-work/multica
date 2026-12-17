@@ -1973,6 +1973,41 @@ describe("useIssueSurfaceController", () => {
     expect(result.current.tableQuerySpec.filters.unread_issue_ids).toEqual(["b", "c"]);
   });
 
+  it("sends the blocked reason as a metadata filter and drops it on clear", async () => {
+    mockListByStatus({ todo: [makeIssue({ id: "todo-1", status: "todo" })] });
+    const store = getIssueSurfaceViewStore("project:p1");
+    const { result } = renderHook(
+      () => useIssueSurfaceController({ scope: { type: "project", projectId: "p1" }, modes: ["list"] }),
+      { wrapper: makeWrapper(qc) },
+    );
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+    expect(result.current.tableQuerySpec.filters.metadata).toBeUndefined();
+    expect(result.current.hasActiveFilters).toBe(false);
+
+    act(() => store.getState().setBlockedReasonFilter("dependency"));
+    await waitFor(() =>
+      expect(result.current.tableQuerySpec.filters.metadata).toEqual({
+        blocked_reason_code: "dependency",
+      }),
+    );
+    expect(result.current.hasActiveFilters).toBe(true);
+    await waitFor(() =>
+      expect(listIssueTableRows).toHaveBeenLastCalledWith(expect.objectContaining({
+        query: expect.objectContaining({
+          filters: expect.objectContaining({ metadata: { blocked_reason_code: "dependency" } }),
+        }),
+      })),
+    );
+
+    act(() => store.getState().setBlockedReasonFilter(null));
+    await waitFor(() => expect(result.current.tableQuerySpec.filters.metadata).toBeUndefined());
+    expect(result.current.hasActiveFilters).toBe(false);
+    await waitFor(() => {
+      const last = listIssueTableRows.mock.calls.at(-1)?.[0] as { query: { filters: Record<string, unknown> } };
+      expect(last.query.filters.metadata).toBeUndefined();
+    });
+  });
+
   it("keeps swimlane chrome bounded while descriptors retain hidden-status counts", async () => {
     mockListByStatus({
       todo: [makeIssue({ id: "todo-1", status: "todo" })],

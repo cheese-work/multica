@@ -2209,6 +2209,10 @@ type WorkflowHandoffPreviewResponse struct {
 	PreviousAssigneeID   *string              `json:"previous_assignee_id"`
 	PreviousRuns         []WorkflowHandoffRun `json:"previous_runs"`
 	Brief                string               `json:"brief,omitempty"`
+	// RunSuppressed is true when the move assigns the handler without starting
+	// a run, as a coded move to blocked does when it routes to a decision or a
+	// cancel. The handler then receives no brief.
+	RunSuppressed bool `json:"run_suppressed,omitempty"`
 }
 
 // PreviewWorkflowHandoff says what moving an issue to a status would do under
@@ -2256,11 +2260,29 @@ func (h *Handler) PreviewWorkflowHandoff(w http.ResponseWriter, r *http.Request)
 	if t, id := r.URL.Query().Get("handoff_assignee_type"), r.URL.Query().Get("handoff_assignee_id"); t != "" || id != "" {
 		override = &HandoffAssigneeRequest{Type: t, ID: id}
 	}
+	// A coded move to blocked routes before the workflow reads it, as the write does.
+	reenterStep := false
+	runSuppressed := false
+	if q := r.URL.Query(); q.Has("reason_code") || q.Has("blocked_on") {
+		routed, ok := h.previewBlockedReason(w, r, issue, status)
+		if !ok {
+			return
+		}
+		if routed.status != status {
+			status = routed.status
+			params.Status = pgtype.Text{String: status, Valid: true}
+		}
+		if routed.assignee != nil {
+			override = routed.assignee
+		}
+		reenterStep = routed.reenter
+		runSuppressed = routed.suppressRun
+	}
 	handoffAssignee, ok := parseHandoffAssignee(w, override)
 	if !ok {
 		return
 	}
-	hand, err := h.applyIssueWorkflow(r.Context(), h.Queries, issue, &params, status != "", false, enterOnMove, workflowCaller{handoffAssignee: handoffAssignee})
+	hand, err := h.applyIssueWorkflow(r.Context(), h.Queries, issue, &params, status != "", false, enterOnMove, workflowCaller{handoffAssignee: handoffAssignee, enterCurrent: reenterStep})
 	if err != nil {
 		if writeIssueWorkflowError(r.Context(), w, err) {
 			return
@@ -2306,7 +2328,11 @@ func (h *Handler) PreviewWorkflowHandoff(w http.ResponseWriter, r *http.Request)
 	next.ProjectID = params.ProjectID
 	next.AssigneeType = params.AssigneeType
 	next.AssigneeID = params.AssigneeID
-	resp.Brief = h.workflowHandoffBrief(r.Context(), next, hand)
+	if runSuppressed {
+		resp.RunSuppressed = true
+	} else {
+		resp.Brief = h.workflowHandoffBrief(r.Context(), next, hand)
+	}
 	if issue.AssigneeType != params.AssigneeType || issue.AssigneeID != params.AssigneeID {
 		for _, task := range h.assigneeActiveRuns(r.Context(), h.Queries, issue) {
 			started := task.StartedAt

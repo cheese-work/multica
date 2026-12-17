@@ -4,7 +4,8 @@ import { useEffect, useRef } from "react";
 import { create } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { createJSONStorage, persist } from "zustand/middleware";
-import type { IssueStatus, IssuePriority, ProjectStatus, PropertyFilterValue } from "../../types";
+import type { BlockedReasonCode, IssueStatus, IssuePriority, ProjectStatus, PropertyFilterValue } from "../../types";
+import { isBlockedReasonCode } from "../blocked-reason";
 import type { WorkspaceIssueActorKind } from "../surface/scope";
 import { PROJECT_STATUS_ORDER } from "../../projects/config";
 import { createWorkspaceAwareStorage, registerForWorkspaceRehydration } from "../../platform/workspace-storage";
@@ -170,6 +171,10 @@ export interface FilterSnapshot {
   agentIdleFilter: boolean;
   /** Only issues with an agent result the viewer has not seen yet. */
   unreadFilter: boolean;
+  /** Only blocked issues recorded with this reason code (CHE-13188). Outside
+   *  advanced mode like the agent flags; one code at a time, because the list
+   *  API matches a metadata value by containment. */
+  blockedReasonFilter: BlockedReasonCode | null;
   /** Created/updated date condition, outside advanced mode like the agent
    *  flags. */
   dateFilter: IssueDateFilter | null;
@@ -378,6 +383,9 @@ export interface IssueViewState {
   // When true, the list only shows the viewer's unread issues (the sidebar's
   // unread dot). Saved into views; resolved per viewer.
   unreadFilter: boolean;
+  // Only blocked issues with this recorded reason code. Persisted: it does not
+  // go stale like a running flag.
+  blockedReasonFilter: BlockedReasonCode | null;
   sortBy: SortField;
   sortDirection: SortDirection;
   /** Last explicit direction per field, so switching fields is reversible. */
@@ -458,6 +466,8 @@ export interface IssueViewState {
   toggleAgentIdleFilter: () => void;
   setWipOwnerFilter: (agentId: string | null) => void;
   toggleUnreadFilter: () => void;
+  /** Filter to one blocked reason code; null clears it. */
+  setBlockedReasonFilter: (code: BlockedReasonCode | null) => void;
   hideStatus: (status: IssueStatus) => void;
   showStatus: (status: IssueStatus) => void;
   clearFilters: () => void;
@@ -515,6 +525,7 @@ export const viewStoreSlice = (set: StoreApi<IssueViewState>["setState"]): Issue
   agentIdleFilter: false,
   wipOwnerFilter: null,
   unreadFilter: false,
+  blockedReasonFilter: null,
   sortBy: "updated_at",
   sortDirection: "desc",
   sortDirections: { updated_at: "desc" },
@@ -688,6 +699,7 @@ export const viewStoreSlice = (set: StoreApi<IssueViewState>["setState"]): Issue
   setWipOwnerFilter: (agentId) => set({ wipOwnerFilter: agentId }),
   toggleUnreadFilter: () =>
     set((state) => ({ unreadFilter: !state.unreadFilter })),
+  setBlockedReasonFilter: (code) => set({ blockedReasonFilter: code }),
   hideStatus: (status) =>
     set((state) =>
       state.hiddenStatuses.includes(status)
@@ -721,6 +733,7 @@ export const viewStoreSlice = (set: StoreApi<IssueViewState>["setState"]): Issue
       agentIdleFilter: false,
       wipOwnerFilter: null,
       unreadFilter: false,
+      blockedReasonFilter: null,
     }),
   resetFiltersTo: (snapshot) => set({ ...snapshot }),
   clearFilterDimension: (dimension) =>
@@ -899,6 +912,7 @@ export const viewStorePersistOptions = (name: string) => ({
     agentIdleFilter: state.agentIdleFilter,
     wipOwnerFilter: state.wipOwnerFilter,
     unreadFilter: state.unreadFilter,
+    blockedReasonFilter: state.blockedReasonFilter,
     dateFilter: state.dateFilter,
     sortBy: state.sortBy,
     sortDirection: state.sortDirection,
@@ -1074,6 +1088,9 @@ export function mergeViewStatePersisted<T extends IssueViewState>(
     unreadFilter: p.unreadFilter === undefined
       ? current.unreadFilter
       : p.unreadFilter === true,
+    blockedReasonFilter: p.blockedReasonFilter === undefined
+      ? current.blockedReasonFilter
+      : isBlockedReasonCode(p.blockedReasonFilter) ? p.blockedReasonFilter : null,
     dateFilter: p.dateFilter === undefined
       ? current.dateFilter
       : sanitizeIssueDateFilter(p.dateFilter),

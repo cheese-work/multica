@@ -133,6 +133,30 @@ describe("human & issue-structure activities (MUL-10886)", () => {
   });
 });
 
+describe("blocked reason activity (CHE-13188)", () => {
+  const row = (action: string, details: Record<string, string> = {}) =>
+    ({ action, actor_type: "system", actor_id: "", details }) as unknown as TimelineEntry;
+
+  it("names the recorded reason", () => {
+    expect(formatActivity(row("blocked_reason_recorded", { reason_code: "review_gate", from: "in_progress", to: "agent_review" }), t, "en"))
+      .toBe('activity.blocked_reason_recorded{"reason":"blocked_reason.codes.review_gate"}');
+  });
+
+  it("reads the loop-breaker, unbound and recovery-run rows", () => {
+    expect(formatActivity(row("blocked_reason_loop_breaker", { reason_code: "other" }), t, "en"))
+      .toBe('activity.blocked_reason_loop_breaker{"reason":"blocked_reason.codes.other"}');
+    expect(formatActivity(row("blocked_reason_dependency_unbound", { blocked_on: "pr:merged" }), t, "en"))
+      .toBe("activity.blocked_reason_dependency_unbound");
+    expect(formatActivity(row("blocked_reason_run:host"), t, "en"))
+      .toBe('activity.blocked_reason_run{"reason":"blocked_reason.codes.host"}');
+  });
+
+  it("keeps an unknown code readable instead of dropping the row", () => {
+    expect(formatActivity(row("blocked_reason_recorded", { reason_code: "newer" }), t, "en"))
+      .toBe('activity.blocked_reason_recorded{"reason":"newer"}');
+  });
+});
+
 describe("wip_parked activity (CHE-12944)", () => {
   const parked = (details: Record<string, string>) =>
     ({ type: "activity", action: "wip_parked", actor_type: "system", actor_id: null, details, created_at: "2026-12-15T02:00:00Z" }) as unknown as TimelineEntry;

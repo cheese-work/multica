@@ -1,6 +1,6 @@
 import { queryOptions } from "@tanstack/react-query";
 import { api } from "../api";
-import type { HandoffPreviewBinding, IssueWorkflow, IssueWorkflowStep, Project } from "../types";
+import type { BlockedReasonSelection, HandoffPreviewBinding, IssueWorkflow, IssueWorkflowStep, Project } from "../types";
 
 /**
  * Workspace workflows (MUL-7420).
@@ -14,8 +14,16 @@ import type { HandoffPreviewBinding, IssueWorkflow, IssueWorkflowStep, Project }
 export const issueWorkflowKeys = {
   all: (wsId: string) => ["issue-workflows", wsId] as const,
   list: (wsId: string) => [...issueWorkflowKeys.all(wsId), "list"] as const,
-  handoffPreview: (wsId: string, issueId: string, status: string, projectId = "") =>
-    [...issueWorkflowKeys.all(wsId), "handoff-preview", issueId, status, projectId] as const,
+  handoffPreview: (wsId: string, issueId: string, status: string, projectId = "", blockedReason?: BlockedReasonSelection) =>
+    [
+      ...issueWorkflowKeys.all(wsId),
+      "handoff-preview",
+      issueId,
+      status,
+      projectId,
+      // A coded move to blocked routes elsewhere, so its answer is its own entry.
+      ...(blockedReason ? [blockedReason.reason_code ?? "", blockedReason.blocked_on ?? ""] : []),
+    ] as const,
 };
 
 /**
@@ -23,10 +31,19 @@ export const issueWorkflowKeys = {
  * Short-lived: the answer depends on the issue's assignee and runs, which
  * change under it.
  */
-export function workflowHandoffPreviewOptions(wsId: string, issueId: string, status: string, projectId?: string) {
+export function workflowHandoffPreviewOptions(
+  wsId: string,
+  issueId: string,
+  status: string,
+  projectId?: string,
+  blockedReason?: BlockedReasonSelection,
+) {
   return queryOptions({
-    queryKey: issueWorkflowKeys.handoffPreview(wsId, issueId, status, projectId),
-    queryFn: () => api.previewWorkflowHandoff(issueId, status, projectId),
+    queryKey: issueWorkflowKeys.handoffPreview(wsId, issueId, status, projectId, blockedReason),
+    queryFn: () =>
+      blockedReason
+        ? api.previewWorkflowHandoff(issueId, status, projectId, blockedReason)
+        : api.previewWorkflowHandoff(issueId, status, projectId),
     staleTime: 0,
     gcTime: 30_000,
   });

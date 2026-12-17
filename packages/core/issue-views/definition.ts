@@ -46,6 +46,7 @@ export function issueViewDefinitionFromState(state: IssueViewState): IssueViewDe
       agentRunningFilter: state.agentRunningFilter,
       agentIdleFilter: state.agentIdleFilter,
       unreadFilter: state.unreadFilter,
+      blockedReasonFilter: state.blockedReasonFilter,
       dateFilter: state.dateFilter,
     },
     display: {
@@ -160,6 +161,7 @@ export function modifiedFilterDimensions(
   if (seed.advancedFilter !== live.advancedFilter) modified.add("advanced");
   if (seed.agentRunningFilter !== live.agentRunningFilter || seed.agentIdleFilter !== live.agentIdleFilter) modified.add("agentRunning");
   if (seed.unreadFilter !== live.unreadFilter) modified.add("unread");
+  if ((seed.blockedReasonFilter ?? null) !== (live.blockedReasonFilter ?? null)) modified.add("blockedReason");
   if (stableStringify(seed.dateFilter) !== stableStringify(live.dateFilter)) modified.add("date");
   return modified;
 }

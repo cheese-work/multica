@@ -7,8 +7,9 @@ import { STATUS_CONFIG } from "@multica/core/issues/config";
 import { useIssueStatuses } from "@multica/core/issue-statuses/hooks";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { stepHandsOff, workflowStep } from "@multica/core/issue-workflows";
-import type { IssueWorkflowStep, Project } from "@multica/core/types";
+import type { BlockedReasonSelection, IssueWorkflowStep, Project } from "@multica/core/types";
 import { StatusIcon } from "../status-icon";
+import { BlockedReasonDialog } from "../blocked-reason";
 import { PropertyPicker, PickerItem } from "./property-picker";
 import { useT } from "../../../i18n";
 import { useStatusLabel } from "../../utils/status-label";
@@ -120,6 +121,10 @@ export function StatusPicker({
 
   const searchable = !!workflow || !!defaultScope || allOptions.length > SEARCH_THRESHOLD;
   const [pendingStatus, setPendingStatus] = useState<IssueStatus | null>(null);
+  // Moving one issue to Blocked asks why first (CHE-13188); the answer rides
+  // along with the status write, through the handoff confirmation if any.
+  const [askingBlockedReason, setAskingBlockedReason] = useState(false);
+  const [blockedReason, setBlockedReason] = useState<BlockedReasonSelection>({});
 
   const markDuplicate = onMarkDuplicate ? (
     // Rendered outside the arrow-key listbox so keyboard nav and search
@@ -191,6 +196,10 @@ export function StatusPicker({
               notifyCatalogUnresolved(() => retryCatalog?.());
               return;
             }
+            if (issue && option.key === "blocked" && status !== "blocked") {
+              setAskingBlockedReason(true);
+              return;
+            }
             if (workflow && issue && option.key !== status && stepHandsOff(workflowStep(workflow, option.key))) {
               setPendingStatus(option.key);
               return;
@@ -212,17 +221,41 @@ export function StatusPicker({
         </PickerItem>
       ))}
     </PropertyPicker>
+    {issue && (
+      <BlockedReasonDialog
+        open={askingBlockedReason}
+        onCancel={() => setAskingBlockedReason(false)}
+        onConfirm={(fields) => {
+          setAskingBlockedReason(false);
+          // A coded move can route to another step, so it is always previewed
+          // with its code; an uncoded one hands off only if Blocked does.
+          if (workflow && (fields.reason_code || stepHandsOff(workflowStep(workflow, "blocked")))) {
+            setBlockedReason(fields);
+            setPendingStatus("blocked");
+            return;
+          }
+          onUpdate({ status: "blocked", ...fields });
+        }}
+      />
+    )}
     {workflow && issue && (
       <WorkflowHandoffConfirmDialog
         issue={pendingStatus ? issue : null}
         toStatus={pendingStatus ?? ""}
-        onCancel={() => setPendingStatus(null)}
+        blockedReason={pendingStatus === "blocked" ? blockedReason : undefined}
+        onCancel={() => {
+          setPendingStatus(null);
+          setBlockedReason({});
+        }}
         onConfirm={({ stopPreviousRuns, preview }) => {
           const next = pendingStatus;
+          const reason = next === "blocked" ? blockedReason : {};
           setPendingStatus(null);
+          setBlockedReason({});
           if (next) {
             onUpdate({
               status: next,
+              ...reason,
               stop_previous_assignee_runs: stopPreviousRuns,
               ...(preview ? { handoff_preview: preview } : {}),
             });

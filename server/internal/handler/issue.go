@@ -521,6 +521,13 @@ func updateIssueStoppingWakeups(ctx context.Context, q *db.Queries, params db.Up
 		if issue, err = recordBlockedOn(ctx, q, issue, blockedOn); err != nil {
 			return db.Issue{}, nil, fmt.Errorf("record blocked_on: %w", err)
 		}
+		reasonCode, reasonNote := "", ""
+		if rec != nil {
+			reasonCode, reasonNote = rec.reasonCode, rec.reasonNote
+		}
+		if issue, err = recordBlockedReason(ctx, q, issue, fromStatus, reasonCode, reasonNote); err != nil {
+			return db.Issue{}, nil, fmt.Errorf("record blocked reason: %w", err)
+		}
 	}
 	if err := recordIssueMoved(ctx, q, prevParent, issue); err != nil {
 		return db.Issue{}, nil, fmt.Errorf("record moved-under event: %w", err)
@@ -5967,6 +5974,10 @@ type UpdateIssueRequest struct {
 	// issue_blocked_on.go. Refused on any other status. Not accepted by batch
 	// updates.
 	BlockedOn *string `json:"blocked_on,omitempty"`
+	// ReasonCode names why a move to blocked happens (CHE-13181); see
+	// issue_blocked_reason.go. Refused on any other status. Not accepted by
+	// batch updates.
+	ReasonCode *string `json:"reason_code,omitempty"`
 	// DecisionRequestID cites an answered human decision request whose chosen
 	// option accepts moving from a human_by_role step to approved (CHE-12434).
 	// Not accepted by batch updates.
@@ -6426,6 +6437,48 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	reasonCode, ok := parseBlockedReason(w, &req, rawFields, statusKeyForGuard)
+	if !ok {
+		return
+	}
+	reasonNote := ""
+	reenterStep := false
+	if reasonCode != "" {
+		plan, err := h.planBlockedReason(r.Context(), prevIssue, reasonCode, blockedOn)
+		if err != nil {
+			slog.Error("update issue: route blocked reason", append(logger.RequestAttrs(r), "error", err)...)
+			writeError(w, http.StatusInternalServerError, "failed to route reason_code")
+			return
+		}
+		if plan.route.Refusal != "" {
+			writeError(w, http.StatusBadRequest, plan.route.Refusal)
+			return
+		}
+		reasonNote = plan.route.Note
+		if plan.route.Status != "" {
+			// The rest of the write sees an ordinary move to the routed status.
+			routed := plan.route.Status
+			req.Status = &routed
+			statusKeyForGuard = routed
+			params.Status = pgtype.Text{String: routed, Valid: true}
+			blockedOn = ""
+		}
+		if plan.route.SuppressRun {
+			req.SuppressRun = true
+		}
+		if plan.route.PickReviewer && plan.reviewer.Valid {
+			req.HandoffAssignee = &HandoffAssigneeRequest{Type: "agent", ID: uuidToString(plan.reviewer)}
+			// A reviewer already on agent_review asks for a new one: enter the
+			// step again through the guarded handoff instead of a same-status move.
+			reenterStep = prevIssue.Status == statusAgentReview
+		}
+		// Only the entry to blocked hands the issue off. A repeat of the same move
+		// is a same-status write that refuses an assignee override, and the owner
+		// kept at entry is still the assignee.
+		if plan.route.KeepOwner && prevIssue.Status != issuestatus.Blocked {
+			req.HandoffAssignee = &HandoffAssigneeRequest{Type: "agent", ID: uuidToString(plan.owner)}
+		}
+	}
 	if req.Priority != nil {
 		if !validateIssueEnum(w, "priority", *req.Priority, validIssuePriorities) {
 			return
@@ -6607,7 +6660,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	handoff, workflowWrite, err := h.decideIssueWorkflow(r.Context(), prevIssue, &params, req.Status != nil, touchedType || touchedID, req.EnterWorkflowStep, workflowCaller{run: callerRun, agent: actorType == "agent", actorType: actorType, actorID: actorID, originator: h.invokeOriginatorFromRequest(r, actorType, actorID), findings: req.ReviewFindings, handoffAssignee: handoffAssignee, keepForStep: req.KeepForStep, decisionRequestID: decisionRequestID})
+	handoff, workflowWrite, err := h.decideIssueWorkflow(r.Context(), prevIssue, &params, req.Status != nil, touchedType || touchedID, req.EnterWorkflowStep, workflowCaller{run: callerRun, agent: actorType == "agent", actorType: actorType, actorID: actorID, originator: h.invokeOriginatorFromRequest(r, actorType, actorID), findings: req.ReviewFindings, handoffAssignee: handoffAssignee, keepForStep: req.KeepForStep, enterCurrent: reenterStep, decisionRequestID: decisionRequestID})
 	// A write that does not touch status, assignment, or workflow entry has no
 	// workflow decision to revalidate. In particular, a concurrent project move
 	// must not reject an unrelated field update after it has waited on the row.
@@ -6780,7 +6833,7 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusConflict, "handoff_comment_unsupported_move", "handoff_comment cannot ride a duplicate-mark move")
 		return
 	}
-	statusRec := &statusRecord{workspaceID: prevIssue.WorkspaceID, trigger: statusTrigger, blockedOn: blockedOn, duplicateNamed: preLockDuplicate}
+	statusRec := &statusRecord{workspaceID: prevIssue.WorkspaceID, trigger: statusTrigger, blockedOn: blockedOn, reasonCode: reasonCode, reasonNote: reasonNote, duplicateNamed: preLockDuplicate}
 	if !preLockDuplicate {
 		if handoff != nil {
 			statusRec.enterHandoff(handoff)

@@ -16,7 +16,8 @@ import {
   sanitizeAdvancedFilter,
   sanitizePropertyFilterValues,
 } from "../issues/stores/filter-tree";
-import type { IssuePriority, IssueStatus, ProjectStatus, PropertyFilterValue } from "../types";
+import type { BlockedReasonCode, IssuePriority, IssueStatus, ProjectStatus, PropertyFilterValue } from "../types";
+import { isBlockedReasonCode } from "../issues/blocked-reason";
 import { propertyFilterValueKey } from "../types";
 import { PRIORITY_DISPLAY_ORDER } from "../issues/config";
 import { PROJECT_STATUS_ORDER } from "../projects/config";
@@ -54,6 +55,7 @@ export interface IssueViewBaseline {
   agentRunning: boolean;
   agentIdle: boolean;
   unread: boolean;
+  blockedReason: BlockedReasonCode | null;
   date: IssueDateFilter | null;
   /** Property definition id → fixed member keys (`propertyFilterValueKey`). */
   property: Map<string, Set<string>>;
@@ -135,6 +137,7 @@ export function baselineFromQuery(
   const agentRunningFilter = query.agentRunningFilter === true;
   const agentIdleFilter = !agentRunningFilter && query.agentIdleFilter === true;
   const unreadFilter = query.unreadFilter === true;
+  const blockedReasonFilter = isBlockedReasonCode(query.blockedReasonFilter) ? query.blockedReasonFilter : null;
   const dateFilter = sanitizeIssueDateFilter(query.dateFilter);
 
   const propertyFilters: Record<string, PropertyFilterValue[]> = {};
@@ -169,6 +172,7 @@ export function baselineFromQuery(
     agentRunning: agentRunningFilter,
     agentIdle: agentIdleFilter,
     unread: unreadFilter,
+    blockedReason: blockedReasonFilter,
     date: dateFilter,
     property,
     raw: {
@@ -191,6 +195,7 @@ export function baselineFromQuery(
       agentRunningFilter,
       agentIdleFilter,
       unreadFilter,
+      blockedReasonFilter,
       dateFilter,
     },
   };
@@ -217,6 +222,7 @@ export function issueViewFilterCount(
       raw.agentRunningFilter,
       raw.agentIdleFilter,
       raw.unreadFilter,
+      raw.blockedReasonFilter,
       raw.dateFilter,
     ].filter(Boolean).length +
     Object.keys(raw.propertyFilters).length +

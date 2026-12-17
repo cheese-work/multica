@@ -2,6 +2,7 @@ import { isBuiltInIssueStatus } from "@multica/core/issue-statuses";
 import { formatDateOnly } from "@multica/core/issues/date";
 import { SQUAD_HANDOFF_ROUND_LIMIT, type TimelineEntry } from "@multica/core/types";
 import type { useT } from "../../i18n";
+import { isBlockedReasonCode } from "@multica/core/issues";
 import { priorityLabel } from "../utils/priority-label";
 
 /** The activity fields the copy reads, shared by issue timelines and the project feed. */
@@ -74,6 +75,12 @@ export function activityPRRef(details: Record<string, unknown>): string {
   return num ? `#${num}` : "?";
 }
 
+/** A reason code's label; a code this client does not know keeps its raw text. */
+function blockedReasonText(code: string | undefined, t: ActivityT): string {
+  if (!code) return "?";
+  return isBlockedReasonCode(code) ? t(($) => $.blocked_reason.codes[code]) : code;
+}
+
 export function formatActivity(
   entry: ActivityTextEntry,
   t: ActivityT,
@@ -84,6 +91,13 @@ export function formatActivity(
 ): string {
   const rawDetails = (entry.details ?? {}) as Record<string, unknown>;
   const details = rawDetails as Record<string, string>;
+  // The recovery-run marker carries its code in the action name.
+  const runMarker = "blocked_reason_run:";
+  if (entry.action?.startsWith(runMarker)) {
+    return t(($) => $.activity.blocked_reason_run, {
+      reason: blockedReasonText(entry.action.slice(runMarker.length), t),
+    });
+  }
   switch (entry.action) {
     case "created":
       if (requesterName && entry.actor_type === "agent") {
@@ -313,6 +327,12 @@ export function formatActivity(
           return t(($) => $.activity.environment_started, { name });
       }
     }
+    case "blocked_reason_recorded":
+      return t(($) => $.activity.blocked_reason_recorded, { reason: blockedReasonText(details.reason_code, t) });
+    case "blocked_reason_loop_breaker":
+      return t(($) => $.activity.blocked_reason_loop_breaker, { reason: blockedReasonText(details.reason_code, t) });
+    case "blocked_reason_dependency_unbound":
+      return t(($) => $.activity.blocked_reason_dependency_unbound);
     // CHE-12944: the stale-WIP sweep parked an idle started issue back to backlog.
     case "wip_parked":
       return details.from

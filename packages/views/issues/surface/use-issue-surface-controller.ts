@@ -19,7 +19,7 @@ import { deriveIssueSurfaceActivity } from "./activity";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { useIssueStatuses } from "@multica/core/issue-statuses/hooks";
 import { useColumnWorkflow, workflowColumns } from "../utils/workflow-columns";
-import { statusFilterColumns, visibleStatusKeys } from "@multica/core/issues";
+import { BLOCKED_REASON_METADATA_KEY, statusFilterColumns, visibleStatusKeys } from "@multica/core/issues";
 import { todayDateOnly } from "@multica/core/issues/date";
 import { useIssueUnreadIds } from "@multica/core/issues/unread";
 import {
@@ -282,6 +282,7 @@ export function useIssueSurfaceController({
   const agentIdleFilter = useViewStore((s) => s.agentIdleFilter);
   const wipOwnerFilter = useViewStore((s) => s.wipOwnerFilter);
   const unreadFilter = useViewStore((s) => s.unreadFilter);
+  const blockedReasonFilter = useViewStore((s) => s.blockedReasonFilter);
   const showSubIssues = useViewStore((s) => s.showSubIssues);
   const ganttShowCompleted = useViewStore((s) => s.ganttShowCompleted);
   const cardProperties = useViewStore((s) => s.cardProperties);
@@ -559,7 +560,8 @@ export function useIssueSurfaceController({
     agentRunningFilter === true ||
     agentIdleFilter === true ||
     !!wipOwnerFilter ||
-    unreadFilter === true;
+    unreadFilter === true ||
+    blockedReasonFilter != null;
 
   const workingAgentMineRelation =
     scope.type === "my"
@@ -705,6 +707,9 @@ export function useIssueSurfaceController({
           : {}),
         ...(agentIdleFilter ? { idle_only: true } : {}),
         ...(wipOwnerFilter ? { wip_owner: wipOwnerFilter } : {}),
+        ...(blockedReasonFilter
+          ? { metadata: { [BLOCKED_REASON_METADATA_KEY]: blockedReasonFilter } }
+          : {}),
         ...(unreadFilter && !unreadFilterUnresolved
           ? { unread_issue_ids: [...unreadIssueIDs].sort() }
           : {}),
@@ -721,6 +726,7 @@ export function useIssueSurfaceController({
     agentRunningFilter,
     agentIdleFilter,
     assigneeFilters,
+    blockedReasonFilter,
     creatorFilters,
     dateParams,
     debouncedActiveSearch,
@@ -937,6 +943,7 @@ export function useIssueSurfaceController({
         agentRunningFilter,
         agentIdleFilter,
         unreadFilter,
+        blockedReasonFilter,
         showSubIssues,
         dateParams,
         debouncedActiveSearch,
@@ -946,6 +953,7 @@ export function useIssueSurfaceController({
       agentRunningFilter,
       agentIdleFilter,
       unreadFilter,
+      blockedReasonFilter,
       assigneeFilters,
       creatorFilters,
       dateParams,
@@ -991,6 +999,7 @@ export function useIssueSurfaceController({
     agentRunningFilter,
     unreadFilter,
     agentIdleFilter,
+    blockedReasonFilter,
     activeIssueIDs,
     creatorFilters,
     projectFilters: viewProjectFilters,

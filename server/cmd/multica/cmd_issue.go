@@ -373,6 +373,8 @@ var issueStatusCmd = &cobra.Command{
 		"accepted only with status blocked; the ref is stored in metadata blocked_on and\n" +
 		"cleared when the issue leaves blocked. Each form is the target of a wakeup\n" +
 		"condition flag:\n" + blockedOnFormsHelp + "\n" +
+		"To say why an issue is blocked, add --reason-code <code>. The server stores it and\n" +
+		"routes the move without a Leader run where the code allows:\n  " + blockedReasonCodeHelp + "\n\n" +
 		"Waiting statuses: " + audienceFixLine + "\n" +
 		"--waiting-on member:<member-id> tells that member they are asked; --waiting-on none\n" +
 		"declares that no person acts next. It is accepted only with in_review, blocked or\n" +
@@ -857,6 +859,7 @@ func init() {
 	issueStatusCmd.Flags().String("duplicate-of", "", "Mark the issue as a duplicate of this original issue (key like MUL-123, or full UUID); the status must be cancelled")
 	issueStatusCmd.Flags().StringArray("finding", nil, "Review finding as <P0-P3>@<category>[@revision]:<summary>; repeatable. A changes-requested verdict needs at least one P0 or P1; from round 2 a new P0/P1 needs @revision (the revision introduced it)")
 	issueStatusCmd.Flags().String("blocked-on", "", "With status blocked: what the issue waits for (see the forms in --help)")
+	issueStatusCmd.Flags().String("reason-code", "", "With status blocked: why it is blocked. One of "+strings.Join(blockedReasonCodes, ", ")+" (see --help for the route of each)")
 	issueStatusCmd.Flags().String("waiting-on", "", "With status in_review, blocked or need_decision: who acts next, member:<member-id> or none")
 	issueStatusCmd.Flags().String("decision-request-id", "", "ID of an answered human decision request on this issue whose chosen option accepts moving into approved")
 	issueStatusCmd.Flags().String("override-reason", "", "Reason (1-500 characters) to pass a block entry gate of the target step; honored for a person's own login only")
@@ -2981,6 +2984,10 @@ func runIssueStatus(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	reasonCode, err := parseReasonCodeFlag(cmd, status, blockedOn)
+	if err != nil {
+		return err
+	}
 	waitingOn, err := parseWaitingOnFlag(cmd, status)
 	if err != nil {
 		return err
@@ -3005,6 +3012,9 @@ func runIssueStatus(cmd *cobra.Command, args []string) error {
 			return err
 		}
 		body["blocked_on"] = blockedOn
+	}
+	if reasonCode != "" {
+		body["reason_code"] = reasonCode
 	}
 	if duplicateOf != "" {
 		original, err := resolveIssueRef(ctx, client, duplicateOf)
@@ -3033,10 +3043,16 @@ func runIssueStatus(cmd *cobra.Command, args []string) error {
 	if err := client.PutJSON(ctx, "/api/issues/"+issueRef.ID, body, &result); err != nil {
 		return fmt.Errorf("update status: %w", err)
 	}
-	if blockedOn != "" {
+	if blockedOn != "" && strVal(result, "status") == "blocked" {
 		if meta, _ := result["metadata"].(map[string]any); meta["blocked_on"] != blockedOn {
 			return fmt.Errorf("the server did not record --blocked-on (it may predate this flag); the status is now blocked")
 		}
+	}
+	if reasonCode != "" && !reasonCodeRecorded(result, reasonCode) {
+		return fmt.Errorf("the server did not record --reason-code (it may predate this flag); the status is now blocked")
+	}
+	if routed := strVal(result, "status"); reasonCode != "" && routed != "" && routed != status {
+		fmt.Fprintf(os.Stderr, "--reason-code %s routed the issue to %s.\n", reasonCode, routed)
 	}
 
 	if duplicateOf != "" {
