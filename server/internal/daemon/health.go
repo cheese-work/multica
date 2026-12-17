@@ -1181,7 +1181,7 @@ func (d *Daemon) repoCheckoutHandler() http.HandlerFunc {
 				// Bot attribution but mint no token and leave Owner/Repo empty,
 				// so no credential helper or HTTPS pushurl is wired. A repo the
 				// broker does not know stays unmanaged (host fallback below).
-				if d.brokerKnowsRepo(req.URL) {
+				if d.brokerKnowsRepo(r.Context(), req.WorkspaceID, req.URL, activeTask.Broker) {
 					// CHE-12618: a workspace on the legacy commit_author_app
 					// opt-in still fails closed when the App identity cannot
 					// be resolved, rather than committing as someone else.
