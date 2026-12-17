@@ -1145,6 +1145,11 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 
 	ws, pauseAction, activity, err := h.saveWorkspace(r, params, req.Settings, req.WakeupsPaused, requestUserID(r), actorType, actorID, isGovernedFieldMachineActor(r, actorType))
 	var rejected settingsRejectedError
+	var governed routingRulesGovernedError
+	if errors.As(err, &governed) {
+		writeErrorCode(w, http.StatusBadRequest, routingRulesGovernedCode, governed.Error())
+		return
+	}
 	if errors.Is(err, errBackgroundAgentsHumanOnly) {
 		writeBackgroundAgentsRefused(w)
 		return
