@@ -15,6 +15,7 @@ import { useWorkspaceId } from "@multica/core/hooks";
 import { useCurrentMember } from "@multica/core/permissions";
 import { agentListOptions } from "@multica/core/workspace/queries";
 import { Button } from "@multica/ui/components/ui/button";
+import { Switch } from "@multica/ui/components/ui/switch";
 import {
   Select,
   SelectContent,
@@ -40,6 +41,29 @@ const NONE = "none";
 const JOBS = ["dm_title", "quick_actions", "routing"] as const;
 type Job = (typeof JOBS)[number];
 type Slot = "agent_id" | "fallback_agent_id";
+
+// The steps the routing agent wakes for when none are stored; keep equal to
+// service.DefaultRoutingStatuses on the server (CHE-12590).
+const ROUTING_STEPS = ["todo", "blocked", "merged", "need_decision"] as const;
+
+function routingStatuses(chain: BackgroundAgentChain | undefined): string[] {
+  const stored = (chain as { statuses?: unknown } | undefined)?.statuses;
+  if (!Array.isArray(stored) || stored.length === 0 || !stored.every((s) => typeof s === "string")) {
+    return [...ROUTING_STEPS];
+  }
+  return stored as string[];
+}
+
+// True when an override still wakes an agent for this step although the step
+// is off in the list: the override for the status in every workflow ("blocked")
+// or in one workflow ("<workflow id>:blocked"). An empty override means no agent.
+function routingStepOverridden(chain: BackgroundAgentChain | undefined, step: string): boolean {
+  const overrides = (chain as { overrides?: unknown } | undefined)?.overrides;
+  if (!overrides || typeof overrides !== "object" || Array.isArray(overrides)) return false;
+  return Object.entries(overrides).some(
+    ([key, agent]) => (key === step || key.endsWith(`:${step}`)) && typeof agent === "string" && agent !== "",
+  );
+}
 
 /**
  * Workspace picks for the background jobs: one row per job, an agent and a
@@ -78,37 +102,62 @@ export function BackgroundAgentsTab() {
     id === "" ? t(($) => $.background_agents.none)
       : (agents.find((a) => a.id === id)?.name ?? t(($) => $.background_agents.unknown_agent));
 
+  // Sends the whole value built from the latest read. A 409 shows the value that won;
+  // `onConflict` keeps the owner's change in the compare panel when it has one.
+  async function put(
+    latest: BackgroundAgentsRead,
+    next: BackgroundAgents,
+    onConflict?: (current: BackgroundAgents) => void,
+  ) {
+    // An unset slot goes out as null; the server rejects an empty string.
+    const wire = Object.fromEntries(
+      Object.entries(next).map(([key, chain]) => [
+        key,
+        {
+          ...chain,
+          agent_id: chain.agent_id || null,
+          fallback_agent_id: chain.fallback_agent_id || null,
+        },
+      ]),
+    );
+    try {
+      const saved = await api.updateBackgroundAgents(wsId, wire, latest.etag);
+      if (saved) qc.setQueryData(queryKey, saved);
+      else await qc.invalidateQueries({ queryKey });
+    } catch (error) {
+      const theirs = error instanceof ApiError && error.status === 409 ? conflictOf(error.body) : null;
+      if (theirs) {
+        // Show their value now; the owner's change waits in the compare panel.
+        qc.setQueryData<BackgroundAgentsRead>(queryKey, theirs);
+        if (onConflict) onConflict(theirs.value);
+        else toast.error(t(($) => $.background_agents.toast_conflict));
+        return;
+      }
+      toast.error(clientErrorMessage(error) ?? t(($) => $.background_agents.toast_save_failed));
+      await qc.invalidateQueries({ queryKey });
+    }
+  }
+
   function save(job: Job, change: Partial<Record<Slot, string>>) {
     const run = async () => {
       const latest = qc.getQueryData<BackgroundAgentsRead | null>(queryKey);
       if (!latest) return;
-      const next = { ...latest.value, [job]: { ...latest.value[job], ...change } };
-      // An unset slot goes out as null; the server rejects an empty string.
-      const wire = Object.fromEntries(
-        Object.entries(next).map(([key, chain]) => [
-          key,
-          {
-            ...chain,
-            agent_id: chain.agent_id || null,
-            fallback_agent_id: chain.fallback_agent_id || null,
-          },
-        ]),
-      );
-      try {
-        const saved = await api.updateBackgroundAgents(wsId, wire, latest.etag);
-        if (saved) qc.setQueryData(queryKey, saved);
-        else await qc.invalidateQueries({ queryKey });
-      } catch (error) {
-        const theirs = error instanceof ApiError && error.status === 409 ? conflictOf(error.body) : null;
-        if (theirs) {
-          // Show their value now; the owner's change waits in the compare panel.
-          qc.setQueryData<BackgroundAgentsRead>(queryKey, theirs);
-          setConflict({ job, change, current: theirs.value });
-          return;
-        }
-        toast.error(clientErrorMessage(error) ?? t(($) => $.background_agents.toast_save_failed));
-        await qc.invalidateQueries({ queryKey });
-      }
+      const next: BackgroundAgents = { ...latest.value, [job]: { ...latest.value[job], ...change } as BackgroundAgentChain };
+      await put(latest, next, (current) => setConflict({ job, change, current }));
+    };
+    queue.current = queue.current.then(run);
+  }
+
+  // One routing step on or off, keeping every other step (custom ones too).
+  function saveRoutingStep(status: string, on: boolean) {
+    const run = async () => {
+      const latest = qc.getQueryData<BackgroundAgentsRead | null>(queryKey);
+      if (!latest) return;
+      const current = routingStatuses(latest.value.routing);
+      const statuses = on ? [...current.filter((s) => s !== status), status] : current.filter((s) => s !== status);
+      // An empty list reads as the defaults on the server, so the last step stays on.
+      if (statuses.length === 0) return;
+      await put(latest, { ...latest.value, routing: { ...latest.value.routing, statuses } as BackgroundAgentChain });
     };
     queue.current = queue.current.then(run);
   }
@@ -265,6 +314,33 @@ export function BackgroundAgentsTab() {
               t(($) => $.background_agents.fallback_hint),
             )}
           </SettingsCard>
+          {job === "routing" ? (
+            <SettingsCard>
+              {ROUTING_STEPS.map((step) => {
+                const on = routingStatuses(value?.routing).includes(step);
+                const overridden = !on && routingStepOverridden(value?.routing, step);
+                return (
+                <SettingsRow
+                  key={step}
+                  anchor={`background-agents-routing-step-${step}`}
+                  label={t(($) => $.background_agents.routing_steps[step].label)}
+                  description={
+                    overridden
+                      ? t(($) => $.background_agents.routing_override_note)
+                      : t(($) => $.background_agents.routing_steps[step].hint)
+                  }
+                >
+                  <Switch
+                    aria-label={t(($) => $.background_agents.routing_steps[step].label)}
+                    checked={on}
+                    disabled={!writable || !value?.routing?.agent_id}
+                    onCheckedChange={(on) => saveRoutingStep(step, on)}
+                  />
+                </SettingsRow>
+                );
+              })}
+            </SettingsCard>
+          ) : null}
         </SettingsSection>
       ))}
     </SettingsTab>

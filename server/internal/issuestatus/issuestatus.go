@@ -217,6 +217,10 @@ func customBehavior(status, category string) string {
 	}
 }
 
+// IsKeyShape reports whether key has the shape every status key has: the
+// storage constraint, without the reserved-name check ValidateKey adds.
+func IsKeyShape(key string) bool { return keyPattern.MatchString(key) }
+
 // ValidateKey checks a proposed custom status key against the storage
 // constraint and the reserved built-in names.
 func ValidateKey(key string) (string, error) {

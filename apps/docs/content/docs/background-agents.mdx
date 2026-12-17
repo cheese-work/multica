@@ -39,6 +39,10 @@ When no agent is set, or no agent produced a usable result, each job has a fixed
 | `compact` | The DM's own agent compacts the DM, as it does today. |
 | `routing` | The workflow step's own handler agent runs the step, as it does today. |
 
+## Routing steps
+
+The `routing` job wakes its agent for a set of workflow steps: Todo, Blocked, Merged and Need decision by default. Under **Settings > Background agents** an owner or admin switches each step on or off. Turn Blocked or Need decision off to stop routing runs that find nothing to do on every block or decision. An issue with an open decision card never wakes the routing agent. The list is stored as `background_agents.routing.statuses`; at least one step stays on, and the switches need a routing agent first.
+
 ## Migration for existing workspaces
 
 If your workspace relies on the old direct model call for titles or pills, an owner must set the `dm_title` and `quick_actions` agents **before** the builds that remove the direct call are deployed. Without that step, titles fall back to the 60-character cut and pills stop. That is the intended no-agent behaviour, and it is visible in those workspaces.

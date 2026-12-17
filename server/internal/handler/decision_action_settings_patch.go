@@ -128,6 +128,8 @@ func validateSettingsPatchValue(key string, raw json.RawMessage) error {
 	}
 	var err error
 	switch {
+	case key == backgroundAgentsKey:
+		_, err = decisionaction.ParseRoutingStatusesPatch(raw)
 	case key == "provider_breaker_max_hold_seconds":
 		err = validateProviderHoldSetting(map[string]any{key: value})
 	case key == "guard_policy":
@@ -224,6 +226,19 @@ func validateSettingsPatchValue(key string, raw json.RawMessage) error {
 func settingsPatchAfter(stored, patch map[string]json.RawMessage) (map[string]json.RawMessage, error) {
 	after := make(map[string]json.RawMessage, len(patch))
 	for key, value := range patch {
+		if key == backgroundAgentsKey {
+			// Never removed or replaced wholesale: only routing.statuses is laid over the stored value.
+			statuses, err := decisionaction.ParseRoutingStatusesPatch(value)
+			if err != nil {
+				return nil, settingsInvalid("%v", err)
+			}
+			merged, err := decisionaction.MergeRoutingStatuses(stored[key], statuses)
+			if err != nil {
+				return nil, settingsInvalid("%v", err)
+			}
+			after[key] = merged
+			continue
+		}
 		if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
 			after[key] = nil
 			continue

@@ -794,7 +794,9 @@ func settingsProposal(ctx context.Context, client *cli.APIClient, patch map[stri
 		} else {
 			before[key] = stored[key]
 		}
-		after[key] = settingAfter(key, value, stored[key])
+		if after[key], err = settingAfter(key, value, stored[key]); err != nil {
+			return nil, err
+		}
 	}
 	for _, w := range runawayBlockWarnings(stored, after) {
 		fmt.Fprintln(os.Stderr, "warning: "+w)
@@ -872,17 +874,24 @@ func isJSONNull(raw json.RawMessage) bool {
 
 // settingAfter is the stored value after the patch: null removes the key, an
 // unpaused switch reads as unset, object keys merge, the rest are replaced.
-func settingAfter(key string, value, stored json.RawMessage) json.RawMessage {
+func settingAfter(key string, value, stored json.RawMessage) (json.RawMessage, error) {
 	switch {
+	case key == "background_agents":
+		// Only routing.statuses, laid over the stored object, as the server does it (a null is refused there).
+		statuses, err := decisionaction.ParseRoutingStatusesPatch(value)
+		if err != nil {
+			return nil, err
+		}
+		return decisionaction.MergeRoutingStatuses(stored, statuses)
 	case isJSONNull(value):
-		return nil
+		return nil, nil
 	case key == "wakeups_paused":
 		if bytes.Equal(bytes.TrimSpace(value), []byte("true")) {
-			return value
+			return value, nil
 		}
-		return nil
+		return nil, nil
 	case !slices.Contains(objectMergeKeys, key):
-		return value
+		return value, nil
 	}
 	merged := map[string]json.RawMessage{}
 	_ = json.Unmarshal(stored, &merged)
@@ -892,7 +901,7 @@ func settingAfter(key string, value, stored json.RawMessage) json.RawMessage {
 		merged[name] = fieldValue
 	}
 	out, _ := json.Marshal(merged)
-	return out
+	return out, nil
 }
 
 func marshalIndent(v any) ([]byte, error) {

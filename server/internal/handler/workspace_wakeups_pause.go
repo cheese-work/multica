@@ -237,6 +237,9 @@ func (h *Handler) saveWorkspaceIn(r *http.Request, params db.UpdateWorkspacePara
 // changes any key on the settings allow table (CHE-3482).
 func settingsAllowKeyMoved(stored, incoming map[string]any) bool {
 	for _, key := range decisionaction.SettingsKeys() {
+		if key == backgroundAgentsKey {
+			continue // guarded by its own human-only rule (reconcileBackgroundAgents); the patch route is limited to routing.statuses
+		}
 		sv, sok := stored[key]
 		iv, iok := incoming[key]
 		if sok != iok || !reflect.DeepEqual(sv, iv) {

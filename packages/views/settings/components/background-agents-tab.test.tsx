@@ -112,6 +112,119 @@ describe("BackgroundAgentsTab", () => {
     }, '"v1"');
   });
 
+  it("turning a routing step off sends the remaining steps and keeps the rest of the value", async () => {
+    mount();
+    const blocked = await screen.findByRole("switch", { name: "Blocked" });
+    await waitFor(() => expect(blocked).toBeChecked());
+    expect(screen.getByRole("switch", { name: "Need decision" })).not.toBeChecked();
+
+    await userEvent.click(blocked);
+
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+    expect(write.mock.calls[0]![1]).toMatchObject({
+      routing: {
+        agent_id: "a-luna",
+        statuses: ["todo"],
+        overrides: { todo: "a-haiku" },
+      },
+      compact: { agent_id: "a-luna" },
+    });
+    expect(write.mock.calls[0]![2]).toBe('"v1"');
+  });
+
+  it("with no stored steps every default step is on, and turning one off stores the other three", async () => {
+    read.mockResolvedValue({ value: { routing: { agent_id: "a-luna" } }, etag: '"v1"' } as never);
+    mount();
+    for (const name of ["Todo", "Blocked", "Merged", "Need decision"]) {
+      await waitFor(() => expect(screen.getByRole("switch", { name })).toBeChecked());
+    }
+
+    await userEvent.click(screen.getByRole("switch", { name: "Need decision" }));
+
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+    expect(write.mock.calls[0]![1]).toMatchObject({ routing: { statuses: ["todo", "blocked", "merged"] } });
+  });
+
+  it("turning a step back on adds it and keeps a custom step", async () => {
+    read.mockResolvedValue({
+      value: { routing: { agent_id: "a-luna", statuses: ["todo", "custom_step"] } },
+      etag: '"v1"',
+    } as never);
+    mount();
+    const merged = await screen.findByRole("switch", { name: "Merged" });
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Todo" })).toBeChecked());
+
+    await userEvent.click(merged);
+
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+    expect(write.mock.calls[0]![1]).toMatchObject({ routing: { statuses: ["todo", "custom_step", "merged"] } });
+  });
+
+  it("never stores an empty list: the last routing step stays on", async () => {
+    read.mockResolvedValue({ value: { routing: { agent_id: "a-luna", statuses: ["todo"] } }, etag: '"v1"' } as never);
+    mount();
+    const todo = await screen.findByRole("switch", { name: "Todo" });
+    await waitFor(() => expect(todo).toBeChecked());
+    await userEvent.click(todo);
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a status-wide override", { blocked: "a-haiku" }],
+    ["a workflow override", { "11111111-1111-4111-8111-111111111111:blocked": "a-haiku" }],
+  ])("a step that is off but has %s says the override still wakes an agent", async (_name, overrides) => {
+    read.mockResolvedValue({
+      value: { routing: { agent_id: "a-luna", statuses: ["todo"], overrides } },
+      etag: '"v1"',
+    } as never);
+    mount();
+    const blocked = await screen.findByRole("switch", { name: "Blocked" });
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Todo" })).toBeChecked());
+    expect(blocked).not.toBeChecked();
+    expect(screen.getByText(/an override still wakes an agent for this step/)).toBeInTheDocument();
+    // The other off step has no override and keeps its own hint.
+    expect(screen.getByText(/Wake the routing agent when a linked pull request merges/)).toBeInTheDocument();
+  });
+
+  it("an empty override or one for another step does not claim the step still wakes an agent", async () => {
+    read.mockResolvedValue({
+      value: { routing: { agent_id: "a-luna", statuses: ["todo"], overrides: { blocked: "", merged_later: "a-haiku" } } },
+      etag: '"v1"',
+    } as never);
+    mount();
+    await waitFor(() => expect(screen.getByRole("switch", { name: "Todo" })).toBeChecked());
+    expect(screen.queryByText(/an override still wakes an agent for this step/)).not.toBeInTheDocument();
+  });
+
+  it("routing step switches wait for a routing agent", async () => {
+    read.mockResolvedValue({ value: { routing: { agent_id: null } }, etag: '"v1"' } as never);
+    mount();
+    expect(await screen.findByRole("switch", { name: "Blocked" })).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("a member cannot change routing steps", async () => {
+    role.current = "member";
+    mount();
+    const blocked = await screen.findByRole("switch", { name: "Blocked" });
+    expect(blocked).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(blocked);
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("a conflict on a routing step shows the winning value and asks to try again", async () => {
+    write.mockRejectedValueOnce(
+      new ApiError("conflict", 409, "Conflict", {
+        current: { routing: { agent_id: "a-haiku", statuses: ["todo"] } },
+        etag: '"v9"',
+      }),
+    );
+    mount();
+    const blocked = await screen.findByRole("switch", { name: "Blocked" });
+    await waitFor(() => expect(blocked).toBeChecked());
+    await userEvent.click(blocked);
+    await waitFor(() => expect(mockToastError).toHaveBeenCalledWith(expect.stringContaining("try again")));
+  });
+
   it("keeps the primary slot when only the fallback changes", async () => {
     mount();
     await choose("Quick actions: Fallback agent", "Luna");
