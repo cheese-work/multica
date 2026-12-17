@@ -331,6 +331,7 @@ bash deploy/cd/test-migrate-supervised.sh
 bash deploy/cd/test-entrypoint-compose.sh
 bash deploy/cd/test-deploy.sh
 bash deploy/cd/test-router.sh
+bash deploy/cd/test-router-tailscale-mcp.sh
 bash deploy/cd/test-release-packet.sh
 bash deploy/cd/test-cutover.sh
 bash deploy/cd/test-contract-snapshot.sh

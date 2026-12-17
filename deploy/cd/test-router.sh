@@ -25,8 +25,10 @@ fi
 
 # CHE-12509 D1: MCP/OAuth routes stay denied in both server blocks until
 # their hardening ships, and the deny must cover workspace-qualified MCP paths
-# and OpenID metadata.
-if [ "$(grep -c 'X-Multica-Containment "mcp-oauth-denied" always;' deploy/cd/router/nginx.conf.template)" != 2 ]; then
+# and OpenID metadata. Four header sites: the catch-all deny in each server
+# block plus the Host-pin mismatch deny of the CHE-13307 Tailscale lift in each
+# (behavior is covered by test-router-tailscale-mcp.sh).
+if [ "$(grep -c 'X-Multica-Containment "mcp-oauth-denied" always;' deploy/cd/router/nginx.conf.template)" != 4 ]; then
   echo "both router server blocks must deny MCP/OAuth routes (CHE-12509 D1)" >&2
   exit 1
 fi

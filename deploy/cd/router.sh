@@ -58,6 +58,14 @@ Commands:
       Used to prove a colour's config is well-formed before a cutover
       commits to it.
 
+Environment (optional; CHE-13307):
+  ROUTER_TAILNET_API_HOST   Host header (with port) of the tailnet API origin
+                            that may reach /w/*/mcp, /.well-known/oauth-* and
+                            /oauth/{authorize,register,token,revoke}.
+  ROUTER_TAILNET_WEB_HOST   Host header (with port) of the tailnet web origin
+                            that may reach /oauth/authorize.
+  Unset keeps every MCP/OAuth route denied, on every Host.
+
 State directory layout (under --state-dir, default deploy/cd/router/state):
   generations/<timestamp>-<colour>.conf   one file per rendered generation
   generations/<timestamp>-<colour>.json   colour + port metadata for that generation
@@ -124,6 +132,26 @@ port_for() {
   echo "${!var}"
 }
 
+# host_pin prints the Host-header value the Tailscale-only MCP/OAuth lift is
+# pinned to (CHE-13307), read from the named environment variable (the
+# tailnet origin including its port, for example host.tailnet.ts.net:19444).
+# Unset or empty prints a reserved .invalid name no request can carry, so the
+# lift stays off and every MCP/OAuth route keeps the router's 403. A value
+# that is not a plain host[:port] is refused, so it can never inject nginx or
+# sed syntax into the generated config.
+host_pin() {
+  local var=$1 value=${!1:-}
+  if [ -z "$value" ]; then
+    echo "tailnet-lift-disabled.invalid"
+    return 0
+  fi
+  if ! [[ "$value" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]+)?$ ]]; then
+    echo "!! $var is not a plain host[:port]: refusing to render the router config" >&2
+    return 1
+  fi
+  echo "$value"
+}
+
 # render writes a complete, self-contained config for the given colour to
 # stdout — never a partial fragment that depends on a previously active
 # file, so validating or activating one generation never depends on the
@@ -133,9 +161,14 @@ render() {
   local backend_port frontend_port
   backend_port="$(port_for backend "$colour")"
   frontend_port="$(port_for frontend "$colour")"
+  local api_pin web_pin
+  api_pin="$(host_pin ROUTER_TAILNET_API_HOST)"
+  web_pin="$(host_pin ROUTER_TAILNET_WEB_HOST)"
   sed \
     -e "s/ACTIVE_BACKEND_UPSTREAM/127.0.0.1:${backend_port}/" \
     -e "s/ACTIVE_FRONTEND_UPSTREAM/127.0.0.1:${frontend_port}/" \
+    -e "s/TAILNET_API_HOST_PIN/${api_pin}/" \
+    -e "s/TAILNET_WEB_HOST_PIN/${web_pin}/" \
     "$template"
 }
 

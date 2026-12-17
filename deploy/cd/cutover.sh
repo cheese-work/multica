@@ -286,6 +286,22 @@ resolve_slot_ports() {
   done
 }
 
+# Tailnet Host pins (CHE-13307). router.sh renders the Tailscale-only MCP/OAuth
+# lift from ROUTER_TAILNET_API_HOST / ROUTER_TAILNET_WEB_HOST. CD sources the
+# compose .env without exporting it, so read the two keys from that file here
+# (an already exported value wins). Absent keeps the lift off. router.sh
+# validates the value before it reaches nginx.
+export_tailnet_pins() {
+  local var value
+  for var in ROUTER_TAILNET_API_HOST ROUTER_TAILNET_WEB_HOST; do
+    [ -n "${!var:-}" ] && continue
+    [ -f "$compose_dir/.env" ] || continue
+    value="$(sed -n "s/^${var}=//p" "$compose_dir/.env" | tail -n 1 | tr -d '\r"'"'"'')"
+    [ -n "$value" ] && export "$var=$value"
+  done
+  return 0
+}
+
 slot_port() {
   local var
   var="$(printf '%s_%s_PORT' "$1" "$2" | tr '[:lower:]' '[:upper:]')"
@@ -896,6 +912,7 @@ case "$command" in
     to_colour="$(other_colour "$from_colour")"
     echo "==> cutover plan: $from_colour (active) -> $to_colour (candidate)"
 
+    export_tailnet_pins
     if ! resolve_slot_ports; then
       echo "!! slot ports unresolved; $from_colour remains active" >&2
       exit 1
@@ -1196,6 +1213,7 @@ case "$command" in
     # overhead difference, CHE-655).
     postgres_container="$(postgres_container_id)" || exit 1
 
+    export_tailnet_pins
     if ! resolve_slot_ports; then
       echo "!! slot ports unresolved; refusing rollback before drain" >&2
       exit 1
