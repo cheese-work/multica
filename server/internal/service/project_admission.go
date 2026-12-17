@@ -313,8 +313,16 @@ func settleProjectWakeups(ctx context.Context, tx pgx.Tx, queries *db.Queries, p
 	if err := queries.DiscardProjectWakeupReceipts(ctx, db.DiscardProjectWakeupReceiptsParams{ProjectID: projectID, WorkspaceID: workspaceID}); err != nil {
 		return nil, err
 	}
-	if err := queries.DisableProjectDueOneShots(ctx, db.DisableProjectDueOneShotsParams{ProjectID: projectID, WorkspaceID: workspaceID}); err != nil {
-		return nil, err
+	// A one-shot that came due while the project was inactive is deferred, not
+	// disabled (CHE-12648): it keeps next_fire_at through the pause and fires
+	// once after the resume. Only the resume spreads the overdue ones out.
+	if !ProjectInactive(project.Status) {
+		if err := queries.StaggerProjectOverdueOneShots(ctx, db.StaggerProjectOverdueOneShotsParams{
+			ProjectID: projectID, WorkspaceID: workspaceID,
+			BatchSize: int32(projectResumeStaggerBatch), StepSeconds: int32(projectResumeStaggerStep / time.Second),
+		}); err != nil {
+			return nil, err
+		}
 	}
 	overdue, err := queries.ListProjectOverdueRecurringWakeups(ctx, db.ListProjectOverdueRecurringWakeupsParams{ProjectID: projectID, WorkspaceID: workspaceID})
 	if err != nil {
@@ -432,9 +440,9 @@ func (s *IssueWakeupService) settleInactiveProjectRule(ctx context.Context, tx p
 			return err
 		}
 	} else if rule.Kind == "at" && rule.NextFireAt.Valid && !rule.NextFireAt.Time.After(now) {
-		if err := queries.AdvanceIssueWakeup(ctx, db.AdvanceIssueWakeupParams{ID: rule.ID, Enabled: false}); err != nil {
-			return err
-		}
+		// A due one-shot waits for the resume with its due time intact
+		// (CHE-12648); it is deferred, not failed, so no error is recorded.
+		return nil
 	} else if err := skipMissedSlots(ctx, tx, queries, rule); err != nil {
 		return err
 	}
@@ -474,3 +482,11 @@ func (s *IssueWakeupService) settleInactiveProject(ctx context.Context, previous
 	}
 	return true, tx.Commit(ctx)
 }
+
+// A resume releases at most projectResumeStaggerBatch overdue one-shots per
+// projectResumeStaggerStep, so a large project (CHE-9000) does not fire them
+// all in one scheduler pass. Variables so tests can shrink them.
+var (
+	projectResumeStaggerBatch = 100
+	projectResumeStaggerStep  = 5 * time.Second
+)
