@@ -292,6 +292,7 @@
     "agent_status_running": "실행 중",
     "agent_status_idle": "유휴",
     "section_read_state": "읽음 상태",
+    "section_blocked_reason": "차단 사유",
     "read_state_unread": "읽지 않음",
     "operator_label": "조건",
     "operator_is": "일치",

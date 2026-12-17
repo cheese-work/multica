@@ -52,3 +52,27 @@ describe("previewWorkflowHandoff", () => {
     expect(result.previous_runs).toHaveLength(1);
   });
 });
+
+// CHE-13188: a coded move to blocked routes by its code, so the preview must be
+// asked with the same code and ref as the write.
+describe("previewWorkflowHandoff for a coded move to blocked", () => {
+  const url = (fetchMock: ReturnType<typeof stubFetch>) => new URL(String(fetchMock.mock.calls[0]?.[0]));
+
+  it("sends the reason code and the ref", async () => {
+    const fetchMock = stubFetch({ handoff: false });
+    await new ApiClient("https://api.example.test").previewWorkflowHandoff("issue-1", "blocked", undefined, {
+      reason_code: "dependency",
+      blocked_on: "pr:merged",
+    });
+    expect(url(fetchMock).searchParams.get("status")).toBe("blocked");
+    expect(url(fetchMock).searchParams.get("reason_code")).toBe("dependency");
+    expect(url(fetchMock).searchParams.get("blocked_on")).toBe("pr:merged");
+  });
+
+  it("sends neither without a reason", async () => {
+    const fetchMock = stubFetch({ handoff: false });
+    await preview();
+    expect(url(fetchMock).searchParams.has("reason_code")).toBe(false);
+    expect(url(fetchMock).searchParams.has("blocked_on")).toBe(false);
+  });
+});

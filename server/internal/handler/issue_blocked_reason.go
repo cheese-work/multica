@@ -303,3 +303,65 @@ func (h *Handler) blockedReasonOnDispatch(ctx context.Context, issue db.Issue, a
 func (h *Handler) logBlockedReason(msg string, issue db.Issue, err error) {
 	slog.Warn("blocked reason: "+msg, "err", err, "issue_id", uuidToString(issue.ID))
 }
+
+// blockedReasonPreview is how a coded move to blocked changes a handoff
+// preview: the status the move lands on, who the route hands it to, and
+// whether it enters that step again.
+type blockedReasonPreview struct {
+	status   string
+	assignee *HandoffAssigneeRequest
+	reenter  bool
+}
+
+// previewBlockedReason routes the reason_code and blocked_on of a handoff
+// preview exactly as the status write does, so the confirmation names the
+// handler the write resolves (CHE-13188). It returns ok = false after writing
+// the refusal the write would give. Without a code it changes nothing.
+func (h *Handler) previewBlockedReason(w http.ResponseWriter, r *http.Request, issue db.Issue, statusKey string) (blockedReasonPreview, bool) {
+	query := r.URL.Query()
+	var req UpdateIssueRequest
+	rawFields := map[string]json.RawMessage{}
+	if query.Has("blocked_on") {
+		ref := query.Get("blocked_on")
+		req.BlockedOn = &ref
+		rawFields["blocked_on"] = nil
+	}
+	if query.Has("reason_code") {
+		code := query.Get("reason_code")
+		req.ReasonCode = &code
+		rawFields["reason_code"] = nil
+	}
+	blockedOn, ok := h.parseBlockedOn(r.Context(), w, &req, rawFields, issue.WorkspaceID, statusKey)
+	if !ok {
+		return blockedReasonPreview{}, false
+	}
+	code, ok := parseBlockedReason(w, &req, rawFields, statusKey)
+	if !ok {
+		return blockedReasonPreview{}, false
+	}
+	out := blockedReasonPreview{status: statusKey}
+	if code == "" {
+		return out, true
+	}
+	plan, err := h.planBlockedReason(r.Context(), issue, code, blockedOn)
+	if err != nil {
+		slog.Error("handoff preview: route blocked reason", "error", err, "issue_id", uuidToString(issue.ID))
+		writeError(w, http.StatusInternalServerError, "failed to route reason_code")
+		return blockedReasonPreview{}, false
+	}
+	if plan.route.Refusal != "" {
+		writeError(w, http.StatusBadRequest, plan.route.Refusal)
+		return blockedReasonPreview{}, false
+	}
+	if plan.route.Status != "" {
+		out.status = plan.route.Status
+	}
+	if plan.route.PickReviewer && plan.reviewer.Valid {
+		out.assignee = &HandoffAssigneeRequest{Type: "agent", ID: uuidToString(plan.reviewer)}
+		out.reenter = issue.Status == statusAgentReview
+	}
+	if plan.route.KeepOwner && issue.Status != issuestatus.Blocked {
+		out.assignee = &HandoffAssigneeRequest{Type: "agent", ID: uuidToString(plan.owner)}
+	}
+	return out, true
+}

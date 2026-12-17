@@ -299,6 +299,7 @@
     "agent_status_running": "Em execução",
     "agent_status_idle": "Ocioso",
     "section_read_state": "Estado de leitura",
+    "section_blocked_reason": "Motivo do bloqueio",
     "read_state_unread": "Não lidas",
     "operator_label": "Corresponder",
     "operator_is": "é",

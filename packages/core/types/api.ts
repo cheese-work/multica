@@ -471,6 +471,9 @@ export interface IssueTableFilters {
   /** Same shape as `ListIssuesParams.properties`: bare strings are exact
    *  equality / "No value", operator objects narrow scalar matches. */
   properties?: Record<string, PropertyFilterValue[]>;
+  /** JSONB containment on `issue.metadata`, same shape as
+   *  `ListIssuesParams.metadata` (AND across keys). */
+  metadata?: IssueMetadata;
   date?: {
     field: "created_at" | "updated_at";
     start: string;

@@ -91,7 +91,9 @@ import { PROJECT_STATUS_CONFIG, PROJECT_STATUS_ORDER } from "@multica/core/proje
 import { labelListOptions } from "@multica/core/labels/queries";
 import { propertyListOptions } from "@multica/core/properties";
 import { propertyIdFromViewKey } from "@multica/core/issues/stores/view-store";
+import { BLOCKED_REASON_CODES } from "@multica/core/issues";
 import type {
+  BlockedReasonCode,
   Issue,
   IssueTableFacetSpec,
   IssueTableFacetsResponse,
@@ -105,6 +107,7 @@ import { PropertyIcon } from "../../common/property-icon";
 import { sortDirectionLabelKey } from "../utils/sort-direction";
 import { SORT_LABEL_KEY } from "../utils/sort-label";
 import { LabelChip } from "../../labels/label-chip";
+import { useBlockedReasonLabel } from "./blocked-reason";
 import {
   GROUPING_OPTIONS,
   SWIMLANE_GROUPINGS,
@@ -187,6 +190,7 @@ function getActiveFilterCount(
     agentRunningFilter?: boolean;
     agentIdleFilter?: boolean;
     unreadFilter?: boolean;
+    blockedReasonFilter?: BlockedReasonCode | null;
   },
   // Inside a saved view only the user's additions on top of the view's own
   // query count — the baseline is the view, not "active filtering".
@@ -244,6 +248,7 @@ function getActiveFilterCount(
   if (state.agentRunningFilter && !baseline?.agentRunning) count++;
   if (state.agentIdleFilter && !baseline?.agentIdle) count++;
   if (state.unreadFilter && !baseline?.unread) count++;
+  if (state.blockedReasonFilter && state.blockedReasonFilter !== baseline?.blockedReason) count++;
   return count;
 }
 
@@ -1139,6 +1144,7 @@ export function IssueFilterMenu({
   viewBaseline?: IssueViewBaseline;
 }) {
   const { t } = useT("issues");
+  const blockedReasonLabel = useBlockedReasonLabel();
   const triggerRef = useRef<HTMLElement>(null);
   const [frozenAnchor, setFrozenAnchor] = useState<{ getBoundingClientRect: () => DOMRect } | null>(null);
   const assigneeTypeFilter = useViewStore((s) => s.assigneeTypeFilter);
@@ -1160,6 +1166,7 @@ export function IssueFilterMenu({
   const agentRunningFilter = useViewStore((s) => s.agentRunningFilter);
   const agentIdleFilter = useViewStore((s) => s.agentIdleFilter);
   const unreadFilter = useViewStore((s) => s.unreadFilter);
+  const blockedReasonFilter = useViewStore((s) => s.blockedReasonFilter);
   const viewStoreApi = useViewStoreApi();
   const act = viewStoreApi.getState();
   const advancedMode = advancedFilter !== null;
@@ -1227,6 +1234,7 @@ export function IssueFilterMenu({
         agentRunningFilter,
         agentIdleFilter,
         unreadFilter,
+        blockedReasonFilter,
       },
       viewBaseline,
     ) > 0;
@@ -1283,6 +1291,8 @@ export function IssueFilterMenu({
           ? t(($) => $.filters.section_workflow)
           : key === "unread"
             ? `${t(($) => $.filters.section_read_state)} ${t(($) => $.filters.read_state_unread)}`
+            : key === "blockedReason"
+              ? t(($) => $.filters.section_blocked_reason)
             : key.startsWith("property:")
               ? filterableProperties.find((p) => `property:${p.id}` === key)?.name ?? ""
               : fieldLabels[key as NegatableFilterDimension] ?? "";
@@ -1690,6 +1700,32 @@ export function IssueFilterMenu({
             </DropdownMenuSub>
             )}
 
+            {/* Blocked reason: one code at a time (CHE-13188) */}
+            {show("blockedReason") && (
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>
+                <CircleDot className="size-3.5" />
+                <span className="flex-1">{t(($) => $.filters.section_blocked_reason)}</span>
+                {triggerValue("blockedReason")}
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="w-auto min-w-44">
+                {BLOCKED_REASON_CODES.map((code) => (
+                  <DropdownMenuCheckboxItem
+                    key={code}
+                    checked={blockedReasonFilter === code}
+                    disabled={viewBaseline?.blockedReason != null}
+                    title={viewBaseline?.blockedReason != null ? fixedTitle : undefined}
+                    onCheckedChange={(checked) => act.setBlockedReasonFilter(checked ? code : null)}
+                    className={FILTER_ITEM_CLASS}
+                  >
+                    <HoverCheck checked={blockedReasonFilter === code} />
+                    {blockedReasonLabel(code)}
+                  </DropdownMenuCheckboxItem>
+                ))}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            )}
+
             {/* Due date — relative buckets, so a saved view keeps meaning
                 "overdue" tomorrow. */}
             {show("dueDate") && (
@@ -1792,6 +1828,7 @@ export function IssueFilterMenu({
     ...searchFields.filter((field) => field !== "relation" || showRelation),
     "agentRunning",
     "unread",
+    "blockedReason",
     ...(showDateFilter ? ["date"] : []),
     ...filterableProperties.map((p) => `property:${p.id}`),
   ];
@@ -2056,6 +2093,7 @@ export function IssueDisplayControls({
   const agentRunningFilter = useViewStore((s) => s.agentRunningFilter);
   const agentIdleFilter = useViewStore((s) => s.agentIdleFilter);
   const unreadFilter = useViewStore((s) => s.unreadFilter);
+  const blockedReasonFilter = useViewStore((s) => s.blockedReasonFilter);
   const cardPropertyIds = useViewStore((s) => s.cardPropertyIds);
   const sortBy = useViewStore((s) => s.sortBy);
   const sortDirection = useViewStore((s) => s.sortDirection);
@@ -2140,6 +2178,7 @@ export function IssueDisplayControls({
       agentRunningFilter,
       agentIdleFilter,
       unreadFilter,
+      blockedReasonFilter,
     },
     viewBaseline,
   );

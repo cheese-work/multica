@@ -258,6 +258,7 @@
     "agent_status_running": "En ejecución",
     "agent_status_idle": "Inactivo",
     "section_read_state": "Estado de lectura",
+    "section_blocked_reason": "Motivo del bloqueo",
     "read_state_unread": "Sin leer",
     "operator_label": "Coincidencia",
     "operator_is": "es",

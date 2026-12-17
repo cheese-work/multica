@@ -1,4 +1,4 @@
-import type { BlockedReasonCode, IssueMetadata } from "../types";
+import type { BlockedReasonCode, BlockedReasonSelection, IssueMetadata } from "../types";
 
 /**
  * The closed set of reasons a move to `blocked` can carry. It mirrors the
@@ -46,11 +46,6 @@ const BLOCKED_ON_FORMS = [
 
 export function isBlockedOnRef(ref: string): boolean {
   return BLOCKED_ON_FORMS.some((form) => form.test(ref));
-}
-
-export interface BlockedReasonSelection {
-  reason_code?: BlockedReasonCode;
-  blocked_on?: string;
 }
 
 /**

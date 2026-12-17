@@ -7,8 +7,7 @@ import { STATUS_CONFIG } from "@multica/core/issues/config";
 import { useIssueStatuses } from "@multica/core/issue-statuses/hooks";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { stepHandsOff, workflowStep } from "@multica/core/issue-workflows";
-import type { IssueWorkflowStep, Project } from "@multica/core/types";
-import type { BlockedReasonSelection } from "@multica/core/issues";
+import type { BlockedReasonSelection, IssueWorkflowStep, Project } from "@multica/core/types";
 import { StatusIcon } from "../status-icon";
 import { BlockedReasonDialog } from "../blocked-reason";
 import { PropertyPicker, PickerItem } from "./property-picker";
@@ -228,7 +227,9 @@ export function StatusPicker({
         onCancel={() => setAskingBlockedReason(false)}
         onConfirm={(fields) => {
           setAskingBlockedReason(false);
-          if (workflow && stepHandsOff(workflowStep(workflow, "blocked"))) {
+          // A coded move can route to another step, so it is always previewed
+          // with its code; an uncoded one hands off only if Blocked does.
+          if (workflow && (fields.reason_code || stepHandsOff(workflowStep(workflow, "blocked")))) {
             setBlockedReason(fields);
             setPendingStatus("blocked");
             return;
@@ -241,6 +242,7 @@ export function StatusPicker({
       <WorkflowHandoffConfirmDialog
         issue={pendingStatus ? issue : null}
         toStatus={pendingStatus ?? ""}
+        blockedReason={pendingStatus === "blocked" ? blockedReason : undefined}
         onCancel={() => {
           setPendingStatus(null);
           setBlockedReason({});

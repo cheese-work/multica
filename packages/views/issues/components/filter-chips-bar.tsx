@@ -62,6 +62,7 @@ import { DATE_PRESET_LABEL_KEY, DUE_DATE_LABEL_KEY, RELATION_LABEL_KEY } from ".
 import { usePropertyValueName } from "./property-filter-options";
 import { StatusIcon } from "./status-icon";
 import { PriorityIcon } from "./priority-icon";
+import { useBlockedReasonLabel } from "./blocked-reason";
 import { ActorAvatar } from "../../common/actor-avatar";
 import { useProjectStatusLabels } from "../../projects/components/labels";
 import { useT } from "../../i18n";
@@ -250,6 +251,8 @@ export function useFilterChips(
   const agentRunningFilter = useViewStore((s) => s.agentRunningFilter);
   const agentIdleFilter = useViewStore((s) => s.agentIdleFilter);
   const unreadFilter = useViewStore((s) => s.unreadFilter);
+  const blockedReasonFilter = useViewStore((s) => s.blockedReasonFilter);
+  const blockedReasonLabel = useBlockedReasonLabel();
   const store = useViewStoreApi();
   const negated = new Set(negatedFilters);
 
@@ -347,6 +350,7 @@ export function useFilterChips(
       agentRunningFilter: s.agentRunningFilter,
       agentIdleFilter: s.agentIdleFilter,
       unreadFilter: s.unreadFilter,
+      blockedReasonFilter: s.blockedReasonFilter,
       dateFilter: s.dateFilter,
     };
     switch (dimension) {
@@ -509,6 +513,15 @@ export function useFilterChips(
         const s = store.getState();
         if (s.unreadFilter) s.toggleUnreadFilter();
       },
+    });
+  }
+  if (blockedReasonFilter && blockedReasonFilter !== baseline?.blockedReason) {
+    chips.push({
+      key: "blockedReason",
+      icon: <CircleDot className={CHIP_ICON_CLASS} />,
+      label: t(($) => $.filters.section_blocked_reason),
+      value: blockedReasonLabel(blockedReasonFilter),
+      onRemove: () => store.getState().setBlockedReasonFilter(baseline?.blockedReason ?? null),
     });
   }
   const [onlyPriority] = deltaPriority;

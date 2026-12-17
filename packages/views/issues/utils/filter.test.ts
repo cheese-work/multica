@@ -71,6 +71,19 @@ describe("filterIssues", () => {
     expect(result.map((i) => i.id)).toEqual(["1", "4"]);
   });
 
+  it("filters by blocked reason code and ignores unknown values", () => {
+    const coded = [
+      makeIssue({ id: "a", metadata: { blocked_reason_code: "dependency" } }),
+      makeIssue({ id: "b", metadata: { blocked_reason_code: "host" } }),
+      makeIssue({ id: "c", metadata: { blocked_reason_code: "not-a-code" } }),
+      makeIssue({ id: "d" }),
+    ];
+    expect(
+      filterIssues(coded, { ...NO_FILTER, blockedReasonFilter: "dependency" }).map((i) => i.id),
+    ).toEqual(["a"]);
+    expect(filterIssues(coded, { ...NO_FILTER, blockedReasonFilter: null })).toHaveLength(4);
+  });
+
   // --- Priority ---
   it("filters by priority", () => {
     const result = filterIssues(issues, { ...NO_FILTER, priorityFilters: ["high", "urgent"] });

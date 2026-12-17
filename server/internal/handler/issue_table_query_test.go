@@ -1678,3 +1678,61 @@ func TestIssueTableHierarchyRootKeysetPagination(t *testing.T) {
 		}
 	}
 }
+
+func TestIssueTableMetadataFilter(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+
+	base := issueTableQuerySpec{
+		Scope: issueTableScope{Kind: "workspace"},
+		Sort:  issueTableSortRequest{Field: "position", Direction: "asc"},
+	}
+	withMeta := base
+	withMeta.Filters.Metadata = map[string]any{"blocked_reason_code": "dependency"}
+	otherMeta := base
+	otherMeta.Filters.Metadata = map[string]any{"blocked_reason_code": "host"}
+
+	plain, err := canonicalIssueTableFingerprint(testWorkspaceID, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	one, err := canonicalIssueTableFingerprint(testWorkspaceID, withMeta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := canonicalIssueTableFingerprint(testWorkspaceID, otherMeta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain == one || one == two {
+		t.Fatal("metadata filter must change the cursor fingerprint")
+	}
+
+	w := httptest.NewRecorder()
+	compiled, ok := testHandler.compileIssueTableQuery(
+		w,
+		newRequest(http.MethodPost, "/api/issues/table/rows", nil),
+		withMeta,
+	)
+	if !ok {
+		t.Fatalf("compile metadata filter: %d %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(compiled.where, "i.metadata @>") {
+		t.Errorf("metadata predicate = %q, want JSONB containment", compiled.where)
+	}
+
+	invalid := base
+	invalid.Filters.Metadata = map[string]any{"blocked_reason_code": []any{"x"}}
+	w = httptest.NewRecorder()
+	if _, ok := testHandler.compileIssueTableQuery(
+		w,
+		newRequest(http.MethodPost, "/api/issues/table/rows", nil),
+		invalid,
+	); ok {
+		t.Fatal("non-primitive metadata value must be refused")
+	}
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", w.Code)
+	}
+}

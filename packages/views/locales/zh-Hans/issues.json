@@ -292,6 +292,7 @@
     "agent_status_running": "运行中",
     "agent_status_idle": "空闲",
     "section_read_state": "阅读状态",
+    "section_blocked_reason": "阻塞原因",
     "read_state_unread": "未读",
     "operator_label": "关系",
     "operator_is": "是",

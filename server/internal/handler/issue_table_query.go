@@ -128,7 +128,12 @@ type issueTableFiltersRequest struct {
 	Advanced *issueTableFilterNode `json:"advanced,omitempty"`
 	// Members are raw JSON so operator objects ({op, value}) and plain
 	// strings both survive the round-trip into parsePropertiesFilterParam.
-	Properties      map[string][]json.RawMessage `json:"properties,omitempty"`
+	Properties map[string][]json.RawMessage `json:"properties,omitempty"`
+	// Metadata is a JSONB containment filter on issue.metadata, the same
+	// shape as the list API's `metadata` param (AND across keys, primitive
+	// values only). Map keys marshal sorted, so equal filters fingerprint
+	// equal.
+	Metadata        map[string]any               `json:"metadata,omitempty"`
 	Date            *issueTableDateFilterRequest `json:"date,omitempty"`
 	WorkingOnly     bool                         `json:"working_only,omitempty"`
 	IdleOnly        bool                         `json:"idle_only,omitempty"`
@@ -914,6 +919,19 @@ func (h *Handler) compileIssueTableQuery(w http.ResponseWriter, r *http.Request,
 		if len(compiled) > 0 {
 			where = append(where, propertiesFilterPredicate(compiled, addArg))
 		}
+	}
+
+	if len(spec.Filters.Metadata) > 0 {
+		raw, err := json.Marshal(spec.Filters.Metadata)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid filters.metadata")
+			return issueTableSQL{}, false
+		}
+		filter, ok := parseMetadataFilterParam(w, string(raw))
+		if !ok {
+			return issueTableSQL{}, false
+		}
+		where = append(where, fmt.Sprintf("i.metadata @> %s::jsonb", addArg(string(filter))))
 	}
 
 	if spec.Filters.Date != nil {

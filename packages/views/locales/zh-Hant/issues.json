@@ -240,6 +240,7 @@
     "agent_status_running": "執行中",
     "agent_status_idle": "閒置",
     "section_read_state": "閱讀狀態",
+    "section_blocked_reason": "封鎖原因",
     "read_state_unread": "未讀",
     "operator_label": "關係",
     "operator_is": "是",

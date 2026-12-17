@@ -1,4 +1,4 @@
-import type { Issue, IssueStatus, IssuePriority, ProjectStatus, PropertyFilterValue, PropertyOperatorFilter } from "@multica/core/types";
+import type { BlockedReasonCode, Issue, IssueStatus, IssuePriority, ProjectStatus, PropertyFilterValue, PropertyOperatorFilter } from "@multica/core/types";
 import type {
   ActorFilterValue,
   IssueRelationFilter,
@@ -19,6 +19,7 @@ import {
 } from "@multica/core/issues/stores/filter-tree";
 import { PROPERTY_FILTER_NONE_VALUE } from "@multica/core/issues/stores/filter-operators";
 import { todayDateOnly } from "@multica/core/issues/date";
+import { blockedReasonOf } from "@multica/core/issues";
 import type { IssueActivityState } from "../surface/activity";
 import { isIssueWaiting } from "./waiting";
 
@@ -69,6 +70,7 @@ export interface IssueFilters {
   // screen after they were read.
   unreadFilter?: boolean;
   unreadIssueIds?: ReadonlySet<string>;
+  blockedReasonFilter?: BlockedReasonCode | null;
   // "Show sub-issues" display toggle. When explicitly `false`, hide issues
   // that have a parent so only top-level issues remain. Undefined / true keeps
   // the default behaviour of showing everything, so existing callers that omit
@@ -102,6 +104,8 @@ export interface IssueFilterState {
   idleOnly?: boolean;
   /** Only issues in `IssueFilterContext.unreadIssueIds`. */
   unreadOnly?: boolean;
+  /** Only issues whose `blocked_reason_code` metadata equals this code. */
+  blockedReason?: BlockedReasonCode | null;
   /** See IssueFilters.showSubIssues — only an explicit `false` hides. */
   showSubIssues?: boolean;
 }
@@ -314,6 +318,9 @@ export function applyIssueFilters(
     if (applyWorkingOnly && !issueIsWorking(issue.id, context))
       return false;
     if (applyUnreadOnly && context.unreadIssueIds?.has(issue.id) !== true)
+      return false;
+
+    if (filters.blockedReason && blockedReasonOf(issue.metadata) !== filters.blockedReason)
       return false;
 
     if (hideSubIssues && issue.parent_issue_id) return false;
@@ -563,6 +570,7 @@ export function filterIssues(issues: Issue[], filters: IssueFilters): Issue[] {
       workingOnly: filters.agentRunningFilter === true,
       idleOnly: filters.agentIdleFilter === true,
       unreadOnly: filters.unreadFilter === true,
+      blockedReason: filters.blockedReasonFilter ?? null,
       showSubIssues: filters.showSubIssues,
     },
     {

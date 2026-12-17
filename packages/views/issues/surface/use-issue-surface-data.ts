@@ -2,7 +2,7 @@
 
 import { useCallback, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
-import type { Issue, Project } from "@multica/core/types";
+import type { BlockedReasonCode, Issue, Project } from "@multica/core/types";
 import { projectListOptions } from "@multica/core/projects/queries";
 import { childIssueProgressOptions } from "@multica/core/issues/queries";
 import { issueSurfaceGanttOptions } from "@multica/core/issues/surface/repository";
@@ -127,6 +127,7 @@ export function useIssueSurfaceData({
   agentIdleFilter,
   activeIssueIDs,
   unreadFilter,
+  blockedReasonFilter,
   creatorFilters,
   projectFilters,
   includeNoProject,
@@ -168,6 +169,7 @@ export function useIssueSurfaceData({
   agentIdleFilter: boolean;
   activeIssueIDs: ReadonlySet<string> | undefined;
   unreadFilter: boolean;
+  blockedReasonFilter: BlockedReasonCode | null;
   creatorFilters: IssueFilterState["creatorFilters"];
   projectFilters: string[];
   includeNoProject: boolean;
@@ -280,6 +282,7 @@ export function useIssueSurfaceData({
       workingOnly: agentRunningFilter,
       idleOnly: agentIdleFilter,
       unreadOnly: unreadFilter,
+      blockedReason: blockedReasonFilter,
       showSubIssues,
     }),
     [
@@ -289,6 +292,7 @@ export function useIssueSurfaceData({
       agentRunningFilter,
       agentIdleFilter,
       unreadFilter,
+      blockedReasonFilter,
       creatorFilters,
       dueDateFilters,
       includeNoAssignee,
@@ -476,6 +480,7 @@ export function useIssueSurfaceData({
       agentIdleFilter,
       activeIssueIds: activeIssueIDs,
       unreadFilter,
+      blockedReasonFilter,
       unreadIssueIds: unreadIssueIDs,
       creatorFilters,
       projectFilters,
@@ -517,6 +522,7 @@ export function useIssueSurfaceData({
       workflowFilters,
       today,
       unreadFilter,
+      blockedReasonFilter,
       unreadIssueIDs,
       workingIssueIDs,
     ],

@@ -335,6 +335,7 @@
     "read_state_unread": "Непрочитанные",
     "relation_subscribed": "За которыми я слежу",
     "section_read_state": "Состояние прочтения",
+    "section_blocked_reason": "Причина блокировки",
     "relation_blocked": "Заблокировано",
     "section_workflow": "Workflow"
   },

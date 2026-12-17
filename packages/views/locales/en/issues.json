@@ -299,6 +299,7 @@
     "agent_status_running": "Running",
     "agent_status_idle": "Idle",
     "section_read_state": "Read state",
+    "section_blocked_reason": "Blocked reason",
     "read_state_unread": "Unread",
     "operator_label": "Match",
     "operator_is": "is",

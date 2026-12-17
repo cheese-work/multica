@@ -17,9 +17,8 @@ import {
   BLOCKED_REASON_CODES,
   blockedReasonOf,
   blockedReasonRequest,
-  type BlockedReasonSelection,
 } from "@multica/core/issues";
-import type { BlockedReasonCode, IssueMetadata } from "@multica/core/types";
+import type { BlockedReasonCode, BlockedReasonSelection, IssueMetadata } from "@multica/core/types";
 import { useT } from "../../i18n";
 
 /** The label of a reason code, shared by the badge, the selector and the timeline. */
@@ -187,18 +186,19 @@ function ReasonOption({
   onSelect: () => void;
 }) {
   return (
-    <button
+    <Button
       type="button"
+      variant="ghost"
       role="radio"
       aria-checked={checked}
       onClick={onSelect}
       className={cn(
-        "flex w-full flex-col items-start rounded-md border px-3 py-1.5 text-left text-body transition-colors hover:bg-accent",
+        "h-auto w-full flex-col items-start gap-0 rounded-md border px-3 py-1.5 text-left text-body font-normal whitespace-normal",
         checked ? "border-primary bg-accent" : "border-transparent",
       )}
     >
       <span>{label}</span>
       {hint && <span className="text-caption text-muted-foreground">{hint}</span>}
-    </button>
+    </Button>
   );
 }

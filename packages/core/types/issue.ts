@@ -61,6 +61,12 @@ export type BlockedReasonCode =
   | "obsolete"
   | "other";
 
+/** The reason fields of a move to `blocked`: sent with the write and with its handoff preview. */
+export interface BlockedReasonSelection {
+  reason_code?: BlockedReasonCode;
+  blocked_on?: string;
+}
+
 export type IssueMetadataValue = string | number | boolean;
 export type IssueMetadata = Record<string, IssueMetadataValue>;
 

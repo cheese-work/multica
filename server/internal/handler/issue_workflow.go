@@ -2168,11 +2168,27 @@ func (h *Handler) PreviewWorkflowHandoff(w http.ResponseWriter, r *http.Request)
 	if t, id := r.URL.Query().Get("handoff_assignee_type"), r.URL.Query().Get("handoff_assignee_id"); t != "" || id != "" {
 		override = &HandoffAssigneeRequest{Type: t, ID: id}
 	}
+	// A coded move to blocked routes before the workflow reads it, as the write does.
+	reenterStep := false
+	if q := r.URL.Query(); q.Has("reason_code") || q.Has("blocked_on") {
+		routed, ok := h.previewBlockedReason(w, r, issue, status)
+		if !ok {
+			return
+		}
+		if routed.status != status {
+			status = routed.status
+			params.Status = pgtype.Text{String: status, Valid: true}
+		}
+		if routed.assignee != nil {
+			override = routed.assignee
+		}
+		reenterStep = routed.reenter
+	}
 	handoffAssignee, ok := parseHandoffAssignee(w, override)
 	if !ok {
 		return
 	}
-	hand, err := h.applyIssueWorkflow(r.Context(), h.Queries, issue, &params, status != "", false, enterOnMove, workflowCaller{handoffAssignee: handoffAssignee})
+	hand, err := h.applyIssueWorkflow(r.Context(), h.Queries, issue, &params, status != "", false, enterOnMove, workflowCaller{handoffAssignee: handoffAssignee, enterCurrent: reenterStep})
 	if err != nil {
 		if writeIssueWorkflowError(r.Context(), w, err) {
 			return
