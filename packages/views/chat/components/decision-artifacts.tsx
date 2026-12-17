@@ -115,7 +115,13 @@ function PreviewView({ artifact }: { artifact: DecisionArtifact }) {
         className="min-h-0 flex-1 overflow-auto rounded-lg border border-surface-border bg-surface px-3 py-2.5 focus-visible:outline-2 focus-visible:outline-ring"
       >
         {isMarkdown(artifact)
-          ? <RichContent content={preview.data.text} density="compact" phase="settled" />
+          ? (
+            // A wide dialog keeps prose at a readable measure; the region itself scrolls, so tables and code
+            // still reach the dialog edge through their own horizontal scroll.
+            <div data-slot="decision-artifact-measure" className="mx-auto w-full max-w-[96ch]">
+              <RichContent content={preview.data.text} density="compact" phase="settled" />
+            </div>
+          )
           : <pre className="whitespace-pre-wrap break-words font-mono text-caption">{preview.data.text}</pre>}
       </div>
       <p className="text-caption text-muted-foreground">{t(($) => $.decision.artifacts.preview_footer, { name, count: lineCount })}</p>
@@ -157,7 +163,7 @@ function ArtifactDialogContent({ artifact, attachment, onRetryChanges }: { artif
   const tabId = (key: TabKey) => `${id}-tab-${key}`;
 
   return (
-    <DialogContent data-testid="decision-artifact-dialog" className="h-full max-h-none w-full max-w-none grid-rows-[auto_minmax(0,1fr)_auto] gap-0 rounded-none p-0 sm:h-[85%] sm:max-w-4xl sm:grid-cols-[17rem_minmax(0,1fr)] sm:grid-rows-[auto_minmax(0,1fr)] sm:rounded-xl">
+    <DialogContent data-testid="decision-artifact-dialog" className="h-full max-h-none w-full max-w-none grid-rows-[auto_minmax(0,1fr)_auto] gap-0 rounded-none p-0 sm:h-[85%] sm:max-w-[min(94%,88rem)] sm:grid-cols-[13rem_minmax(0,1fr)] sm:grid-rows-[auto_minmax(0,1fr)] sm:rounded-xl">
       <DialogHeader className="p-4 pr-12 sm:col-start-1 sm:row-start-1 sm:border-r sm:border-surface-border sm:pr-4">
         <DialogTitle className="sr-only">{artifact.label}</DialogTitle>
         <div className="flex items-start gap-2.5">
@@ -242,7 +248,7 @@ function ArtifactSummary({ artifact, showViews = false }: { artifact: DecisionAr
       <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
         <FileText className="size-[18px]" aria-hidden />
       </span>
-      <span className="grid min-w-36 flex-1 justify-items-start gap-0.5 text-left">
+      <span className="grid min-w-0 flex-1 justify-items-start gap-0.5 text-left [overflow-wrap:anywhere]">
         <b className="text-body">{artifact.label}</b>
         {attachment ? (
           <>
