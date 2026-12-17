@@ -23,6 +23,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+const defaultShutdownTimeout = 10 * time.Second
+
 type State string
 
 const (
@@ -137,7 +139,7 @@ type controlResponse struct {
 
 type workerSession struct {
 	sock          *os.File
-	pid           int
+	process       *os.Process
 	waitCh        <-chan error
 	genID         string
 	writeMu       sync.Mutex
@@ -145,7 +147,6 @@ type workerSession struct {
 	inSeq         uint64
 	readerStarted bool
 	ctrlReplyCh   chan Envelope
-	readErrCh     chan struct{}
 	readErr       error
 	// epoch is the latest control epoch granted to this worker; it stamps
 	// every message sent to it.
@@ -209,7 +210,7 @@ func New(cfg Config) (*Supervisor, error) {
 		cfg.PrepareTimeout = 60 * time.Second
 	}
 	if cfg.ShutdownTimeout <= 0 {
-		cfg.ShutdownTimeout = 10 * time.Second
+		cfg.ShutdownTimeout = defaultShutdownTimeout
 	}
 	var budget *AdmissionBudget
 	if cfg.MaxConcurrentTasks > 0 {
@@ -464,12 +465,12 @@ func (s *Supervisor) startSessionReader(sess *workerSession) error {
 	}
 	sess.readerStarted = true
 	sess.ctrlReplyCh = make(chan Envelope, 4)
-	sess.readErrCh = make(chan struct{})
 	// A worker's own messages carry the epoch it was first activated under;
 	// a later epoch granted to it only raises what the supervisor sends.
 	floor := s.sessEpoch(sess)
 	go func() {
-		defer close(sess.readErrCh)
+		// Drain queued replies before reporting EOF, including the final cleanup ACK.
+		defer close(sess.ctrlReplyCh)
 		for {
 			env, err := ReadEnvelope(sess.sock)
 			if err != nil {
@@ -680,9 +681,10 @@ func (s *Supervisor) readControlReply(ctx context.Context, sess *workerSession, 
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
-	case reply := <-sess.ctrlReplyCh:
-		return reply, nil
-	case <-sess.readErrCh:
+	case reply, ok := <-sess.ctrlReplyCh:
+		if ok {
+			return reply, nil
+		}
 		if sess.readErr != nil {
 			return Envelope{}, sess.readErr
 		}
@@ -765,48 +767,46 @@ func (s *Supervisor) resumeWorker(ctx context.Context, sess *workerSession) erro
 	return nil
 }
 
+func (s *Supervisor) requestCleanup(sess *workerSession) error {
+	if err := sess.sendEnvelope(MsgShutdown, s.sessEpoch(sess), ShutdownPayload{Reason: "supervisor_shutdown"}); err != nil {
+		return err
+	}
+	ack, err := s.readControlReply(context.Background(), sess, s.cfg.ShutdownTimeout)
+	if err != nil {
+		return fmt.Errorf("read cleanup acknowledgement: %w", err)
+	}
+	if ack.Type != MsgCleanupAck {
+		return fmt.Errorf("unexpected shutdown response %q", ack.Type)
+	}
+	var payload CleanupAckPayload
+	if err := json.Unmarshal(ack.Payload, &payload); err != nil {
+		return fmt.Errorf("invalid cleanup acknowledgement: %w", err)
+	}
+	if !payload.CleanupConfirmed {
+		return fmt.Errorf("worker cleanup unconfirmed: %s", payload.Error)
+	}
+	return nil
+}
+
 func (s *Supervisor) shutdownWorker(sess *workerSession) error {
-	_ = sess.sendEnvelope(MsgShutdown, s.sessEpoch(sess), ShutdownPayload{Reason: "supervisor_shutdown"})
-
-	readDone := make(chan error, 1)
-	go func() {
-		ack, rerr := s.readControlReply(context.Background(), sess, s.cfg.ShutdownTimeout)
-		if rerr == nil && ack.Type != MsgCleanupAck {
-			rerr = fmt.Errorf("unexpected shutdown response %q", ack.Type)
-		}
-		readDone <- rerr
-	}()
-
-	var ackErr error
+	// A process exit alone cannot confirm cleanup of its task trees. The ACK
+	// and the exit may arrive in either order. Give both the same deadline.
 	timer := time.NewTimer(s.cfg.ShutdownTimeout)
 	defer timer.Stop()
-
+	ackErr := s.requestCleanup(sess)
 	select {
 	case waitErr := <-sess.waitCh:
-		select {
-		case ackErr = <-readDone:
-		default:
-		}
-		if waitErr != nil && ackErr != nil {
-			return fmt.Errorf("worker exit %w (cleanup ack: %w)", waitErr, ackErr)
-		}
-		return nil
-	case ackErr = <-readDone:
-		select {
-		case <-sess.waitCh:
-			return ackErr
-		case <-timer.C:
-		}
+		return errors.Join(waitErr, ackErr)
 	case <-timer.C:
 	}
 
-	_ = syscall.Kill(sess.pid, syscall.SIGTERM)
+	_ = sess.process.Signal(syscall.SIGTERM)
 	select {
 	case <-sess.waitCh:
 		return errors.New("worker required SIGTERM during shutdown")
 	case <-time.After(2 * time.Second):
 	}
-	_ = syscall.Kill(sess.pid, syscall.SIGKILL)
+	_ = sess.process.Kill()
 	<-sess.waitCh
 	return errors.New("worker required SIGKILL during shutdown")
 }
@@ -942,8 +942,12 @@ func RunWorker(ctx context.Context, getenv func(string) string, cb WorkerCallbac
 	}
 	defer conn.Close()
 
-	sigCtx, sigStop := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
-	defer sigStop()
+	// A service manager can signal the whole control group. While the
+	// supervisor is alive, let its Shutdown request drive cleanup and the ACK.
+	// Parent loss is detected by the socket and the parent PID check below.
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT)
+	defer signal.Stop(signals)
 
 	exePath, err := os.Executable()
 	if err != nil {
@@ -1077,12 +1081,21 @@ func RunWorker(ctx context.Context, getenv func(string) string, cb WorkerCallbac
 		})
 	}
 
+	var shutdownDeadline <-chan time.Time
 	ppidTicker := time.NewTicker(100 * time.Millisecond)
 	defer ppidTicker.Stop()
 
 	for {
 		select {
-		case <-sigCtx.Done():
+		case <-ctx.Done():
+			notifyParentDeath()
+			return ErrSupervisorLost
+		case <-signals:
+			// Bound the wait if the supervisor is alive but unresponsive.
+			if shutdownDeadline == nil {
+				shutdownDeadline = time.After(defaultShutdownTimeout)
+			}
+		case <-shutdownDeadline:
 			notifyParentDeath()
 			return ErrSupervisorLost
 		case <-ppidTicker.C:

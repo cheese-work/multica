@@ -144,11 +144,26 @@ func hostDaemonSupervisor(profile string, o daemonSupervisorOptions) error {
 	cfg.ExpectedHash = id.Digest
 	// Runs while the supervisor holds the profile lock: until the final result
 	// is written, a stop must not read a previous run's confirmation.
-	cfg.StartServices = func(context.Context) (func(), error) {
+	var services *daemon.SupervisorDataServices
+	cfg.StartServices = func(ctx context.Context) (func(), error) {
 		if err := writeDaemonShutdownResult(profile, daemonShutdownResult{PID: os.Getpid()}); err != nil {
 			return nil, fmt.Errorf("initialize daemon shutdown result: %w", err)
 		}
-		return func() {}, nil
+		// Resolve the same profile, daemon identity and server as the worker,
+		// only after acquiring the profile lock.
+		dataCfg, err := daemonWorkerConfig(profile, o.ServerURL)
+		if err != nil {
+			return nil, err
+		}
+		logger := logger_pkg.NewWriterLoggerDefault("supervisor", os.Stderr, resolveDaemonLogLevel(""), true)
+		services = daemon.NewSupervisorDataServices(dataCfg, logger)
+		return services.Start(ctx)
+	}
+	cfg.ServiceHandler = func(gen string, req supervisor.ServiceRequestPayload) supervisor.ServiceResponsePayload {
+		return services.Handle(gen, req)
+	}
+	cfg.ServiceGenerationDone = func(gen string) {
+		services.GenerationDone(gen)
 	}
 	sup, err := supervisor.New(cfg)
 	if err != nil {

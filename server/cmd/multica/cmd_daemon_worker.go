@@ -37,9 +37,8 @@ func daemonWorkerConcurrency(fileCfg cli.CLIConfig) (maxTasks, reservedChatSlots
 // precedence `daemon start` uses for the server URL and the workspaces root.
 // Settings that `daemon start` takes as flags keep their environment and
 // built-in defaults here.
-func daemonWorkerConfig(profile string) (daemon.Config, error) {
+func daemonWorkerConfig(profile, serverURL string) (daemon.Config, error) {
 	fileCfg, _ := cli.LoadCLIConfigForProfile(profile)
-	serverURL := os.Getenv("MULTICA_SERVER_URL")
 	if serverURL == "" {
 		serverURL = fileCfg.ServerURL
 	}
@@ -76,7 +75,10 @@ func runDaemonWorker(args []string) int {
 		return 2
 	}
 	logger := logger_pkg.NewWriterLoggerDefault("daemon", os.Stderr, resolveDaemonLogLevel(""), true)
-	if err := daemon.RunSupervisedWorker(context.Background(), os.Getenv, func() (daemon.Config, error) { return daemonWorkerConfig(profile) }, logger); err != nil {
+	loadConfig := func() (daemon.Config, error) {
+		return daemonWorkerConfig(profile, os.Getenv("MULTICA_SERVER_URL"))
+	}
+	if err := daemon.RunSupervisedWorker(context.Background(), os.Getenv, loadConfig, logger); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}

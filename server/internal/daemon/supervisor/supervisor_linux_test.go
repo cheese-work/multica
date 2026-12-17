@@ -854,11 +854,11 @@ func TestShutdownWorkerUsesMonotonicOutSeq(t *testing.T) {
 	go func() { waitCh <- cmd.Wait() }()
 
 	sess := &workerSession{
-		sock:   parentSock,
-		pid:    cmd.Process.Pid,
-		waitCh: waitCh,
-		genID:  "gen-seq",
-		outSeq: 3, // Activate(1), Quiesce(2), Resume(3) -> next must be 4
+		sock:    parentSock,
+		process: cmd.Process,
+		waitCh:  waitCh,
+		genID:   "gen-seq",
+		outSeq:  3, // Activate(1), Quiesce(2), Resume(3) -> next must be 4
 	}
 	if err := sup.shutdownWorker(sess); err != nil {
 		t.Fatalf("shutdownWorker: %v", err)
@@ -1185,5 +1185,87 @@ func TestSupervisorQuiesceWithInFlightBudgetRPC(t *testing.T) {
 	}
 	if after := sup.Budget().Snapshot(); after.ActiveTotal != 0 || after.ActiveNonDM != 0 {
 		t.Fatalf("budget leaked after clean shutdown: %+v", after)
+	}
+}
+
+func TestShutdownWorkerRequiresPositiveCleanupAck(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		ack     *CleanupAckPayload
+		wantErr bool
+	}{
+		{"confirmed", &CleanupAckPayload{CleanupConfirmed: true}, false},
+		{"unconfirmed", &CleanupAckPayload{Error: "task tree still running"}, true},
+		{"missing", nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent, child, err := NewSocketPair()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer parent.Close()
+			defer child.Close()
+			s, err := New(Config{StateDir: t.TempDir(), WorkerBinary: "/bin/true"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wait := make(chan error, 1)
+			sess := &workerSession{genID: "cleanup", sock: parent, waitCh: wait}
+			if err := s.startSessionReader(sess); err != nil {
+				t.Fatal(err)
+			}
+			go func() {
+				defer func() { _ = child.Close(); wait <- nil }()
+				if _, err := ReadEnvelope(child); err != nil {
+					return
+				}
+				if tc.ack != nil {
+					ack, _ := NewEnvelope(MsgCleanupAck, sess.genID, 1, 1, *tc.ack)
+					_ = WriteEnvelope(child, ack)
+				}
+			}()
+			if err := s.shutdownWorker(sess); (err != nil) != tc.wantErr {
+				t.Fatalf("shutdownWorker error = %v, want error %t", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestWorkerSignalWithoutSupervisorShutdown(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	s, err := New(Config{
+		StateDir: home, WorkerBinary: exe,
+		WorkerArgs: []string{"-test.run=^TestSupervisorHelperMain$"},
+		WorkerEnv:  []string{testSupervisorHelperModeEnv + "=worker", testSupervisorHomeEnv + "=" + home},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := CurrentProcessIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.startWorker(t.Context(), Target{WorkerBinary: exe}, id, RoleActive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.reapUnused(p)
+	if err := s.activateWorker(t.Context(), p, 1, time.Now().Add(5*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-p.exited:
+		if p.exitErr == nil {
+			t.Fatal("worker reported clean shutdown without a supervisor request")
+		}
+	case <-time.After(s.cfg.ShutdownTimeout + 2*time.Second):
+		t.Fatal("worker ignored SIGTERM while the supervisor was unresponsive")
 	}
 }
