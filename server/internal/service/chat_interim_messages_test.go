@@ -358,6 +358,49 @@ func TestWriteChatCompletionOutcomeDeduplicatesMultiSubturnConcatenatedOutput(t 
 	})
 }
 
+func TestChatInterimBackslashReplies(t *testing.T) {
+	const interim = "Checking pattern:\n`^a\\nb$`"
+	const blob = `First paragraph.\n\nSecond paragraph.`
+	const decoded = "First paragraph.\n\nSecond paragraph."
+	for _, tc := range []struct {
+		name, output, final string
+		steps               []interimStep
+		wantInterim         []chatInterimMessage
+		wantRows            []string
+	}{
+		{
+			name: "formatted", output: mermaidReply, final: mermaidReply,
+			steps: []interimStep{{"text", mermaidReply}}, wantRows: []string{mermaidReply},
+		},
+		{
+			name: "escaped blob", output: blob, final: decoded,
+			steps: []interimStep{{"text", blob}}, wantRows: []string{decoded},
+		},
+		{
+			name: "interim before tool", output: mermaidReply, final: mermaidReply,
+			steps:       []interimStep{{"text", interim}, {"tool_use", ""}, {"text", mermaidReply}},
+			wantInterim: []chatInterimMessage{{seq: 1, body: interim}},
+			wantRows:    []string{interim, mermaidReply},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var steps []db.ListTaskTextStepsRow
+			for i, step := range tc.steps {
+				steps = append(steps, db.ListTaskTextStepsRow{Seq: int32(i + 1), Type: step.typ, Content: step.content})
+			}
+			if got := selectChatInterimMessages(chatInterimBlocks(steps), tc.final, true); !reflect.DeepEqual(got, tc.wantInterim) {
+				t.Errorf("interim messages = %#v, want %#v", got, tc.wantInterim)
+			}
+			t.Run("stored rows", func(t *testing.T) {
+				f := newInterimFixture(t)
+				f.addSteps(t, tc.steps...)
+				f.complete(t, tc.output)
+				f.wantRows(t, tc.wantRows...)
+			})
+		})
+	}
+}
+
 // TestWriteChatCompletionOutcomeKeepsBackslashesWithoutDuplicate pins CHE-12461:
 // a reply whose streamed text differs from the completion body only by
 // backslash decoding or redaction used to miss the match and be written twice.
