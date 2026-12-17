@@ -33,6 +33,12 @@ export default defineConfig({
       use: { browserName: "chromium", viewport: { width: 1440, height: 900 }, hasTouch: false },
     },
     {
+      // CHE-10210: the drift cases run on both engines at the same profile.
+      name: "webkit-desktop",
+      testMatch: /scroll-drift-issue|virtuoso-cancel|scroll-anchor-helper/,
+      use: { browserName: "webkit", viewport: { width: 1440, height: 900 }, hasTouch: false },
+    },
+    {
       // Pixel 7 sets viewport 412x915, isMobile, hasTouch, the phone user agent and scale factor.
       name: "phone",
       testMatch: PROFILE_SPECS,

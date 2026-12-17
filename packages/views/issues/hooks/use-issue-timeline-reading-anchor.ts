@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
 import { createCorrectionGuard, onUserScrollInput } from "../../common/scroll-guard";
+import { markAnchorCorrection } from "./anchor-correction";
 
 // Bounds on the anchor search and on how many descendants of the anchor row are observed.
 const MAX_DEPTH = 6;
@@ -134,7 +135,9 @@ export function useTimelineReadingAnchor(
       const delta = anchor.el.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top - anchor.top;
       if (Math.abs(delta) < 1) return;
       if (!guard.allow(delta)) return capture();
-      scrollEl.scrollTop += delta;
+      markAnchorCorrection(() => {
+        scrollEl.scrollTop += delta;
+      });
     };
 
     const stopInput = onUserScrollInput(scrollEl, () => {
