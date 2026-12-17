@@ -193,13 +193,21 @@ export function WorkflowHandoffConfirmDialog({
   );
   const prevName = prevType && prevId ? getActorName(prevType, prevId) : "";
 
+  // A routed move can assign the handler without starting its run.
+  const noRun = preview?.run_suppressed === true;
   let sentence: ReactNode = null;
   if (preview?.handoff && handlerType && handlerId) {
     if (sameHandler) {
-      sentence = withChips(t(($) => $.workflows.confirm.same_handler_run, { to: TO }), { to: chip(handlerType, handlerId) });
+      sentence = withChips(
+        noRun
+          ? t(($) => $.workflows.confirm.same_handler_no_run, { to: TO })
+          : t(($) => $.workflows.confirm.same_handler_run, { to: TO }),
+        { to: chip(handlerType, handlerId) },
+      );
     } else {
-      const text =
-        handlerType === "member"
+      const text = noRun
+        ? t(($) => $.workflows.confirm.reassign_no_run, { from: FROM, to: TO })
+        : handlerType === "member"
           ? t(($) => $.workflows.confirm.reassign, { from: FROM, to: TO })
           : t(($) => $.workflows.confirm.reassign_run, { from: FROM, to: TO });
       sentence = withChips(text, {
@@ -220,7 +228,7 @@ export function WorkflowHandoffConfirmDialog({
           <DialogTitle>
             {toProject
               ? t(($) => $.workflows.confirm.project_title, { issue: issue?.identifier ?? "", project: toProject.title })
-              : t(($) => $.workflows.confirm.title, { issue: issue?.identifier ?? "", status: labelOf(toStatus) })}
+              : t(($) => $.workflows.confirm.title, { issue: issue?.identifier ?? "", status: labelOf(target || toStatus) })}
           </DialogTitle>
           <DialogDescription className="flex flex-wrap items-center gap-1.5">
             {preview && preview.from_status !== target && status(preview.from_status)}
@@ -308,7 +316,7 @@ export function WorkflowHandoffConfirmDialog({
           >
             {toProject
               ? t(($) => $.workflows.confirm.project_confirm, { project: toProject.title })
-              : t(($) => $.workflows.confirm.confirm, { status: labelOf(toStatus) })}
+              : t(($) => $.workflows.confirm.confirm, { status: labelOf(target || toStatus) })}
           </Button>
         </DialogFooter>
       </DialogContent>

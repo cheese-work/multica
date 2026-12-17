@@ -311,6 +311,8 @@ type blockedReasonPreview struct {
 	status   string
 	assignee *HandoffAssigneeRequest
 	reenter  bool
+	// suppressRun is whether the write assigns without starting a run.
+	suppressRun bool
 }
 
 // previewBlockedReason routes the reason_code and blocked_on of a handoff
@@ -356,6 +358,7 @@ func (h *Handler) previewBlockedReason(w http.ResponseWriter, r *http.Request, i
 	if plan.route.Status != "" {
 		out.status = plan.route.Status
 	}
+	out.suppressRun = plan.route.SuppressRun
 	if plan.route.PickReviewer && plan.reviewer.Valid {
 		out.assignee = &HandoffAssigneeRequest{Type: "agent", ID: uuidToString(plan.reviewer)}
 		out.reenter = issue.Status == statusAgentReview

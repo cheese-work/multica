@@ -2001,6 +2001,8 @@
       "reassign_run": "負責人將從 {{from}} 改為 {{to}}，它會立即開始執行。",
       "reassign": "負責人將從 {{from}} 改為 {{to}}。",
       "same_handler_run": "負責人仍是 {{to}}，它會開始處理這一步。",
+      "same_handler_no_run": "負責人仍是 {{to}}。不會開始執行。",
+      "reassign_no_run": "負責人將從 {{from}} 改為 {{to}}。不會開始執行。",
       "unassigned": "未分配",
       "running_title": "{{name}} 還在執行（已執行 {{duration}}）",
       "stop_label": "停止 {{name}} 的執行",

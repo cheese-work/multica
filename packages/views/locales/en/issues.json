@@ -2145,6 +2145,8 @@
       "reassign_run": "The assignee changes from {{from}} to {{to}}, who starts working right away.",
       "reassign": "The assignee changes from {{from}} to {{to}}.",
       "same_handler_run": "{{to}} stays the assignee and starts on this step.",
+      "same_handler_no_run": "{{to}} stays the assignee. No run starts.",
+      "reassign_no_run": "The assignee changes from {{from}} to {{to}}. No run starts.",
       "unassigned": "Unassigned",
       "running_title": "{{name}} is still running (for {{duration}})",
       "stop_label": "Stop {{name}}’s run",

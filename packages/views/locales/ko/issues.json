@@ -2056,6 +2056,8 @@
       "reassign_run": "담당자가 {{from}}에서 {{to}}(으)로 바뀌고 바로 실행을 시작합니다.",
       "reassign": "담당자가 {{from}}에서 {{to}}(으)로 바뀝니다.",
       "same_handler_run": "담당자는 {{to}} 그대로이며 이 단계를 시작합니다.",
+      "same_handler_no_run": "담당자는 {{to}} 그대로입니다. 실행은 시작되지 않습니다.",
+      "reassign_no_run": "담당자가 {{from}}에서 {{to}}(으)로 바뀝니다. 실행은 시작되지 않습니다.",
       "unassigned": "미할당",
       "running_title": "{{name}}이(가) 아직 실행 중입니다({{duration}} 경과)",
       "stop_label": "{{name}} 실행 중지",

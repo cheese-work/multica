@@ -2209,6 +2209,10 @@ type WorkflowHandoffPreviewResponse struct {
 	PreviousAssigneeID   *string              `json:"previous_assignee_id"`
 	PreviousRuns         []WorkflowHandoffRun `json:"previous_runs"`
 	Brief                string               `json:"brief,omitempty"`
+	// RunSuppressed is true when the move assigns the handler without starting
+	// a run, as a coded move to blocked does when it routes to a decision or a
+	// cancel. The handler then receives no brief.
+	RunSuppressed bool `json:"run_suppressed,omitempty"`
 }
 
 // PreviewWorkflowHandoff says what moving an issue to a status would do under
@@ -2258,6 +2262,7 @@ func (h *Handler) PreviewWorkflowHandoff(w http.ResponseWriter, r *http.Request)
 	}
 	// A coded move to blocked routes before the workflow reads it, as the write does.
 	reenterStep := false
+	runSuppressed := false
 	if q := r.URL.Query(); q.Has("reason_code") || q.Has("blocked_on") {
 		routed, ok := h.previewBlockedReason(w, r, issue, status)
 		if !ok {
@@ -2271,6 +2276,7 @@ func (h *Handler) PreviewWorkflowHandoff(w http.ResponseWriter, r *http.Request)
 			override = routed.assignee
 		}
 		reenterStep = routed.reenter
+		runSuppressed = routed.suppressRun
 	}
 	handoffAssignee, ok := parseHandoffAssignee(w, override)
 	if !ok {
@@ -2322,7 +2328,11 @@ func (h *Handler) PreviewWorkflowHandoff(w http.ResponseWriter, r *http.Request)
 	next.ProjectID = params.ProjectID
 	next.AssigneeType = params.AssigneeType
 	next.AssigneeID = params.AssigneeID
-	resp.Brief = h.workflowHandoffBrief(r.Context(), next, hand)
+	if runSuppressed {
+		resp.RunSuppressed = true
+	} else {
+		resp.Brief = h.workflowHandoffBrief(r.Context(), next, hand)
+	}
 	if issue.AssigneeType != params.AssigneeType || issue.AssigneeID != params.AssigneeID {
 		for _, task := range h.assigneeActiveRuns(r.Context(), h.Queries, issue) {
 			started := task.StartedAt

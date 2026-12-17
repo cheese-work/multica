@@ -49,6 +49,7 @@ const routed: WorkflowHandoffPreview = {
   previous_assignee_id: "owner",
   previous_runs: [],
   brief: "",
+  run_suppressed: true,
 };
 
 function renderDialog(blockedReason?: BlockedReasonSelection, onConfirm = vi.fn()) {
@@ -91,6 +92,27 @@ describe("WorkflowHandoffConfirmDialog for a coded move to blocked (CHE-13188)",
         handler_id: "decider",
       },
     });
+  });
+
+  it("names the routed status and says no run starts for a human route", async () => {
+    previewWorkflowHandoff.mockResolvedValue(routed);
+    renderDialog({ reason_code: "human" });
+
+    // Title and action name Need Decision, not the Blocked that was asked for.
+    expect(await screen.findByText("Move TES-1 to “Need Decision”?")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Move to Need Decision" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Move to Blocked/ })).toBeNull();
+    // The assignee changes, and the copy does not promise a run.
+    expect(screen.getByText(/No run starts\./).textContent).toBe("The assignee changes from Owner to Decider. No run starts.");
+    expect(screen.queryByText(/starts working right away/)).toBeNull();
+  });
+
+  it("promises the run when the routed handler does start one", async () => {
+    previewWorkflowHandoff.mockResolvedValue({ ...routed, run_suppressed: false });
+    renderDialog({ reason_code: "review_gate" });
+
+    await screen.findByText(/starts working right away/);
+    expect(screen.queryByText(/No run starts/)).toBeNull();
   });
 
   it("sends the ref of a dependency with its code", async () => {

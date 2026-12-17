@@ -963,6 +963,7 @@ export const WorkflowHandoffPreviewSchema = z.lazy(() => z.object({
     started_at: z.string().nullable().default(null),
   }).loose()).default([]),
   brief: z.string().default(""),
+  run_suppressed: z.boolean().optional(),
 }).loose());
 
 export const ResourceLabelsResponseSchema = z.lazy(() => z.object({

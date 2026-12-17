@@ -2056,6 +2056,8 @@
       "reassign_run": "担当者が {{from}} から {{to}} に変わり、すぐに実行を始めます。",
       "reassign": "担当者が {{from}} から {{to}} に変わります。",
       "same_handler_run": "担当者は {{to}} のままで、このステップの実行を始めます。",
+      "same_handler_no_run": "担当者は {{to}} のままです。実行は始まりません。",
+      "reassign_no_run": "担当者が {{from}} から {{to}} に変わります。実行は始まりません。",
       "unassigned": "未割り当て",
       "running_title": "{{name}} はまだ実行中です（{{duration}} 経過）",
       "stop_label": "{{name}} の実行を停止",

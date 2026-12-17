@@ -2056,6 +2056,8 @@
       "reassign_run": "负责人将从 {{from}} 改为 {{to}}，它会立即开始运行。",
       "reassign": "负责人将从 {{from}} 改为 {{to}}。",
       "same_handler_run": "负责人仍是 {{to}}，它会开始处理这一步。",
+      "same_handler_no_run": "负责人仍是 {{to}}。不会开始运行。",
+      "reassign_no_run": "负责人将从 {{from}} 改为 {{to}}。不会开始运行。",
       "unassigned": "未分配",
       "running_title": "{{name}} 还在运行（已运行 {{duration}}）",
       "stop_label": "停止 {{name}} 的运行",

@@ -2145,6 +2145,8 @@
       "reassign_run": "O responsável muda de {{from}} para {{to}}, que começa a trabalhar imediatamente.",
       "reassign": "O responsável muda de {{from}} para {{to}}.",
       "same_handler_run": "{{to}} continua como responsável e inicia nesta etapa.",
+      "same_handler_no_run": "{{to}} continua como responsável. Nenhuma execução é iniciada.",
+      "reassign_no_run": "O responsável muda de {{from}} para {{to}}. Nenhuma execução é iniciada.",
       "unassigned": "Sem responsável",
       "running_title": "{{name}} ainda está em execução (há {{duration}})",
       "stop_label": "Parar execução de {{name}}",

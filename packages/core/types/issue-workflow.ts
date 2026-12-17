@@ -230,6 +230,9 @@ export interface WorkflowHandoffPreview {
   previous_runs: WorkflowHandoffRun[];
   /** The brief the handler's run receives; empty for a member handler. */
   brief: string;
+  /** The move assigns the handler without starting a run (a coded block that
+   *  routes to a decision or a cancel). */
+  run_suppressed?: boolean;
 }
 
 /** A workflow's handoff for one column; handler "none" clears it. */

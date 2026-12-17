@@ -2055,6 +2055,8 @@
       "reassign_run": "El asignado pasa de {{from}} a {{to}}, que empieza a trabajar de inmediato.",
       "reassign": "El asignado pasa de {{from}} a {{to}}.",
       "same_handler_run": "{{to}} sigue como asignado y empieza en este paso.",
+      "same_handler_no_run": "{{to}} sigue como asignado. No se inicia ninguna ejecución.",
+      "reassign_no_run": "El asignado pasa de {{from}} a {{to}}. No se inicia ninguna ejecución.",
       "unassigned": "Sin asignar",
       "running_title": "{{name}} sigue en ejecución (desde hace {{duration}})",
       "stop_label": "Detener la ejecución de {{name}}",

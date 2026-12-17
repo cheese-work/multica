@@ -52,6 +52,11 @@ func TestBlockedReasonPreview_NamesTheRoutedHandlerAndTheWriteApplies(t *testing
 		t.Fatalf("coded preview = %+v, want need_decision for %s", coded, decisionHandler)
 	}
 
+	// The write assigns the decision handler without a run, so the preview says so and sends no brief.
+	if !coded.RunSuppressed || coded.Brief != "" || nominal.RunSuppressed {
+		t.Fatalf("run_suppressed = nominal %v, coded %v (brief %q), want only the coded route suppressed with no brief", nominal.RunSuppressed, coded.RunSuppressed, coded.Brief)
+	}
+
 	// The nominal binding no longer fits the routed write: that was the 409.
 	stale := updateIssueForTest(t, issue, map[string]any{
 		"status": "blocked", "reason_code": "human", "suppress_run": true, "handoff_preview": previewBindingFor(nominal),
