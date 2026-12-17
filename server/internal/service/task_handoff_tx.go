@@ -36,6 +36,7 @@ func (s *TaskService) TxScoped(q *db.Queries) *TaskService {
 		Metrics:              s.Metrics,
 		Wakeup:               s.Wakeup,
 		PRSnapshotsEnabled:   s.PRSnapshotsEnabled,
+		PRSnapshotReconcile:  s.PRSnapshotReconcile,
 		WorkflowEdges:        s.WorkflowEdges,
 		PRMergeOwed:          s.PRMergeOwed,
 		PRMergeOwe:           s.PRMergeOwe,

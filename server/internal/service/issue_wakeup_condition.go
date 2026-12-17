@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -680,6 +681,9 @@ func (s *IssueWakeupService) pollCondition(ctx context.Context, tx pgx.Tx, q *db
 	if err != nil && !conditionDiagnostic(err) {
 		return fail(err)
 	}
+	if err = s.reconcilePRSnapshot(ctx, tx, w, err, now); err != nil && !conditionDiagnostic(err) {
+		return fail(err)
+	}
 	if err := saveConditionDiagnostic(ctx, q, w, err); err != nil {
 		return fail(err)
 	}
@@ -1173,4 +1177,66 @@ func stageNeedsPromotion(children []subIssue, stage int32) bool {
 		}
 	}
 	return false
+}
+
+// snapshotReconcileWindow bounds how long an unavailable PR snapshot is
+// actively reconciled (CHE-12368). The window starts when the diagnostic first
+// appears and rides the rule's existing poll; it adds no timer of its own.
+const snapshotReconcileWindow = 5 * time.Minute
+
+var snapshotGapSince = regexp.MustCompile(`unresolved since (\S+?)[;)]`)
+
+// reconcilePRSnapshot turns a "snapshot not available yet" diagnostic into a
+// bounded repair. For five minutes after the gap first shows, each poll asks
+// the snapshot pipeline for a priority refresh of the rule's open pull requests
+// and the diagnostic says so. After that it stops asking and the diagnostic
+// says the reconcile stopped, so the gap stays visible instead of silent; the
+// checks-watch sweep and webhooks still refresh the snapshot. The gap's start
+// is carried in the stored diagnostic, so no state is added, and an unchanged
+// message is not rewritten (saveConditionDiagnostic). Any other evaluation
+// result passes through.
+func (s *IssueWakeupService) reconcilePRSnapshot(ctx context.Context, tx pgx.Tx, w db.IssueWakeup, diagnostic error, now time.Time) error {
+	if diagnostic == nil || !errors.Is(diagnostic, errPRSnapshotPending) || s.Tasks == nil || s.Tasks.PRSnapshotReconcile == nil {
+		return diagnostic
+	}
+	since := now
+	if w.LastError.Valid {
+		if m := snapshotGapSince.FindStringSubmatch(w.LastError.String); m != nil {
+			if at, err := time.Parse(time.RFC3339, m[1]); err == nil && !at.After(now) {
+				since = at
+			}
+		}
+	}
+	stamp := since.UTC().Format(time.RFC3339)
+	if now.Sub(since) > snapshotReconcileWindow {
+		return fmt.Errorf("%w (unresolved since %s; automatic reconcile stopped after 5m, the next webhook or checks-watch sweep refreshes it)", errPRSnapshotPending, stamp)
+	}
+	rows, err := tx.Query(ctx, `SELECT pr.installation_id,pr.repo_owner,pr.repo_name,pr.pr_number
+		FROM github_pull_request pr JOIN issue_pull_request ipr ON ipr.pull_request_id=pr.id
+		WHERE ipr.issue_id=$1 AND pr.state IN ('open','draft')`, w.IssueID)
+	if err != nil {
+		return err
+	}
+	type address struct {
+		installation int64
+		owner, repo  string
+		number       int32
+	}
+	var open []address
+	for rows.Next() {
+		var a address
+		if err := rows.Scan(&a.installation, &a.owner, &a.repo, &a.number); err != nil {
+			rows.Close()
+			return err
+		}
+		open = append(open, a)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, a := range open {
+		s.Tasks.PRSnapshotReconcile(a.installation, a.owner, a.repo, a.number)
+	}
+	return fmt.Errorf("%w (refresh requested; unresolved since %s; automatic reconcile stops after 5m)", errPRSnapshotPending, stamp)
 }
