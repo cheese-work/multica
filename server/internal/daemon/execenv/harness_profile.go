@@ -158,7 +158,14 @@ func PrepareManagedClaudeHome(envRoot, sourceConfigDir, brief string, skills []S
 		return ManagedClaudeHome{}, fmt.Errorf("read claude credentials: %w", err)
 	}
 	authEnv := managedClaudeAuthEnv(sourceConfigDir)
-	settings := map[string]any{"autoMemoryEnabled": false}
+	// Empty attribution plus includeCoAuthoredBy=false stop Claude adding its
+	// Co-Authored-By footer to commits and PRs (CHE-12729). The legacy key
+	// covers older Claude Code versions that ignore "attribution".
+	settings := map[string]any{
+		"autoMemoryEnabled":   false,
+		"attribution":         map[string]string{"commit": "", "pr": ""},
+		"includeCoAuthoredBy": false,
+	}
 	envKeys := []string{"CLAUDE_CONFIG_DIR"}
 	if len(authEnv) > 0 {
 		settings["env"] = authEnv
