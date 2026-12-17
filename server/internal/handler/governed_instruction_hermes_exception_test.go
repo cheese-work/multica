@@ -22,6 +22,22 @@ import (
 // exception hard-codes, rather than unit-testing the predicate in isolation,
 // so a regression in the wiring (not just the predicate) would be caught.
 
+// The exception's ids come from the environment (no id lives in production
+// source); the fixtures below seed rows with these ids and point the env at them.
+const (
+	hermesExceptionAgentID     = "b2b52f93-32e6-4caf-80ad-1b48cf60b821"
+	hermesExceptionWorkspaceID = "f2b734e0-b6de-4414-8a27-a2f69b0ef843"
+	hermesExceptionSquadID     = "a1073a68-4965-44ff-a8fb-244341935110"
+)
+
+// setHermesExceptionEnv configures the exception for the test's duration.
+func setHermesExceptionEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv(hermesExceptionAgentIDEnv, hermesExceptionAgentID)
+	t.Setenv(hermesExceptionWorkspaceIDEnv, hermesExceptionWorkspaceID)
+	t.Setenv(hermesExceptionSquadIDEnv, hermesExceptionSquadID)
+}
+
 func testDigest(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return fmt.Sprintf("%x", sum)
@@ -36,6 +52,7 @@ func testDigest(s string) string {
 // asAgentActor.
 func hermesExceptionFixture(t *testing.T, emailSuffix string) (ownerUserID, agentID, taskID string) {
 	t.Helper()
+	setHermesExceptionEnv(t)
 
 	ownerUserID = createPlainMember(t, "che764-hermes-owner-"+emailSuffix+"@multica.test")
 
@@ -134,6 +151,62 @@ func squadReqWithParamsWorkspace(userID, method, path string, body any, workspac
 		rctx.URLParams.Add(k, v)
 	}
 	return req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+}
+
+// ── Configuration: ids come from the environment, unset fails closed ──────
+
+func TestHermesException_PredicatesFollowEnv(t *testing.T) {
+	const field = true
+	// Unset: nothing matches, not even an empty actor / workspace / squad id.
+	for _, env := range []string{hermesExceptionAgentIDEnv, hermesExceptionWorkspaceIDEnv, hermesExceptionSquadIDEnv} {
+		t.Setenv(env, "")
+	}
+	if hermesExceptionIdentityMatches("agent", "") || hermesExceptionIdentityMatches("agent", hermesExceptionAgentID) {
+		t.Fatal("identity must not match while the agent env is unset")
+	}
+	if hermesExceptionMatchesWorkspaceContext("", field) || hermesExceptionMatchesWorkspaceContext(hermesExceptionWorkspaceID, field) {
+		t.Fatal("workspace must not match while the workspace env is unset")
+	}
+	if hermesExceptionMatchesSquadInstructions("", field) || hermesExceptionMatchesSquadInstructions(hermesExceptionSquadID, field) {
+		t.Fatal("squad must not match while the squad env is unset")
+	}
+
+	// Set: only the configured ids match, a member never does, the field must be written.
+	setHermesExceptionEnv(t)
+	t.Setenv(hermesExceptionAgentIDEnv, "  "+hermesExceptionAgentID+" ")
+	if !hermesExceptionIdentityMatches("agent", hermesExceptionAgentID) {
+		t.Fatal("configured agent must match (whitespace in env is trimmed)")
+	}
+	if hermesExceptionIdentityMatches("member", hermesExceptionAgentID) || hermesExceptionIdentityMatches("agent", "other") {
+		t.Fatal("member actor and other agents must not match")
+	}
+	if !hermesExceptionMatchesWorkspaceContext(hermesExceptionWorkspaceID, field) || hermesExceptionMatchesWorkspaceContext(hermesExceptionWorkspaceID, false) || hermesExceptionMatchesWorkspaceContext("other", field) {
+		t.Fatal("workspace predicate must match only the configured workspace with the field written")
+	}
+	if !hermesExceptionMatchesSquadInstructions(hermesExceptionSquadID, field) || hermesExceptionMatchesSquadInstructions(hermesExceptionSquadID, false) || hermesExceptionMatchesSquadInstructions("other", field) {
+		t.Fatal("squad predicate must match only the configured squad with the field written")
+	}
+}
+
+// A partly configured deployment fails closed: with any one id missing, none of
+// the three predicates matches, so neither the workspace nor the squad path opens.
+func TestHermesException_AnyMissingIDDisablesBothPaths(t *testing.T) {
+	const field = true
+	for _, missing := range []string{hermesExceptionAgentIDEnv, hermesExceptionWorkspaceIDEnv, hermesExceptionSquadIDEnv} {
+		t.Run(missing, func(t *testing.T) {
+			setHermesExceptionEnv(t)
+			t.Setenv(missing, " ")
+			if hermesExceptionIdentityMatches("agent", hermesExceptionAgentID) {
+				t.Fatal("agent identity must not match with an id missing")
+			}
+			if hermesExceptionMatchesWorkspaceContext(hermesExceptionWorkspaceID, field) {
+				t.Fatal("workspace path must stay closed with an id missing")
+			}
+			if hermesExceptionMatchesSquadInstructions(hermesExceptionSquadID, field) {
+				t.Fatal("squad path must stay closed with an id missing")
+			}
+		})
+	}
 }
 
 // ── Workspace context: positive ──────────────────────────────────────────

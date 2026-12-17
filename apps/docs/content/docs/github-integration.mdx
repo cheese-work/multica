@@ -236,15 +236,15 @@ The stacks API is in preview on GitHub, so a shape change shows up as `schema` a
 An agent cannot create a GitHub repository by itself. It prepares an action file, and the workspace owner approves it with a passkey. The server then creates the repository with an organization-admin credential that the agent never sees.
 
 ```bash
-multica github repo-create --org tevo-studio --name we006 \
-  --template tevo-studio/code-android-template --private \
+multica github repo-create --org example-org --name we006 \
+  --template example-org/code-android-template --private \
   --description "WE-006 app" --out repo-create.json
 multica decision request <issue> --action-file repo-create.json
 ```
 
 | Flag | Meaning |
 |---|---|
-| `--org` | The organization. Only `tevo-studio` and `cheese-work` are accepted. |
+| `--org` | The organization. `example-org` and `acme-org` are placeholders: use an org your deployment approves. |
 | `--name` | The repository name. |
 | `--template` | Optional `owner/repo` template. Its owner must also be an approved organization. GitHub's generate API takes no ref, so the template's default branch is used. |
 | `--private`, `--visibility` | `private` (default), `internal` or `public`. A public repository is a publication: ask with `--class publish`. |
@@ -258,7 +258,7 @@ On approval the server creates the repository, reads it back, and adds it to the
 Set the credential on the API server only. It is a JSON object that maps each organization to a token with permission to create repositories there:
 
 ```dotenv
-MULTICA_GITHUB_REPO_ADMIN_TOKENS={"tevo-studio":"<token>","cheese-work":"<token>"}
+MULTICA_GITHUB_REPO_ADMIN_TOKENS={"example-org":"<token>","acme-org":"<token>"}
 ```
 
 The daemon removes this variable from every agent environment, and no card, result or log carries it. Without it, an approved card ends as failed with `credential_not_configured`. The GitHub App itself needs no Administration permission for this.
@@ -345,9 +345,9 @@ The rule is satisfied by webhook events that Multica received after the App subs
 ### Recipe: wait for a deploy after a merge
 
 1. Wait for the qualification run of the merge commit `M`:
-   `--until-gh-run cheese-work/multica:cd-qualification.yml@M --until-gh-run-state completed --expires-in 3h --on-timeout wake`
-2. The woken run finds the deploy run ID: `gh run list -R cheese-work/multica --workflow cd-deploy.yml --json databaseId,displayTitle`. Pick the run whose title contains `M`.
-3. Wait for the approval gate: `--until-gh-run cheese-work/multica:RUN_ID --until-gh-run-state waiting --expires-in 6h --on-timeout wake`
+   `--until-gh-run acme-org/multica:cd-qualification.yml@M --until-gh-run-state completed --expires-in 3h --on-timeout wake`
+2. The woken run finds the deploy run ID: `gh run list -R acme-org/multica --workflow cd-deploy.yml --json databaseId,displayTitle`. Pick the run whose title contains `M`.
+3. Wait for the approval gate: `--until-gh-run acme-org/multica:RUN_ID --until-gh-run-state waiting --expires-in 6h --on-timeout wake`
 4. After the approval, wait for the finish with the same rule and `--until-gh-run-state completed`.
 
 ## Release issues from the C00 deploy

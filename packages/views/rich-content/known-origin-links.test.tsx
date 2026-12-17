@@ -1,7 +1,7 @@
 /**
  * Multica links on any known host render in-app on the current origin (CHE-4832).
  *
- * Cheese opens Multica at multica.congvc.dev, but agents paste Tailscale-host
+ * People open Multica at the public host, but agents paste private-network-host
  * links (decision `card_link`, DM replies). A link whose origin is a known
  * Multica origin AND whose path is a Multica route becomes a chip or is
  * rewritten to the current origin; everything else is left alone.
@@ -60,8 +60,8 @@ vi.mock("../editor/link-hover-card", () => ({
 
 import { RichContent } from "./rich-content";
 
-const CURRENT = "https://multica.congvc.dev";
-const TAILSCALE = "https://congvc-c00.taila6fa8a.ts.net:19443";
+const CURRENT = "https://app.example.org";
+const TAILSCALE = "https://private.example.net:19443";
 const SESSION = "01a1bb4b-8f5d-72ed-81a4-f1af9eff03e9";
 const MESSAGE = "01a1bf7d-d97b-7482-816d-e8462193b43c";
 const ISSUE_ID = "1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed";
@@ -88,6 +88,8 @@ function renderContent(content: string, origin = CURRENT) {
 }
 
 beforeEach(() => {
+  // The private-network host is deployment config, not source: NEXT_PUBLIC_APP_URL.
+  vi.stubEnv("NEXT_PUBLIC_APP_URL", TAILSCALE);
   getChatSession.mockReset();
   getCommentPreview.mockReset();
   getChatSession.mockResolvedValue({ id: SESSION, title: "Fix the links" });
@@ -96,7 +98,7 @@ beforeEach(() => {
 describe("known-origin Multica links", () => {
   it.each([
     ["tailscale host", TAILSCALE],
-    ["multica.congvc.dev", CURRENT],
+    ["current origin", CURRENT],
   ])("renders a %s DM link as a DM chip", async (_n, host) => {
     const { container } = renderContent(`See ${host}/acme/chat?session=${SESSION}`);
 
@@ -167,7 +169,7 @@ describe("known-origin Multica links", () => {
   });
 
   it("leaves a lookalike host unchanged", () => {
-    const url = `https://multica.congvc.dev.evil.com/acme/chat?session=${SESSION}`;
+    const url = `https://app.example.org.evil.com/acme/chat?session=${SESSION}`;
     const { container } = renderContent(url);
     expect(container.querySelector(`a[href="${url}"]`)).not.toBeNull();
     expect(getChatSession).not.toHaveBeenCalled();

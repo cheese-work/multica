@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -24,7 +25,7 @@ import (
 // Provenance — read this before touching anything below:
 //
 //   - Issue: CHE-764.
-//   - Human approval: Cheese (member f0c4c4cf-b6cd-4939-bfba-a5e14290c1ff)
+//   - Human approval: the workspace owner (see CHE-763 for the member id)
 //     answered "yes" on 2026-09-24 to the precisely-scoped question asked in
 //     CHE-763 comment 01a0d26c-1945-758e-b568-ddf630be0628. The question that
 //     was approved is exactly the predicate hermesExceptionIdentityMatches +
@@ -37,8 +38,9 @@ import (
 //
 // Why this is safe despite being an exception to a security control:
 //
-//  1. Identity is scoped to exactly one agent. hermesExceptionAgentID names
-//     the ONE agent (c00-hermes-devops) this exception ever applies to, and
+//  1. Identity is scoped to exactly one agent. The agent id read by
+//     configuredHermesExceptionAgentID names the ONE agent this exception
+//     ever applies to, and
 //     that identity is established the same way every other CHE-455 check
 //     establishes actor identity: via h.resolveActor's return value, which is
 //     itself derived only from server-stamped headers (X-Actor-Source,
@@ -50,9 +52,10 @@ import (
 //  2. Target is scoped to exactly two fields on two specific rows —
 //     workspace.context on one workspace ID, squad.instructions on one squad
 //     ID. hermesExceptionMatchesWorkspaceContext and
-//     hermesExceptionMatchesSquadInstructions hard-code both the row ID and
-//     the field; there is no parameterization that could widen this to
-//     another workspace, squad, or field.
+//     hermesExceptionMatchesSquadInstructions compare against exactly one
+//     configured row ID each and fix the field; there is no request-level
+//     parameterization that could widen this to another workspace, squad,
+//     or field.
 //  3. The write is a compare-and-swap on exact bytes, not a free-text
 //     accept. The caller must present a sha256 digest of the value it
 //     believes is currently live (expected-before digest); the server
@@ -88,21 +91,59 @@ import (
 // field/workspace/squad/agent, and does not itself apply any real content —
 // CHE-764 is infrastructure only.
 
-// hermesExceptionAgentID is the one agent identity this exception ever
-// applies to: c00-hermes-devops. Named as a package-level constant (not
-// inlined) so (a) a future audit can grep one symbol to find every place
-// this identity is special-cased, and (b) tests can seed a fixture agent row
-// with this exact literal ID and exercise the real code path end-to-end
-// instead of only unit-testing the predicate in isolation.
-const hermesExceptionAgentID = "b2b52f93-32e6-4caf-80ad-1b48cf60b821"
+// The three identities the exception applies to come from the deployment's
+// environment, not from source: this repository is public, and a workspace,
+// squad or agent id is deployment data (scripts/identity-literals refuses it
+// in runtime code). Each variable holds exactly one id. An unset or blank
+// variable disables the whole exception (fail closed): nothing then matches.
+const (
+	// hermesExceptionAgentIDEnv names the one agent this exception ever applies to.
+	hermesExceptionAgentIDEnv = "MULTICA_HERMES_EXCEPTION_AGENT_ID"
+	// hermesExceptionWorkspaceIDEnv names the one workspace this exception
+	// applies to, and only for its `context` field.
+	hermesExceptionWorkspaceIDEnv = "MULTICA_HERMES_EXCEPTION_WORKSPACE_ID"
+	// hermesExceptionSquadIDEnv names the one squad (the "dev team" squad)
+	// this exception applies to, and only for its `instructions` field.
+	hermesExceptionSquadIDEnv = "MULTICA_HERMES_EXCEPTION_SQUAD_ID"
+)
 
-// hermesExceptionWorkspaceID is the one workspace this exception applies to,
-// and only for its `context` field.
-const hermesExceptionWorkspaceID = "f2b734e0-b6de-4414-8a27-a2f69b0ef843"
+// hermesExceptionConfigured reads one exception id from the environment at
+// call time (so a deployment change needs no rebuild, and tests can set it).
+// "" means not configured; every predicate below treats "" as no match.
+func hermesExceptionConfigured(env string) string {
+	return strings.TrimSpace(os.Getenv(env))
+}
 
-// hermesExceptionSquadID is the one squad (the "dev team" squad) this
-// exception applies to, and only for its `instructions` field.
-const hermesExceptionSquadID = "a1073a68-4965-44ff-a8fb-244341935110"
+// hermesExceptionFullyConfigured reports whether all three ids are set. The
+// exception is all-or-nothing: with any id missing, neither the workspace path
+// nor the squad path applies, so a partly configured deployment fails closed.
+func hermesExceptionFullyConfigured() bool {
+	return hermesExceptionConfigured(hermesExceptionAgentIDEnv) != "" &&
+		hermesExceptionConfigured(hermesExceptionWorkspaceIDEnv) != "" &&
+		hermesExceptionConfigured(hermesExceptionSquadIDEnv) != ""
+}
+
+// configuredHermesExceptionAgentID is the one agent identity this exception
+// ever applies to. Read through one function (not inlined) so (a) a future
+// audit can grep one symbol to find every place this identity is
+// special-cased, and (b) tests can seed a fixture agent row with the exact
+// configured ID and exercise the real code path end-to-end instead of only
+// unit-testing the predicate in isolation.
+func configuredHermesExceptionAgentID() string {
+	return hermesExceptionConfigured(hermesExceptionAgentIDEnv)
+}
+
+// configuredHermesExceptionWorkspaceID is the one workspace this exception
+// applies to, and only for its `context` field.
+func configuredHermesExceptionWorkspaceID() string {
+	return hermesExceptionConfigured(hermesExceptionWorkspaceIDEnv)
+}
+
+// configuredHermesExceptionSquadID is the one squad this exception applies
+// to, and only for its `instructions` field.
+func configuredHermesExceptionSquadID() string {
+	return hermesExceptionConfigured(hermesExceptionSquadIDEnv)
+}
 
 // digestHexLen is the length of a lowercase-hex-encoded sha256 digest
 // (32 bytes -> 64 hex characters). Used to fail closed on a malformed
@@ -136,7 +177,7 @@ func isWellFormedDigestHex(s string) bool {
 }
 
 // hermesExceptionIdentityMatches reports whether the actor resolveActor
-// identified for this request is exactly hermesExceptionAgentID.
+// identified for this request is exactly the configured exception agent.
 //
 // actorType and actorID MUST come from the same h.resolveActor(...) call the
 // caller already uses for the CHE-455 rejectGovernedFieldForAgentActor check
@@ -148,25 +189,28 @@ func isWellFormedDigestHex(s string) bool {
 // actorID, which keeps this exception from ever being reachable by a human
 // credential or an mcn_ cloud-node PAT.
 func hermesExceptionIdentityMatches(actorType, actorID string) bool {
-	return actorType == "agent" && actorID == hermesExceptionAgentID
+	want := configuredHermesExceptionAgentID()
+	return hermesExceptionFullyConfigured() && want != "" && actorType == "agent" && actorID == want
 }
 
 // hermesExceptionMatchesWorkspaceContext reports whether this request is
-// exactly "write workspace.context on hermesExceptionWorkspaceID" — the only
+// exactly "write workspace.context on the configured workspace" — the only
 // workspace-side write this exception ever covers. workspaceID must be the
 // path-derived workspace ID the handler already resolved (never a body
 // field), and fieldWillBeWritten must be computed the same way CHE-455
 // computes it (the decoded struct field, e.g. req.Context != nil) so this
 // can never disagree with what the write path actually branches on.
 func hermesExceptionMatchesWorkspaceContext(workspaceID string, fieldWillBeWritten bool) bool {
-	return fieldWillBeWritten && workspaceID == hermesExceptionWorkspaceID
+	want := configuredHermesExceptionWorkspaceID()
+	return hermesExceptionFullyConfigured() && want != "" && fieldWillBeWritten && workspaceID == want
 }
 
 // hermesExceptionMatchesSquadInstructions is the squad-side analogue of
-// hermesExceptionMatchesWorkspaceContext: "write squad.instructions on
-// hermesExceptionSquadID", and nothing else.
+// hermesExceptionMatchesWorkspaceContext: "write squad.instructions on the
+// configured squad", and nothing else.
 func hermesExceptionMatchesSquadInstructions(squadID string, fieldWillBeWritten bool) bool {
-	return fieldWillBeWritten && squadID == hermesExceptionSquadID
+	want := configuredHermesExceptionSquadID()
+	return hermesExceptionFullyConfigured() && want != "" && fieldWillBeWritten && squadID == want
 }
 
 // hermesExceptionOnlyAllowedKeys reports whether rawFields contains nothing
@@ -411,7 +455,7 @@ func hermesExceptionWriteRejection(w http.ResponseWriter, r *http.Request, reaso
 // visible in logs as a successful one.
 //
 // actorID is resolveActor's return value for this request, not the
-// hermesExceptionAgentID constant — the two are equal by construction at
+// configured agent id — the two are equal by construction at
 // this call site (callers only reach here after hermesExceptionIdentityMatches
 // confirmed it), but logging what was actually observed rather than the
 // constant it was checked against keeps this line honest as a record of what

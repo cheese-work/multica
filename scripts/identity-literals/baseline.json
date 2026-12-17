@@ -11,9 +11,6 @@
   "packages/views/agents/components/agents-intro.tsx": {
     "host-token": 1
   },
-  "packages/views/editor/utils/link-handler.ts": {
-    "host-token": 1
-  },
   "packages/views/locales/en/agents.json": {
     "person-name": 1
   },
@@ -81,9 +78,6 @@
   },
   "server/internal/handler/github_workflow.go": {
     "host-token": 1
-  },
-  "server/internal/handler/governed_instruction_hermes_exception.go": {
-    "workspace-uuid": 1
   },
   "server/internal/handler/issue_auto_close.go": {
     "person-name": 1

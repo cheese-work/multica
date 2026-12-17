@@ -443,8 +443,8 @@ func (h *Handler) UpdateSquad(w http.ResponseWriter, r *http.Request) {
 
 		// ExpectedBeforeDigest drives two guarded paths: CHE-764's Hermes
 		// exception (hermesExceptionMatchesSquadInstructions: this exact
-		// squad, an `instructions` write, from exactly agent
-		// hermesExceptionAgentID) and CHE-1300's owner-only CAS
+		// squad, an `instructions` write, from exactly the configured agent)
+		// and CHE-1300's owner-only CAS
 		// (governed_instruction_owner_cas.go). Every other caller is refused
 		// when the key is present.
 		ExpectedBeforeDigest string `json:"expected_before_digest"`

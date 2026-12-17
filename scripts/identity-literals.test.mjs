@@ -373,3 +373,23 @@ test("--only scans just the named files, and keeps the exclude rules", () => {
   assert.equal(run(root, {}, ["--only", "server/internal/c/c_test.go", "--only", "docs/x.go"]).status, 0);
   assert.equal(run(root).status, 1, "no --only still scans the whole tree");
 });
+
+// CHE-12713: the shipped denylist refuses the workspace, squad and member ids and the deployment hosts
+// that used to sit in runtime code. Read from the real file, so a pattern dropped from it fails here.
+test("the shipped denylist refuses the CHE-12713 workspace ids and hosts in runtime code", () => {
+  const shipped = JSON.parse(readFileSync(fileURLToPath(new URL("./identity-literals/denylist.json", import.meta.url)), "utf8"));
+  const leaks = {
+    "workspace-uuid": ["f2b734e0-b6de-4414-8a27-a2f69b0ef843", "f0c4c4cf-b6cd-4939-bfba-a5e14290c1ff", "a1073a68-4965-44ff-a8fb-244341935110"],
+    "workspace-host": ["https://multica.example-corp.dev", "https://app-host.tailnet-name.ts.net:19443"],
+  };
+  for (const [id, values] of Object.entries(leaks)) {
+    for (const value of values) {
+      const root = repo({ "packages/views/a.ts": `export const leak = "${value}";\n` });
+      const result = run(root, {}, [], shipped);
+      assert.equal(result.status, 1, `${value}: ${result.out}`);
+      assert.match(result.stderr, new RegExp(`packages/views/a\\.ts:1  ${id}`));
+    }
+  }
+  const clean = repo({ "packages/views/a.ts": 'export const origin = window.location.origin;\n' });
+  assert.equal(run(clean, {}, [], shipped).status, 0);
+});

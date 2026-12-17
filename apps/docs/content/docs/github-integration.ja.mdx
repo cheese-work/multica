@@ -232,15 +232,15 @@ multica github stack-autolink set [--repo owner/repo] --mode off|report|link
 エージェントは単独で GitHub リポジトリを作成できません。エージェントがアクションファイルを用意し、ワークスペースのオーナーがパスキーで承認します。承認後、サーバーがエージェントには見えない組織管理者の認証情報でリポジトリを作成します。
 
 ```bash
-multica github repo-create --org tevo-studio --name we006 \
-  --template tevo-studio/code-android-template --private \
+multica github repo-create --org example-org --name we006 \
+  --template example-org/code-android-template --private \
   --description "WE-006 app" --out repo-create.json
 multica decision request <issue> --action-file repo-create.json
 ```
 
 | フラグ | 意味 |
 |---|---|
-| `--org` | 組織。受け付けるのは `tevo-studio` と `cheese-work` のみです。 |
+| `--org` | 組織。`example-org` と `acme-org` は例の名前です。デプロイで承認された組織に置き換えてください。 |
 | `--name` | リポジトリ名。 |
 | `--template` | 任意の `owner/repo` テンプレート。所有者も承認済みの組織である必要があります。GitHub の generate API は ref を受け付けないため、テンプレートのデフォルトブランチが使われます。 |
 | `--private`、`--visibility` | `private`(デフォルト)、`internal`、`public`。公開リポジトリは公開行為にあたるため、`--class publish` で依頼してください。 |
@@ -254,7 +254,7 @@ multica decision request <issue> --action-file repo-create.json
 認証情報は API サーバーにだけ設定します。各組織を、そこでリポジトリを作成できるトークンに対応づける JSON オブジェクトです。
 
 ```dotenv
-MULTICA_GITHUB_REPO_ADMIN_TOKENS={"tevo-studio":"<token>","cheese-work":"<token>"}
+MULTICA_GITHUB_REPO_ADMIN_TOKENS={"example-org":"<token>","acme-org":"<token>"}
 ```
 
 デーモンはこの変数をすべてのエージェント環境から取り除き、カード、結果、ログのいずれにも含まれません。未設定の場合、承認されたカードは `credential_not_configured` で失敗します。GitHub App 自体にこのための Administration 権限は不要です。
@@ -305,9 +305,9 @@ App は、このワークスペースのリポジトリ所有者にインスト�
 ### レシピ: マージ後にデプロイを待つ
 
 1. マージコミット `M` の認定実行を待ちます。
-   `--until-gh-run cheese-work/multica:cd-qualification.yml@M --until-gh-run-state completed --expires-in 3h --on-timeout wake`
-2. 起こされた実行がデプロイ実行の ID を探します: `gh run list -R cheese-work/multica --workflow cd-deploy.yml --json databaseId,displayTitle`。タイトルに `M` を含む実行を選びます。
-3. 承認ゲートを待ちます: `--until-gh-run cheese-work/multica:RUN_ID --until-gh-run-state waiting --expires-in 6h --on-timeout wake`
+   `--until-gh-run acme-org/multica:cd-qualification.yml@M --until-gh-run-state completed --expires-in 3h --on-timeout wake`
+2. 起こされた実行がデプロイ実行の ID を探します: `gh run list -R acme-org/multica --workflow cd-deploy.yml --json databaseId,displayTitle`。タイトルに `M` を含む実行を選びます。
+3. 承認ゲートを待ちます: `--until-gh-run acme-org/multica:RUN_ID --until-gh-run-state waiting --expires-in 6h --on-timeout wake`
 4. 承認後、同じルールと `--until-gh-run-state completed` で完了を待ちます。
 
 ## セルフホスト設定
