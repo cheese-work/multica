@@ -214,7 +214,8 @@ func TestClaimPreset_WorkflowStepPreset(t *testing.T) {
 		testPool.Exec(ctx, `UPDATE issue SET workflow_id = NULL WHERE id = $1`, issueID)
 		testPool.Exec(ctx, `DELETE FROM issue_workflow WHERE id = $1`, workflowID)
 	})
-	dbfx.Exec(t, `UPDATE issue SET workflow_id = $2 WHERE id = $1`, issueID, workflowID)
+	// CHE-11915: the step preset keys on the issue assignee, as workflow entry sets it.
+	dbfx.Exec(t, `UPDATE issue SET workflow_id = $2, status = 'in_progress', assignee_type = 'agent', assignee_id = $3 WHERE id = $1`, issueID, workflowID, agentID)
 	taskID := seedQueuedIssueTask(t, ctx, agentID, runtimeID, issueID)
 	dbfx.Exec(t, `UPDATE agent_task_queue SET workflow_step = 'in_progress' WHERE id = $1`, taskID)
 
