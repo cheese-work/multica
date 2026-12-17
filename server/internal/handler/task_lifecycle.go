@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -543,38 +544,7 @@ func (h *Handler) ReassignTaskByUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if res.AssigneeUpdated && res.UpdatedIssue != nil && res.PrevIssue != nil {
-		prev := *res.PrevIssue
-		updated := *res.UpdatedIssue
-		issueResp := issueToResponse(updated, h.getIssuePrefix(r.Context(), updated.WorkspaceID))
-		h.fillStatusCategory(r.Context(), updated.WorkspaceID, projectaccess.Hidden{}, &issueResp)
-		h.publish(protocol.EventIssueUpdated, workspaceIDStr, actorType, actorID, map[string]any{
-			"issue":                      issueResp,
-			"assignee_changed":           true,
-			"status_changed":             false,
-			"priority_changed":           false,
-			"project_changed":            false,
-			"start_date_changed":         false,
-			"due_date_changed":           false,
-			"description_changed":        false,
-			"title_changed":              false,
-			"parent_changed":             false,
-			"stage_changed":              false,
-			"prev_parent_issue_id":       uuidToPtr(prev.ParentIssueID),
-			"prev_title":                 prev.Title,
-			"prev_assignee_type":         textToPtr(prev.AssigneeType),
-			"prev_assignee_id":           uuidToPtr(prev.AssigneeID),
-			"prev_status":                prev.Status,
-			"prev_priority":              prev.Priority,
-			"prev_start_date":            dateToPtr(prev.StartDate),
-			"prev_due_date":              dateToPtr(prev.DueDate),
-			"prev_description":           textToPtr(prev.Description),
-			"creator_type":               prev.CreatorType,
-			"creator_id":                 uuidToString(prev.CreatorID),
-			"duplicate_of_issue_id":      liveDuplicateMark(updated.Status, updated.DuplicateOfIssueID),
-			"prev_duplicate_of_issue_id": liveDuplicateMark(prev.Status, prev.DuplicateOfIssueID),
-		})
-	} else {
+	if !h.publishAssigneeReassigned(r.Context(), workspaceIDStr, actorType, actorID, res) {
 		h.recordIssueActivity(r.Context(), issue.WorkspaceID, issue.ID, actorType, actorID, "task_reassigned", map[string]string{
 			"task_id":       uuidToString(res.Task.ID),
 			"from_agent_id": uuidToString(res.CancelledTask.AgentID),
@@ -593,4 +563,44 @@ func (h *Handler) ReassignTaskByUser(w http.ResponseWriter, r *http.Request) {
 		Coalesced:       res.Coalesced,
 		AssigneeUpdated: res.AssigneeUpdated,
 	})
+}
+
+// publishAssigneeReassigned broadcasts the issue update of a queued-task
+// reassignment that moved the issue to the target agent. It reports false when
+// the reassignment left the assignee alone.
+func (h *Handler) publishAssigneeReassigned(ctx context.Context, workspaceID, actorType, actorID string, res *service.ReassignQueuedTaskResult) bool {
+	if !res.AssigneeUpdated || res.UpdatedIssue == nil || res.PrevIssue == nil {
+		return false
+	}
+	prev := *res.PrevIssue
+	updated := *res.UpdatedIssue
+	issueResp := issueToResponse(updated, h.getIssuePrefix(ctx, updated.WorkspaceID))
+	h.fillStatusCategory(ctx, updated.WorkspaceID, projectaccess.Hidden{}, &issueResp)
+	h.publish(protocol.EventIssueUpdated, workspaceID, actorType, actorID, map[string]any{
+		"issue":                      issueResp,
+		"assignee_changed":           true,
+		"status_changed":             false,
+		"priority_changed":           false,
+		"project_changed":            false,
+		"start_date_changed":         false,
+		"due_date_changed":           false,
+		"description_changed":        false,
+		"title_changed":              false,
+		"parent_changed":             false,
+		"stage_changed":              false,
+		"prev_parent_issue_id":       uuidToPtr(prev.ParentIssueID),
+		"prev_title":                 prev.Title,
+		"prev_assignee_type":         textToPtr(prev.AssigneeType),
+		"prev_assignee_id":           uuidToPtr(prev.AssigneeID),
+		"prev_status":                prev.Status,
+		"prev_priority":              prev.Priority,
+		"prev_start_date":            dateToPtr(prev.StartDate),
+		"prev_due_date":              dateToPtr(prev.DueDate),
+		"prev_description":           textToPtr(prev.Description),
+		"creator_type":               prev.CreatorType,
+		"creator_id":                 uuidToString(prev.CreatorID),
+		"duplicate_of_issue_id":      liveDuplicateMark(updated.Status, updated.DuplicateOfIssueID),
+		"prev_duplicate_of_issue_id": liveDuplicateMark(prev.Status, prev.DuplicateOfIssueID),
+	})
+	return true
 }

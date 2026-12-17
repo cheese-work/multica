@@ -84,6 +84,39 @@ func (s *TaskService) ReassignQueuedIssueTask(
 	cancelledBy TaskCancellationActor,
 	canInvoke func(agent db.Agent) bool,
 ) (*ReassignQueuedTaskResult, error) {
+	return s.reassignQueuedIssueTask(ctx, issue, sourceTaskID, targetAgentID, actorUserID, cancelledBy, canInvoke, "", nil)
+}
+
+// MoveReceipt writes a record of one committed move in the move's own transaction, so the move and its record
+// commit or roll back together. An error rolls the move back.
+type MoveReceipt func(ctx context.Context, q *db.Queries) error
+
+// ReassignQueuedIssueTaskAtStep is ReassignQueuedIssueTask for a move planned at an issue step: under the
+// issue lock the issue must still be at expectStatus, or ErrRerouteNotApplicable is returned and nothing moves.
+// receipt, when set, runs in the move's transaction after the move's writes.
+func (s *TaskService) ReassignQueuedIssueTaskAtStep(
+	ctx context.Context,
+	issue db.Issue,
+	sourceTaskID pgtype.UUID,
+	targetAgentID pgtype.UUID,
+	cancelledBy TaskCancellationActor,
+	expectStatus string,
+	receipt MoveReceipt,
+) (*ReassignQueuedTaskResult, error) {
+	return s.reassignQueuedIssueTask(ctx, issue, sourceTaskID, targetAgentID, pgtype.UUID{}, cancelledBy, nil, expectStatus, receipt)
+}
+
+func (s *TaskService) reassignQueuedIssueTask(
+	ctx context.Context,
+	issue db.Issue,
+	sourceTaskID pgtype.UUID,
+	targetAgentID pgtype.UUID,
+	actorUserID pgtype.UUID,
+	cancelledBy TaskCancellationActor,
+	canInvoke func(agent db.Agent) bool,
+	expectStatus string,
+	receipt MoveReceipt,
+) (*ReassignQueuedTaskResult, error) {
 	source, err := s.Queries.GetAgentTask(ctx, sourceTaskID)
 	if err != nil {
 		return nil, fmt.Errorf("load source task: %w", err)
@@ -195,6 +228,15 @@ func (s *TaskService) ReassignQueuedIssueTask(
 		}
 		if lockedSource.AgentID == targetAgentID {
 			return ErrReassignSameAgent
+		}
+		if expectStatus != "" {
+			liveIssue, err := qtx.LockIssueForAssigneeReassign(ctx, db.LockIssueForAssigneeReassignParams{ID: issue.ID, WorkspaceID: issue.WorkspaceID})
+			if err != nil {
+				return fmt.Errorf("lock issue for step check: %w", err)
+			}
+			if liveIssue.Status != expectStatus {
+				return ErrRerouteNotApplicable
+			}
 		}
 
 		// Re-union any comments that may have coalesced into the source task
@@ -343,6 +385,11 @@ func (s *TaskService) ReassignQueuedIssueTask(
 
 		result.CancelledTask = cancelled
 		result.Task = targetTask
+		if receipt != nil {
+			if err := receipt(ctx, qtx); err != nil {
+				return fmt.Errorf("record the move: %w", err)
+			}
+		}
 		return nil
 	})
 	if err != nil {

@@ -482,6 +482,8 @@ type recoveryHold struct {
 	owned pgx.Tx
 	// leave frees the admission slot a connection-holding writer took.
 	leave func()
+	// refusal is why the shared store refused to admit the dispatch, "" when it did not refuse.
+	refusal RecoveryClaimOutcome
 }
 
 // claimRecovery asks the shared store to admit one recovery dispatch for the
@@ -541,6 +543,7 @@ func (s *TaskService) claimRecovery(ctx context.Context, q *db.Queries, hold *re
 	}
 	if outcome != RecoveryAdmitted {
 		slog.Info("recovery claim refused", "failed_task_id", util.UUIDToString(failedTaskID), "mode", string(mode), "outcome", string(outcome))
+		hold.refusal = outcome
 		return false, nil
 	}
 	hold.claim, hold.held = claim, true

@@ -14,6 +14,10 @@ const (
 	ClassRateLimit   = "rate_limit_429"
 	ClassAuth        = "auth"
 	ClassStream      = "stream_disconnect"
+	// ClassReconnect is the Codex no-progress watchdog: the CLI kept reconnecting to the model server
+	// for two minutes. The text carries no cause (CHE-13091: a collapsed gateway pool behind it), so the
+	// class is kept apart from rate_limit_429 and quota, whose texts name theirs.
+	ClassReconnect = "reconnect_timeout"
 
 	// Window, MinRuns and MinIssues are the CHE-9892 incident definition:
 	// 3+ same-class failures within 30 minutes on 2+ issues.
@@ -42,9 +46,10 @@ var classes = []struct {
 }{
 	{ClassConcurrency, []string{"concurrency limit"}},
 	{ClassQuota, []string{"quota", "usage limit", "billing"}},
-	{ClassRateLimit, []string{"429", "rate limit", "too many requests"}},
+	{ClassRateLimit, []string{"429", "rate limit", "rate-limited", "too many requests"}},
 	{ClassAuth, []string{"401", "unauthorized", "invalid api key", "authentication"}},
 	{ClassStream, []string{"stream disconnected", "stream error", "stream closed"}},
+	{ClassReconnect, []string{"kept reconnecting", "no progress timeout"}},
 }
 
 // Classify returns the provider error class of msg, or "" if it is not one.
