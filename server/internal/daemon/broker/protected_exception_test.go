@@ -276,3 +276,21 @@ func TestExceptionHoldsOnlyForItsRepositoryAmongPins(t *testing.T) {
 		t.Fatalf("excepted remote at %q, want %q", got, sha)
 	}
 }
+
+// CHE-13086: a refusal names how to get unblocked, so the agent and the person
+// reading its log do not stop at a bare policy line.
+func TestProtectedPathRefusalNamesTheRemedy(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.write(t, "AGENTS.md", "x\n")
+	r.start(t)
+	code, body := r.pushStatus(t)
+	if code != 403 {
+		t.Fatalf("status %d (%s), want 403", code, body)
+	}
+	for _, want := range []string{"protected path", `policy "**/AGENTS.md"`, "Allow once", "issue.protected_path.allow_once", "Settings > Guards > Protected Paths"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("refusal %q does not contain %q", body, want)
+		}
+	}
+}

@@ -482,6 +482,66 @@ func (q *Queries) ListDecisionBatchItems(ctx context.Context, arg ListDecisionBa
 	return items, nil
 }
 
+const listOpenProposalParams = `-- name: ListOpenProposalParams :many
+SELECT a.params, r.created_at
+FROM decision_action a
+JOIN decision_request r ON r.id = a.decision_request_id AND r.workspace_id = a.workspace_id
+WHERE a.workspace_id = $1
+  AND a.state = 'pending'
+  AND r.status = 'open'
+  AND a.requested_by_agent_id = $2
+  AND r.human_user_id = $3
+  AND r.issue_id = $4
+  AND a.action_type = $5
+  AND a.action_version = $6
+  AND r.created_at > now() - interval '24 hours'
+`
+
+type ListOpenProposalParamsParams struct {
+	WorkspaceID     pgtype.UUID `json:"workspace_id"`
+	AgentID         pgtype.UUID `json:"agent_id"`
+	RecipientUserID pgtype.UUID `json:"recipient_user_id"`
+	IssueID         pgtype.UUID `json:"issue_id"`
+	ActionType      string      `json:"action_type"`
+	ActionVersion   int32       `json:"action_version"`
+}
+
+type ListOpenProposalParamsRow struct {
+	Params    []byte             `json:"params"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+// Params of this agent's pending proposals still open for this person within
+// the re-ask window, for one issue and action. The caller matches the params
+// hash, which is lane-independent and does not depend on the ask's wording, so
+// it also finds a proposal opened before the ask format changed.
+func (q *Queries) ListOpenProposalParams(ctx context.Context, arg ListOpenProposalParamsParams) ([]ListOpenProposalParamsRow, error) {
+	rows, err := q.db.Query(ctx, listOpenProposalParams,
+		arg.WorkspaceID,
+		arg.AgentID,
+		arg.RecipientUserID,
+		arg.IssueID,
+		arg.ActionType,
+		arg.ActionVersion,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListOpenProposalParamsRow{}
+	for rows.Next() {
+		var i ListOpenProposalParamsRow
+		if err := rows.Scan(&i.Params, &i.CreatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRecentRejectedProposalParams = `-- name: ListRecentRejectedProposalParams :many
 SELECT a.params, a.updated_at
 FROM decision_action a
@@ -543,7 +603,7 @@ func (q *Queries) ListRecentRejectedProposalParams(ctx context.Context, arg List
 }
 
 const lockAgentRuntimeNowait = `-- name: LockAgentRuntimeNowait :one
-SELECT id, workspace_id, daemon_id, name, runtime_mode, provider, status, device_info, metadata, last_seen_at, created_at, updated_at, owner_id, legacy_daemon_id, visibility, profile_id, custom_name, shared_with, max_concurrent_tasks FROM agent_runtime WHERE id = $1 AND workspace_id = $2 FOR NO KEY UPDATE NOWAIT
+SELECT id, workspace_id, daemon_id, name, runtime_mode, provider, status, device_info, metadata, last_seen_at, created_at, updated_at, owner_id, legacy_daemon_id, visibility, profile_id, custom_name, shared_with, max_concurrent_tasks, tags FROM agent_runtime WHERE id = $1 AND workspace_id = $2 FOR NO KEY UPDATE NOWAIT
 `
 
 type LockAgentRuntimeNowaitParams struct {
@@ -576,6 +636,7 @@ func (q *Queries) LockAgentRuntimeNowait(ctx context.Context, arg LockAgentRunti
 		&i.CustomName,
 		&i.SharedWith,
 		&i.MaxConcurrentTasks,
+		&i.Tags,
 	)
 	return i, err
 }
@@ -650,7 +711,7 @@ func (q *Queries) LockDecisionActionNowait(ctx context.Context, arg LockDecision
 }
 
 const lockDecisionAgentsNowait = `-- name: LockDecisionAgentsNowait :many
-SELECT id, workspace_id, name, avatar_url, runtime_mode, runtime_config, visibility, status, max_concurrent_tasks, owner_id, created_at, updated_at, description, runtime_id, instructions, archived_at, archived_by, custom_env, custom_args, mcp_config, model, thinking_level, composio_toolkit_allowlist, permission_mode, kind, system_key, disabled_runtime_skills, service_tier, conversation_starters, custom_env_version, scheduling_paused_at, scheduling_paused_by, scheduling_paused_reason, custom_env_sealed, custom_args_sealed, mcp_config_sealed, tool_details_visibility FROM agent
+SELECT id, workspace_id, name, avatar_url, runtime_mode, runtime_config, visibility, status, max_concurrent_tasks, owner_id, created_at, updated_at, description, runtime_id, instructions, archived_at, archived_by, custom_env, custom_args, mcp_config, model, thinking_level, composio_toolkit_allowlist, permission_mode, kind, system_key, disabled_runtime_skills, service_tier, conversation_starters, custom_env_version, scheduling_paused_at, scheduling_paused_by, scheduling_paused_reason, custom_env_sealed, custom_args_sealed, mcp_config_sealed, tool_details_visibility, pool_mode, seed_key FROM agent
 WHERE workspace_id = $1 AND id = ANY($2::uuid[])
 ORDER BY id
 FOR UPDATE NOWAIT
@@ -709,6 +770,8 @@ func (q *Queries) LockDecisionAgentsNowait(ctx context.Context, arg LockDecision
 			&i.CustomArgsSealed,
 			&i.McpConfigSealed,
 			&i.ToolDetailsVisibility,
+			&i.PoolMode,
+			&i.SeedKey,
 		); err != nil {
 			return nil, err
 		}
@@ -739,7 +802,7 @@ func (q *Queries) LockDecisionIssueNowait(ctx context.Context, arg LockDecisionI
 }
 
 const lockDecisionLiveAnswerNowait = `-- name: LockDecisionLiveAnswerNowait :one
-SELECT answer.id, answer.decision_request_id, answer.answered_by_task_id, answer.source_chat_session_id, answer.chat_message_ids, answer.content_snapshot, answer.effective_at, answer.wake_at, answer.woken_at, answer.wake_outcome, answer.issue_comment_id, answer.disclaimed_at, answer.disclaim_comment_posted_at, answer.disclaimed_by_user_id, answer.disclaim_reason, answer.disclaimed_by_agent_id, answer.disclaimed_by_task_id, answer.veto_reason, answer.veto_note_posted_at, answer.retraction_delivered_at, answer.retraction_outcome, answer.withdrawal_comment_id, answer.created_at, answer.source_comment_id, answer.answered_by_user_id, answer.answer_source, answer.chosen_option_index, answer.reply_text, answer.context_message_id, answer.excerpted, answer.answered_label, answer.state_version, answer.hindsight_acked_version, answer.undo_until FROM decision_answer answer
+SELECT answer.id, answer.decision_request_id, answer.answered_by_task_id, answer.source_chat_session_id, answer.chat_message_ids, answer.content_snapshot, answer.effective_at, answer.wake_at, answer.woken_at, answer.wake_outcome, answer.issue_comment_id, answer.disclaimed_at, answer.disclaim_comment_posted_at, answer.disclaimed_by_user_id, answer.disclaim_reason, answer.disclaimed_by_agent_id, answer.disclaimed_by_task_id, answer.veto_reason, answer.veto_note_posted_at, answer.retraction_delivered_at, answer.retraction_outcome, answer.withdrawal_comment_id, answer.created_at, answer.source_comment_id, answer.answered_by_user_id, answer.answer_source, answer.chosen_option_index, answer.reply_text, answer.context_message_id, answer.excerpted, answer.answered_label, answer.state_version, answer.hindsight_acked_version, answer.undo_until, answer.jev_confidence FROM decision_answer answer
 JOIN decision_request request ON request.authority = 'human' AND request.id = answer.decision_request_id
 WHERE request.workspace_id = $1 AND request.id = $2
   AND answer.disclaimed_at IS NULL
@@ -789,6 +852,7 @@ func (q *Queries) LockDecisionLiveAnswerNowait(ctx context.Context, arg LockDeci
 		&i.StateVersion,
 		&i.HindsightAckedVersion,
 		&i.UndoUntil,
+		&i.JevConfidence,
 	)
 	return i, err
 }

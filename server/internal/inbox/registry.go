@@ -56,6 +56,9 @@ var typeGroups = map[string]string{
 	"autopilot_paused":         GroupAutopilot,
 	"autopilot_quota_exceeded": GroupAutopilot,
 	"children_done":            GroupStatusChanges,
+	// Personal snooze reminder created when snoozing an issue that is not
+	// currently in the caller's inbox (MUL-11141). Always delivered; never muted.
+	"issue_snoozed": "",
 
 	// Answer an action the recipient started; no other surface reports it.
 	"quick_create_done":        "",

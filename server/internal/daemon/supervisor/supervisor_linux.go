@@ -34,22 +34,28 @@ const (
 )
 
 type Config struct {
-	Profile            string
-	StateDir           string
-	WorkerBinary       string
-	ExpectedHash       string
-	WorkerArgs         []string
-	WorkerEnv          []string
-	HealthPort         int
-	CLIVersion         string
-	CLICommit          string
-	PrepareTimeout     time.Duration
-	ShutdownTimeout    time.Duration
-	MaxConcurrentTasks int
-	ReservedChatSlots  int
-	MemoryBudget       int64
-	RDefault           int64
-	ServiceHandler     func(string, ServiceRequestPayload) ServiceResponsePayload
+	Profile      string
+	StateDir     string
+	WorkerBinary string
+	// ResolveWorkerBinary returns the verifiable, non-symlink file a worker
+	// reload should start, resolved at the time of the request. A reload runs
+	// after the install changed, so a path captured at start may be gone or may
+	// name the previous version; a stable install path (a symlink) is followed
+	// here instead. Nil means WorkerBinary is the file to start.
+	ResolveWorkerBinary func() (string, error)
+	ExpectedHash        string
+	WorkerArgs          []string
+	WorkerEnv           []string
+	HealthPort          int
+	CLIVersion          string
+	CLICommit           string
+	PrepareTimeout      time.Duration
+	ShutdownTimeout     time.Duration
+	MaxConcurrentTasks  int
+	ReservedChatSlots   int
+	MemoryBudget        int64
+	RDefault            int64
+	ServiceHandler      func(string, ServiceRequestPayload) ServiceResponsePayload
 	// StartServices starts profile-owned services while the profile lock is held.
 	// Its stop function must wait for the services to finish.
 	StartServices func(context.Context) (func(), error)
@@ -71,6 +77,12 @@ type Config struct {
 	LogMaxMegabytes int
 	LogMaxBackups   int
 	LogMaxLineBytes int
+
+	// OnExit runs once at the end of Run with its result, after every worker
+	// generation has been stopped and while the profile lock is still held. A
+	// host uses it to record a final shutdown outcome that a waiting stop reads
+	// the moment the lock is released.
+	OnExit func(runErr error)
 }
 
 type WorkerInfo struct {
@@ -172,15 +184,18 @@ type Supervisor struct {
 	controlCh chan controlRequest
 
 	// Handover state, guarded by mu.
-	candidate    *WorkerInfo
-	drainer      *WorkerInfo
-	pending      *pendingTarget
-	maintenance  bool
-	drainStalled bool
-	receipts     []HandoverReceipt
-	nextAttempt  uint64
-	kick         chan struct{}
-	sink         *logSink
+	candidate *WorkerInfo
+	drainer   *WorkerInfo
+	pending   *pendingTarget
+	// inflightDigest is the digest of the target whose handover is running.
+	inflightDigest string
+	maintenance    bool
+	drainStalled   bool
+	receipts       []HandoverReceipt
+	nextAttempt    uint64
+	kick           chan struct{}
+	sink           *logSink
+	stopRun        context.CancelFunc
 }
 
 func New(cfg Config) (*Supervisor, error) {
@@ -271,7 +286,12 @@ func (s *Supervisor) setState(st State) {
 // the supervisor PID, launches and validates one active worker over an
 // inherited socketpair, and cleanly shuts down the worker before releasing
 // the profile lock.
-func (s *Supervisor) Run(ctx context.Context) error {
+func (s *Supervisor) Run(ctx context.Context) (runErr error) {
+	ctx, stopRun := context.WithCancel(ctx)
+	defer stopRun()
+	s.mu.Lock()
+	s.stopRun = stopRun
+	s.mu.Unlock()
 	if err := os.MkdirAll(s.cfg.StateDir, 0o700); err != nil {
 		return fmt.Errorf("create supervisor state dir: %w", err)
 	}
@@ -281,6 +301,13 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		return err
 	}
 	defer lockFile.Close()
+	// Registered after the lock release so it runs first: the outcome is
+	// final before any waiter can take the lock.
+	defer func() {
+		if s.cfg.OnExit != nil {
+			s.cfg.OnExit(runErr)
+		}
+	}()
 	if s.cfg.StartServices != nil {
 		stop, err := s.cfg.StartServices(ctx)
 		if err != nil {
@@ -329,13 +356,22 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		defer close(srvDone)
 		_ = srv.Serve(ln)
 	}()
+	// Shutdown, not Close: a reply already being written (the /shutdown
+	// answer) finishes before its connection closes.
+	srvClosed := make(chan struct{})
 	go func() {
+		defer close(srvClosed)
 		<-srvCtx.Done()
-		_ = srv.Close()
+		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if srv.Shutdown(sctx) != nil {
+			_ = srv.Close()
+		}
 	}()
 	defer func() {
 		srvCancel()
 		<-srvDone
+		<-srvClosed
 	}()
 
 	supID, err := CurrentProcessIdentity()
@@ -364,6 +400,17 @@ func (s *Supervisor) Run(ctx context.Context) error {
 	}
 	s.setActive(first)
 	return s.runLoop(ctx, first)
+}
+
+// Stop asks Run to stop every worker generation and return. It returns at
+// once and is safe to call before, during or after Run.
+func (s *Supervisor) Stop() {
+	s.mu.RLock()
+	stop := s.stopRun
+	s.mu.RUnlock()
+	if stop != nil {
+		stop()
+	}
 }
 
 func (s *Supervisor) Quiesce(ctx context.Context, reason string) (QuiescedPayload, error) {
@@ -574,10 +621,29 @@ func (s *Supervisor) handleOwnershipRequest(genID string, req ServiceRequestPayl
 	return resp
 }
 
+func (s *Supervisor) handleHandoverRequest(genID string, req ServiceRequestPayload) ServiceResponsePayload {
+	resp := ServiceResponsePayload{RequestID: req.RequestID}
+	res, err := s.requestReload(genID)
+	if err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	data, err := json.Marshal(res)
+	if err != nil {
+		resp.Error = err.Error()
+		return resp
+	}
+	resp.Data = data
+	resp.OK = true
+	return resp
+}
+
 func (s *Supervisor) handleServiceRequest(genID string, req ServiceRequestPayload) ServiceResponsePayload {
 	switch req.Op {
 	case ServiceOpOwnershipPublish, ServiceOpOwnershipUnion, ServiceOpRouteSignal, ServiceOpCleanupAcquire, ServiceOpCleanupRelease:
 		return s.handleOwnershipRequest(genID, req)
+	case ServiceOpRequestHandover:
+		return s.handleHandoverRequest(genID, req)
 	}
 	if (req.Op == ServiceOpEnqueueReport || req.Op == ServiceOpEnvironment) && s.cfg.ServiceHandler != nil {
 		return s.cfg.ServiceHandler(genID, req)
@@ -745,6 +811,49 @@ func (s *Supervisor) shutdownWorker(sess *workerSession) error {
 	return errors.New("worker required SIGKILL during shutdown")
 }
 
+// taskTotals reports the single-process daemon's task counters for every
+// generation together, active worker and drainers alike:
+//
+//   - active_task_count: every claimed task, parked or not, from the admission
+//     budget that charges each task to its generation.
+//   - resource_wait_task_count: tasks parked behind a directory lock.
+//   - running_task_count: live provider sessions, summed from the count each
+//     worker reports with its ownership facts.
+//
+// The budget numbers come from one snapshot that also holds the claims in
+// flight, so a claim that settles while sampling shows as a claim or as a task,
+// never as neither. The totals are complete only when every open generation
+// has published complete facts and its running count, and no claim is in
+// flight. Otherwise a task may exist that the sample does not show: the active
+// count is reported as at least one, never as no work, and the wait and
+// running counts are null.
+func (s *Supervisor) taskTotals() map[string]any {
+	out := map[string]any{"running_task_count": nil}
+	if s.budget == nil {
+		out["active_task_count"] = 1
+		out["resource_wait_task_count"] = nil
+		out["task_totals_complete"] = false
+		return out
+	}
+	b := s.budget.Snapshot()
+	factsComplete, runningKnown, running := s.ownership.RunningTotals()
+	complete := factsComplete && runningKnown && b.Reservations == 0
+	active := b.ActiveTotal
+	out["task_totals_complete"] = complete
+	if complete {
+		out["resource_wait_task_count"] = b.ActiveTotal - b.ActiveNonParked
+		out["running_task_count"] = running
+	} else {
+		out["resource_wait_task_count"] = nil
+		active = max(active, 1)
+	}
+	out["active_task_count"] = active
+	out["reserved_chat_slots"] = b.ReservedChatSlots
+	// Same rule as the daemon: chat runs are the tasks that are not issue runs.
+	out["reserved_chat_slots_free"] = max(0, b.ReservedChatSlots-(b.ActiveTotal-b.ActiveNonDM))
+	return out
+}
+
 func (s *Supervisor) healthMux() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
@@ -772,8 +881,39 @@ func (s *Supervisor) healthMux() http.Handler {
 			resp["drainer_generation"] = snap.Drainer.GenerationID
 			resp["drain_stalled"] = snap.DrainStalled
 		}
+		// Additive: one entry per worker generation, so a status reader sees
+		// the candidate and the drainer as well as the active worker.
+		gens := make([]WorkerInfo, 0, 3)
+		for _, g := range []*WorkerInfo{snap.ActiveWorker, snap.Candidate, snap.Drainer} {
+			if g != nil {
+				gens = append(gens, *g)
+			}
+		}
+		resp["generations"] = gens
+		resp["generation_count"] = len(gens)
+		for k, v := range s.taskTotals() {
+			resp[k] = v
+		}
+		if snap.Maintenance {
+			resp["maintenance_held"] = true
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(resp)
+	})
+	// Same contract as the single-process daemon: POST stops it, and the reply
+	// flushes before the stop starts. The listener is loopback only.
+	mux.HandleFunc("/shutdown", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "shutting down"})
+		// The reply must be on the wire before the stop closes the listener.
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		s.Stop()
 	})
 	return mux
 }
@@ -785,7 +925,11 @@ type WorkerCallbacks struct {
 	OnQuiesce       func(ctx context.Context) (QuiescedPayload, error)
 	OnResume        func(ctx context.Context, epoch uint64) error
 	OnShutdown      func(ctx context.Context) error
-	OnParentDeath   func()
+	// OnRetire runs when the supervisor commits a successor. The worker is a
+	// drainer from then on. It is sent after the commit, so a worker that is
+	// rolled back or stopped without a successor never receives it.
+	OnRetire      func()
+	OnParentDeath func()
 }
 
 // RunWorker executes the worker side of the Slice 1 supervisor socketpair
@@ -885,10 +1029,6 @@ func RunWorker(ctx context.Context, getenv func(string) string, cb WorkerCallbac
 	if err := sendWorkerEnvelope(MsgActiveAck, epochs.Current(), ActiveAckPayload{Epoch: epochs.Current()}); err != nil {
 		return fmt.Errorf("send active ack: %w", err)
 	}
-	if cb.OnServiceClient != nil {
-		cb.OnServiceClient(svcClient)
-	}
-
 	type readResult struct {
 		env     Envelope
 		err     error
@@ -921,6 +1061,12 @@ func RunWorker(ctx context.Context, getenv func(string) string, cb WorkerCallbac
 			msgCh <- readResult{env: env}
 		}
 	}()
+
+	// The reader above runs before the callback, so a worker may call the
+	// supervisor from it and get the reply.
+	if cb.OnServiceClient != nil {
+		cb.OnServiceClient(svcClient)
+	}
 
 	var parentDeathOnce sync.Once
 	notifyParentDeath := func() {
@@ -994,6 +1140,10 @@ func RunWorker(ctx context.Context, getenv func(string) string, cb WorkerCallbac
 				}
 				if merr := sendWorkerEnvelope(MsgActiveAck, epochs.Current(), ActiveAckPayload{Epoch: epochs.Current()}); merr != nil {
 					return fmt.Errorf("send resume active ack: %w", merr)
+				}
+			case MsgRetire:
+				if cb.OnRetire != nil {
+					cb.OnRetire()
 				}
 			case MsgShutdown:
 				var cleanErr error

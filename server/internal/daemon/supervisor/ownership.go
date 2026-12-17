@@ -34,6 +34,10 @@ type OwnershipFacts struct {
 	// Complete is false while the worker cannot prove it knows every process and
 	// directory it owns (unconfirmed cleanup).
 	Complete bool `json:"complete"`
+	// RunningTasks is the number of live provider sessions this worker runs,
+	// the single-process daemon's running_task_count. Nil means the worker has
+	// not reported it, which a total must treat as unknown, never as zero.
+	RunningTasks *int64 `json:"running_tasks,omitempty"`
 }
 
 // OwnershipUnion is what every other generation holds, as seen by one caller.
@@ -218,6 +222,29 @@ func (r *OwnershipRegistry) Publish(genID string, facts OwnershipFacts) error {
 	g.facts = facts
 	g.published = true
 	return nil
+}
+
+// RunningTotals sums what the open generations reported. complete is false
+// until every open generation has published complete facts; runningKnown is
+// false until every one of them has also reported its running count.
+func (r *OwnershipRegistry) RunningTotals() (complete, runningKnown bool, running int64) {
+	if r == nil {
+		return true, true, 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	complete, runningKnown = true, true
+	for _, g := range r.gens {
+		if !g.published || !g.facts.Complete {
+			complete = false
+		}
+		if !g.published || g.facts.RunningTasks == nil {
+			runningKnown = false
+			continue
+		}
+		running += *g.facts.RunningTasks
+	}
+	return complete, runningKnown, running
 }
 
 // Union reports everything the other generations hold. The budget is read

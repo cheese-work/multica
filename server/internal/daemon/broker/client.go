@@ -170,6 +170,35 @@ func PR(ctx context.Context, socket string, req PRRequest) (PRResult, error) {
 	return res, err
 }
 
+// CIRerun asks the broker to rerun the failed jobs of the failed workflow run
+// on a PR of this task. A zero req.PR means the open PR of the task branch.
+func CIRerun(ctx context.Context, socket string, req CIRerunRequest) (CIRerunResult, error) {
+	var res CIRerunResult
+	body, err := json.Marshal(req)
+	if err != nil {
+		return res, err
+	}
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://broker/ci-rerun", bytes.NewReader(body))
+	if err != nil {
+		return res, err
+	}
+	hreq.Header.Set("Content-Type", "application/json")
+	resp, err := unixClient(socket).Do(hreq)
+	if err != nil {
+		return res, fmt.Errorf("broker unreachable: %w", err)
+	}
+	defer resp.Body.Close()
+	if rl, ok := rateLimitedResponse(resp); ok {
+		return res, rl
+	}
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return res, fmt.Errorf("ci rerun refused (%d): %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	err = json.NewDecoder(resp.Body).Decode(&res)
+	return res, err
+}
+
 // ReadToken is a read-only GitHub token for the run's own repository.
 type ReadToken struct {
 	Token     string    `json:"token"`

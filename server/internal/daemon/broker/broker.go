@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,6 +54,11 @@ type Pin struct {
 	// read on a push that changes a protected path. An error covers nothing. Nil
 	// means the run has none.
 	Exceptions func(context.Context) ([]Exception, error) `json:"-"`
+	// RecordPins stores, once, the content an exception approved: for each
+	// protected path its commit changed, the path's entry (CHE-13227). A push
+	// under an exact exception that has no pins yet calls it before it writes; an
+	// error refuses the push. Nil means pins are not recorded.
+	RecordPins func(ctx context.Context, exceptionID, headSHA string, entries map[string]PathPin) error `json:"-"`
 	// ReceiptLog, when set, is a JSON-lines file each receipt is appended to.
 	ReceiptLog string `json:"-"`
 	// MaxCommits caps the commits one push may add; zero means the default.
@@ -66,6 +72,9 @@ type Pin struct {
 	// base (plan 3.5): Base is then Synthetic.Root, and a push is translated
 	// onto the real history before any check or write.
 	Synthetic *Synthetic `json:"-"`
+	// CIRerun switches on `multica git ci rerun`. Without it POST /ci-rerun
+	// refuses: a rerun needs the shared API budget and a durable receipt.
+	CIRerun *CIRerunConfig `json:"-"`
 	// OnRateLimited is told when a refused operation hit a GitHub rate limit and
 	// when it resets. It must return at once; the daemon reports it to the server.
 	OnRateLimited func(resetAt time.Time) `json:"-"`
@@ -201,6 +210,7 @@ func newBroker(cfg UnpinnedConfig, initialPin *Pin, socket string, log *slog.Log
 	mux.HandleFunc("POST /push", b.track(b.handlePush))
 	mux.HandleFunc("POST /pr", b.track(b.handlePR))
 	mux.HandleFunc("POST /pr/merge", b.track(b.handleMerge))
+	mux.HandleFunc("POST /ci-rerun", b.track(b.handleCIRerun))
 	mux.HandleFunc("POST /readtoken", b.track(b.handleReadToken))
 	mux.HandleFunc("POST /readtoken/refresh", b.track(b.handleReadRefresh))
 	mux.HandleFunc("POST /readtoken/current", b.track(b.handleReadCurrent))
@@ -578,11 +588,56 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 			return "", status, err
 		}
 	}
-	if status, err := b.checkProtected(ctx, work, defRef, sha, patterns, auth, b.exemption(ctx, ref, sha)); err != nil {
+	// A path under .github/workflows that an exception covers also needs a token
+	// with workflows:write (CHE-13226). Note the exception and the paths; the
+	// token is minted once the push is authorized, right before the write.
+	var workflowsEx *Exception
+	var workflowsPaths []string
+	var workflowsSplit bool
+	type pinNote struct {
+		sha     string
+		entries map[string]PathPin
+		broken  bool // a path could not be read: record nothing
+	}
+	pinNotes := map[string]*pinNote{}
+	noteUse := func(e Exception, p string, cur PathPin, pinErr error) {
+		if e.Pins == nil && b.active.RecordPins != nil {
+			n := pinNotes[e.ID]
+			if n == nil {
+				n = &pinNote{sha: e.SHA, entries: map[string]PathPin{}}
+				pinNotes[e.ID] = n
+			}
+			switch {
+			case pinErr == nil:
+				n.entries[p] = cur
+			case !errors.Is(pinErr, errUnpinnable):
+				n.broken = true
+			}
+		}
+		if !ChangesWorkflows(p) {
+			return
+		}
+		if workflowsEx == nil {
+			workflowsEx = &e
+		}
+		if workflowsEx.ID != e.ID {
+			workflowsSplit = true
+		}
+		if !slices.Contains(workflowsPaths, p) {
+			workflowsPaths = append(workflowsPaths, p)
+		}
+	}
+	if status, err := b.checkProtected(ctx, work, defRef, sha, patterns, auth, b.exemptionUsed(ctx, ref, sha, noteUse)); err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			return expired(sha)
 		}
 		return sha, status, err
+	}
+	if workflowsEx != nil && workflowsSplit {
+		return sha, http.StatusForbidden, refuse(codeWorkflowsInvalid, "the workflow files of this push are covered by more than one exception; one exception must cover them all")
+	}
+	if len(workflowsPaths) > MaxWorkflowPaths {
+		return sha, http.StatusRequestEntityTooLarge, refuse(codeWorkflowsInvalid, "this push changes more than %d workflow files", MaxWorkflowPaths)
 	}
 	commits, err := b.commitReceipts(ctx, work, sha, runSHA)
 	if errors.Is(err, errTooManyCommits) {
@@ -600,6 +655,32 @@ func (b *Broker) push(r *http.Request) (sha string, status int, err error) {
 		return sha, status, err
 	}
 	defer func() { b.finish(op, err) }()
+	for id, n := range pinNotes {
+		if n.broken || len(n.entries) == 0 {
+			continue // nothing recorded: the exception stays exact-commit only
+		}
+		// The approved content is stored before the write, so a follow-up push can
+		// rely on it; with no record, no push goes out under this exception.
+		rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		err := b.active.RecordPins(rctx, id, n.sha, n.entries)
+		cancel()
+		if err != nil {
+			b.log.Error("broker could not record the approved content of an exception", "task", b.active.Task, "exception", id, "error", err)
+			return sha, http.StatusServiceUnavailable, fmt.Errorf("could not record the approved content of the protected-path exception: %w", err)
+		}
+	}
+	if workflowsEx != nil && b.active.Tokens != nil {
+		// The push passed every check and holds its authority; only now does the
+		// server get asked for the extra permission, and before the write starts,
+		// so a refusal here leaves an operation that never wrote.
+		g, status, err := b.mintWorkflows(ctx, *workflowsEx, sha, workflowsPaths)
+		if err != nil {
+			return sha, status, err
+		}
+		// The widened token lives for this one push and is revoked with it.
+		defer b.revoke(g)
+		auth = basicAuthEnv(g.token)
+	}
 	if err := b.write(op); err != nil {
 		return sha, http.StatusForbidden, err
 	}
@@ -640,6 +721,44 @@ func (b *Broker) mint(ctx context.Context, pr bool) (grant, int, error) {
 		perms["pull_requests"] = "write"
 	}
 	return b.mintWith(ctx, perms)
+}
+
+// mintWorkflows has the server authorize this push, then returns a push token
+// that also carries workflows:write, bound to the one exception that covers its
+// workflow paths. Every refusal other than GitHub's own permission refusal
+// carries a validation code, so the permission code means one thing.
+func (b *Broker) mintWorkflows(ctx context.Context, e Exception, sha string, paths []string) (grant, int, error) {
+	if _, pinned := b.snapshotPin(); !pinned {
+		return grant{}, http.StatusForbidden, errUnpinned()
+	}
+	id, _ := b.active.repoID()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	ex := ExceptionRef{ID: e.ID, Branch: strings.TrimPrefix(e.Ref, "refs/heads/"), HeadSHA: sha, Paths: paths}
+	if err := b.tokens.authorizeWorkflowsPush(ctx, id, ex); err != nil {
+		return grant{}, http.StatusForbidden, refuse(codeWorkflowsNotAuthorized, "%s", err)
+	}
+	g, err := b.tokens.mintWorkflows(ctx, id, ex)
+	if err != nil {
+		var throttled *ThrottledError
+		if errors.As(err, &throttled) {
+			return grant{}, http.StatusTooManyRequests, err
+		}
+		var up *UpstreamError
+		if errors.As(err, &up) {
+			if up.Reason == reasonPermissions && !up.rateLimited() {
+				return grant{}, http.StatusForbidden, refuse(codeWorkflowsPermission,
+					"GitHub refused a token with workflows:write, so the GitHub App installation probably lacks \"Workflows: Read and write\"; a workspace owner must enable that permission on the App and accept it for the installation, then retry the push (GitHub said: %s)", up.Message)
+			}
+			status, err := up.classify()
+			return grant{}, status, err
+		}
+		return grant{}, http.StatusForbidden, refuse(codeWorkflowsNotAuthorized, "%s", err)
+	}
+	g.repoID = id
+	g.permsKey = canonicalPermsKey(workflowsPerms)
+	b.log.Info("broker workflows token minted", "repo", id, "token", g.id(), "exception", e.ID, "expires_at", g.expires)
+	return g, 0, nil
 }
 
 func (b *Broker) mintWith(ctx context.Context, perms map[string]string) (grant, int, error) {

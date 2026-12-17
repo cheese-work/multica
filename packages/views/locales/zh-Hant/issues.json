@@ -864,7 +864,9 @@
     "blocked_reason_recorded": "記錄了封鎖原因：{{reason}}",
     "blocked_reason_loop_breaker": "略過了封鎖原因「{{reason}}」的重複復原執行",
     "blocked_reason_dependency_unbound": "找不到相依項目對應的喚醒，因此啟動一次執行",
-    "blocked_reason_run": "為封鎖原因「{{reason}}」啟動了復原執行"
+    "blocked_reason_run": "為封鎖原因「{{reason}}」啟動了復原執行",
+    "wip_parked": "被衰減擱置",
+    "wip_parked_from": "被衰減擱置（原狀態：{{from}}）"
   },
   "comment": {
     "show_full": "顯示完整評論",
@@ -1925,8 +1927,6 @@
       "reorder": "調整「{{name}}」的順序",
       "card_hand_to": "交給",
       "card_then": "完成後 → {{status}}",
-      "status": "狀態",
-      "status_hint": "狀態來自狀態庫。改名和顏色在狀態庫裡改，會同步到所有使用它的工作流。",
       "handler_hint_on": "任務進入這一步時，負責人改為這裡的處理人；處理人是 AI 代理或小隊時立即開始執行。",
       "handler_hint_off": "進入這一步時負責人不變，也不會啟動執行。",
       "handler_hint_lead": "按專案解析：每個專案的負責人。",
@@ -1934,7 +1934,6 @@
       "target_agent": "AI 代理",
       "target_squad": "小隊 · 由 leader 分派",
       "target_member": "成員",
-      "instructions_hint": "作為這次執行的說明發給處理人，和任務描述、評論一起作為上下文。",
       "preview_brief": "預覽 AI 代理收到的說明",
       "preview_title": "「{{status}}」這一步的說明",
       "preview_description": "任務進入這一步時，處理人的執行會收到這段說明。預覽不需要先儲存。",
@@ -1956,7 +1955,12 @@
       "retry": "重試",
       "changed_elsewhere": "編輯期間其他人修改了此工作流。你的修改已保留。",
       "load_latest": "加載最新版本",
-      "keep_edits": "保留我的修改"
+      "keep_edits": "保留我的修改",
+      "card_by_instructions": "按說明判斷",
+      "removed_referenced": "已移除「{{status}}」。{{steps}}的說明仍引用它，已標出。",
+      "change_status": "更換「{{status}}」的狀態",
+      "broken_refs": "{{steps}}的說明引用了已不在此工作流程中的步驟。改好標紅的引用後才能儲存。",
+      "preview_needs_save": "新狀態儲存後才會建立，儲存後再預覽 AI 代理收到的說明。"
     },
     "mapping": {
       "title": "將任務移入「{{name}}」",
@@ -2050,19 +2054,7 @@
       "saved": "交接已儲存",
       "error": "無法儲存交接",
       "read_only": "交接屬於工作流程，僅工作流程擁有者與工作區管理員可修改。",
-      "to": "交給誰",
-      "members": "成員",
-      "mode_none": "不交接",
-      "mode_none_hint": "負責人不變",
-      "mode_agent": "交給 AI 代理",
-      "mode_agent_hint": "立即開始執行",
-      "mode_member": "交給成員",
-      "mode_member_hint": "只改負責人，不會自動執行",
       "project_lead_hint": "專案負責人是 AI 代理時，會開始執行。",
-      "pick_agent": "選擇 AI 代理",
-      "pick_member": "選擇成員",
-      "search_agents": "搜尋 AI 代理",
-      "search_members": "搜尋成員",
       "instructions": "這一步要做什麼",
       "scope_line": "屬於「{{workflow}}」工作流",
       "scope_line_shared": "屬於「{{workflow}}」，也用於 {{projects}}",
@@ -2073,7 +2065,30 @@
       "scope_project": "只用於{{project}}",
       "scope_project_hint": "複製一份「{{copy}}」給{{project}}用，其他專案不變",
       "saved_copy": "已儲存到「{{workflow}}」，只有{{project}}使用",
-      "human_by_role_hint": "先請求人，再項目負責人，最後工作區所有者。"
+      "human_by_role_hint": "先請求人，再項目負責人，最後工作區所有者。",
+      "effect_none": "不啟動執行",
+      "effect_agent": "智慧體 · 立即開始執行",
+      "effect_squad": "小隊 · 隊長立即開始執行",
+      "effect_member": "成員 · 只改負責人",
+      "effect_project_lead": "按專案解析 · 負責人是智慧體時開始執行",
+      "pick_handler": "選擇交給誰",
+      "search_handlers": "搜尋智慧體、小隊或成員",
+      "group_agents": "智慧體",
+      "group_squads": "小隊",
+      "group_members": "成員",
+      "next_step": "下一步",
+      "route_instructions": "按說明判斷",
+      "route_fixed": "指定去向",
+      "route_instructions_hint": "由智慧體根據任務上下文決定去向。引用的步驟僅作提示。",
+      "ref_insert": "# 引用步驟",
+      "ref_insert_hint": "輸入 # 也可選擇步驟",
+      "ref_options": "可選步驟",
+      "ref_missing": "「{{status}}」已不在此工作流程中",
+      "ref_swap": "更換引用的步驟「{{status}}」",
+      "ref_effect_none": "負責人不變 · 不啟動執行",
+      "ref_effect_run": "{{name}} · 立即執行",
+      "ref_effect_assign": "{{name}} · 只改負責人",
+      "ref_effect_lead": "{{name}} · 按專案解析"
     },
     "columns": {
       "new_status": "新建狀態…",
@@ -2330,6 +2345,18 @@
       "quota_exceeded": "已達每月上限"
     }
   },
+  "ci_rerun": {
+    "section_title": "CI 重新執行",
+    "state": {
+      "started": "已開始重新執行",
+      "completed": "重新執行已完成",
+      "refused": "重新執行被拒絕",
+      "unknown": "結果未知"
+    },
+    "detail": "執行 {{runId}} · 第 {{attempt}} 次嘗試",
+    "reason": "原因：{{reason}}",
+    "unknown_hint": "重新執行可能已開始。請在 GitHub 上查看該執行。"
+  },
   "environments": {
     "section_title": "環境",
     "running_count_other": "{{count}} 個執行中",
@@ -2563,5 +2590,23 @@
       "confirm": "移到封鎖",
       "cancel": "取消"
     }
+  },
+  "wip": {
+    "chip": "WIP {{used}}/{{limit}}",
+    "chip_title": "已開始事項的 {{limit}} 個名額中已用 {{used}} 個",
+    "held_owner": "已暫緩：負責人 WIP 已滿（{{used}}/{{limit}}），自 {{time}}",
+    "held_owner_unnumbered": "已暫緩：負責人 WIP 已滿，自 {{time}}",
+    "held_project": "已暫緩：專案 WIP 已滿（{{used}}/{{limit}}），自 {{time}}",
+    "held_project_unnumbered": "已暫緩：專案 WIP 已滿，自 {{time}}",
+    "parked_badge": "已被衰減擱置",
+    "parked_detail": "已從 {{from}} 退回待規劃：自 {{idle}} 起閒置（時限 {{hours}} 小時）。恢復會重新開始，並計入負責人的上限。",
+    "parked_detail_short": "已從 {{from}} 退回待規劃。恢復會重新開始，並計入負責人的上限。",
+    "resume": "恢復",
+    "resume_done": "事項已恢復。",
+    "resume_wip_full": "負責人已達 WIP 上限。請先完成或擱置一個已開始的事項，再恢復。",
+    "resume_not_parked": "此事項已不在擱置狀態。",
+    "resume_failed": "無法恢復該事項。",
+    "filter_label": "WIP 負責人",
+    "filter_clear": "任意負責人"
   }
 }

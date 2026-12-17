@@ -1519,6 +1519,26 @@ func (q *Queries) GetWakeupDecisionRequest(ctx context.Context, arg GetWakeupDec
 	return i, err
 }
 
+const hasEnabledActiveWakeupForIssue = `-- name: HasEnabledActiveWakeupForIssue :one
+SELECT EXISTS (
+  SELECT 1 FROM issue_wakeup
+  WHERE workspace_id = $1 AND issue_id = $2
+    AND enabled AND paused_reason IS NULL
+)
+`
+
+type HasEnabledActiveWakeupForIssueParams struct {
+	WorkspaceID pgtype.UUID `json:"workspace_id"`
+	IssueID     pgtype.UUID `json:"issue_id"`
+}
+
+func (q *Queries) HasEnabledActiveWakeupForIssue(ctx context.Context, arg HasEnabledActiveWakeupForIssueParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hasEnabledActiveWakeupForIssue, arg.WorkspaceID, arg.IssueID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const listDueWakeups = `-- name: ListDueWakeups :many
 WITH rate_paused AS MATERIALIZED (
  SELECT r.id FROM issue_wakeup r JOIN issue i ON i.id=r.issue_id AND i.workspace_id=r.workspace_id

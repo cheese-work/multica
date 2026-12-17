@@ -75,6 +75,10 @@ type AgentResponse struct {
 	// it with a bound-but-offline runtime (a different user story: reconnect the
 	// machine vs. pick a new one).
 	RuntimeBound bool `json:"runtime_bound"`
+	// PoolMode is true when the agent routes across its runtime pool
+	// (CHE-12242). SeedKey names a seeded role agent; omitted for user-made agents.
+	PoolMode bool    `json:"pool_mode"`
+	SeedKey  *string `json:"seed_key,omitempty"`
 	// RuntimeAvailability is the coarse liveness projection for a runtime that
 	// may be hidden from the caller's runtime list. It deliberately carries no
 	// timestamp, device, owner, configuration, or credential fields; clients
@@ -233,6 +237,8 @@ func (h *Handler) agentToResponse(a db.Agent) AgentResponse {
 		WorkspaceID:              uuidToString(a.WorkspaceID),
 		RuntimeID:                uuidToString(a.RuntimeID),
 		RuntimeBound:             a.RuntimeID.Valid,
+		PoolMode:                 a.PoolMode,
+		SeedKey:                  textToPtr(a.SeedKey),
 		Name:                     a.Name,
 		Description:              a.Description,
 		Instructions:             a.Instructions,
@@ -563,15 +569,18 @@ type AgentTaskResponse struct {
 	DocsEnabled        bool                     `json:"docs_enabled,omitempty"`         // always true: this server serves Docs. The daemon writes the `multica doc` and mention://doc lines into the agent brief only when true, so agents of an older server that gated Docs are not pointed at an API that answers 403. Mirror field: internal/daemon/types.go, same JSON name
 	Agent              *TaskAgentData           `json:"agent,omitempty"`
 	ConnectedApps      []ConnectedAppData       `json:"connected_apps,omitempty"` // daemon-claim only: per-run app capabilities mounted through runtime MCP overlays
-	Repos              []RepoData               `json:"repos,omitempty"`
-	ProjectID          string                   `json:"project_id,omitempty"`          // issue's project, when present
-	ProjectTitle       string                   `json:"project_title,omitempty"`       // for surfacing in agent context
-	ProjectDescription string                   `json:"project_description,omitempty"` // durable project-level context injected into the brief
-	ProjectArchived    bool                     `json:"project_archived,omitempty"`    // project is archived: the brief tells the agent not to file new issues into it
-	ProjectResources   []ProjectResourceData    `json:"project_resources,omitempty"`   // resources attached to the project
-	CreatedAt          string                   `json:"created_at"`
-	PriorSessionID     string                   `json:"prior_session_id,omitempty"` // session ID from a previous task on same issue
-	PriorWorkDir       string                   `json:"prior_work_dir,omitempty"`   // work_dir from a previous task on same issue
+	// AppsGatewayToken is minted at claim time only when a connected CLI app
+	// (Provider == "multica_cli") needs a daemon-managed local auth sidecar.
+	AppsGatewayToken   string                `json:"apps_gateway_token,omitempty"`
+	Repos              []RepoData            `json:"repos,omitempty"`
+	ProjectID          string                `json:"project_id,omitempty"`          // issue's project, when present
+	ProjectTitle       string                `json:"project_title,omitempty"`       // for surfacing in agent context
+	ProjectDescription string                `json:"project_description,omitempty"` // durable project-level context injected into the brief
+	ProjectArchived    bool                  `json:"project_archived,omitempty"`    // project is archived: the brief tells the agent not to file new issues into it
+	ProjectResources   []ProjectResourceData `json:"project_resources,omitempty"`   // resources attached to the project
+	CreatedAt          string                `json:"created_at"`
+	PriorSessionID     string                `json:"prior_session_id,omitempty"` // session ID from a previous task on same issue
+	PriorWorkDir       string                `json:"prior_work_dir,omitempty"`   // work_dir from a previous task on same issue
 	// ModelOverride snapshots the agent's persistent OpenClaw model override at
 	// claim time. Later config edits affect subsequent claims, not this payload.
 	// Mirrors internal/daemon/types.go with the same JSON name; empty for other
@@ -1969,10 +1978,8 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	// onboarding always lands in this branch. A non-fatal read: if the
 	// list fails we fall through with isFirstAgent=false rather than
 	// blocking creation, since the primary DB operation is the insert.
-	isFirstAgent := false
-	if existing, listErr := h.Queries.ListAgents(r.Context(), wsUUID); listErr == nil {
-		isFirstAgent = len(existing) == 0
-	}
+	existingAvatars, listErr := h.Queries.ListActiveAgentAvatars(r.Context(), wsUUID)
+	isFirstAgent := listErr == nil && len(existingAvatars) == 0
 
 	// A create has no prior token to restore, so if the caller submitted the
 	// public mask sentinel as gateway.token (e.g. replayed a masked GET body)
@@ -2044,7 +2051,7 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	avatarURL, ok := h.newAgentAvatar(w, r, req.AvatarURL)
+	avatarURL, ok := h.newAgentAvatar(w, r, req.AvatarURL, existingAvatars)
 	if !ok {
 		return
 	}
@@ -2788,6 +2795,14 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 				}
 				invocationAddition = agentInvocationMembersAdds(existing.PermissionMode, current, perm)
 			}
+		}
+	}
+	// CHE-12272: a routed agent cannot be made private, or workspace routing
+	// would skip it silently.
+	if params.Visibility.Valid && params.Visibility.String != "workspace" && existing.Visibility == "workspace" {
+		if msg := h.capabilityRoutingVisibilityConflict(r.Context(), existing); msg != "" {
+			writeError(w, http.StatusBadRequest, msg)
+			return
 		}
 	}
 	if req.Status != nil {
@@ -3713,7 +3728,7 @@ func (h *Handler) ListAgentTasks(w http.ResponseWriter, r *http.Request) {
 	}
 	h.hydrateTaskAttributions(r.Context(), attributionsOf(resp))
 	if includeUsage {
-		if err := h.hydrateAgentTaskUsage(r.Context(), agent.ID, taskIDs, resp); err != nil {
+		if err := h.hydrateAgentTaskUsage(r.Context(), taskIDs, resp); err != nil {
 			if writeQueryCancellation(w, r, err) {
 				return
 			}

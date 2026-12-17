@@ -33,11 +33,11 @@ func (h *Handler) askGuardAllowsComment(w http.ResponseWriter, r *http.Request, 
 		return true
 	}
 	if len(askguard.MentionedMembers(content)) > 0 {
-		if !h.askGuardMemberMention(w, r, issue, task, pgtype.UUID{}, "comment", content, askGuardCommentFix) {
+		if !h.askGuardMemberMention(w, r, issue, task, pgtype.UUID{}, commentParentID(parent), "comment", content, askGuardCommentFix) {
 			return false
 		}
 	} else if err := decisiontx.CheckCommentAskFor(content, commentAudience(content, parent, ask, noAsk)); err != nil {
-		if !h.askGuardMemberMention(w, r, issue, task, pgtype.UUID{}, "comment_ask", content, h.commentAskFix()+" (comment refused: "+err.Error()+")") {
+		if !h.askGuardMemberMention(w, r, issue, task, pgtype.UUID{}, commentParentID(parent), "comment_ask", content, h.commentAskFix()+" (comment refused: "+err.Error()+")") {
 			return false
 		}
 	}
@@ -81,15 +81,71 @@ func (h *Handler) askGuardAllowsCommentEdit(w http.ResponseWriter, r *http.Reque
 		actorTask = &task
 	}
 	if addsMemberMention(oldContent, newContent) {
-		return h.askGuardMemberMention(w, r, issue, actorTask, commentID, "comment_edit", newContent, askGuardEditFix)
+		return h.askGuardMemberMention(w, r, issue, actorTask, commentID, pgtype.UUID{}, "comment_edit", newContent, askGuardEditFix)
 	}
 	// An ask the comment already held stays editable, but an edit may not bring
 	// in a command, file or UI step it did not cite before (CHE-6354).
 	err := decisiontx.CheckCommentAskFor(newContent, commentAudience(newContent, nil, "", false))
 	if err != nil && (decisiontx.CheckCommentAskFor(oldContent, commentAudience(oldContent, nil, "", false)) == nil || decisiontx.AddsAskItem(oldContent, newContent)) {
-		return h.askGuardMemberMention(w, r, issue, actorTask, commentID, "comment_edit", newContent, askGuardEditAskFix+" (edit refused: "+err.Error()+")")
+		return h.askGuardMemberMention(w, r, issue, actorTask, commentID, pgtype.UUID{}, "comment_edit", newContent, askGuardEditAskFix+" (edit refused: "+err.Error()+")")
 	}
 	return true
+}
+
+// askGuardTagFix is the hint of a refused repeat tag.
+const askGuardTagFix = "reply in the existing thread without the member link: the person was already pinged on this issue and has not answered; on a waiting issue use --no-ask or --ask <member-id> instead of a mention"
+
+// askGuardAllowsMemberTag is the one-tag cap (CHE-10352, "tag once"): an agent
+// task comment that links a member who was already pinged on the issue and has
+// not answered since (an open decision card, a delivered recovery notice or an
+// earlier agent comment that links them) is refused, so one ask pings the person
+// once. The ask_guard setting decides: off and warn allow, block refuses. A
+// chat-lane run or a call with no task is never refused. The refusal writes no
+// ask event: an event would send the recovery notice the cap exists to stop.
+func (h *Handler) askGuardAllowsMemberTag(w http.ResponseWriter, r *http.Request, issue db.Issue, authorType string, task *db.AgentTaskQueue, content string) bool {
+	if authorType != "agent" || task == nil || task.ChatSessionID.Valid {
+		return true
+	}
+	members := askguard.MentionedMembers(content)
+	if len(members) == 0 {
+		return true
+	}
+	workspace, err := h.Queries.GetWorkspace(r.Context(), issue.WorkspaceID)
+	if err != nil {
+		slog.Warn("member tag cap: read workspace failed", "error", err, "issue_id", uuidToString(issue.ID))
+		return true
+	}
+	if mode, err := askguard.ModeFromSettings(workspace.Settings); err != nil || mode != askguard.ModeBlock {
+		return true
+	}
+	seen := map[string]bool{}
+	for _, id := range members {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		member, err := util.ParseUUID(id)
+		if err != nil {
+			continue
+		}
+		pinged, err := memberPinged(r.Context(), h.Queries, issue.WorkspaceID, issue.ID, member)
+		if err != nil {
+			slog.Warn("member tag cap: read pings failed", "error", err, "issue_id", uuidToString(issue.ID))
+			return true
+		}
+		if pinged {
+			writeError(w, http.StatusUnprocessableEntity, "this comment tags a member again; "+askGuardTagFix)
+			return false
+		}
+	}
+	return true
+}
+
+func commentParentID(parent *db.Comment) pgtype.UUID {
+	if parent == nil {
+		return pgtype.UUID{}
+	}
+	return parent.ID
 }
 
 func addsMemberMention(oldContent, newContent string) bool {
@@ -123,11 +179,11 @@ func refuseAgentOwnedComment(w http.ResponseWriter, task *db.AgentTaskQueue, con
 	return true
 }
 
-func (h *Handler) askGuardMemberMention(w http.ResponseWriter, r *http.Request, issue db.Issue, task *db.AgentTaskQueue, commentID pgtype.UUID, kind, content, fix string) bool {
+func (h *Handler) askGuardMemberMention(w http.ResponseWriter, r *http.Request, issue db.Issue, task *db.AgentTaskQueue, commentID, parentID pgtype.UUID, kind, content, fix string) bool {
 	if refuseAgentOwnedComment(w, task, content) {
 		return false
 	}
-	op := askguard.Op{IssueID: issue.ID, Kind: kind, Payload: []byte(content), Source: content, CommentID: commentID}
+	op := askguard.Op{IssueID: issue.ID, Kind: kind, Payload: []byte(content), Source: content, CommentID: commentID, ParentCommentID: parentID}
 	if members := askguard.MentionedMembers(content); len(members) == 1 {
 		op.MemberID = parseUUID(members[0])
 	}
@@ -356,8 +412,10 @@ func recordTypedAskComment(r *http.Request, queries *db.Queries, issue db.Issue,
 // move that named a member, or nil when the move sends none. The status write
 // calls it in its own transaction, so a failed event write rolls the move back
 // and a retry records the notice (CHE-7292).
-func (h *Handler) typedWaitingMoveNotice(r *http.Request, issue db.Issue, waitingOn *string) func(ctx context.Context, q *db.Queries, prevStatus string, moved db.Issue) error {
-	if waitingOn == nil {
+func (h *Handler) typedWaitingMoveNotice(r *http.Request, issue db.Issue, waitingOn *string, agentHandled bool) func(ctx context.Context, q *db.Queries, prevStatus string, moved db.Issue) error {
+	// A move that hands the issue to an agent step wakes that agent: the run is
+	// the next actor, so no person needs a second notice about the move (CHE-10352).
+	if waitingOn == nil || agentHandled {
 		return nil
 	}
 	id, found := strings.CutPrefix(*waitingOn, "member:")

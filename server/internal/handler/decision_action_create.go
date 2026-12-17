@@ -45,7 +45,7 @@ func executeAgentCreateAction(ctx context.Context, execution decisionActionExecu
 	}); message != "" {
 		return nil, actionFailure{Code: "invalid_runtime_option", Message: message}
 	}
-	avatarURL := randomAgentEmojiAvatar()
+	avatarURL := suggestRobot(nil)
 	if params.AvatarURL != nil && strings.TrimSpace(*params.AvatarURL) != "" {
 		if execution.AvatarURLAuthorizer == nil {
 			return nil, actionFailure{Code: "invalid_avatar", Message: "avatar authorization is unavailable"}

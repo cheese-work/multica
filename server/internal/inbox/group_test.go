@@ -83,6 +83,8 @@ func TestEveryInboxTypeIsClassified(t *testing.T) {
 		// Written only by the server, always shown to the person who must act.
 		"project_owner_joined": true, "app_action_requested": true, "app_action_reminder": true, "app_connect_requested": true,
 		"app_tool_calls_quota_exceeded": true, "blockers_done": true,
+		// Personal snooze reminder (MUL-11141): always delivered, never muted.
+		"issue_snoozed": true,
 	}
 	decisionTypes := map[string]bool{"agent_decision_notice": true, "run_budget": true}
 	// Go-only types: written by the server, absent from the TS union.

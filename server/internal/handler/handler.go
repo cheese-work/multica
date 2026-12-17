@@ -35,6 +35,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/doopread"
 	"github.com/multica-ai/multica/server/internal/entitlement"
 	"github.com/multica-ai/multica/server/internal/events"
+	"github.com/multica-ai/multica/server/internal/ghbudget"
 	"github.com/multica-ai/multica/server/internal/inbox"
 	"github.com/multica-ai/multica/server/internal/inboxread"
 	"github.com/multica-ai/multica/server/internal/integrations/channel/engine"
@@ -289,7 +290,10 @@ type Handler struct {
 	workflowWriter workflowWriter
 	// ciWatch records completed runs for the CI failure watcher; nil = off.
 	ciWatch ciWatcher
-	Queries *db.Queries
+	// ghBudget is the shared GitHub API budget ledger, served to runs over the
+	// daemon API (CHE-12696); nil when GitHub App access is not configured.
+	ghBudget *ghbudget.Ledger
+	Queries  *db.Queries
 	// ActionRequestsEnabled lets `kind=action` decision requests be created. It
 	// stays off until the whole CHE-2394 stack is deployed (P7 removes it).
 	ActionRequestsEnabled bool
@@ -1466,12 +1470,12 @@ func splitIdentifier(id string) *identifierParts {
 		return nil
 	}
 	numStr := id[idx+1:]
-	num := 0
+	var num int64
 	for _, c := range numStr {
 		if c < '0' || c > '9' {
 			return nil
 		}
-		num = num*10 + int(c-'0')
+		num = num*10 + int64(c-'0')
 		// Guard the int32 conversion below: a UUID whose last group happens to
 		// be all digits ("…-421234567890") reaches here and would otherwise be
 		// truncated into a plausible-looking issue number.

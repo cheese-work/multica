@@ -116,7 +116,6 @@ export type {
   RuntimeRateLimits,
   RuntimeRateLimitsResponse,
   RuntimeUsageByAgent,
-  RuntimeUsageByHour,
   DashboardUsageDaily,
   DashboardUsageByAgent,
   DashboardUsageBySquad,
@@ -183,7 +182,6 @@ export type {
   PluginHookResult,
   PluginInvocation,
   PluginMCPTool,
-  PluginTokenIssue,
 } from "./plugin";
 export type { InboxItem, InboxSeverity, InboxItemType, InboxWorkspaceUnread, ArchivedInboxPage, ArchivedInboxFacets, SnoozedInboxIssue } from "./inbox";
 export type {
@@ -319,6 +317,9 @@ export type {
   GitHubPullRequestMergeStateStatus,
   GitHubPullRequestState,
   IssuePullRequestsResponse,
+  CIRerunReceipt,
+  CIRerunReceiptState,
+  CIRerunReceiptsResponse,
   IssuePullRequestSummary,
   IssuePullRequestSummariesResponse,
   PRAutoComplete,
@@ -367,7 +368,6 @@ export type {
 } from "./lark";
 export type {
   ComposioToolkit,
-  ComposioConnection,
   ComposioConnectInitResponse,
 } from "./composio";
 export type {
@@ -377,6 +377,14 @@ export type {
   AppActionPolicy,
   AppCatalogMode,
   AppConnection,
+  AppConnectionMetadata,
+  LarkDomainPreset,
+  LarkExistingAppInfo,
+  LarkDomainsResponse,
+  LarkRegisterBeginResponse,
+  LarkRegisterPollResponse,
+  LarkAuthBeginResponse,
+  LarkAuthPollResponse,
   AgentApp,
   AppsOverview,
   AppCatalogEntry,
@@ -546,7 +554,7 @@ export type { IssueWakeup, IssueWakeupInput, SystemWakeup, WorkspaceSystemWakeup
 export type { WorkspaceWakeup, WorkspaceWakeupPage, WorkspaceWakeupFilters, WakeupScope } from "./issue-wakeup";
 
 export type { ProviderBreaker, ProviderBreakerProbeMode, ProviderBreakerState } from "./provider-breaker";
-export type { GuardDayCounts, GuardDecision, GuardDecisionAction, GuardDecisionFilters, GuardPluginStats, GuardStats } from "./guard";
+export type { GuardDayCounts, GuardDecision, GuardDecisionAction, GuardDecisionFilters, GuardPluginStats, GuardStats, ProtectedPathException, ProtectedPathPolicy } from "./guard";
 
 export type { WeixinInstallation, ListWeixinInstallationsResponse, WeixinLogin } from "./weixin";
 

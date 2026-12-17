@@ -93,6 +93,7 @@ var routeParamsOutsideProjects = map[string]outsideProjectParam{
 	"themes/{themeId}":               {why: "a theme store entry"},
 	"screenshots/{mode}":             {why: "a theme screenshot variant"},
 	"avatars/{sig}":                  {why: "a signed avatar URL"},
+	"v1/{robotPNG}":                  {why: "an index into a fixed set of public pixel robots"},
 	"plugin-surfaces/{token}":        {why: "a signed plugin surface URL"},
 	"runtimes/{runtimeId}":           {why: "a workspace runtime; its runs are listed, not fetched through it"},
 	"update/{updateId}":              {why: "a runtime update request"},
@@ -163,8 +164,10 @@ var routeParamsOutsideProjects = map[string]outsideProjectParam{
 	"protected-path-grants/{grantId}": {why: "an exception grant of one issue; the issue is loaded, and its project checked, first", value: func(*privateRouteFixture) string { return "00000000-0000-4000-8000-000000000001" }},
 
 	"protected-path-policies/{name}": {why: "a workspace protected-path policy"},
-	"provider-breakers/{provider}":   {why: "a workspace provider-breaker setting"},
-	"w/{slug}":                       {why: "a workspace slug for the public MCP gateway"},
+	// CHE-13172: a pending change of a workspace protected-path policy.
+	"protected-path-policy-changes/{changeId}": {why: "a pending change of a workspace protected-path policy"},
+	"provider-breakers/{provider}":             {why: "a workspace provider-breaker setting"},
+	"w/{slug}":                                 {why: "a workspace slug for the public MCP gateway"},
 }
 
 // routePrefixesNotProbed are route trees a member session cannot probe, each
@@ -189,6 +192,7 @@ var privateProjectRoutesNotProbed = map[string]string{
 	"POST /api/issues/{id}/run-budget":                       "removed route always returns 410 before loading the issue; the replacement request route is human-only",
 	"POST /api/issues/{id}/run-budget/top-up":                "removed route always returns 410 before loading the issue; the replacement request route is human-only",
 	"GET /api/decisions/{id}/state":                          "decisions:read owner-PAT-only route; member sessions are denied before project visibility is checked",
+	"POST /api/decisions/{id}/jev-answer":                    "task-token-only route; member sessions are denied before project visibility is checked",
 	"POST /api/decisions/feed/{id}/ack":                      "decisions:feed owner-PAT-only route; member sessions are denied before project visibility is checked",
 }
 
@@ -206,6 +210,9 @@ var privateProjectRouteRequests = map[string]privateRouteRequest{
 	}},
 	"POST /api/projects/{id}/wakeup-definitions/preview": {body: func(*privateRouteFixture, string) string {
 		return `{"rule_key":"child_done","config":{"v":1,"enabled":true,"trigger":{"kind":"event","events":["comment.created"]},"instruction":"probe"}}`
+	}},
+	"POST /api/inbox/issues/{issueId}/snooze": {body: func(*privateRouteFixture, string) string {
+		return fmt.Sprintf(`{"until":%q}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
 	}},
 	"POST /api/issues/{id}/labels": {body: func(f *privateRouteFixture, _ string) string {
 		return fmt.Sprintf(`{"label_id":%q}`, f.shared.labelID)

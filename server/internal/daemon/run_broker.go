@@ -55,6 +55,55 @@ type serverTokenSource struct {
 }
 
 func (s *serverTokenSource) Mint(ctx context.Context, repoID int64, perms map[string]string) (string, time.Time, broker.GitIdentity, error) {
+	return s.mint(ctx, repoID, perms, nil)
+}
+
+// MintForException asks the server for a push token that also carries
+// workflows:write, bound to one protected-path exception (CHE-13226). The
+// server mints it only for a live exception of this task's issue, repository
+// and branch that names a workflow path.
+func (s *serverTokenSource) MintForException(ctx context.Context, repoID int64, perms map[string]string, ex broker.ExceptionRef) (string, time.Time, broker.GitIdentity, error) {
+	return s.mint(ctx, repoID, perms, &ex)
+}
+
+// AuthorizePush is the first step of a workflows:write token: the server checks
+// the exception against this one push (task, repository, branch, commit and
+// workflow files) and records its approval. It reads no token back.
+func (s *serverTokenSource) AuthorizePush(ctx context.Context, repoID int64, ex broker.ExceptionRef) error {
+	if s.client == nil || s.daemonToken == "" || s.taskID == "" {
+		return errors.New("server token source is missing task credentials")
+	}
+	path := fmt.Sprintf("/api/daemon/tasks/%s/protected-path-exceptions/workflows-push", url.PathEscape(s.taskID))
+	request := map[string]any{"exception_id": ex.ID, "repo_id": repoID, "branch": ex.Branch, "head_sha": ex.HeadSHA, "paths": ex.Paths}
+	if err := s.client.postJSONWithToken(ctx, path, s.daemonToken, request, nil); err != nil {
+		var reqErr *requestError
+		if errors.As(err, &reqErr) {
+			return fmt.Errorf("server refused the workflows push: %s", strings.TrimSpace(reqErr.Body))
+		}
+		return fmt.Errorf("server workflows push authorization: %w", err)
+	}
+	return nil
+}
+
+// RecordPins stores the content a protected-path exception approved (CHE-13227):
+// the entries of the protected paths its commit changed. The server keeps the
+// first record only, and refuses a path the exception does not name.
+func (s *serverTokenSource) RecordPins(ctx context.Context, exceptionID, headSHA string, entries map[string]broker.PathPin) error {
+	if s.client == nil || s.daemonToken == "" || s.taskID == "" {
+		return errors.New("server token source is missing task credentials")
+	}
+	path := fmt.Sprintf("/api/daemon/tasks/%s/protected-path-exceptions/%s/pins", url.PathEscape(s.taskID), url.PathEscape(exceptionID))
+	if err := s.client.postJSONWithToken(ctx, path, s.daemonToken, map[string]any{"head_sha": headSHA, "entries": entries}, nil); err != nil {
+		var reqErr *requestError
+		if errors.As(err, &reqErr) {
+			return fmt.Errorf("server refused the pins: %s", strings.TrimSpace(reqErr.Body))
+		}
+		return fmt.Errorf("server pin record: %w", err)
+	}
+	return nil
+}
+
+func (s *serverTokenSource) mint(ctx context.Context, repoID int64, perms map[string]string, ex *broker.ExceptionRef) (string, time.Time, broker.GitIdentity, error) {
 	launchPath, daemonSandbox, err := s.resolveLaunch(repoID)
 	if err != nil {
 		return "", time.Time{}, broker.GitIdentity{}, err
@@ -71,6 +120,9 @@ func (s *serverTokenSource) Mint(ctx context.Context, repoID int64, perms map[st
 	request := map[string]any{
 		"task_id": s.taskID, "launch_path": launchPath, "repo_id": repoID, "permissions": perms,
 		"daemon_sandbox": daemonSandbox,
+	}
+	if ex != nil {
+		request["exception_id"], request["branch"], request["head_sha"], request["paths"] = ex.ID, ex.Branch, ex.HeadSHA, ex.Paths
 	}
 	if err := s.client.postJSONWithToken(ctx, path, s.daemonToken, request, &response); err != nil {
 		if throttled := throttledFromRequestError(err); throttled != nil {
@@ -590,6 +642,9 @@ type brokerCheckout struct {
 	OnRateLimited func(time.Time)
 	// Elevation, when set, makes the run's pushes and PR operations elevated.
 	Elevation *broker.Elevation
+	// CIRerun switches on `multica git ci rerun` for the pin: the shared API
+	// budget and the durable receipt store (CHE-12698). Nil leaves it refusing.
+	CIRerun *broker.CIRerunConfig
 }
 
 // isPinned reports whether the broker already holds a pin for the repository
@@ -623,10 +678,14 @@ func (rb *runBroker) start(c brokerCheckout) error {
 	if !ok || !known {
 		return fmt.Errorf("broker: no GitHub repository ID configured for %s", c.RepoURL)
 	}
+	var recordPins func(context.Context, string, string, map[string]broker.PathPin) error
+	if src, ok := rb.tokens.Source.(*serverTokenSource); ok {
+		recordPins = src.RecordPins
+	}
 	if err := rb.b.Pin(broker.Pin{
 		Repo: strconv.FormatInt(id, 10), Ref: "refs/heads/" + c.Branch, Base: c.Base,
 		RemoteURL: c.RepoURL, Objects: c.Objects, Tokens: rb.tokens, Slug: slug, Bases: c.Bases,
-		Task: c.TaskID, Policy: c.Policy, Exceptions: c.Exceptions, Elevation: c.Elevation, OnRateLimited: c.OnRateLimited,
+		Task: c.TaskID, Policy: c.Policy, Exceptions: c.Exceptions, RecordPins: recordPins, Elevation: c.Elevation, OnRateLimited: c.OnRateLimited, CIRerun: c.CIRerun,
 	}); err != nil {
 		return err
 	}
@@ -758,6 +817,7 @@ func (d *Daemon) startRunBroker(ctx context.Context, t activeRepoCheckoutTask, r
 		TaskID: t.TaskID, RepoURL: req.URL, Branch: res.BranchName, Base: base,
 		LaunchPath: res.Path, Objects: repocache.ObjectsDir(bare), Bases: bases, Policy: d.client.BrokerPolicy(req.WorkspaceID), Exceptions: d.client.BrokerExceptions(t.TaskID),
 		OnRateLimited: d.client.GitHubRateLimitReporter(t.TaskID, d.logger),
+		CIRerun:       d.ciRerunConfig(t.TaskID, req.URL),
 	}); err != nil {
 		d.logger.Warn("run broker not pinned", "task_id", t.TaskID, "error", err)
 		return nil
@@ -845,7 +905,7 @@ func upstreamFromTokenRefusal(body string) *broker.UpstreamError {
 			reason = r[1]
 		}
 	}
-	up := &broker.UpstreamError{Status: status, Message: message, Reset: reset, Limited: reason == "rate_limit"}
+	up := &broker.UpstreamError{Status: status, Message: message, Reason: reason, Reset: reset, Limited: reason == "rate_limit"}
 	if up.Message == "" && reason != "" {
 		up.Message = "reason: " + reason
 	}

@@ -2,6 +2,7 @@
 
 Companion to [FORK-FEATURES.md](FORK-FEATURES.md) and [FORK-MAP.md](FORK-MAP.md) (CHE-11644). Re-check of every ledger row against current upstream `main`.
 
+- Refresh 2026-12-14: upstream `main` `05ffe746a8` (2026-12-14 20:10 ICT, 97 commits after `v0.15.0`; `UPSTREAM_VERSION` moves to `0.15.1` (the `0.15.1` release stamp is in that range)) merged into fork `main` in CHE-12848 to adopt upstream `#12670` (`route_by_instructions` and `#Step` references, MUL-11131). Delta dispositions: see the v0.15.0 -> main (2026-12-14) table below.
 - Refresh 2026-12-12: Fork `main` `5f80f2873d5508fb1c5a390c38abdbff0e754421` vs upstream tag **`v0.15.0`** (`2e230d5e40549caa4ccafa71fb444274dfaccfbd`; fork `UPSTREAM_VERSION` updated from `0.14.3` to `0.15.0` in CHE-12509). Delta dispositions: see the v0.14.3 -> v0.15.0 table below.
 - Refresh 2026-12-11: Fork `main` `3db26d54b64c035259d1effb9137131babe70b87` (2026-12-11 ICT) vs upstream tag **`v0.14.3`** (`5258ad93a0001852ce81596c5bafcce2adaec56f`; fork `UPSTREAM_VERSION` updated from `0.14.1` to `0.14.3` in CHE-11951).
 - Delta `v0.14.1` (`49e38a0be8`) -> `v0.14.3` (`5258ad93a0`) & owner-approved Keep/Drop dispositions (CHE-11951): `C01`, `C73`, `C35`, `C22`/`O11`, `W01`–`W39`, and 10 zero-collision upstream migrations (`99zzzz44..53`, mapped in `server/cmd/migrate/renumber-map.json` after `origin/main` `99zzzz38..43`). Prior pin (`2026-12-07`, `fb2bfe36f1` vs `4f53a9e1e5`) verified rows `C01`–`X16` against `upstream/main`.
@@ -9,6 +10,23 @@ Companion to [FORK-FEATURES.md](FORK-FEATURES.md) and [FORK-MAP.md](FORK-MAP.md)
 - **fork-only**: no upstream code covers the behavior. **overlaps**: upstream covers part; the recommendation says what the fork still adds. **upstreamed**: upstream covers all of it. **removed**: retired from fork `main`.
 - **Changed since v0.7.0**: upstream touched the overlapping code after the tag (matters for the reconcile step).
 - Confidence `high` = direct file or symbol hit or a directory absent upstream; `medium` = absence search; `low` = one weak signal.
+
+## v0.15.0 -> upstream main 2026-12-14 Overlap Dispositions (CHE-12848)
+
+| # | Area | Disposition |
+| --- | --- | --- |
+| 1 | `#12670` `route_by_instructions` and `{{status:key}}` step references | Adopt upstream `Step.RouteByInstructions`, `steprefs.go`, brief and status-map rules. Keep the fork `Edges`, `Entry`, `AdvanceOnCIGreen`, `AutoClose`, `SubWorkflow` and `Routing` (`multica issue route`) fields beside it. An `agent_done` edge still wins in `Definition.NextStatus`, so soft routing cannot bypass a guarded exit. |
+| 2 | Hard-gate safety (CHE-12837 finding) | Upstream `NormalizeHandoff` clears `next_status_key` and `back_status_key` when routing is on. The fork refuses a write that sets `route_by_instructions` and also names either status (`routeByInstructionsConflict`, HTTP 400 `invalid_handoff` / `invalid_workflow`, also on the decision-bound write path) so a fixed route is never cleared silently. Regression tests: `issueworkflow/route_by_instructions_hard_gates_test.go`, `handler/issue_workflow_route_hard_gates_test.go`. Loop cap, RGS-1, CHE-584 classes and `intake_hold` live in server code that `#Step` does not touch. |
+| 3 | Migrations | Upstream `814..819` renumbered to `99zzzz93..98` (past the fork's `99zzzz82`) in `server/cmd/migrate/renumber-map.json`; the three index migrations are registered in `concurrentIndexCleanups`. Fork `814..819` stay at their numbers. |
+| 4 | `HasPendingTaskForIssueAndAgent` (`#12644`) | Adopt upstream `HasUnstartedTaskForIssueAndAgent`; keep the fork `HasPendingTaskForIssueAndAgentAtStep` and related queries. |
+| 5 | `issue_snoozed` inbox type (MUL-11141) | Adopt; added to the fork inbox classification test as always-on. |
+| 6 | Unclaimed-run handling (`#12688`, `#12707`, MUL-10519, MUL-10597) | Adopt `reconcileUnclaimedRuns`, `followHandoffStep` and `createDirectWorkflowHandoffTask`. The fork's handoff intents settle through `EnqueueWorkflowHandoffRunInTx` (same admission in the intent's transaction); a run parked behind channel media is replaced, not moved. The fork stop-previous-assignee default (CHE-12534) and the CHE-11873 supersede-on-complete rule win: the owner's own run does not rebind its queued duplicates. The edge and route in-transaction moves keep `CancelStaleStepRunsInTx` for agent steps. |
+| 7 | Cron DST (`wallClockSchedule`) | Adopt upstream cron(8) behavior; a fixed-time rule fires once in a repeated hour and at the jump for a skipped time. The fork wakeup DST test is updated to match. |
+| 8 | Comment routing | Keep the fork `invalid_agent_mentions` refusal and the strict agent-comment wake policy; two upstream outcome tests are adapted (422 for a missing agent, policy off for the implicit squad-leader route). |
+| 9 | Search ordering (`activity_at`) | Adopt upstream recency blend; `searchIssueSource` projects `last_activity_at`. |
+| 10 | Test guards | `UPSTREAM_ALLOWLIST` gains 6 UI files (`apps/web/app/cli/authorize`, five `packages/views/apps/components`); `route_write_scope_audit_test.go` audits the new `cli-login`, `cli-login-code`, Lark app, inbox snooze and daemon `gc-check` routes; the upstream `ExecDDL` guard lists the 61 fork test files that still send schema changes directly (convert and delist as follow-up). |
+| 11 | `AGENTS.md` testing bullet | Intentionally omitted: upstream added one line to `AGENTS.md` (DB-backed test fault-injection scoping, under Testing). Fork `main` `AGENTS.md` is kept unchanged so this branch's net diff does not touch the protected `**/AGENTS.md` path. The fork owner approved the restore on PR #2810. Re-adopt in a follow-up with a scoped protected-path grant. |
+| 12 | `avatar_url` agent docs (`references/agents.md`) | Intentionally omitted: upstream changed two lines in `server/internal/service/builtin_skills/multica-platform/references/agents.md` (the `avatar_url` table row and the omitted-defaults sentence: explicit image or `emoji:<glyph>` preserved, omitted creates a pixel robot PNG). The path matches the case-insensitive `**/AGENTS.md` protected-path policy, so fork `main` content is kept and this branch's net diff does not touch it. The fork owner approved this option on PR #2810. Re-adopt in a follow-up with a scoped protected-path grant. |
 
 ## v0.14.3 -> v0.15.0 Overlap Dispositions (CHE-12509, 2026-12-12)
 

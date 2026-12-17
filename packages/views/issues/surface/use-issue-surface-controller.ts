@@ -280,6 +280,7 @@ export function useIssueSurfaceController({
   const propertyFilters = useViewStore((s) => s.propertyFilters);
   const agentRunningFilter = useViewStore((s) => s.agentRunningFilter);
   const agentIdleFilter = useViewStore((s) => s.agentIdleFilter);
+  const wipOwnerFilter = useViewStore((s) => s.wipOwnerFilter);
   const unreadFilter = useViewStore((s) => s.unreadFilter);
   const blockedReasonFilter = useViewStore((s) => s.blockedReasonFilter);
   const showSubIssues = useViewStore((s) => s.showSubIssues);
@@ -558,6 +559,7 @@ export function useIssueSurfaceController({
     dateFilter != null ||
     agentRunningFilter === true ||
     agentIdleFilter === true ||
+    !!wipOwnerFilter ||
     unreadFilter === true ||
     blockedReasonFilter != null;
 
@@ -704,6 +706,7 @@ export function useIssueSurfaceController({
           ? { working_issue_ids: [...workingIssueIDs] }
           : {}),
         ...(agentIdleFilter ? { idle_only: true } : {}),
+        ...(wipOwnerFilter ? { wip_owner: wipOwnerFilter } : {}),
         ...(blockedReasonFilter
           ? { metadata: { [BLOCKED_REASON_METADATA_KEY]: blockedReasonFilter } }
           : {}),
@@ -747,6 +750,7 @@ export function useIssueSurfaceController({
     unreadIssueIDs,
     viewIncludeNoProject,
     viewProjectFilters,
+    wipOwnerFilter,
     workingFilterUnresolved,
     workingIssueIDs,
     workflowFilters,

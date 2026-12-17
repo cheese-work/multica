@@ -21,6 +21,7 @@ type Config struct {
 	Profile               string
 	StateDir              string
 	WorkerBinary          string
+	ResolveWorkerBinary   func() (string, error)
 	ExpectedHash          string
 	WorkerArgs            []string
 	WorkerEnv             []string
@@ -42,6 +43,7 @@ type Config struct {
 	LogMaxMegabytes       int
 	LogMaxBackups         int
 	LogMaxLineBytes       int
+	OnExit                func(error)
 }
 
 type WorkerInfo struct {
@@ -74,6 +76,7 @@ type WorkerCallbacks struct {
 	OnQuiesce       func(ctx context.Context) (QuiescedPayload, error)
 	OnResume        func(ctx context.Context, epoch uint64) error
 	OnShutdown      func(ctx context.Context) error
+	OnRetire        func()
 	OnParentDeath   func()
 }
 
@@ -90,6 +93,8 @@ func (s *Supervisor) Snapshot() Snapshot {
 func (s *Supervisor) Run(_ context.Context) error {
 	return ErrUnsupportedPlatform
 }
+
+func (s *Supervisor) Stop() {}
 
 func (s *Supervisor) Quiesce(_ context.Context, _ string) (QuiescedPayload, error) {
 	return QuiescedPayload{}, ErrUnsupportedPlatform

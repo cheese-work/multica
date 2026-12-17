@@ -420,3 +420,22 @@ func (c *ServiceClient) ReleaseCleanup(ctx context.Context) error {
 	}
 	return nil
 }
+
+// RequestHandover asks the supervisor to hand the profile over to the worker
+// binary now on disk. It returns once the request is queued or declined, not
+// when the handover settles: the receipt is the supervisor's. Only the active
+// worker may ask.
+func (c *ServiceClient) RequestHandover(ctx context.Context) (HandoverRequestResult, error) {
+	resp, err := c.Call(ctx, ServiceRequestPayload{Op: ServiceOpRequestHandover})
+	if err != nil {
+		return HandoverRequestResult{}, err
+	}
+	if !resp.OK {
+		return HandoverRequestResult{}, decodeServiceError(resp.Error)
+	}
+	var res HandoverRequestResult
+	if err := json.Unmarshal(resp.Data, &res); err != nil {
+		return HandoverRequestResult{}, fmt.Errorf("%w: decode handover result: %w", ErrInvalidEnvelope, err)
+	}
+	return res, nil
+}

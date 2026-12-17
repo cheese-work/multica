@@ -102,9 +102,11 @@ func (b *Broker) defaultBranch(ctx context.Context, auth []string) (string, erro
 // bounded (see treewalk.go); a push over a bound is refused with 413.
 //
 // exempt, when set, says a protected path the push changes directly is covered
-// by a live one-time exception (CHE-13084). It is never asked about a path
+// by a live one-time exception (CHE-13084), either because the push is the
+// approved commit or because the path still holds the approved content
+// (CHE-13227). It is never asked about a path
 // reached through a symlink: those stay refused.
-func (b *Broker) checkProtected(ctx context.Context, work, defRef, sha string, patterns []string, auth []string, exempt func(path string) bool) (int, error) {
+func (b *Broker) checkProtected(ctx context.Context, work, defRef, sha string, patterns []string, auth []string, exempt exemptFn) (int, error) {
 	const def = "refs/multica/default"
 	if out, err := b.git(ctx, work, auth, "-c", "transfer.fsckObjects=true", "fetch", "--no-tags", "--quiet", b.active.RemoteURL, "+"+defRef+":"+def); err != nil {
 		if rl, ok := rateLimitedFromGit(out, time.Now()); ok {
@@ -131,6 +133,7 @@ func (b *Broker) checkProtected(ctx context.Context, work, defRef, sha string, p
 	if err != nil {
 		return http.StatusInternalServerError, fmt.Errorf("tip tree: %s", firstLine(tipTree))
 	}
+	probe := &pinProbe{ctx: ctx, o: o, tip: tipTree}
 	var changed []string
 	w := &walker{o: o, max: limit, sink: func(p string) error { changed = append(changed, p); return nil }}
 	for _, base := range strings.Fields(bases) {
@@ -158,10 +161,10 @@ func (b *Broker) checkProtected(ctx context.Context, work, defRef, sha string, p
 					if q != strings.ToLower(p) {
 						return http.StatusForbidden, fmt.Errorf("change to %q reaches protected path %q through a symlink (policy %q)", p, q, pat)
 					}
-					if exempt != nil && exempt(q) {
+					if exempt != nil && exempt(p, probe) {
 						break
 					}
-					return http.StatusForbidden, fmt.Errorf("change to protected path %q (policy %q)", p, pat)
+					return http.StatusForbidden, fmt.Errorf("change to protected path %q (policy %q); to push this branch and commit once, propose issue.protected_path.allow_once so the owner can click Allow once on a decision card, or have an owner update Settings > Guards > Protected Paths", p, pat)
 				}
 			}
 		}

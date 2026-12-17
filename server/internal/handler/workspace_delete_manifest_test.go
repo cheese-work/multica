@@ -100,7 +100,9 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"agent_builder_draft":                workspaceDelete,
 	"agent_invocation_target":            workspaceDelete,
 	"agent_preset":                       workspaceDelete,
+	"workspace_preset":                   workspaceDelete,
 	"agent_runtime":                      workspaceDelete,
+	"agent_runtime_pool":                 workspaceDelete,     // no FK; the leaf teardown deletes it by agent.
 	"data_encryption_key":                workspaceDeleteKeep, // Global data keys, not workspace-owned.
 	"agent_skill":                        workspaceDelete,
 	"agent_task_event":                   workspaceDelete,
@@ -142,6 +144,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"chat_wakeup_fork_conversion":        workspaceDeleteKeep, // CHE-10195 audit record of migration 99zzz00, no workspace_id.
 	"chat_wakeup_fork_saved":             workspaceDelete,     // CHE-10195 recovery copy contains workspace data; teardown removes it by workspace_id.
 	"chat_wakeup_fork_saved_input":       workspaceDeleteKeep, // CHE-10195 prior message_kind of wakeup input rows, no workspace_id.
+	"cli_login_code":                     workspaceDeleteKeep, // Account-scoped one-time login codes; account deletion removes them.
 	"client_usage_daily":                 workspaceDeleteDetach,
 	"comment":                            workspaceDelete,
 	"comment_idempotency_receipt":        workspaceDelete,
@@ -337,6 +340,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"run_budget_refusal":                 workspaceDelete,
 	"run_capability_grant":               workspaceDelete,
 	"protected_path_policy":              workspaceDelete,
+	"protected_path_policy_change":       workspaceDelete,
 	"task_elevation":                     workspaceDelete,
 	"elevated_op":                        workspaceDelete,
 	"issue_taint":                        workspaceDelete,
@@ -394,6 +398,7 @@ var workspaceDeletionManifest = map[string]workspaceDeleteAction{
 	"weixin_account_state":               workspaceDelete,
 	"workspace_composio_connection":      workspaceDelete,
 	"remote_app_connection":              workspaceDelete, // team rows (owner_id = workspace) and personal rows made in the workspace
+	"lark_app_connection":                workspaceDelete, // team rows (owner_id = workspace) and personal rows made in the workspace
 	"remote_app_oauth_client":            workspaceDeleteKeep,
 	"agent_app":                          workspaceDelete,
 	"app_action_rule":                    workspaceDelete,

@@ -4568,6 +4568,46 @@ func (q *Queries) ListChatSessionEffectiveRuntimes(ctx context.Context, ids []pg
 	return items, nil
 }
 
+const listChatSessionGCStatuses = `-- name: ListChatSessionGCStatuses :many
+SELECT id, status, updated_at
+FROM chat_session
+WHERE workspace_id = $1
+  AND id = ANY($2::uuid[])
+`
+
+type ListChatSessionGCStatusesParams struct {
+	WorkspaceID pgtype.UUID   `json:"workspace_id"`
+	SessionIds  []pgtype.UUID `json:"session_ids"`
+}
+
+type ListChatSessionGCStatusesRow struct {
+	ID        pgtype.UUID        `json:"id"`
+	Status    string             `json:"status"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
+// Daemon GC batch lookup. Scoped to the workspace so IDs owned by another
+// workspace read the same as deleted rows.
+func (q *Queries) ListChatSessionGCStatuses(ctx context.Context, arg ListChatSessionGCStatusesParams) ([]ListChatSessionGCStatusesRow, error) {
+	rows, err := q.db.Query(ctx, listChatSessionGCStatuses, arg.WorkspaceID, arg.SessionIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListChatSessionGCStatusesRow{}
+	for rows.Next() {
+		var i ListChatSessionGCStatusesRow
+		if err := rows.Scan(&i.ID, &i.Status, &i.UpdatedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listChatSessionsByCreator = `-- name: ListChatSessionsByCreator :many
 SELECT cs.id, cs.workspace_id, cs.agent_id, cs.creator_id, cs.title, cs.session_id, cs.work_dir, cs.status, cs.created_at, cs.updated_at, cs.unread_since, cs.runtime_id, cs.last_read_at, cs.is_agent_intro, cs.pinned_at, cs.project_id, cs.explicitly_created_at, cs.continued_from_session_id, cs.continued_into_session_id, cs.channel_origin_at, cs.forked_from_session_id, cs.fork_idempotency_key, cs.fork_last_message_id, cs.fork_message_count, cs.fork_source_message_id, cs.title_manually_set, cs.compaction_epoch, cs.preset_name, cs.decision_topic_id, cs.segment_floor_at, cs.segment_floor_id, cs.chain_root_session_id, cs.taint_ids, cs.taint_verified, cs.runtime_override_id,
        (SELECT count(*) FROM chat_message m

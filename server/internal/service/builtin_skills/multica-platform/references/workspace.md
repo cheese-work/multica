@@ -272,6 +272,12 @@ One line per verb. Run `multica <command> --help` for flags. Read verbs have no 
 | `multica guard plugin list` | List the plugins of every scope in the stored policy |
 | `multica guard plugin get <name>` | Show every scope's definition of one plugin |
 | `multica guard plugin set --file <policy.json>` | Validate a policy and write the action file for `decision request --action-file`; changes nothing until approved |
+| `multica guard protected-paths list` | List every stored policy plus the effective `default` (`source` is `workspace` or the built-in `initial`). Only `default` affects pushes; the push broker reads it on every push |
+| `multica guard protected-paths set <pattern>... [--name default]` | Replace the policy with exactly these 1 to 64 patterns (workspace owner's own CLI only; agents get 403; audited). Every write waits for the owner's passkey in Settings > Guards: the command prints the link and exits non-zero on reject, stale base or `--timeout` (default 10m) |
+| `multica guard protected-paths add <pattern>... [--name default]` | Add patterns; starts from the built-in policy when none is stored (owner only; waits for the owner's passkey, like `set`) |
+| `multica guard protected-paths remove <pattern>... [--name default]` | Remove patterns; refuses an unknown pattern and an empty result (owner only; waits for the owner's passkey, like `set`) |
+| `multica guard protected-paths reset [--name default]` | Delete the stored policy so the built-in policy applies again (owner only; waits for the owner's passkey, like `set`) |
+| `multica decision propose issue.protected_path.allow_once --version 1 --issue <issue> --for <user-id> --params-file ./params.json` | After a `403 change to protected path`: ask the owner to allow that one branch and commit once (passkey on the card; the policy is not edited). See the section below |
 
 ## CI failure watcher
 
@@ -300,3 +306,33 @@ prefixed with `>=` is a lower bound, not the real total: one or more terminal
 runs did not report usage (aborted or infra-failed), so the true figure is at
 least that but unknown above it. Do not compare an unprefixed total with a
 `>=`-prefixed one without checking which you have.
+
+## After a 403 on a protected path: allow it once
+
+When the push broker refuses a push with `403 change to protected path`, ask for a
+one-time exception instead of asking the owner to edit the policy. Params:
+`issue_id` (the issue the card sits on), `repo_id` (the numeric GitHub repository
+ID), `branch` (short name, no `refs/`), `head_sha` (the 40-character commit the
+broker refused), `paths` (1 to 16 patterns, each a path the push changes),
+`ttl_seconds` (optional, 1 to 3600, default 3600) and `reason`. Only the workspace
+owner can approve it, with a passkey. Approval mints one exception for that exact
+issue, branch and commit and wakes you; the workspace policy does not change. A
+different commit (a new push after an edit) needs a new card. Send it with
+`multica decision propose issue.protected_path.allow_once --version 1 --issue <issue>
+--for <user-id> --params-file ./params.json`.
+
+```json
+{
+  "type": "issue.protected_path.allow_once",
+  "version": 1,
+  "params": {
+    "issue_id": "7b1f4c2e-9a3d-4e58-8c61-0d2f5a7b9e13",
+    "repo_id": "129714106",
+    "branch": "agent/e5-engineer/che-12848-4f2a9c1b7d03",
+    "head_sha": "0123456789abcdef0123456789abcdef01234567",
+    "paths": ["AGENTS.md"],
+    "ttl_seconds": 1800,
+    "reason": "Upstream AGENTS.md line from the v0.15.1 sync, reviewed in the PR."
+  }
+}
+```

@@ -741,7 +741,11 @@ describe("DecisionRequestCard answering", () => {
     };
     const action = { id: "action", action_type: "issue.run_budget.raise", payload_sha256: "payload", preview };
     const show = (value: RequestCard["action"]) => renderCard({ ...card, action: value });
-    beforeEach(() => getDecisionActionOutcome.mockReset().mockResolvedValue({ id: "action", state: "pending" }));
+    // An approve that left this tab is remembered per action id for the session; every test starts clean.
+    beforeEach(() => {
+      sessionStorage.clear();
+      getDecisionActionOutcome.mockReset().mockResolvedValue({ id: "action", state: "pending" });
+    });
 
     it("shows the current and proposed values and enables Approve", async () => {
       show(action);
@@ -750,7 +754,7 @@ describe("DecisionRequestCard answering", () => {
       expect(region).toHaveTextContent("10");
       expect(region).toHaveTextContent("30");
       expect(region).toHaveTextContent("Runs left");
-      expect(await screen.findByRole("radio", { name: "Approve" })).toBeEnabled();
+      expect(await screen.findByRole("button", { name: "Approve with passkey" })).toBeEnabled();
       expect(screen.queryByText("Details unavailable")).toBeNull();
     });
 
@@ -763,8 +767,8 @@ describe("DecisionRequestCard answering", () => {
     ])("says details are unavailable, keeps Approve disabled and keeps Reject when the preview is %s", async (_name, bad) => {
       show({ ...action, preview: bad });
       expect(screen.getByText("Details unavailable")).toBeInTheDocument();
-      expect(await screen.findByRole("radio", { name: "Reject" })).toBeInTheDocument();
-      expect(screen.getByRole("radio", { name: "Approve" })).toBeDisabled();
+      expect(await screen.findByRole("button", { name: "Reject" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Approve with passkey" })).toBeDisabled();
     });
 
     // CHE-8772: a card that cannot show details says why when the server knows, and offers a retry.
@@ -773,8 +777,8 @@ describe("DecisionRequestCard answering", () => {
       show({ ...action, preview: undefined, preview_unavailable: reason });
       expect(screen.getByText(reason)).toBeInTheDocument();
       expect(screen.queryByText("Details unavailable")).toBeNull();
-      expect(await screen.findByRole("radio", { name: "Reject" })).toBeInTheDocument();
-      expect(screen.getByRole("radio", { name: "Approve" })).toBeDisabled();
+      expect(await screen.findByRole("button", { name: "Reject" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Approve with passkey" })).toBeDisabled();
       expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
     });
 
@@ -797,24 +801,72 @@ describe("DecisionRequestCard answering", () => {
     it("approves an owner-only agent.create with the digest of the displayed preview", async () => {
       const agentAction = { ...action, action_type: "agent.create", owner_only: true };
       show(agentAction);
-      await userEvent.setup().click(await screen.findByRole("radio", { name: "Approve" }));
-      await userEvent.setup().click(screen.getByRole("button", { name: /^Approve with passkey/ }));
+      await userEvent.setup().click(await screen.findByRole("button", { name: "Approve with passkey" }));
       await waitFor(() => expect(approveDecisionAction).toHaveBeenCalledOnce());
       expect(approveDecisionAction).toHaveBeenCalledWith("action", expect.objectContaining({
         payload_sha256: "payload", preview_sha256: preview.sha256,
       }));
     });
 
+    describe("issue.protected_path.allow_once", () => {
+      const allowOnce = {
+        ...action,
+        action_type: "issue.protected_path.allow_once",
+        owner_only: true,
+        preview: {
+          fields: [
+            { label: "Push", current: "refused on protected paths", proposed: "allowed once: commit 0123456789ab to agent/x/task" },
+            { label: "Workspace policy", current: "unchanged", proposed: "unchanged" },
+          ],
+          sha256: "f".repeat(64),
+        },
+      };
+
+      beforeEach(() => {
+        sessionStorage.clear();
+        member.role = "owner";
+        challengeDecisionAction.mockReset().mockResolvedValue({ challenge_id: "ch" });
+        signPasskeyChallenge.mockReset().mockResolvedValue({ id: "cred" });
+        approveDecisionAction.mockReset().mockResolvedValue({ id: "action", state: "executed" });
+      });
+
+      it("one click on Allow once starts the passkey approval of the displayed scope", async () => {
+        show(allowOnce);
+        const region = await screen.findByTestId("decision-request-action-preview");
+        expect(region).toHaveTextContent("allowed once: commit 0123456789ab to agent/x/task");
+        await userEvent.setup().click(await screen.findByRole("button", { name: "Allow once for this branch/commit" }));
+        await waitFor(() => expect(approveDecisionAction).toHaveBeenCalledOnce());
+        expect(approveDecisionAction).toHaveBeenCalledWith("action", {
+          payload_sha256: "payload", assertion: { id: "cred" }, preview_sha256: "f".repeat(64),
+        });
+      });
+
+      it("offers the button to the workspace owner only", async () => {
+        member.role = "admin";
+        show(allowOnce);
+        await screen.findByTestId("decision-request-action-preview");
+        expect(screen.queryByRole("button", { name: "Allow once for this branch/commit" })).toBeNull();
+        member.role = "owner";
+      });
+
+      it("keeps the button off other actions", async () => {
+        show({ ...action, action_type: "agent.create", owner_only: true });
+        await screen.findByRole("button", { name: "Approve with passkey" });
+        expect(screen.queryByRole("button", { name: "Allow once for this branch/commit" })).toBeNull();
+      });
+    });
+
     it.each([
       ["issue.run_guard.allow", "Weekly run limit", "100", "110"],
       ["agent.pause", "Scheduling", "Running", "Paused"],
       ["agent.resume", "Scheduling", "Paused", "Running"],
+      ["issue.protected_path.allow_once", "Push", "refused on protected paths", "allowed once: commit 0123456789ab to agent/x/task"],
     ])("shows the server preview of %s and enables Approve", async (action_type, label, current, proposed) => {
       show({ ...action, action_type, preview: { fields: [{ label, current, proposed }], sha256: "d".repeat(64) } });
       const region = await screen.findByTestId("decision-request-action-preview");
       expect(region).toHaveTextContent(label);
       expect(region).toHaveTextContent(proposed);
-      expect(await screen.findByRole("radio", { name: "Approve" })).toBeEnabled();
+      expect(await screen.findByRole("button", { name: action_type === "issue.protected_path.allow_once" ? "Allow once for this branch/commit" : "Approve with passkey" })).toBeEnabled();
       expect(screen.queryByText("Details unavailable")).toBeNull();
     });
 
@@ -822,8 +874,8 @@ describe("DecisionRequestCard answering", () => {
       show({ ...action, action_type: "future.thing" });
       expect(screen.getByText("Details unavailable")).toBeInTheDocument();
       expect(screen.queryByTestId("decision-request-action-preview")).toBeNull();
-      expect(await screen.findByRole("radio", { name: "Reject" })).toBeInTheDocument();
-      expect(screen.getByRole("radio", { name: "Approve" })).toBeDisabled();
+      expect(await screen.findByRole("button", { name: "Reject" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Approve with passkey" })).toBeDisabled();
     });
 
     describe("config change", () => {
@@ -839,7 +891,7 @@ describe("DecisionRequestCard answering", () => {
         sha256: "e".repeat(64),
       };
       const configAction = { id: "action", action_type: "workspace.context.set", payload_sha256: "payload", config_change: change, owner_only: true };
-      const approve = () => screen.findByRole("radio", { name: "Approve" });
+      const approve = () => screen.findByRole("button", { name: "Approve with passkey" });
       // An approve that left this tab is remembered per action id for the session; every test starts clean.
       beforeEach(() => {
         sessionStorage.clear();
@@ -854,12 +906,13 @@ describe("DecisionRequestCard answering", () => {
 
       it("shows the server preview in the viewer and enables Approve for the owner", async () => {
         show(configAction);
-        // The raw change sits behind the Details control (direction B v9).
-        expect(screen.queryByTestId("config-change-viewer")).toBeNull();
-        const user = userEvent.setup();
-        await user.click(await screen.findByRole("button", { name: /Details/ }));
+        // What changes is above the fold, named; the raw ids and digests sit behind one Technical details toggle.
         const viewer = await screen.findByTestId("config-change-viewer");
         expect(viewer).toHaveTextContent("Workspace context");
+        expect(viewer).not.toHaveTextContent("ws-1");
+        expect(viewer).not.toHaveTextContent(change.sha256);
+        expect(screen.getByRole("button", { name: "Technical details" })).toHaveAttribute("aria-expanded", "false");
+        expect(screen.queryByRole("button", { name: /Details$/ })).toBeNull();
         expect(screen.getByRole("list", { name: "Changes to Workspace context" })).toHaveTextContent("new rule");
         expect(await approve()).toBeEnabled();
         expect(screen.queryByText("Details unavailable")).toBeNull();
@@ -869,7 +922,6 @@ describe("DecisionRequestCard answering", () => {
         show(configAction);
         const user = userEvent.setup();
         await user.click(await approve());
-        await user.click(screen.getByRole("button", { name: /^Approve with passkey/ }));
         await waitFor(() => expect(approveDecisionAction).toHaveBeenCalledOnce());
         expect(approveDecisionAction).toHaveBeenCalledWith("action", { payload_sha256: "payload", assertion: { id: "cred" }, preview_sha256: change.sha256 });
       });
@@ -881,24 +933,23 @@ describe("DecisionRequestCard answering", () => {
       ])("hides Approve for %s and keeps Reject", async (_name, role) => {
         member.role = role;
         show(configAction);
-        expect(await screen.findByRole("radio", { name: "Reject" })).toBeInTheDocument();
-        await userEvent.setup().click(screen.getByRole("button", { name: /Details/ }));
+        expect(await screen.findByRole("button", { name: "Reject" })).toBeInTheDocument();
         expect(screen.getByTestId("config-change-viewer")).toBeInTheDocument();
-        expect(screen.queryByRole("radio", { name: "Approve" })).toBeNull();
+        expect(screen.queryByRole("button", { name: "Approve with passkey" })).toBeNull();
       });
 
       it("hides Approve when there is no current workspace to read the role from", async () => {
         member.workspace = null;
         show(configAction);
-        expect(await screen.findByRole("radio", { name: "Reject" })).toBeInTheDocument();
-        expect(screen.queryByRole("radio", { name: "Approve" })).toBeNull();
+        expect(await screen.findByRole("button", { name: "Reject" })).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Approve with passkey" })).toBeNull();
       });
 
       it("treats a config-change action as owner-only even when the server flag is missing", async () => {
         member.role = "member";
         show({ ...configAction, owner_only: undefined });
-        expect(await screen.findByRole("radio", { name: "Reject" })).toBeInTheDocument();
-        expect(screen.queryByRole("radio", { name: "Approve" })).toBeNull();
+        expect(await screen.findByRole("button", { name: "Reject" })).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Approve with passkey" })).toBeNull();
       });
 
       it.each([
@@ -910,8 +961,8 @@ describe("DecisionRequestCard answering", () => {
         show({ ...configAction, config_change: bad });
         expect(screen.getByText("Details unavailable")).toBeInTheDocument();
         expect(screen.queryByTestId("config-change-viewer")).toBeNull();
-        expect(await screen.findByRole("radio", { name: "Reject" })).toBeInTheDocument();
-        expect(screen.getByRole("radio", { name: "Approve" })).toBeDisabled();
+        expect(await screen.findByRole("button", { name: "Reject" })).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Approve with passkey" })).toBeDisabled();
       });
 
       it.each([
@@ -923,21 +974,20 @@ describe("DecisionRequestCard answering", () => {
         member.role = "member";
         show({ ...configAction, config_change: bad });
         expect(screen.getByText("Details unavailable")).toBeInTheDocument();
-        expect(await screen.findByRole("radio", { name: "Reject" })).toBeInTheDocument();
-        expect(screen.queryByRole("radio", { name: "Approve" })).toBeNull();
+        expect(await screen.findByRole("button", { name: "Reject" })).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Approve with passkey" })).toBeNull();
       });
 
       it("shows no Approve and keeps Reject when there is no current workspace and the change is missing", async () => {
         member.workspace = null;
         show({ ...configAction, config_change: undefined });
         expect(screen.getByText("Details unavailable")).toBeInTheDocument();
-        expect(await screen.findByRole("radio", { name: "Reject" })).toBeInTheDocument();
-        expect(screen.queryByRole("radio", { name: "Approve" })).toBeNull();
+        expect(await screen.findByRole("button", { name: "Reject" })).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Approve with passkey" })).toBeNull();
       });
 
       it("shows the viewer for a settings change with its keys", async () => {
         show({ ...configAction, action_type: "workspace.settings.patch", config_change: { ...change, field: "workspace.settings", keys: ["compact_prompt"] } });
-        await userEvent.setup().click(await screen.findByRole("button", { name: /Details/ }));
         expect(await screen.findByTestId("config-change-keys")).toHaveTextContent("compact_prompt");
       });
 
@@ -948,7 +998,6 @@ describe("DecisionRequestCard answering", () => {
         ["agent.skills.trim_batch", "agent.skills_trim_batch", "lines"],
       ] as const)("shows the %s preview and enables Approve for the owner (CHE-4490)", async (action_type, field, diff_kind) => {
         show({ ...configAction, action_type, config_change: { ...change, field, diff_kind } });
-        await userEvent.setup().click(await screen.findByRole("button", { name: /Details/ }));
         expect(await screen.findByTestId("config-change-viewer")).toBeInTheDocument();
         expect(screen.queryByText("Details unavailable")).toBeNull();
         expect(await approve()).toBeEnabled();
@@ -990,7 +1039,7 @@ describe("DecisionRequestCard answering", () => {
         getDecisionActionOutcome.mockResolvedValue({ id: "action", state: "executed", result: { outcome: "cap_applied", from: 10, to: 30 } });
         renderCard({ ...proposal, state: "answered", action: { ...action, state: "executed", preview: undefined } });
         expect(await screen.findByText("Cap applied")).toBeInTheDocument();
-        expect(screen.queryByRole("radio", { name: "Approve" })).toBeNull();
+        expect(screen.queryByRole("button", { name: "Approve with passkey" })).toBeNull();
       });
 
       it("goes from Approve to the outcome when the server announces the change", async () => {
@@ -1003,21 +1052,21 @@ describe("DecisionRequestCard answering", () => {
           return data ? <DecisionRequestCard card={data} /> : null;
         };
         renderWithI18n(<QueryClientProvider client={qc}><WorkspaceSlugProvider slug="acme"><Dm /></WorkspaceSlugProvider></QueryClientProvider>);
-        await screen.findByRole("radio", { name: "Approve" });
-        expect(screen.getByRole("radio", { name: "Reject" })).toBeInTheDocument();
+        await screen.findByRole("button", { name: "Approve with passkey" });
+        expect(screen.getByRole("button", { name: "Reject" })).toBeInTheDocument();
         served = { ...proposal, state: "answered", action: { ...action, state: "failed", preview: undefined } };
         getDecisionActionOutcome.mockResolvedValue({ id: "action", state: "failed", error_code: "stale_base" });
         act(() => applyDecisionAnswerUpdated(qc, { answer_id: "a", issue_id: proposal.issue_id, state: "effective" }));
         expect(await screen.findByText("The target changed after the request. Ask again.")).toBeInTheDocument();
-        expect(screen.queryByRole("radio", { name: "Approve" })).toBeNull();
-        expect(screen.queryByRole("radio", { name: "Reject" })).toBeNull();
+        expect(screen.queryByRole("button", { name: "Approve with passkey" })).toBeNull();
+        expect(screen.queryByRole("button", { name: "Reject" })).toBeNull();
       });
     });
 
     it("shows nothing when the card has no action", () => {
       renderCard();
       expect(screen.queryByText("Details unavailable")).toBeNull();
-      expect(screen.queryByRole("radio", { name: "Approve" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Approve with passkey" })).toBeNull();
     });
   });
 });

@@ -83,6 +83,7 @@ import type {
   RedeemTelegramBindingTokenResponse,
   GitHubConnectResponse,
   IssuePullRequestsResponse,
+  CIRerunReceiptsResponse,
   IssueEnvironmentsResponse,
   IssuePullRequestSummariesResponse,
   InboxItem,
@@ -573,6 +574,30 @@ export const EMPTY_ISSUE_PULL_REQUESTS_RESPONSE: IssuePullRequestsResponse = {
   auto_link: null,
 };
 
+// A receipt in a state this client does not know reads as `unknown`, the
+// state that tells a person to check GitHub; it is never dropped.
+export const CIRerunReceiptSchema = z.lazy(() => z.object({
+  id: z.string(),
+  issue_id: z.string().optional().default(""),
+  task_id: z.string().nullable().optional().default(null),
+  repo: z.string().optional().default(""),
+  pr: z.number().optional().default(0),
+  head_sha: z.string().optional().default(""),
+  run_id: z.number().optional().default(0),
+  attempt: z.number().optional().default(2),
+  state: z.enum(["started", "completed", "refused", "unknown"]).catch("unknown"),
+  outcome: z.string().optional().default(""),
+  reason: z.string().optional().default(""),
+  started_at: z.string().optional().default(""),
+  closed_at: z.string().nullable().optional().default(null),
+}).loose());
+
+export const CIRerunReceiptsResponseSchema = z.lazy(() => z.object({
+  receipts: z.array(CIRerunReceiptSchema).default([]),
+}).loose());
+
+export const EMPTY_CI_RERUN_RECEIPTS_RESPONSE: CIRerunReceiptsResponse = { receipts: [] };
+
 // An action record from a newer server with an unknown action is dropped;
 // an unknown status reads as failed, which offers a retry.
 export const IssueEnvironmentActionSchema = z.lazy(() => z.object({
@@ -829,6 +854,7 @@ const IssueWorkflowStepSchema = z.lazy(() => z.object({
   edges: z.array(IssueWorkflowEdgeSchema).optional(),
   entry: z.array(IssueWorkflowEntryGateSchema).optional(),
   sub_workflow: IssueWorkflowSubWorkflowSchema.optional(),
+  route_by_instructions: z.boolean().optional(),
 }).loose());
 
 export const IssueWorkflowSchema = z.lazy(() => z.object({
@@ -1800,6 +1826,28 @@ export const EMPTY_REFRESH_SESSION_RESPONSE: RefreshSessionResponse = {
   check_again_in_seconds: 0,
 };
 
+/**
+ * One-time code for `multica login --remote` (POST /api/cli-login-code). The
+ * signed-in browser shows it once and the user pastes it into the CLI, which
+ * redeems it together with the PKCE verifier only that CLI holds.
+ */
+export interface CliLoginCodeResponse {
+  code: string;
+  expires_in: number;
+}
+
+export const CliLoginCodeResponseSchema = z.lazy(() => z.object({
+  code: z.string().default(""),
+  expires_in: z.number().int().nonnegative().default(0),
+}).loose());
+
+// Fail closed: without a code there is nothing to show, and the caller reports
+// an error instead of rendering an empty code.
+export const EMPTY_CLI_LOGIN_CODE_RESPONSE: CliLoginCodeResponse = {
+  code: "",
+  expires_in: 0,
+};
+
 export const AppConfigSchema = z.lazy(() => z.object({
   cdn_domain: z.string().default(""),
   attachment_public_url: OptionalStringSchema,
@@ -2220,6 +2268,33 @@ const IssueAutopilotOriginSchema = z.lazy(() => z.object({
   webhook_event: z.string().optional(),
 }).loose());
 
+const IssueWipHoldSchema = z.object({
+  reason: z.string().catch(""),
+  scope: z.string().catch("owner"),
+  since: z.string(),
+  limit: z.number().optional().catch(undefined),
+  in_flight: z.number().optional().catch(undefined),
+  task_id: z.string().catch(""),
+  owner_id: z.string().nullable().catch(null),
+});
+
+const IssueWipParkedSchema = z.object({
+  parked_at: z.string(),
+  from: z.string().catch(""),
+  idle_since: z.string().nullable().catch(null),
+  ttl_hours: z.number().nullable().catch(null),
+  owner_id: z.string().nullable().catch(null),
+  activity_id: z.string().catch(""),
+});
+
+// A malformed hold or parked marker drops that marker, not the whole object.
+const IssueWipSchema = z.object({
+  started_at: z.string().nullable().catch(null),
+  owner_id: z.string().nullable().catch(null),
+  hold: IssueWipHoldSchema.nullable().catch(null),
+  parked: IssueWipParkedSchema.nullable().catch(null),
+});
+
 export const IssueSchema = z.lazy(() => z.object({
   blocked_count: z.number().int().nonnegative().optional().catch(undefined),
   blocked_by: z.array(IssueBlockerSchema).optional().catch(undefined),
@@ -2298,6 +2373,10 @@ export const IssueSchema = z.lazy(() => z.object({
   // Optional for compatibility with older self-hosted backends; a current
   // backend emits null until its historical backfill reaches the issue.
   last_activity_at: z.string().nullable().optional(),
+  // WIP stamp, hold and parked marker (CHE-13096). Additive: older backends and
+  // renderings that did not load it omit it, and a malformed value drops only
+  // itself, so the issue stays usable and the UI shows no WIP state.
+  wip: IssueWipSchema.optional().catch(undefined),
   // Detail-only and potentially large. A malformed additive field must not
   // erase an otherwise usable issue returned by a mixed-version server.
   source_context: IssueSourceContextSchema.optional().catch(undefined),
@@ -3662,6 +3741,11 @@ export const EMPTY_AGENT_BUILDER_SESSION: AgentBuilderSession = {
   runtime_id: "",
 };
 
+const generatedAvatarPath = z.string().regex(/^\/api\/agent-avatars\/v[1-9]\d*\/(?:0|[1-9]\d*)\.png$/);
+export const AgentAvatarSuggestionSchema = z.lazy(() => z.object({
+  avatar_url: generatedAvatarPath,
+}));
+
 /**
  * The stored configuration of a creation conversation. Every field falls back
  * to empty on its own: a draft written by a newer build (or truncated in
@@ -3681,6 +3765,7 @@ export const StoredAgentDraftSchema = z.lazy(() => z.object({
     )
     .catch([]),
   avatar_url: z.string().nullable().catch(null),
+  default_avatar_url: generatedAvatarPath.optional().catch(undefined),
   model: z.string().catch(""),
   thinking_level: z.string().catch(""),
   service_tier: z.string().catch(""),
@@ -4347,6 +4432,7 @@ export const SnoozedInboxListSchema = z.lazy(() => z.array(
       snoozed_until: z.string(),
       snoozed_at: z.string(),
       updates: z.number().int().nonnegative(),
+      standalone: z.boolean().optional().catch(false),
     })
     .loose(),
 ));
@@ -4381,6 +4467,43 @@ export const ArchivedInboxFacetsSchema = z.lazy(() => z.object({
 
 export const EMPTY_INBOX_ITEMS: InboxItem[] = [];
 export const EMPTY_SNOOZED_INBOX: SnoozedInboxIssue[] = [];
+
+// Snoozing an issue directly (`/api/inbox/issues/{issueId}/snooze` POST,
+// MUL-11141). `created` decides whether Undo discards the reminder or restores
+// it to the inbox; any missing or malformed field fails schema validation so
+// `parseWithFallback` falls back to `created: false` and never deletes by mistake.
+export const SnoozeInboxIssueSchema = z.lazy(() => z
+  .object({
+    issue_id: z.string().min(1),
+    item_id: z.string().min(1),
+    snoozed_until: z.string().min(1),
+    count: z.number().int().nonnegative(),
+    created: z.boolean(),
+  })
+  .loose());
+
+// Unsnoozing or discarding a snoozed notification (`/api/inbox/{id}/unsnooze`
+// POST, MUL-9333 / MUL-11141). Older servers returned only `{ issue_id }`, so
+// omitted counts remain optional while malformed counts (e.g. strings) fail
+// schema validation and fall back to zero counts so the UI never reports a
+// false success.
+export const UnsnoozeInboxItemSchema = z.lazy(() => z
+  .object({
+    issue_id: z.string().min(1),
+    count: z.number().int().nonnegative().optional(),
+    discarded: z.number().int().nonnegative().optional(),
+  })
+  .loose());
+
+// Unsnoozing or discarding a snoozed issue (`/api/inbox/issues/{issueId}/unsnooze`
+// POST, MUL-11141).
+export const UnsnoozeInboxIssueSchema = z.lazy(() => z
+  .object({
+    issue_id: z.string().min(1),
+    count: z.number().int().nonnegative(),
+    discarded: z.number().int().nonnegative(),
+  })
+  .loose());
 
 // Billing schemas (cloud-billing proxy surface)
 //
@@ -6257,6 +6380,9 @@ export type DelegatedWrites = z.infer<typeof DelegatedWritesSchema>;
 // panel must not tell an admin a breaker is closed when it cannot tell.
 export const ProviderBreakerSchema = z.lazy(() => z.object({
   provider: z.string(),
+  // CHE-12422. An older server sends neither: derive both from the key.
+  base_provider: z.string().nullish().transform((v) => v ?? ""),
+  route: z.string().nullish().transform((v) => v ?? ""),
   state: z.enum(["closed", "open", "half_open", "draining"]).catch("open"),
   open_reason: z.string().nullish().transform((v) => v ?? ""),
   failure_count: z.number().int().nonnegative().catch(0),
@@ -6266,6 +6392,13 @@ export const ProviderBreakerSchema = z.lazy(() => z.object({
   last_probe_at: z.string().nullish().transform((v) => v ?? null),
   probe_mode: z.enum(["probe", "canary", ""]).catch("").nullish().transform((v) => v ?? ""),
   trip_evidence: z.array(z.string()).nullish().transform((v) => v ?? []),
+}).transform((b) => {
+  const at = b.provider.indexOf("@");
+  return {
+    ...b,
+    base_provider: b.base_provider || (at < 0 ? b.provider : b.provider.slice(0, at)),
+    route: b.route || (at < 0 ? "" : b.provider.slice(at + 1)),
+  };
 }));
 // Tool-guard decision counts and rows (CHE-5207). Counts default to zero and
 // the list shapes are strict: a malformed body must not read as "no hits".
@@ -6290,6 +6423,35 @@ export const GuardStatsSchema = z.lazy(() => z.object({
     passes: guardCount,
     daily: z.array(GuardDayCountsSchema).nullish().transform((v) => v ?? []),
   })),
+}));
+// Protected-path policies (CHE-13047). A row with no name drops; an unknown
+// source reads as a stored policy so the editor never offers a reset it cannot do.
+export const ProtectedPathPolicySchema = z.lazy(() => z.object({
+  name: z.string(),
+  patterns: z.array(z.string()).nullish().transform((v) => v ?? []),
+  source: z.enum(["workspace", "initial"]).catch("workspace"),
+  updated_at: z.string().nullish().transform((v) => v ?? null),
+  // The version a passkey write names as its base (CHE-13171). Empty from a server that predates it.
+  sha256: z.string().catch(""),
+}));
+export const ProtectedPathPolicyListSchema = z.lazy(() => z.object({
+  policies: z.array(ProtectedPathPolicySchema).nullish().transform((v) => v ?? []),
+}));
+// One-time exceptions (CHE-13084). A row without id and issue_id cannot be revoked, so it fails the parse and the list shows its error state.
+export const ProtectedPathExceptionListSchema = z.lazy(() => z.object({
+  exceptions: z.array(z.object({
+    id: z.string(),
+    issue_id: z.string(),
+    name: z.string().catch("default"),
+    repo_id: z.string().catch(""),
+    branch: z.string().catch(""),
+    head_sha: z.string().catch(""),
+    paths: z.array(z.string()).nullish().transform((v) => v ?? []),
+    reason: z.string().catch(""),
+    expires_at: z.string().catch(""),
+    revoked_at: z.string().nullish().transform((v) => v ?? null),
+    active: z.boolean().catch(false),
+  })).nullish().transform((v) => v ?? []),
 }));
 export const GuardDecisionListSchema = z.lazy(() => z.object({
   decisions: z.array(z.object({
@@ -6322,6 +6484,14 @@ const AppActionClassSchema = z.enum(["read", "write", "send", "delete", "share"]
 const AppActionPolicySchema = z.enum(["allow", "confirm", "block"]).catch("confirm");
 const AppCatalogModeSchema = z.enum(["all", "curated", "custom"]).catch("curated");
 
+const AppConnectionMetadataSchema = z.lazy(() => z.object({
+  brand: z.string().optional().catch(undefined),
+  app_id: z.string().optional().catch(undefined),
+  account_name: z.string().optional().catch(undefined),
+  granted_domains: z.array(z.string()).optional().catch(undefined),
+  granted_scopes: z.array(z.string()).optional().catch(undefined),
+}).loose());
+
 const AppConnectionSchema = z.lazy(() => z.object({
   id: z.string(),
   toolkit_slug: z.string(),
@@ -6330,6 +6500,7 @@ const AppConnectionSchema = z.lazy(() => z.object({
   connected_at: z.string().default(""),
   last_used_at: appNullableString,
   actions_blocked: z.boolean().default(false).catch(false),
+  metadata: AppConnectionMetadataSchema.optional().catch(undefined),
 }).loose());
 
 const AgentAppSchema = z.lazy(() => z.object({
@@ -6375,6 +6546,7 @@ const AppCatalogEntrySchema = z.lazy(() => z.object({
   recommended_scope: AppAccountScopeSchema.optional(),
   allowed: z.boolean().optional().catch(undefined),
   connect_method: z.enum(["oauth", "key"]).optional().catch(undefined),
+  provider: z.string().optional().catch(undefined),
 }).loose());
 
 export const AppCatalogResponseSchema = z.lazy(() => z.object({
@@ -6473,6 +6645,73 @@ export const IssueAppCallsResponseSchema = z.lazy(() => z.object({
 }).loose());
 
 export const AppConnectInitSchema = z.lazy(() => z.object({ redirect_url: z.string().min(1) }).loose());
+
+export const LarkDomainPresetSchema = z.lazy(() => z.object({
+  key: z.string().min(1),
+  recommended: z.boolean().catch(false),
+  scopes: z.array(z.string()).catch([]),
+}).loose());
+
+export const LarkDomainsResponseSchema = z.lazy(() => z.object({
+  domains: z.array(LarkDomainPresetSchema).catch([]),
+  existing_app: z.object({
+    brand: z.string().catch("feishu"),
+    app_id: z.string().min(1),
+    status: z.string().catch("active"),
+    account_name: z.string().optional().catch(undefined),
+    granted_domains: z.array(z.string()).optional().catch(undefined),
+  }).loose().nullable().optional().transform((v) => v ?? null),
+}).loose());
+
+export const EMPTY_LARK_DOMAINS_RESPONSE = {
+  domains: [],
+  existing_app: null,
+};
+
+export const LarkRegisterBeginResponseSchema = z.lazy(() => z.object({
+  session_token: z.string().min(1),
+  verification_url: z.string().min(1),
+  user_code: z.string().optional().catch(undefined),
+  expires_in: z.number().catch(300),
+  interval: z.number().catch(5),
+  brand: z.string().catch("feishu"),
+}).loose());
+
+export const LarkRegisterPollResponseSchema = z.lazy(() => z.object({
+  status: z.enum(["pending", "ready", "expired", "denied", "error"]),
+  brand: z.string().optional().catch(undefined),
+  app_id: z.string().optional().catch(undefined),
+  session_token: z.string().optional().catch(undefined),
+  interval: z.number().optional().catch(undefined),
+  message: z.string().optional().catch(undefined),
+}).loose());
+
+export const LarkManualAppResponseSchema = z.lazy(() => z.object({
+  status: z.string().min(1),
+  app_id: z.string().min(1),
+  brand: z.string().min(1),
+}).loose());
+
+export const LarkAuthBeginResponseSchema = z.lazy(() => z.object({
+  session_token: z.string().min(1),
+  verification_url: z.string().min(1),
+  user_code: z.string().optional().catch(undefined),
+  expires_in: z.number().catch(300),
+  interval: z.number().catch(5),
+  brand: z.string().catch("feishu"),
+  app_id: z.string().min(1),
+}).loose());
+
+export const LarkAuthPollResponseSchema = z.lazy(() => z.object({
+  status: z.enum(["pending", "connected", "expired", "denied", "error"]),
+  brand: z.string().optional().catch(undefined),
+  app_id: z.string().optional().catch(undefined),
+  account_name: z.string().optional().catch(undefined),
+  granted_scopes: z.array(z.string()).optional().catch(undefined),
+  granted_domains: z.array(z.string()).optional().catch(undefined),
+  interval: z.number().optional().catch(undefined),
+  message: z.string().optional().catch(undefined),
+}).loose());
 
 export const EMPTY_APPS_OVERVIEW: AppsOverview = {
   catalog_mode: "curated",

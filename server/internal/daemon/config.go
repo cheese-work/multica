@@ -1776,6 +1776,20 @@ func EffectiveMaxConcurrentTasks(override int) (int, error) {
 	return intFromEnv("MULTICA_DAEMON_MAX_CONCURRENT_TASKS", DefaultMaxConcurrentTasks)
 }
 
+// EffectiveReservedChatSlots is the chat reservation the daemon runs with: the
+// MULTICA_DAEMON_RESERVED_CHAT_SLOTS env var, else the persisted override,
+// validated against maxConcurrentTasks. LoadConfig applies the same rule.
+func EffectiveReservedChatSlots(override, maxConcurrentTasks int) (int, error) {
+	reserved, err := intFromEnv("MULTICA_DAEMON_RESERVED_CHAT_SLOTS", override)
+	if err != nil {
+		return 0, err
+	}
+	if err := ValidateReservedChatSlots(reserved, maxConcurrentTasks); err != nil {
+		return 0, err
+	}
+	return reserved, nil
+}
+
 // ValidateReservedChatSlots rejects a reserved_chat_slots value that would
 // leave issue runs no slot (>= max_concurrent_tasks) or is negative. The error
 // names both values.

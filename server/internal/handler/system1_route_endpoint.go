@@ -291,7 +291,9 @@ func (h *Handler) RouteIssue(w http.ResponseWriter, r *http.Request) {
 			if err := service.StopGate(writeCtx, q, updated.ID); errors.As(err, &notConfirmed) {
 				return err
 			}
-			if !runTrigger.WorkflowHandoff {
+			// An agent step run is inserted by EnqueueIssueRunInTx, which a stale run
+			// would block; only a squad stage handoff keeps its earlier runs.
+			if runTrigger.AssigneeType == "agent" || !runTrigger.WorkflowHandoff {
 				staleAfter, err := th.TaskService.CancelStaleStepRunsInTx(writeCtx, q, updated, runTrigger.AgentID)
 				if err != nil {
 					return err

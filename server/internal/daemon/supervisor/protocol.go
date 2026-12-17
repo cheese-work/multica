@@ -40,8 +40,11 @@ const (
 	MsgServiceResponse MessageType = "service_response"
 	MsgControlSignal   MessageType = "control_signal"
 	MsgShutdown        MessageType = "shutdown"
-	MsgCleanupAck      MessageType = "cleanup_ack"
-	MsgError           MessageType = "error"
+	// MsgRetire tells a worker that a successor committed: it is now a drainer
+	// and no longer owns the profile's registrations. It carries no reply.
+	MsgRetire     MessageType = "retire"
+	MsgCleanupAck MessageType = "cleanup_ack"
+	MsgError      MessageType = "error"
 )
 
 type Envelope struct {
@@ -192,7 +195,20 @@ const (
 	ServiceOpCleanupAcquire ServiceOp = "cleanup_acquire"
 	// ServiceOpCleanupRelease drops the cleanup lease.
 	ServiceOpCleanupRelease ServiceOp = "cleanup_release"
+	// ServiceOpRequestHandover asks the supervisor to hand the profile over to
+	// the worker binary now on disk. The supervisor picks the target; the
+	// response carries a HandoverRequestResult.
+	ServiceOpRequestHandover ServiceOp = "request_handover"
 )
+
+// HandoverRequestResult answers a handover request. Requested is true when a
+// handover to the binary on disk was queued. Otherwise Reason says why not:
+// the binary is already running, a handover to it is already under way, the
+// caller is not the active worker, or the supervisor is stopping.
+type HandoverRequestResult struct {
+	Requested bool   `json:"requested"`
+	Reason    string `json:"reason,omitempty"`
+}
 
 // CleanupGrant is the answer to a cleanup lease request.
 type CleanupGrant struct {

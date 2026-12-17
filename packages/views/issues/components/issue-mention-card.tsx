@@ -4,6 +4,7 @@ import { AppLink } from "../../navigation";
 import { yieldsToTextMenu } from "../../common/point-menu";
 import { useWorkspacePaths, issueRouteRef } from "@multica/core/paths";
 import { IssueChip, useChipIssue } from "./issue-chip";
+import { ISSUE_MENTION_LINK_CLASS } from "./issue-chip-shell";
 import { IssueHoverCard } from "./issue-hover-card";
 import { useT } from "../../i18n";
 import { useCurrentIssueRenderContext } from "../current-issue-render-context";
@@ -97,7 +98,7 @@ function IssueMentionLink({ issueId, fallbackLabel }: IssueMentionCardProps) {
     <AppLink
       href={p.issueDetail(issueRouteRef({ id: issueId, identifier: issue?.identifier }))}
       newTabTitle={fallbackLabel}
-      className="issue-mention align-middle"
+      className={ISSUE_MENTION_LINK_CLASS}
       data-peeked={peeked ? "" : undefined}
       onContextMenu={
         issue

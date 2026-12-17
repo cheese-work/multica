@@ -250,6 +250,7 @@ export function useFilterChips(
   const propertyFilters = useViewStore((s) => s.propertyFilters);
   const agentRunningFilter = useViewStore((s) => s.agentRunningFilter);
   const agentIdleFilter = useViewStore((s) => s.agentIdleFilter);
+  const wipOwnerFilter = useViewStore((s) => s.wipOwnerFilter);
   const unreadFilter = useViewStore((s) => s.unreadFilter);
   const blockedReasonFilter = useViewStore((s) => s.blockedReasonFilter);
   const blockedReasonLabel = useBlockedReasonLabel();
@@ -270,6 +271,7 @@ export function useFilterChips(
     relationFilters.length > 0 ||
     dueDateFilters.length > 0 ||
     advancedFilter !== null ||
+    !!wipOwnerFilter ||
     Object.values(propertyFilters).some((selected) => selected.length > 0);
   // A date the view saves is part of the view, like its other conditions.
   const showDateChip =
@@ -295,7 +297,7 @@ export function useFilterChips(
   });
   const { data: agents = [] } = useQuery({
     ...agentListOptions(wsId),
-    enabled: enabled && (assigneeFilters.length > 0 || creatorFilters.length > 0),
+    enabled: enabled && (assigneeFilters.length > 0 || creatorFilters.length > 0 || !!wipOwnerFilter),
   });
   const { data: squads = [] } = useQuery({
     ...squadListOptions(wsId),
@@ -501,6 +503,15 @@ export function useFilterChips(
         if (s.agentRunningFilter) s.toggleAgentRunningFilter();
         if (s.agentIdleFilter) s.toggleAgentIdleFilter();
       },
+    });
+  }
+  if (wipOwnerFilter) {
+    chips.push({
+      key: "wipOwner",
+      icon: <Bot className={CHIP_ICON_CLASS} />,
+      label: t(($) => $.wip.filter_label),
+      value: actorName({ type: "agent", id: wipOwnerFilter }) ?? wipOwnerFilter,
+      onRemove: () => store.getState().setWipOwnerFilter(null),
     });
   }
   if (unreadFilter && !baseline?.unread) {
@@ -737,6 +748,8 @@ export function useFilterChips(
     if (baseline) {
       // Back to exactly the view's own conditions, its date included.
       store.getState().resetFiltersTo(baseline.raw);
+      // A saved view never pins a WIP owner, so clearing returns it to none.
+      store.getState().setWipOwnerFilter(null);
       return;
     }
     store.getState().clearFilters();

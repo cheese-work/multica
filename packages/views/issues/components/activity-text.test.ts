@@ -156,3 +156,17 @@ describe("blocked reason activity (CHE-13188)", () => {
       .toBe('activity.blocked_reason_recorded{"reason":"newer"}');
   });
 });
+
+describe("wip_parked activity (CHE-12944)", () => {
+  const parked = (details: Record<string, string>) =>
+    ({ type: "activity", action: "wip_parked", actor_type: "system", actor_id: null, details, created_at: "2026-12-15T02:00:00Z" }) as unknown as TimelineEntry;
+
+  it("says the sweep parked the issue and from which status", () => {
+    expect(formatActivity(parked({ from: "in_progress", to: "backlog" }), t, "en", names, (key) => `label:${key}`))
+      .toBe('activity.wip_parked_from{"from":"label:in_progress"}');
+  });
+
+  it("still reads without a recorded status", () => {
+    expect(formatActivity(parked({}), t, "en", names)).toBe("activity.wip_parked");
+  });
+});

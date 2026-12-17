@@ -258,9 +258,10 @@ func recoveryNotices(t *testing.T, eventID string) int {
 // TestAskRecoverySkipsOnlyTheEventOfTheAskThatReached: the run asked the member
 // with a decision request, then a guarded edit of the comment that request came
 // from was refused. The event opened after the request, so the request did not
-// serve it; recovery must not repost an ask the member already has. A distinct
-// later ask to the same member (another comment, or no comment) and an event for
-// a member the run never asked still get their notice.
+// serve it; recovery must not repost an ask the member already has. While that
+// request is open the member is pinged once (CHE-10352): a later ask to the same
+// member (another comment, or no comment) is served by it too, and only an event
+// for a member the run never asked still gets its notice.
 func TestAskRecoverySkipsOnlyTheEventOfTheAskThatReached(t *testing.T) {
 	setAskGuardMode(t, "block")
 	fixture := newSingleCallFixture(t)
@@ -285,10 +286,16 @@ func TestAskRecoverySkipsOnlyTheEventOfTheAskThatReached(t *testing.T) {
 	if !eventCleared(t, delivered) {
 		t.Fatal("the event of the delivered ask stays open")
 	}
-	for name, id := range map[string]string{"another comment": anotherComment, "no comment": noComment, "a member the run never asked": notAsked} {
-		if n := dbfx.Count(t, `SELECT count(*) FROM ask_recovery_notice WHERE event_id = $1 AND state = 'delivered'`, id); n != 1 {
-			t.Errorf("recovery notices for %s = %d, want 1", name, n)
+	for name, id := range map[string]string{"another comment": anotherComment, "no comment": noComment} {
+		if n := recoveryNotices(t, id); n != 0 {
+			t.Errorf("recovery notices for %s while the member's card is open = %d, want 0", name, n)
 		}
+		if !eventCleared(t, id) {
+			t.Errorf("the event of %s stays open", name)
+		}
+	}
+	if n := dbfx.Count(t, `SELECT count(*) FROM ask_recovery_notice WHERE event_id = $1 AND state = 'delivered'`, notAsked); n != 1 {
+		t.Errorf("recovery notices for a member the run never asked = %d, want 1", n)
 	}
 }
 
@@ -320,6 +327,9 @@ func TestAskRecoveryRealEditOfTheDeliveredComment(t *testing.T) {
 	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed' WHERE id = $1`, fixture.taskID)
 	dbfx.Cleanup(t, `DELETE FROM ask_recovery_notice WHERE event_id IN ($1::uuid, $2::uuid)`, repeated, added)
 
+	// The member answered the card: a new ask is no longer covered by it.
+	dbfx.Exec(t, `UPDATE decision_request SET status = 'answered' WHERE issue_id = $1`, fixture.issueID)
+	dbfx.Insert(t, "comment", testutil.Cols{"workspace_id": testWorkspaceID, "issue_id": fixture.issueID, "author_type": "member", "author_id": fixture.humanID, "content": "Answered."})
 	deliverRecoveries(t)
 
 	if n := recoveryNotices(t, repeated); n != 0 {

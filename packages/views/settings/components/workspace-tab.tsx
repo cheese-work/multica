@@ -64,6 +64,7 @@ import { DeleteWorkspaceDialog } from "./delete-workspace-dialog";
 import { PrivateProjectsSection } from "./private-projects-section";
 import { ProcessRoutingSection } from "./process-routing-section";
 import { PlanReviewSection } from "./plan-review-section";
+import { WipCapSection } from "./wip-cap-section";
 import { useT } from "../../i18n";
 import {
   SettingsCard,
@@ -752,6 +753,7 @@ export function WorkspaceTab() {
         <>
           <ProcessRoutingSection workspace={workspace} canEdit={canManageWorkspace} />
           <PlanReviewSection workspace={workspace} canEdit={canManageWorkspace} />
+          <WipCapSection workspace={workspace} canEdit={canManageWorkspace} />
         </>
       )}
 

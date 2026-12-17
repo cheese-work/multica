@@ -192,6 +192,13 @@ test("owned gitleaks ignore list carries the four accepted v0.15.0 MCP fixture f
   }
 });
 
+// CHE-12848: the owner accepted the synthetic Telegram bot-token fixture from upstream #12618 (decision 56bcd6b0-48b5-4434-9d8f-860173003119, 16 Dec 2026 ICT). Exactly this 1.
+test("owned gitleaks ignore list carries the accepted upstream #12618 Telegram fixture fingerprint", () => {
+  const list = readFileSync(new URL("./.gitleaksignore", import.meta.url), "utf8");
+  const fp = "d7444d10ec2e52d3189a429757b7da90c5f042b7:server/internal/integrations/telegram/replier_test.go:generic-api-key:138";
+  assert.ok(list.split("\n").includes(fp), `missing fingerprint ${fp}`);
+});
+
 // CHE-9001: the PR gate must read the same owned ignore list, or the accepted fingerprints still fail every PR that carries that history.
 test("PR secret-scan gate reads the owned ignore list", () => {
   assert.match(read("scripts/secret-scan.sh"), /^exec "\$bin" git [^\n]*--gitleaks-ignore-path scripts\/security-weekly /m);

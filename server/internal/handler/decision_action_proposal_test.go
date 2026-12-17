@@ -317,8 +317,8 @@ func TestProposalAskKeepsAgentStringsInsideTheNoteQuote(test *testing.T) {
 	if strings.Contains(view.Ask, fixture.agentName) {
 		test.Fatalf("ask names the agent: %s", view.Ask)
 	}
-	if !strings.Contains(view.Ask, "Agent's note (not verified)") || !strings.Contains(view.Ask, "agent.copy") {
-		test.Fatalf("ask lacks the labelled note or the action: %s", view.Ask)
+	if !strings.Contains(view.Ask, "Agent's note (not verified)") || !strings.Contains(view.Ask, "Copy an agent") {
+		test.Fatalf("ask lacks the labelled note or the action title: %s", view.Ask)
 	}
 	inNote := false
 	for _, line := range strings.Split(view.Ask, "\n") {
