@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -228,35 +229,58 @@ func (h *Handler) checkCorrectedStepWatchdogIssues(ctx context.Context, workspac
 	if policy.Mode == stepWatchdogOff {
 		return nil, policy, nil
 	}
-	rows, err := h.Queries.ListCorrectedIdleStartedGuardIssues(ctx, db.ListCorrectedIdleStartedGuardIssuesParams{
-		WorkspaceID: workspaceID, Statuses: idleGuardDefaultStatuses, AfterSeconds: policy.Threshold().Seconds(),
-		StopPrefix: cheeseStopPrefix + "%",
-	})
+	rows, err := h.Queries.ListCorrectedIdleStartedGuardIssues(ctx, correctedCandidateParams(workspaceID, policy, stepWatchdogCursor{}, 0))
 	if err != nil {
 		return nil, policy, err
 	}
 	var findings []correctedStepWatchdogFinding
 	for _, row := range rows {
-		issue, err := h.Queries.GetIssue(ctx, row.ID)
+		finding, ok, err := h.correctedFinding(ctx, policy, row)
 		if err != nil {
 			return nil, policy, err
 		}
-		inScope, err := stepWatchdogAgentStepScope(ctx, h.Queries, issue)
-		if err != nil {
-			return nil, policy, err
+		if ok {
+			findings = append(findings, finding)
 		}
-		if !inScope {
-			continue
-		}
-		findings = append(findings, correctedStepWatchdogFinding{
-			WorkspaceID: row.WorkspaceID,
-			IssueID:     row.ID,
-			Status:      row.Status,
-			IdleSince:   row.IdleSince.Time,
-			CanMutate:   policy.CanMutate(),
-		})
 	}
 	return findings, policy, nil
+}
+
+// correctedCandidateParams builds the corrected candidate query arguments.
+// A zero cursor and zero limit read the whole set; otherwise the query returns
+// at most limit rows strictly after the (idle_since, issue_id) cursor.
+func correctedCandidateParams(workspaceID pgtype.UUID, policy stepWatchdogPolicy, after stepWatchdogCursor, limit int32) db.ListCorrectedIdleStartedGuardIssuesParams {
+	params := db.ListCorrectedIdleStartedGuardIssuesParams{
+		WorkspaceID: workspaceID, Statuses: idleGuardDefaultStatuses, AfterSeconds: policy.Threshold().Seconds(),
+		StopPrefix: cheeseStopPrefix + "%",
+	}
+	if !after.isZero() {
+		params.AfterIdleSince = pgtype.Timestamptz{Time: after.idleSince, Valid: true}
+		params.AfterID = after.issueID
+	}
+	if limit > 0 {
+		params.PageLimit = pgtype.Int4{Int32: limit, Valid: true}
+	}
+	return params
+}
+
+// correctedFinding applies the agent-step scope gate to one candidate row.
+func (h *Handler) correctedFinding(ctx context.Context, policy stepWatchdogPolicy, row db.ListCorrectedIdleStartedGuardIssuesRow) (correctedStepWatchdogFinding, bool, error) {
+	issue, err := h.Queries.GetIssue(ctx, row.ID)
+	if err != nil {
+		return correctedStepWatchdogFinding{}, false, err
+	}
+	inScope, err := stepWatchdogAgentStepScope(ctx, h.Queries, issue)
+	if err != nil || !inScope {
+		return correctedStepWatchdogFinding{}, false, err
+	}
+	return correctedStepWatchdogFinding{
+		WorkspaceID: row.WorkspaceID,
+		IssueID:     row.ID,
+		Status:      row.Status,
+		IdleSince:   row.IdleSince.Time,
+		CanMutate:   policy.CanMutate(),
+	}, true, nil
 }
 
 func resolveRecoveryOccurrence(ctx context.Context, q *db.Queries, issue db.Issue) (recoveryOccurrence, error) {
@@ -1083,33 +1107,140 @@ func (h *Handler) recoverRouted(ctx context.Context, trigger recoveryTrigger, is
 	return nil
 }
 
-// sweepStepWatchdogRecovery is the T2 trigger: for every workspace with
-// step_watchdog.mode=on, recover issues that stayed idle past the threshold.
-// An occurrence that already has a recover row belongs to the recovery
-// monitor, so the sweep leaves it alone.
-func (h *Handler) sweepStepWatchdogRecovery(ctx context.Context) error {
-	workspaces, err := h.Queries.ListStepWatchdogOnWorkspaces(ctx)
-	if err != nil {
-		return err
+// Recovery sweep bounds (CHE-11670). A sweep examines at most
+// stepWatchdogSweepBatch candidates: the oldest stepWatchdogSweepOldest first
+// (deadline first), then one keyset page of the rest after a durable
+// (idle_since, issue_id) cursor. Every examined row advances the cursor
+// whether it acted or was skipped, so a saturated set of retained rows cannot
+// hold a later due candidate back. The cursor lives in the scheduler's own
+// execution row (see scheduler.IdleStartedGuardJob); an empty cursor starts at
+// the oldest row, so a lost cursor only repeats a pass.
+const (
+	stepWatchdogSweepBatch  = 40
+	stepWatchdogSweepOldest = 20
+)
+
+// stepWatchdogCursor is the last examined (idle_since, issue_id) key. The zero
+// value means "from the start".
+type stepWatchdogCursor struct {
+	idleSince time.Time
+	issueID   pgtype.UUID
+}
+
+func (c stepWatchdogCursor) isZero() bool { return c.idleSince.IsZero() || !c.issueID.Valid }
+
+// String encodes the cursor for the scheduler's execution row.
+func (c stepWatchdogCursor) String() string {
+	if c.isZero() {
+		return ""
 	}
+	return c.idleSince.UTC().Format(time.RFC3339Nano) + "|" + uuidToString(c.issueID)
+}
+
+// parseStepWatchdogCursor decodes String. Anything malformed means "from the
+// start": a bad cursor must never stop the sweep.
+func parseStepWatchdogCursor(raw string) stepWatchdogCursor {
+	stamp, id, ok := strings.Cut(raw, "|")
+	if !ok {
+		return stepWatchdogCursor{}
+	}
+	t, err := time.Parse(time.RFC3339Nano, stamp)
+	if err != nil {
+		return stepWatchdogCursor{}
+	}
+	u, err := util.ParseUUID(id)
+	if err != nil {
+		return stepWatchdogCursor{}
+	}
+	return stepWatchdogCursor{idleSince: t, issueID: u}
+}
+
+type stepWatchdogCandidate struct {
+	row    db.ListCorrectedIdleStartedGuardIssuesRow
+	policy stepWatchdogPolicy
+}
+
+func (c stepWatchdogCandidate) cursor() stepWatchdogCursor {
+	return stepWatchdogCursor{idleSince: c.row.IdleSince.Time, issueID: c.row.ID}
+}
+
+func candidateBefore(a, b stepWatchdogCandidate) bool {
+	if !a.row.IdleSince.Time.Equal(b.row.IdleSince.Time) {
+		return a.row.IdleSince.Time.Before(b.row.IdleSince.Time)
+	}
+	return uuidToString(a.row.ID) < uuidToString(b.row.ID)
+}
+
+// stepWatchdogPage reads at most limit candidates after the cursor from every
+// on workspace and keeps the first limit of the merged set. Per-workspace
+// reads are bounded by the same limit, so no read is unbounded.
+func (h *Handler) stepWatchdogPage(ctx context.Context, workspaces []db.ListStepWatchdogOnWorkspacesRow, after stepWatchdogCursor, limit int) ([]stepWatchdogCandidate, error) {
 	var failures error
+	var merged []stepWatchdogCandidate
 	for _, ws := range workspaces {
-		findings, _, err := h.checkCorrectedStepWatchdogIssues(ctx, ws.ID, ws.Settings)
+		policy := stepWatchdogPolicyFromSettings(ws.Settings)
+		if !policy.CanMutate() {
+			continue
+		}
+		rows, err := h.Queries.ListCorrectedIdleStartedGuardIssues(ctx, correctedCandidateParams(ws.ID, policy, after, int32(limit)))
 		if err != nil {
 			failures = errors.Join(failures, err)
 			continue
 		}
-		for _, finding := range findings {
-			if ctx.Err() != nil {
-				return errors.Join(failures, ctx.Err())
-			}
-			if !finding.CanMutate {
-				continue
-			}
+		for _, row := range rows {
+			merged = append(merged, stepWatchdogCandidate{row: row, policy: policy})
+		}
+	}
+	sort.SliceStable(merged, func(i, j int) bool { return candidateBefore(merged[i], merged[j]) })
+	if len(merged) > limit {
+		merged = merged[:limit]
+	}
+	return merged, failures
+}
+
+// sweepStepWatchdogRecovery is the T2 trigger: for every workspace with
+// step_watchdog.mode=on, recover issues that stayed idle past the threshold.
+// An occurrence that already has a recover row belongs to the recovery
+// monitor, so the sweep leaves it alone. Mode is read again at claim and
+// admission, so a workspace turned off after planning gets no mutation.
+// It returns the cursor for the next sweep.
+func (h *Handler) sweepStepWatchdogRecovery(ctx context.Context, cursor stepWatchdogCursor) (stepWatchdogCursor, error) {
+	workspaces, err := h.Queries.ListStepWatchdogOnWorkspaces(ctx)
+	if err != nil {
+		return cursor, err
+	}
+	oldest, failures := h.stepWatchdogPage(ctx, workspaces, stepWatchdogCursor{}, stepWatchdogSweepOldest)
+	after := cursor
+	if after.isZero() && len(oldest) == stepWatchdogSweepOldest {
+		after = oldest[len(oldest)-1].cursor() // the first window starts past the deadline-first rows
+	}
+	windowSize := stepWatchdogSweepBatch - stepWatchdogSweepOldest
+	window, err := h.stepWatchdogPage(ctx, workspaces, after, windowSize)
+	failures = errors.Join(failures, err)
+	next := stepWatchdogCursor{} // a short page means the set is exhausted: wrap to the start
+	if len(window) == windowSize {
+		next = window[len(window)-1].cursor()
+	}
+	seen := map[string]bool{}
+	for _, candidate := range append(oldest, window...) {
+		id := uuidToString(candidate.row.ID)
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		if ctx.Err() != nil {
+			return cursor, errors.Join(failures, ctx.Err())
+		}
+		finding, ok, err := h.correctedFinding(ctx, candidate.policy, candidate.row)
+		if err != nil {
+			failures = errors.Join(failures, err)
+			continue
+		}
+		if ok && finding.CanMutate {
 			failures = errors.Join(failures, h.recoverIdleFinding(ctx, finding))
 		}
 	}
-	return failures
+	return next, failures
 }
 
 func (h *Handler) recoverIdleFinding(ctx context.Context, finding correctedStepWatchdogFinding) error {

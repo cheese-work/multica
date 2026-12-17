@@ -11,6 +11,13 @@ WHERE COALESCE(
 SELECT id, settings FROM workspace
 WHERE settings -> 'step_watchdog' ->> 'mode' = 'on';
 
+-- name: AnyStepWatchdogOnWorkspace :one
+-- True when at least one workspace has step_watchdog.mode explicitly on. The
+-- scheduler offers the extra minute slot only then (CHE-11670).
+SELECT EXISTS (
+  SELECT 1 FROM workspace WHERE settings -> 'step_watchdog' ->> 'mode' = 'on'
+) AS any_on;
+
 -- name: ListIdleStartedGuardIssues :many
 -- Main scan. idle_since is the newest human or agent signal on the issue; system
 -- comments, system activity and metadata writes never count, so the guard's own
@@ -194,6 +201,9 @@ CROSS JOIN LATERAL (
 ) clock
 WHERE i.workspace_id = sqlc.arg('workspace_id')
   AND (sqlc.narg('issue_id')::uuid IS NULL OR i.id = sqlc.narg('issue_id')::uuid)
+  -- CHE-11670 keyset page: strictly after (after_idle_since, after_id). Unset = no cursor.
+  AND (sqlc.narg('after_idle_since')::timestamptz IS NULL
+       OR (clock.idle_since, i.id) > (sqlc.narg('after_idle_since')::timestamptz, sqlc.narg('after_id')::uuid))
   AND i.status = ANY (sqlc.arg('statuses')::text[])
   AND (sqlc.narg('episode')::bool IS TRUE OR NOT EXISTS (
     SELECT 1 FROM issue_idle_guard g
@@ -330,4 +340,5 @@ WHERE i.workspace_id = sqlc.arg('workspace_id')
     WHERE p.id = i.parent_issue_id
       AND (p.metadata ->> 'delivery_stop' = 'stopped'
            OR p.metadata -> 'delivery_stop' ->> 'state' = 'stopped'))
-ORDER BY clock.idle_since, i.id;
+ORDER BY clock.idle_since, i.id
+LIMIT sqlc.narg('page_limit')::int;
