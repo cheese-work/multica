@@ -41,6 +41,7 @@ describe("ChatSessionMentionCard", () => {
     const box = container.querySelector("[aria-busy='true']")!;
     expect(box.className).toContain("w-[min(18rem,100%)]");
     expect(box.textContent).toBe("raw link");
+    expect(box.querySelector("[data-testid='dm-chip-icon']")).not.toBeNull();
   });
 
   it("renders the title in the same fixed-width box once resolved", () => {
@@ -51,6 +52,7 @@ describe("ChatSessionMentionCard", () => {
     expect(link.getAttribute("href")).toBe("/acme/chat?session=s1&message=m1");
     expect(link.querySelector("span")!.className).toContain("w-[min(18rem,100%)]");
     expect(link.textContent).toBe("Standup");
+    expect(link.querySelector("[data-testid='dm-chip-icon']")).not.toBeNull();
   });
 
   it("falls back to the raw link on a miss", () => {

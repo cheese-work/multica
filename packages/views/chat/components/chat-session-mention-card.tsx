@@ -6,10 +6,14 @@ import { chatSessionOptions } from "@multica/core/chat/queries";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { useWorkspacePaths } from "@multica/core/paths";
 import { AppLink } from "../../navigation";
+import { MessageSquare } from "@multica/ui/icons";
 import { ISSUE_CHIP_CLASS } from "../../issues/components/issue-chip";
 
 // Fixed width, as the comment chip: the pending box and the resolved chip lay out alike.
 const chatChipClass = () => `${ISSUE_CHIP_CLASS} w-[min(18rem,100%)]`;
+
+/** Leading DM glyph; same size and gap as the issue chip's status icon. */
+const DM_ICON = <MessageSquare data-testid="dm-chip-icon" className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />;
 
 /**
  * Navigable chip for a DM link: the DM title, opening that DM (and message)
@@ -34,6 +38,7 @@ export function ChatSessionMentionCard({
     if (!isPending) return <>{fallback}</>;
     return (
       <span className={`${chatChipClass()} border-transparent`} aria-busy="true">
+        {DM_ICON}
         <span className="min-w-0 truncate">{fallback}</span>
       </span>
     );
@@ -47,6 +52,7 @@ export function ChatSessionMentionCard({
       className="issue-mention align-middle"
     >
       <span className={`${chatChipClass()} cursor-pointer hover:bg-accent transition-colors`}>
+        {DM_ICON}
         <span className="min-w-0 truncate text-foreground">{data.title}</span>
       </span>
     </AppLink>
