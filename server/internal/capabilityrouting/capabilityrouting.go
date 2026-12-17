@@ -22,6 +22,57 @@ const SettingsKey = "capability_routing"
 type Entry struct {
 	Author    string   `json:"author"`
 	Reviewers []string `json:"reviewers"`
+	// CapabilityAuthors maps a host-capability label (CHE-12747), such as
+	// "needs:postgres" or "host:gpubox", to the author agent whose runtime has that
+	// capability. Absent, an issue's labels never change its author.
+	CapabilityAuthors map[string]string `json:"capability_authors,omitempty"`
+}
+
+// capabilityPrefixes are the label prefixes that name a host capability.
+var capabilityPrefixes = []string{"needs:", "host:"}
+
+func capabilityKey(label string) (string, bool) {
+	label = strings.ToLower(strings.TrimSpace(label))
+	for _, p := range capabilityPrefixes {
+		if strings.HasPrefix(label, p) && len(label) > len(p) && !strings.ContainsAny(label, " \t\r\n") {
+			return label, true
+		}
+	}
+	return "", false
+}
+
+// NeedsFromLabels lists the distinct, sorted capability keys among an issue's
+// label names; other labels are ignored.
+func NeedsFromLabels(names []string) []string {
+	var out []string
+	for _, n := range names {
+		if key, ok := capabilityKey(n); ok && !slices.Contains(out, key) {
+			out = append(out, key)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// AuthorFor is the author for an issue that needs the given capabilities. With
+// none it is the entry's own Author, so the default is unchanged. Otherwise
+// every capability must map to one agent; else it fails closed.
+func (e Entry) AuthorFor(needs []string) (string, error) {
+	if len(needs) == 0 {
+		return e.Author, nil
+	}
+	var chosen string
+	for _, need := range needs {
+		id, ok := e.CapabilityAuthors[need]
+		if !ok {
+			return "", fmt.Errorf("no eligible runtime for capability %s: the routing entry maps it to no author agent", need)
+		}
+		if chosen != "" && chosen != id {
+			return "", fmt.Errorf("no eligible runtime for capabilities %s: they map to different agents", strings.Join(needs, ", "))
+		}
+		chosen = id
+	}
+	return chosen, nil
 }
 
 // DefaultKey names the entry that routes an issue whose title has no type or
@@ -74,8 +125,9 @@ func Parse(raw []byte) (Config, error) {
 
 func parseEntry(key string, body json.RawMessage) (Entry, error) {
 	var in struct {
-		Author    *string  `json:"author"`
-		Reviewers []string `json:"reviewers"`
+		Author            *string           `json:"author"`
+		Reviewers         []string          `json:"reviewers"`
+		CapabilityAuthors map[string]string `json:"capability_authors"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
@@ -103,6 +155,25 @@ func parseEntry(key string, body json.RawMessage) (Entry, error) {
 		}
 		entry.Reviewers = append(entry.Reviewers, id)
 	}
+	for capKey, raw := range in.CapabilityAuthors {
+		if capKey != strings.ToLower(capKey) {
+			return Entry{}, fmt.Errorf("%s.%s.capability_authors key %q must be lowercase", SettingsKey, key, capKey)
+		}
+		if _, ok := capabilityKey(capKey); !ok {
+			return Entry{}, fmt.Errorf("%s.%s.capability_authors key %q must be needs:<capability> or host:<name>", SettingsKey, key, capKey)
+		}
+		id, ok := agentID(&raw)
+		if !ok {
+			return Entry{}, fmt.Errorf("%s.%s.capability_authors.%s must be an agent id (UUID)", SettingsKey, key, capKey)
+		}
+		if slices.Contains(entry.Reviewers, id) {
+			return Entry{}, fmt.Errorf("%s.%s.capability_authors.%s: agent %s is also a reviewer", SettingsKey, key, capKey, id)
+		}
+		if entry.CapabilityAuthors == nil {
+			entry.CapabilityAuthors = map[string]string{}
+		}
+		entry.CapabilityAuthors[capKey] = id
+	}
 	return entry, nil
 }
 
@@ -121,7 +192,11 @@ func agentID(raw *string) (string, bool) {
 func (c Config) AgentIDs() []string {
 	var ids []string
 	for _, entry := range c {
-		for _, id := range append([]string{entry.Author}, entry.Reviewers...) {
+		all := append([]string{entry.Author}, entry.Reviewers...)
+		for _, id := range entry.CapabilityAuthors {
+			all = append(all, id)
+		}
+		for _, id := range all {
 			if !slices.Contains(ids, id) {
 				ids = append(ids, id)
 			}

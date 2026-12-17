@@ -1070,6 +1070,10 @@ func writeIssueWorkflowError(ctx context.Context, w http.ResponseWriter, err err
 		})
 		return true
 	}
+	if errors.Is(err, errNoEligibleRuntime) {
+		writeErrorCode(w, http.StatusConflict, "no_eligible_runtime", strings.TrimPrefix(err.Error(), errNoEligibleRuntime.Error()+": ")+"; the issue keeps its status (map the capability in capability_routing.<type>.capability_authors or remove the label)")
+		return true
+	}
 	if errors.Is(err, errRouterHasNoAuthor) {
 		writeErrorCode(w, http.StatusConflict, "router_has_no_author", err.Error())
 		return true
