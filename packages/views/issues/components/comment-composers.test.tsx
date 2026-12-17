@@ -3,10 +3,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { UploadResult } from "@multica/core/hooks/use-file-upload";
-import type { AgentSkillSummary, Attachment } from "@multica/core/types";
+import type { AgentSkillSummary, Attachment, TimelineEntry } from "@multica/core/types";
 import type { Editor } from "@tiptap/core";
 import { useCommentComposerStore, useCommentDraftStore } from "@multica/core/issues/stores";
 import { issueKeys } from "@multica/core/issues/queries";
+import { ingestTimeline } from "@multica/core/issues/timeline-store";
 import { workspaceKeys } from "@multica/core/workspace/queries";
 import { WorkspaceSlugProvider } from "@multica/core/paths";
 import { getCurrentSlug, setCurrentWorkspace, getCurrentWsId } from "@multica/core/platform";
@@ -406,7 +407,7 @@ describe("quick action `/` menu", () => {
     targetMissing = false,
     squads = [],
   }: {
-    timeline: unknown[];
+    timeline: TimelineEntry[];
     parentId?: string;
     targetMissing?: boolean;
     squads?: unknown[];
@@ -442,7 +443,7 @@ describe("quick action `/` menu", () => {
         onSubmit={vi.fn().mockResolvedValue(true)}
       />,
     );
-    view.queryClient.setQueryData(issueKeys.timeline("issue-1"), timeline);
+    ingestTimeline(view.queryClient, "issue-1", timeline);
     activateComposer("reply-composer-shell");
     await waitFor(() => {
       expect(view.queryClient.getQueryData(issueKeys.detail("ws-1", "issue-1"))).toBeDefined();
@@ -513,12 +514,13 @@ describe("quick action `/` menu", () => {
 
   it("uses the parent comment agent's skills in ReplyInput", async () => {
     const parent = {
-      type: "comment",
+      type: "comment" as const,
       id: "comment-1",
       actor_type: "agent",
       actor_id: "parent-agent",
       content: "Agent answer",
       parent_id: null,
+      created_at: "2026-01-01T00:00:00.000Z",
     };
 
     expect(await replySkillIds({ timeline: [parent] })).toEqual(["parent-agent-skill"]);
@@ -526,12 +528,13 @@ describe("quick action `/` menu", () => {
 
   it("uses the conversation owner when ReplyInput targets a member root", async () => {
     const root = {
-      type: "comment",
+      type: "comment" as const,
       id: "root",
       actor_type: "member",
       actor_id: "user-2",
       content: "Please investigate",
       parent_id: null,
+      created_at: "2026-01-01T00:00:00.000Z",
     };
     const agentReply = {
       ...root,
@@ -561,12 +564,13 @@ describe("quick action `/` menu", () => {
     },
   ])("uses the first root $name mention in ReplyInput", async ({ content, squads, expected }) => {
     const root = {
-      type: "comment",
+      type: "comment" as const,
       id: "root",
       actor_type: "member",
       actor_id: "user-2",
       content,
       parent_id: null,
+      created_at: "2026-01-01T00:00:00.000Z",
     };
     const reply = { ...root, id: "comment-1", content: "Reply", parent_id: root.id };
 
@@ -575,12 +579,13 @@ describe("quick action `/` menu", () => {
 
   it("keeps member-to-member ReplyInput threads silent", async () => {
     const root = {
-      type: "comment",
+      type: "comment" as const,
       id: "root",
       actor_type: "member",
       actor_id: "user-2",
       content: "Question",
       parent_id: null,
+      created_at: "2026-01-01T00:00:00.000Z",
     };
     const reply = { ...root, id: "comment-1", content: "Reply", parent_id: root.id };
 
@@ -589,12 +594,13 @@ describe("quick action `/` menu", () => {
 
   it("returns no ReplyInput skills when the target is missing", async () => {
     const parent = {
-      type: "comment",
+      type: "comment" as const,
       id: "comment-1",
       actor_type: "agent",
       actor_id: "parent-agent",
       content: "Agent answer",
       parent_id: null,
+      created_at: "2026-01-01T00:00:00.000Z",
     };
 
     expect(await replySkillIds({ timeline: [parent], targetMissing: true })).toEqual([]);

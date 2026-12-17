@@ -40,6 +40,7 @@ import {
   mergeCommentThread,
 } from "@multica/core/issues/comment-thread";
 import { sortTimelineEntriesAsc } from "@multica/core/issues/timeline-sort";
+import { readTimeline, updateTimeline, useResolvedRows } from "@multica/core/issues/timeline-store";
 import { keepDecisionFields } from "@multica/core/issues/decision-fields";
 import {
   unhandledCommentTriggerOutcomes,
@@ -60,8 +61,6 @@ import { commentWriteErrorMessage } from "../comment-write-error";
 import { blockedShortReasonLabel } from "../blocked-trigger-copy";
 import { composerFocusFor, replyComposerFocusFor } from "../components/composer-focus";
 
-type TLCache = TimelineEntry[];
-
 function acceptsCommentRevision(
   current: TimelineEntry,
   incoming: Comment,
@@ -78,7 +77,7 @@ export function applyCommentSnapshot(
   comment: Comment,
 ) {
   let missingRevision = false;
-  qc.setQueryData<TLCache>(issueKeys.timeline(issueId), (old) =>
+  updateTimeline(qc, issueId, (old) =>
     old?.map((entry) => {
       if (entry.id !== comment.id) return entry;
       if (entry.revision !== undefined && comment.revision === undefined) {
@@ -112,7 +111,7 @@ function appendTimelineEntry(
     typeof qc.isFetching === "function" &&
     qc.isFetching({ queryKey, exact: true }) > 0;
   let missingCache = false;
-  qc.setQueryData<TLCache>(queryKey, (old) => {
+  updateTimeline(qc, issueId, (old) => {
     if (!old) {
       missingCache = true;
       return old;
@@ -142,9 +141,10 @@ export function useIssueTimeline(issueId: string, userId?: string, focusCommentI
   const qc = useQueryClient();
 
   const query = useQuery(issueTimelineOptions(issueId));
-  const { data, isLoading: loading, dataUpdatedAt } = query;
+  const { data: ids, isLoading: loading, dataUpdatedAt } = query;
+  const resolved = useResolvedRows(issueId, ids);
 
-  const needsThread = !!focusCommentId && !loading && !data?.some((entry) => entry.id === focusCommentId);
+  const needsThread = !!focusCommentId && !loading && !ids?.includes(focusCommentId);
   const threadQuery = useQuery({
     ...issueCommentThreadOptions(issueId, focusCommentId ?? ""),
     enabled: needsThread,
@@ -156,8 +156,8 @@ export function useIssueTimeline(issueId: string, userId?: string, focusCommentI
     useMemo(() => selectPendingComments(issueId), [issueId]),
   );
   const serverTimeline = useMemo<TimelineEntry[]>(
-    () => mergeCommentThread(data ?? [], threadQuery.data ?? []),
-    [data, threadQuery.data],
+    () => mergeCommentThread(resolved ?? [], threadQuery.data ?? []),
+    [resolved, threadQuery.data],
   );
   const timeline = useMemo<TimelineEntry[]>(
     () => mergeTimelineWithPendingComments(serverTimeline, pendingComments),
@@ -252,7 +252,7 @@ export function useIssueTimeline(issueId: string, userId?: string, focusCommentI
         // A comment with replies is tombstoned (comment:updated), never
         // removed, so any cached reply of a removed comment is stale: older
         // servers cascaded the delete to every descendant.
-        qc.setQueryData<TLCache>(issueKeys.timeline(issueId), (old) =>
+        updateTimeline(qc, issueId, (old) =>
           old ? removeCommentSubtree(old, comment_id) : old,
         );
       },
@@ -281,7 +281,7 @@ export function useIssueTimeline(issueId: string, userId?: string, focusCommentI
         const { reaction, issue_id, comment_revision } = payload as ReactionAddedPayload;
         if (issue_id !== issueId) return;
         let missingRevision = false;
-        qc.setQueryData<TLCache>(issueKeys.timeline(issueId), (old) =>
+        updateTimeline(qc, issueId, (old) =>
           old?.map((e) => {
             if (e.id !== reaction.comment_id) return e;
             if (comment_revision === undefined && e.revision !== undefined) {
@@ -327,7 +327,7 @@ export function useIssueTimeline(issueId: string, userId?: string, focusCommentI
         const p = payload as ReactionRemovedPayload;
         if (p.issue_id !== issueId) return;
         let missingRevision = false;
-        qc.setQueryData<TLCache>(issueKeys.timeline(issueId), (old) =>
+        updateTimeline(qc, issueId, (old) =>
           old?.map((e) => {
             if (e.id !== p.comment_id) return e;
             if (p.comment_revision === undefined && e.revision !== undefined) {
@@ -615,8 +615,7 @@ export function useIssueTimeline(issueId: string, userId?: string, focusCommentI
     async (commentId: string, emoji: string) => {
       if (!userId) return;
       const client = qcRef.current;
-      let entry: { reactions?: Reaction[] } | undefined = client
-        .getQueryData<TLCache>(issueKeys.timeline(issueId))
+      let entry: { reactions?: Reaction[] } | undefined = readTimeline(client, issueId)
         ?.find((e) => e.id === commentId);
       if (!entry && typeof client.getQueriesData === "function") {
         const threadCaches = client.getQueriesData<Comment[]>({

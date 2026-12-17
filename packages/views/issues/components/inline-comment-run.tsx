@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
-import { AlertCircle, Brain, Check, ChevronRight, CirclePause, Clock3, CornerDownRight, Loader2, MessageSquare, RotateCcw, ScrollText, Square, Terminal } from "@multica/ui/icons";
 import { useQuery } from "@tanstack/react-query";
+import { AlertCircle, Brain, Check, ChevronRight, CirclePause, Clock3, CornerDownRight, Loader2, MessageSquare, RotateCcw, ScrollText, Square, Terminal } from "@multica/ui/icons";
 import { toast } from "sonner";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { useTraceIssueLabels } from "../../common/task-transcript/use-trace-issue-labels";
@@ -13,6 +13,8 @@ import { issueTasksOptions } from "@multica/core/issues/queries";
 import { agentTaskSnapshotOptions, deriveAgentPresenceDetail } from "@multica/core/agents";
 import { runtimeListOptions } from "@multica/core/runtimes/queries";
 import { agentListOptions } from "@multica/core/workspace/queries";
+import { useTimelineRows } from "@multica/core/issues/timeline-store";
+import { deliveredSteersForTask } from "@multica/core/issues/run-steering";
 import { PRE_RUN_STATUSES } from "@multica/core/issues/run-status";
 import { dispatchReasonCode } from "@multica/core/api";
 import type { AgentTask } from "@multica/core/types";
@@ -252,7 +254,11 @@ function InlineCommentRunBody({ run, className, viewState, showIdentity = false,
   const steps = useMemo(() => buildSteps(items), [items]);
   const rows = useMemo(() => groupSteps(steps), [steps]);
   // Messages that steered this turn, placed in its step list where it read them.
-  const steers = run.steers ?? NO_STEERS;
+  const timelineRows = useTimelineRows(task.issue_id);
+  const steers = useMemo(
+    () => (timelineRows ? deliveredSteersForTask(timelineRows, task.id) : NO_STEERS),
+    [timelineRows, task.id],
+  );
   useEffect(() => {
     if (!active) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);

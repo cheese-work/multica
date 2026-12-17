@@ -21,6 +21,7 @@ import type {
 import type { SidebarIssuesRequest } from "./sidebar-list";
 import { ALL_STATUSES } from "./config";
 import { issueColumnCategory } from "./status-category";
+import { ingestTimeline } from "./timeline-store";
 
 export function issueTasksOptions(issueId: string, includeDescendants = false, view: "timeline" | "history" = "timeline") {
   const key = includeDescendants ? issueKeys.subtreeTasks(issueId) : issueKeys.tasks(issueId);
@@ -161,9 +162,13 @@ export const issueKeys = {
    *  prefixes explicitly, or missed events leave them stale forever under
    *  the staleTime: Infinity default (#3953). */
   timelineAll: () => ["issues", "timeline"] as const,
-  /** Full-issue timeline (single TanStack Query, no cursor). */
+  /** Ordered timeline entry ids of one issue (single TanStack Query, no
+   *  cursor); the rows live in `timelineEntities`. */
   timeline: (issueId: string) =>
     [...issueKeys.timelineAll(), issueId] as const,
+  /** By-id store: one row per timeline entry of one issue (B1b). */
+  timelineEntities: (issueId: string) =>
+    ["issues", "timeline-entities", issueId] as const,
   /** Status-history dialog data. Nested under `timeline(issueId)` so every
    *  timeline invalidation (WS events, reconnect recovery) refreshes it too. */
   statusHistory: (issueId: string) =>
@@ -719,7 +724,8 @@ export function childrenByParentsOptions(
 export function issueTimelineOptions(issueId: string) {
   return queryOptions({
     queryKey: issueKeys.timeline(issueId),
-    queryFn: ({ signal }) => api.listTimeline(issueId, { signal }),
+    queryFn: async ({ client, signal }) =>
+      ingestTimeline(client, issueId, await api.listTimeline(issueId, { signal }), signal),
     // Keep focus freshness aligned with issueTasksOptions so returning to a
     // window after sleep or a missed WS event never shows a newly completed
     // task card without its conclusion comment and activities.

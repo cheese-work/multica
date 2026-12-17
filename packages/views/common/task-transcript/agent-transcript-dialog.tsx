@@ -49,6 +49,7 @@ import { canPurgeRunLog, useCurrentMember } from "@multica/core/permissions";
 import { useActorName } from "@multica/core/workspace/hooks";
 import { chatKeys } from "@multica/core/chat/queries";
 import { issueKeys, issueTimelineOptions } from "@multica/core/issues/queries";
+import { useResolvedRows } from "@multica/core/issues/timeline-store";
 import { deliveredSteersForTask, type DeliveredSteer } from "@multica/core/issues/run-steering";
 import { agentTasksKeys, taskUsageOptions } from "@multica/core/agents/queries";
 import { cn } from "@multica/ui/lib/utils";
@@ -78,7 +79,6 @@ import {
   type TranscriptFilterKey,
   type TranscriptSortDirection,
 } from "@multica/core/agents/stores";
-import type { TimelineEntry } from "@multica/core/types";
 import type { AgentTask, Agent, AgentRuntime } from "@multica/core/types/agent";
 import { resolveWorkdirCopyTarget } from "@multica/core/issues";
 import { runtimeDisplayName, providerDisplayName } from "@multica/core/runtimes";
@@ -545,11 +545,15 @@ export function AgentTranscriptDialog({
 
   // Other log entry points do not own the issue timeline. Fetch only while
   // open, and share its cache so delivery receipts update an open dialog.
-  const { data: fetchedSteers = NO_STEERS } = useQuery({
+  const { data: timelineIds } = useQuery({
     ...issueTimelineOptions(task.issue_id),
     enabled: open && !!task.issue_id && steersProp === undefined && !purge,
-    select: useCallback((entries: TimelineEntry[]) => deliveredSteersForTask(entries, task.id), [task.id]),
   });
+  const timelineRows = useResolvedRows(task.issue_id, timelineIds);
+  const fetchedSteers = useMemo(
+    () => timelineRows ? deliveredSteersForTask(timelineRows, task.id) : NO_STEERS,
+    [timelineRows, task.id],
+  );
   const steers = purge ? NO_STEERS : steersProp ?? fetchedSteers;
 
   // ── Derived model ────────────────────────────────────────────────────────

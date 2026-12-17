@@ -13,7 +13,7 @@ import { renderWithI18n } from "../../test/i18n";
 import enAgents from "../../locales/en/agents.json";
 import { AgentTranscriptDialog } from "./agent-transcript-dialog";
 import type { DeliveredSteer } from "@multica/core/issues/run-steering";
-import { issueKeys } from "@multica/core/issues/queries";
+import { ingestTimeline } from "@multica/core/issues/timeline-store";
 import type { TimelineEntry } from "@multica/core/types";
 import type { TimelineItem } from "./build-timeline";
 
@@ -1641,10 +1641,10 @@ describe("steering replies in the full log", () => {
       content: steer.content, created_at: "2026-06-08T08:00:15Z",
       supplements: [{ task_id: baseTask.id, status: "pending" }],
     };
-    act(() => client.setQueryData(issueKeys.timeline(baseTask.issue_id), [reply]));
+    act(() => ingestTimeline(client, baseTask.issue_id, [reply]));
     expect(screen.queryByText("Message added by Ada")).not.toBeInTheDocument();
     await act(async () => {
-      client.setQueryData(issueKeys.timeline(baseTask.issue_id), [{
+      ingestTimeline(client, baseTask.issue_id, [{
         ...reply, supplements: [{ task_id: baseTask.id, status: "delivered", delivered_at: steer.deliveredAt }],
       }]);
     });

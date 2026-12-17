@@ -125,6 +125,7 @@ test("C3 combined: new message during a run-start burst", async ({ page, baseURL
 });
 
 test("D1 issue detail: scroll up through a long comment thread", async ({ page, baseURL }) => {
+  page.on("console", (message) => { if (message.text().startsWith("ANCHOR_JUMP")) console.log(message.text()); });
   const origin = new URL(baseURL ?? "http://localhost:3000").origin;
   const app = await boot(page, baseURL);
   await page.goto(`${origin}/${fx.WORKSPACE_SLUG}/issues/${fx.ISSUE_IDENTIFIER}`, {
@@ -140,6 +141,11 @@ test("D1 issue detail: scroll up through a long comment thread", async ({ page, 
   }
   await nextFrames(page, 10);
   const viewport = await scroller.evaluate((el) => el.clientHeight);
+  // The production reading anchor activates on reader input, so begin the
+  // measured scroll with a real wheel event before the controlled frame steps.
+  await scroller.hover();
+  await page.mouse.wheel(0, -1);
+  await nextFrames(page, 2);
   const meter = createAnchorMeter(page, { scroller: "[data-tab-scroll-root]", rows, idAttr: "id" });
   const scrollTopBefore = await scroller.evaluate((el) => el.scrollTop);
   await meter.start();

@@ -95,6 +95,7 @@ export function createAnchorMeter(page: Page, options: AnchorMeterOptions): Anch
               // Scrolling by `commanded` moves a row by -commanded; anything else is a jump.
               const moved = current.get(anchor)! - previous.get(anchor)! + commanded;
               const delta = Math.abs(moved);
+              if (delta > threshold) console.log("ANCHOR_JUMP", JSON.stringify({ id: anchor, previous: previous.get(anchor), current: current.get(anchor), commanded, scrollTop: root.scrollTop, moved }));
               if (delta > threshold || lostFirst) summary.jump_count += 1;
               summary.max_delta_px = Math.max(summary.max_delta_px, delta);
             }

@@ -11,6 +11,7 @@ import { canAssignAgentToIssue, useIsGuest } from "@multica/core/permissions";
 import { isDeletedComment } from "@multica/core/issues/comment-deletion";
 import { parseMentions } from "@multica/core/issues/comment-trigger-outcomes";
 import { issueDetailOptions, issueKeys } from "@multica/core/issues/queries";
+import { readTimeline } from "@multica/core/issues/timeline-store";
 import { buildQuickActionBody, quickActionListOptions } from "@multica/core/quick-actions";
 import type { Agent, AgentSkillSummary, AgentTask, Issue, MemberWithUser, Squad, TimelineEntry } from "@multica/core/types";
 import {
@@ -258,7 +259,7 @@ export function useQuickActionMenu(
       );
     }
     const timeline = parentId && issueId
-      ? queryClient.getQueryData<TimelineEntry[]>(issueKeys.timeline(issueId))
+      ? readTimeline(queryClient, issueId)
       : undefined;
     const tasks = parentId && issueId
       ? queryClient.getQueryData<AgentTask[]>(issueKeys.tasks(issueId))
