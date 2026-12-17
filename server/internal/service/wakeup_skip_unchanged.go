@@ -220,7 +220,10 @@ func declaredInputValue(ctx context.Context, db rowQuerier, issueID pgtype.UUID,
 		query = `SELECT string_agg(jsonb_build_array(p.id, p.state, p.head_sha, p.mergeable_state, p.api_mergeable, p.api_merge_state_status, p.checks_rollup_state, p.review_state, p.review_head_sha, p.review_id, p.review_at)::text, ';' ORDER BY p.id)
 			FROM issue_pull_request ip JOIN github_pull_request p ON p.id = ip.pull_request_id WHERE ip.issue_id = $1`
 	case input == "children":
-		query = `SELECT COALESCE(string_agg(jsonb_build_array(id, status, revision)::text, ';' ORDER BY id), '') FROM issue WHERE parent_issue_id = $1`
+		// CHE-12524: progress fields only. A child's revision bumps on every
+		// unrelated edit (comment, metadata tick), which defeated the skip on
+		// hourly coordinator sweeps. Membership (id) and status still change it.
+		query = `SELECT COALESCE(string_agg(jsonb_build_array(id, status)::text, ';' ORDER BY id), '') FROM issue WHERE parent_issue_id = $1`
 	case strings.HasPrefix(input, "thread:"):
 		root, err := util.ParseUUID(strings.TrimPrefix(input, "thread:"))
 		if err != nil {
