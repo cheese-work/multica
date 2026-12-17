@@ -1485,8 +1485,9 @@ function SquadDescriptionEditorBody({
         placeholder={t(($) => $.description_dialog.responsibility_placeholder)}
         rows={6}
         onKeyDown={(e) => {
-          if (e.key === "Escape") { onClose(); return; }
-          if (e.defaultPrevented || e.repeat || isImeComposing(e)) return;
+          if (isImeComposing(e)) return;
+          if (e.key === "Escape") { discard(); onClose(); return; }
+          if (e.defaultPrevented || e.repeat) return;
           if (shortcutMatchesEvent(getShortcut("send"), e.nativeEvent)) {
             e.preventDefault();
             void commit();

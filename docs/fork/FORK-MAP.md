@@ -1,6 +1,6 @@
 # Multica Fork Map
 
-- Pin date: 2026-12-14 (`4e5461a444` fork `main` vs `05ffe746a8` upstream `main`, 97 commits after `v0.15.0` and including the `0.15.1` release stamp; fork synced in CHE-12848).
+- Pin date: 2026-12-16 (`4e5461a444` fork `main` vs `05ffe746a8` upstream `main`, 97 commits after `v0.15.0` and including the `0.15.1` release stamp; fork synced in CHE-12848).
 - Compact index of active fork surfaces for planning and DM agents. Full row ledger: `FORK-FEATURES.md` and `UPSTREAM-OVERLAP.md`.
 
 ## 1. UI Settings Tabs (`packages/views/settings/components/*-tab.tsx`)

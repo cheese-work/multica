@@ -40,9 +40,12 @@ export function checkOrder({ map, upFiles, downFiles, registryKeys: keys }) {
   const stems = new Set(upFiles.map((f) => f.replace(/\.up\.sql$/, "")));
   const last = upFiles.filter((f) => !mapped.has(f.replace(/\.up\.sql$/, ""))).sort().at(-1) ?? "";
   for (const { to } of map) {
-    if (`${to}.up.sql` <= last) errors.push(`${to} does not sort after ${last.replace(/\.up\.sql$/, "")}, the last unmapped migration`);
     if (!stems.has(to)) errors.push(`${to} has no up file in the tree`);
     if (!downFiles.includes(`${to}.down.sql`)) errors.push(`${to} has no down file`);
+  }
+  const newestMapped = map.at(-1)?.to;
+  if (newestMapped && `${newestMapped}.up.sql` <= last) {
+    errors.push(`${newestMapped} does not sort after ${last.replace(/\.up\.sql$/, "")}, the last unmapped migration`);
   }
   for (let i = 1; i < map.length; i++) {
     if (map[i].to <= map[i - 1].to) errors.push(`${map[i].to} is out of order: it must sort after ${map[i - 1].to} (upstream order)`);

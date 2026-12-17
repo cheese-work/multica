@@ -775,3 +775,30 @@ SELECT id FROM agent_runtime
 WHERE workspace_id = @workspace_id
   AND COALESCE(owner_id, workspace_id) = @machine_owner_id
   AND daemon_id = @daemon_id;
+
+-- name: MergeAgentRuntimeCLIToolsByDaemon :execrows
+-- Updates metadata.cli_tools on every runtime hosted by the same daemon in a
+-- workspace so companion CLI readiness stays uniform across providers.
+UPDATE agent_runtime
+SET metadata = jsonb_set(
+        COALESCE(metadata, '{}'::jsonb),
+        '{cli_tools}',
+        COALESCE(metadata->'cli_tools', '{}'::jsonb) || sqlc.arg('cli_tools')::jsonb,
+        true
+    ),
+    updated_at = now()
+WHERE workspace_id = @workspace_id
+  AND daemon_id = @daemon_id;
+
+-- name: MergeAgentRuntimeCLIToolsByID :execrows
+-- Single-runtime fallback when daemon_id is empty.
+UPDATE agent_runtime
+SET metadata = jsonb_set(
+        COALESCE(metadata, '{}'::jsonb),
+        '{cli_tools}',
+        COALESCE(metadata->'cli_tools', '{}'::jsonb) || sqlc.arg('cli_tools')::jsonb,
+        true
+    ),
+    updated_at = now()
+WHERE id = @id
+  AND workspace_id = @workspace_id;

@@ -602,11 +602,12 @@ type Daemon struct {
 	skillCache *SkillBundleCache
 	// launcher starts agent runs in the sandbox under enforcement on (CHE-6504);
 	// nil under off and audit.
-	launcher  runLauncher
-	goSlotsMu sync.Mutex
-	goSlots   *goSlotManager
-	warmPool  *agent.WarmSessionPool
-	logger    *slog.Logger
+	launcher         runLauncher
+	goSlotsMu        sync.Mutex
+	goSlots          *goSlotManager
+	warmPool         *agent.WarmSessionPool
+	larkCLIInstaller *larkCLIInstaller
+	logger           *slog.Logger
 
 	// gitCALastErr is the last applyGitCACerts failure, so a persistent one
 	// (e.g. on Windows) is logged once rather than on every repo refresh.
@@ -3570,6 +3571,7 @@ func (d *Daemon) registerRuntimesForWorkspaceBatchLocked(ctx context.Context, wo
 		"cli_os":             runtime.GOOS,
 		"cli_arch":           runtime.GOARCH,
 		"launched_by":        d.cfg.LaunchedBy,
+		"cli_tools":          d.snapshotCLITools(ctx),
 		"runtimes":           d.attachRuntimeSandboxPayloads(ctx, runtimes),
 		"failed_profiles":    failedProfiles,
 		"daemon_sandbox":     d.sandboxState,
@@ -3621,6 +3623,7 @@ func (d *Daemon) registerBuiltinRuntimesForWorkspaceLocked(ctx context.Context, 
 		"cli_os":            runtime.GOOS,
 		"cli_arch":          runtime.GOARCH,
 		"launched_by":       d.cfg.LaunchedBy,
+		"cli_tools":         d.snapshotCLITools(ctx),
 		"runtimes":          d.attachRuntimeSandboxPayloads(ctx, runtimes),
 		// Deliberately empty: this call carries no profiles, so it must not
 		// report profile failures either.
@@ -5720,6 +5723,12 @@ func (d *Daemon) handlePendingWorkHint(runtimeID, kind string) {
 	if kind == protocol.PendingWorkKindEnvironmentCommand {
 		if ctx := d.recoveryContext(); ctx.Err() == nil {
 			d.claimEnvironmentCommands(ctx, runtimeID)
+		}
+		return
+	}
+	if kind == protocol.PendingWorkKindLarkCLIEnsure {
+		if ctx := d.recoveryContext(); ctx.Err() == nil {
+			go d.ensureLarkCLIAndReport(ctx, runtimeID)
 		}
 		return
 	}
@@ -10484,18 +10493,24 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	if pluginHookServer != nil {
 		defer pluginHookServer.Close()
 	}
-	// Task-scoped Lark/Feishu auth sidecar for native CLI apps (MUL-11014).
+	// Task-scoped Lark/Feishu auth sidecar for native CLI apps (MUL-11014 / MUL-11177).
 	// Degrades softly on startup failure so unrelated task work can proceed.
 	larkSidecar, larkSidecarErr := startTaskLarkSidecar(
 		ctx, task.ID, task.ConnectedApps, task.AppsGatewayToken, d.cfg.ServerBaseURL, nil, taskLog,
+		larkSidecarOptions{
+			Installer: d.larkInstaller(),
+			OnProgress: func(st protocol.CLIToolStatus) {
+				d.reportLarkCLIStatus(ctx, task.RuntimeID, st)
+			},
+		},
 	)
 	if larkSidecarErr != nil {
 		taskLog.Warn("lark auth sidecar unavailable", "error", larkSidecarErr)
 	}
 	if larkSidecar != nil {
 		defer larkSidecar.Close()
-		larkSidecar.AnnotateConnectedApps(task.ConnectedApps)
 	}
+	larkSidecar.AnnotateConnectedApps(task.ConnectedApps)
 	if len(pluginHookConfig) > 0 {
 		merged, mergeErr := mergeTaskRemoteMCPConfig(remoteMCPConfig, pluginHookConfig)
 		if mergeErr != nil {
@@ -11417,10 +11432,17 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	}
 	layerCustomEnvAndHermesHome(agentEnv, agentCustomEnv, env.HermesHome, d.logger)
 	// Inject Lark auth sidecar env vars AFTER custom_env so agent settings
-	// cannot override the loopback proxy address or ephemeral HMAC key.
+	// cannot override the loopback proxy address, ephemeral CA, or token.
 	if larkSidecar != nil {
 		for k, v := range larkSidecar.EnvVars() {
 			agentEnv[k] = v
+		}
+		// Codex's shell_environment_policy strips any env var containing
+		// KEY/SECRET/TOKEN unless explicitly authorized here.
+		for _, secretKey := range []string{"LARKSUITE_CLI_USER_ACCESS_TOKEN", "LARKSUITE_CLI_PROXY_KEY"} {
+			if agentEnv[secretKey] != "" {
+				daemonManagedEnvKeys = append(daemonManagedEnvKeys, secretKey)
+			}
 		}
 		if larkBin := agentEnv["LARK_CLI_PATH"]; larkBin != "" {
 			binDir := filepath.Dir(larkBin)
@@ -11517,7 +11539,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	if provider == "codex" {
 		agentEnv["MULTICA_RUN_BINDING_ID"] = ""
 	}
-	taskWarmPool := selectTaskWarmPool(d.warmPool, usesCustomProfileCommand || !policy.AllowWarmPool, env.LocalWorktree != nil)
+	taskWarmPool := selectTaskWarmPool(d.warmPool, usesCustomProfileCommand || !policy.AllowWarmPool, env.LocalWorktree != nil, larkSidecar != nil)
 	codexShellEnv := codexShellEnvForLaunch(provider, policy.Mode, agentEnv, taskWarmPool != nil)
 	if err := configureCodexTaskShellEnvironment(provider, env.CodexHome, agent.BaseEnvironFor(policy.RestrictedEnv), codexShellEnv, agentCustomEnv, d.logger, daemonManagedEnvKeys...); err != nil {
 		return TaskResult{}, err
@@ -12766,12 +12788,7 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 	if session.ToolActivity != nil {
 		watchdogToolCount = func() int32 {
 			count, at := session.ToolActivity()
-			for {
-				previous := lastActivityAt.Load()
-				if int64(at) <= previous || lastActivityAt.CompareAndSwap(previous, int64(at)) {
-					break
-				}
-			}
+			advanceActivity(&lastActivityAt, at)
 			return count
 		}
 	}
@@ -12792,7 +12809,7 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 	defer stopWatchdog()
 	if idleWindow > 0 {
 		taskLog.Debug("idle watchdog armed", "window", idleWindow)
-		go d.runIdleWatchdog(watchdogCtx, idleWindow, d.cfg.AgentToolWatchdog, &lastActivityAt, watchdogToolCount, &idleWatchdogFired, &idleWatchdogThreshold, agentCancel, session.Messages, session.InterruptBackgroundTools, terminalObserved, taskLog)
+		go d.runIdleWatchdog(watchdogCtx, idleWindow, d.cfg.AgentToolWatchdog, &lastActivityAt, session.SleepActivity, watchdogToolCount, &idleWatchdogFired, &idleWatchdogThreshold, agentCancel, session.Messages, session.InterruptBackgroundTools, terminalObserved, taskLog)
 	}
 
 	// Silence tiers run beside the idle watchdog but never stop the run. Markers
@@ -13337,6 +13354,15 @@ func idleWatchdogTickInterval(window time.Duration) time.Duration {
 	return interval
 }
 
+func advanceActivity(last *atomic.Int64, at time.Duration) {
+	for {
+		previous := last.Load()
+		if int64(at) <= previous || last.CompareAndSwap(previous, int64(at)) {
+			return
+		}
+	}
+}
+
 // runIdleWatchdog ticks until either agentCtx is cancelled or the backend has
 // been silent past the applicable budget. On firing, it records the tripped
 // threshold, sets fired, and calls cancel, which propagates to the agent
@@ -13365,14 +13391,26 @@ func idleWatchdogTickInterval(window time.Duration) time.Duration {
 // awake. lastActivityAt and every native tool timestamp are awakeclock
 // readings. A laptop that sleeps through a run resumes with its silence
 // exactly where it was before the lid closed (GitHub #9024).
-func (d *Daemon) runIdleWatchdog(agentCtx context.Context, window, toolWindow time.Duration, lastActivityAt *atomic.Int64, inFlightTools func() int32, fired *atomic.Bool, firedThreshold *atomic.Int64, cancel context.CancelFunc, messages <-chan agent.Message, interruptBackground func() bool, terminalObserved func() bool, taskLog *slog.Logger) {
-	d.runIdleWatchdogWithClock(agentCtx, window, toolWindow, lastActivityAt, inFlightTools, fired, firedThreshold, cancel, messages, interruptBackground, terminalObserved, taskLog, awakeclock.Now)
+func (d *Daemon) runIdleWatchdog(agentCtx context.Context, window, toolWindow time.Duration, lastActivityAt *atomic.Int64, sleepActivity func() (time.Duration, time.Duration, bool), inFlightTools func() int32, fired *atomic.Bool, firedThreshold *atomic.Int64, cancel context.CancelFunc, messages <-chan agent.Message, interruptBackground func() bool, terminalObserved func() bool, taskLog *slog.Logger) {
+	d.runIdleWatchdogWithClock(agentCtx, window, toolWindow, lastActivityAt, sleepActivity, inFlightTools, fired, firedThreshold, cancel, messages, interruptBackground, terminalObserved, taskLog, awakeclock.Now)
 }
 
 // runIdleWatchdogWithClock is runIdleWatchdog with the awake clock injected,
 // so tests can simulate a host suspend: wall time that passes while the
 // awake reading stands still.
-func (d *Daemon) runIdleWatchdogWithClock(agentCtx context.Context, window, toolWindow time.Duration, lastActivityAt *atomic.Int64, inFlightTools func() int32, fired *atomic.Bool, firedThreshold *atomic.Int64, cancel context.CancelFunc, messages <-chan agent.Message, interruptBackground func() bool, terminalObserved func() bool, taskLog *slog.Logger, awakeNow func() time.Duration) {
+func (d *Daemon) runIdleWatchdogWithClock(agentCtx context.Context, window, toolWindow time.Duration, lastActivityAt *atomic.Int64, sleepActivity func() (time.Duration, time.Duration, bool), inFlightTools func() int32, fired *atomic.Bool, firedThreshold *atomic.Int64, cancel context.CancelFunc, messages <-chan agent.Message, interruptBackground func() bool, terminalObserved func() bool, taskLog *slog.Logger, awakeNow func() time.Duration) {
+	// Persist only real transitions. A projected deadline must not mask
+	// an early wake, and a missing completion gets just one extra window.
+	effectiveLast := func(now time.Duration) time.Duration {
+		if sleepActivity != nil {
+			changed, deadline, active := sleepActivity()
+			advanceActivity(lastActivityAt, changed)
+			if active {
+				return max(time.Duration(lastActivityAt.Load()), min(now, deadline))
+			}
+		}
+		return time.Duration(lastActivityAt.Load())
+	}
 	tickWindow := window
 	if toolWindow > 0 && toolWindow < tickWindow {
 		tickWindow = toolWindow
@@ -13396,8 +13434,9 @@ func (d *Daemon) runIdleWatchdogWithClock(agentCtx context.Context, window, tool
 				}
 				threshold = toolWindow
 			}
-			last := lastActivityAt.Load()
-			idleFor := awakeNow() - time.Duration(last)
+			now := awakeNow()
+			last := effectiveLast(now)
+			idleFor := now - last
 			if idleFor < threshold {
 				continue
 			}
@@ -13428,7 +13467,7 @@ func (d *Daemon) runIdleWatchdogWithClock(agentCtx context.Context, window, tool
 			// Refresh native tool activity BEFORE reading its timestamp. The
 			// callback may publish newer activity without changing the count.
 			currentToolInFlight := inFlightTools() > 0
-			currentActivity := lastActivityAt.Load()
+			currentActivity := effectiveLast(now)
 			if currentActivity != last ||
 				currentToolInFlight != toolInFlight || len(messages) > 0 {
 				continue
@@ -14156,8 +14195,12 @@ func codexShellAuthorizedCustomEnvNames(customEnv map[string]string) []string {
 // Windows does not: the unlink of the process's cwd fails with a sharing
 // violation, `git worktree remove --force` errors out, the removal fallback
 // fails too, and the task is failed after its delivery already succeeded.
-func selectTaskWarmPool(pool *agent.WarmSessionPool, usesCustomProfileCommand, worktreeMode bool) *agent.WarmSessionPool {
-	if usesCustomProfileCommand || worktreeMode {
+// Tasks with a per-task loopback sidecar (e.g. Lark Proxy-Plugin TLS proxy)
+// also launch cold: the loopback address, ephemeral CA file, and placeholder
+// token are bound to one task's lifetime and closed when that task ends, so a
+// warm pooled provider process would carry dead proxy settings into Turn 2.
+func selectTaskWarmPool(pool *agent.WarmSessionPool, usesCustomProfileCommand, worktreeMode, hasPerTaskSidecar bool) *agent.WarmSessionPool {
+	if usesCustomProfileCommand || worktreeMode || hasPerTaskSidecar {
 		return nil
 	}
 	return pool

@@ -131,15 +131,14 @@ INSERT INTO github_pull_request_check_run (
 -- The caller advances an address cursor after each bounded batch. Rows after
 -- the cursor sort first, followed by a wrap to the start, so even perpetually
 -- failing addresses cannot pin the same first LIMIT rows forever.
---
--- CHE-374 review round 4, item 2: an address is only a sweep candidate when at
--- least one of its fan-out workspaces still has GitHub enabled. Filtering here
--- (rather than after Enqueue) means a master-off PR never enters the refresh
--- queue at all via the sweep path; Manager.process's own row-selection check
--- still applies before the outbound fetch as the second, non-sweep-specific
--- layer of defense.
-WITH candidates AS (
-    SELECT pr.installation_id, pr.repo_owner, pr.repo_name, pr.pr_number
+-- Keep the enabled-workspace filter here so disabled workspaces do not enqueue
+-- sweep work; Manager.process repeats its row-selection check before fetching.
+-- MATERIALIZED limits the snapshot and check-run probes to linked open/draft
+-- rows, which avoids scanning every pull request (MUL-11199).
+WITH linked_open AS MATERIALIZED (
+    SELECT pr.id, pr.installation_id, pr.repo_owner, pr.repo_name, pr.pr_number,
+           pr.workspace_id, pr.head_sha, pr.snapshot_head_sha,
+           pr.snapshot_fetched_at, pr.api_mergeable, pr.checks_rollup_state
     FROM github_pull_request AS pr
     WHERE pr.state IN ('open', 'draft')
       AND EXISTS (
@@ -147,7 +146,16 @@ WITH candidates AS (
           FROM issue_pull_request AS ipr
           WHERE ipr.pull_request_id = pr.id
       )
-      AND (
+      AND EXISTS (
+          SELECT 1
+          FROM workspace AS w
+          WHERE w.id = pr.workspace_id
+            AND (w.settings ->> 'github_enabled') IS DISTINCT FROM 'false'
+      )
+), candidates AS (
+    SELECT pr.installation_id, pr.repo_owner, pr.repo_name, pr.pr_number
+    FROM linked_open AS pr
+    WHERE (
           pr.snapshot_fetched_at IS NULL
           OR (pr.head_sha <> '' AND pr.snapshot_head_sha <> pr.head_sha)
           OR pr.snapshot_fetched_at < sqlc.arg('older_than')
@@ -163,12 +171,6 @@ WITH candidates AS (
               FROM github_pull_request_check_run AS cr
               WHERE cr.pr_id = pr.id AND cr.status <> 'completed'
           )
-      )
-      AND EXISTS (
-          SELECT 1
-          FROM workspace w
-          WHERE w.id = pr.workspace_id
-            AND (w.settings ->> 'github_enabled') IS DISTINCT FROM 'false'
       )
     GROUP BY pr.installation_id, pr.repo_owner, pr.repo_name, pr.pr_number
 )
@@ -246,6 +248,8 @@ ORDER BY installation_rank, last_touched_at;
 -- bounded by max_rows. Like the undecided
 -- sweep, an address cursor rotates the bounded batch, so addresses whose
 -- fetches keep failing (their snapshot never gets newer) cannot pin it.
+-- The issue_wakeup predicate must stay identical to the partial index
+-- idx_issue_wakeup_pr_conflicts_issue (migration 820).
 WITH candidates AS (
     SELECT pr.installation_id, pr.repo_owner, pr.repo_name, pr.pr_number
     FROM github_pull_request AS pr
@@ -396,9 +400,10 @@ ORDER BY updated_at DESC
 LIMIT 1;
 
 -- name: ListConflictWatchedGitHubPRNumbersInRepo :many
--- Open/draft PRs in one repository that are linked to an issue (CHE-6111). A
--- merge into the repository can make them conflicting without an event of
--- their own, so the merge webhook re-fetches them.
+-- Open/draft PRs in one repository linked to an issue (CHE-6111). A merge into
+-- the repository can make them conflicting without an event of their own, so
+-- the merge webhook re-fetches them. The partial issue_wakeup index is used by
+-- the stale conflict-wakeup sweep, which still filters on enabled conflict rules.
 SELECT DISTINCT pr.pr_number
 FROM issue_pull_request AS ipr
 JOIN github_pull_request AS pr ON pr.id = ipr.pull_request_id

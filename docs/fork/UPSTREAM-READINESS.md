@@ -2,6 +2,10 @@
 
 Companion to [FORK-FEATURES.md](FORK-FEATURES.md) (CHE-2071, refreshed by CHE-4789 at fork `e8f066f3ea`). It rates each ledger row and lists what is missing before an upstream PR.
 
+## v0.16.0 adoption (CHE-13155)
+
+Pending merge and deployment. CHE-13336 tracks the adoption step for `multica login --remote`, Lark CLI readiness and warmup, Codex persistent effort and bounded sleep, and the IME Enter/Escape guard. Record observed use after deployment; code-level tests are not adoption evidence.
+
 ## Method and limits
 
 Static. No runtime qualification and no coverage run. Evidence per row is mechanical, taken from the fork PRs the ledger names:
