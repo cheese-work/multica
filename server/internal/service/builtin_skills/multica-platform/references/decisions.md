@@ -186,6 +186,10 @@ multica decision propose issue.run_budget.raise --version 1 --issue <issue> \
 multica decision propose <action-type> --version 1 --issue <issue> --params-file ./params.json
 ```
 
+- For one card with up to 25 instances of one action, use
+  `multica decision propose-batch <action-type> --version 1 --issue <issue> --goal "<goal>" --items-file ./items.json`.
+  The items file is a JSON array of `{issue_id?, params}` objects. An omitted
+  `issue_id` uses `--issue`.
 - `--version` and `--issue` are required. `--for` names the person; leave it
   out only when an open intent already names one.
 - `--param k=v` sends a string. `--param k:=<json>` sends raw JSON (a number,
