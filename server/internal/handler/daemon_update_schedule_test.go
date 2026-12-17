@@ -144,7 +144,7 @@ func TestDaemonUpdateSchedule_Validation(t *testing.T) {
 		{"cron missing", map[string]any{"enabled": true}},
 		{"unknown time zone", map[string]any{"enabled": true, "cron": "0 2 * * *", "timezone": "Mars/Olympus"}},
 		{"window 9", map[string]any{"enabled": true, "cron": "0 2 * * *", "window_minutes": 9}},
-		{"window 31", map[string]any{"enabled": true, "cron": "0 2 * * *", "window_minutes": 31}},
+		{"window 121", map[string]any{"enabled": true, "cron": "0 2 * * *", "window_minutes": 121}},
 	}
 	for _, tc := range bad {
 		t.Run(tc.name, func(t *testing.T) {
@@ -161,7 +161,7 @@ func TestDaemonUpdateSchedule_Validation(t *testing.T) {
 		})
 	}
 
-	for _, minutes := range []int{10, 30} {
+	for _, minutes := range []int{10, 30, 60, 90, 120} {
 		w := putUpdateSchedule(t, testUserID, runtimeID, map[string]any{"enabled": true, "cron": "0 2 * * *", "window_minutes": minutes})
 		if w.Code != http.StatusOK {
 			t.Fatalf("window %d = %d, want 200: %s", minutes, w.Code, w.Body.String())
