@@ -27,6 +27,22 @@ const issueTableMaxFacets = 32
 type issueTableFacetValueResponse struct {
 	Key   string `json:"key"`
 	Count int64  `json:"count"`
+	// Breakdown is set only by the working_agents facet: the same scoped
+	// running tasks that produce Count, grouped by where and how they run.
+	// Omitted for every other facet and absent from older servers, so clients
+	// must treat it as optional.
+	Breakdown []issueTableWorkingAgentBreakdown `json:"breakdown,omitempty"`
+}
+
+// issueTableWorkingAgentBreakdown is one (host, runtime, model, preset) tuple
+// of an agent's running tasks inside a surface. Empty strings mean "unknown";
+// clients render a placeholder instead of guessing (CHE-12151).
+type issueTableWorkingAgentBreakdown struct {
+	HostName    string `json:"host_name"`
+	RuntimeName string `json:"runtime_name"`
+	Model       string `json:"model"`
+	PresetName  string `json:"preset_name"`
+	Count       int64  `json:"count"`
 }
 
 type issueTableFacetResponse struct {
@@ -282,19 +298,56 @@ func (h *Handler) issueTableFacetStatement(w http.ResponseWriter, r *http.Reques
 		// ANY(array) can become a per-task linear filter on a global running
 		// scan; a relation also permits a hash join. Materialization bounds the
 		// intermediate set, not the optimizer's task access or issue join plan.
+		//
+		// The breakdown is grouped from the same scoped rows as the count, so
+		// SUM(breakdown.count) == count by construction and no hidden-project
+		// or DM task can appear in one without the other. Field precedence
+		// mirrors the run provenance strip: applied model (when reported) over
+		// claimed model over the agent's configured model; task preset over
+		// "default"; runtime custom name over name.
 		query = fmt.Sprintf(`WITH running AS MATERIALIZED (
-  SELECT atq.agent_id, atq.issue_id
+  SELECT atq.agent_id, atq.issue_id, atq.runtime_id, atq.preset_name,
+         atq.applied_model, atq.applied_reported_at, atq.claimed_model
   FROM unnest($%d::uuid[]) AS cand(agent_id)
   JOIN agent_task_queue atq
     ON atq.agent_id = cand.agent_id AND atq.status = 'running'
   WHERE atq.chat_session_id IS NULL
     AND atq.autopilot_run_id IS NULL
     AND atq.issue_id IS NOT NULL
+),
+scoped AS (
+  SELECT r.*
+  FROM running r
+  WHERE EXISTS (SELECT 1 FROM issue i WHERE i.id = r.issue_id AND %s)
+),
+combo AS (
+  SELECT s.agent_id,
+         COALESCE(NULLIF(btrim(rt.device_info), ''), '') AS host_name,
+         COALESCE(NULLIF(btrim(rt.custom_name), ''), NULLIF(btrim(rt.name), ''), '') AS runtime_name,
+         COALESCE(
+           CASE WHEN s.applied_reported_at IS NOT NULL THEN NULLIF(btrim(s.applied_model), '') END,
+           NULLIF(btrim(s.claimed_model), ''),
+           NULLIF(btrim(a.model), ''),
+           ''
+         ) AS model,
+         COALESCE(NULLIF(btrim(s.preset_name), ''), 'default') AS preset_name,
+         COUNT(*)::bigint AS cnt
+  FROM scoped s
+  LEFT JOIN agent_runtime rt ON rt.id = s.runtime_id
+  LEFT JOIN agent a ON a.id = s.agent_id
+  GROUP BY 1, 2, 3, 4, 5
 )
-SELECT r.agent_id::text, COUNT(*)::bigint
-FROM running r
-WHERE EXISTS (SELECT 1 FROM issue i WHERE i.id = r.issue_id AND %s)
-GROUP BY r.agent_id`, len(compiled.args)+1, compiled.where)
+SELECT c.agent_id::text,
+       SUM(c.cnt)::bigint,
+       jsonb_agg(jsonb_build_object(
+         'host_name', c.host_name,
+         'runtime_name', c.runtime_name,
+         'model', c.model,
+         'preset_name', c.preset_name,
+         'count', c.cnt
+       ) ORDER BY c.cnt DESC, c.host_name, c.runtime_name, c.model, c.preset_name)
+FROM combo c
+GROUP BY c.agent_id`, len(compiled.args)+1, compiled.where)
 		compiled.args = append(compiled.args, agentIDs)
 	case "property":
 		propertyID, err := util.ParseUUID(facet.PropertyID)
@@ -364,10 +417,20 @@ func runIssueTableFacetStatement(ctx context.Context, q db.DBTX, facet issueTabl
 	for rows.Next() {
 		var value string
 		var count int64
-		if err := rows.Scan(&value, &count); err != nil {
+		entry := issueTableFacetValueResponse{}
+		if facet.Kind == "working_agents" {
+			var breakdown []byte
+			if err := rows.Scan(&value, &count, &breakdown); err != nil {
+				return response, fmt.Errorf("facet %s scan: %w", issueTableFacetIdentity(facet), err)
+			}
+			if err := json.Unmarshal(breakdown, &entry.Breakdown); err != nil {
+				return response, fmt.Errorf("facet %s breakdown: %w", issueTableFacetIdentity(facet), err)
+			}
+		} else if err := rows.Scan(&value, &count); err != nil {
 			return response, fmt.Errorf("facet %s scan: %w", issueTableFacetIdentity(facet), err)
 		}
-		response.Values = append(response.Values, issueTableFacetValueResponse{Key: value, Count: count})
+		entry.Key, entry.Count = value, count
+		response.Values = append(response.Values, entry)
 	}
 	if err := rows.Err(); err != nil {
 		return response, fmt.Errorf("facet %s rows: %w", issueTableFacetIdentity(facet), err)
