@@ -216,7 +216,7 @@ multica issue delete MUL-123 MUL-124 --dry-run --output json
 
 ref 会按工作区校验：其他工作区的任务或决策请求会被拒绝，其他形式也会被拒绝。人不是 ref 形式。负责人和结束事件仍写在任务描述的 `Blockers:` 行，ref 以 `--blocked-on <ref>` 的形式写在那里。
 
-要说明任务为何被阻塞，在状态变更时加上 `--reason-code <code>`：`multica issue status MUL-124 blocked --reason-code dependency --blocked-on pr:merged`。该参数只能与 `blocked` 一起使用；code 取 `human`、`dependency`、`host`、`access`、`review_gate`、`obsolete` 或 `other`。任务处于 `blocked` 时，服务器把它保存到任务元数据键 `blocked_reason_code`，并写入一条 `blocked_reason_recorded` 活动。`human` 和 `access` 将任务移到 `need_decision`，`obsolete` 移到 `cancelled`，均不启动运行。`dependency` 必须带 `--blocked-on`，且任务的智能体负责人在该 ref 上已有有效唤醒；否则该变更被拒绝，任务保持不变。请先创建唤醒（例如 `multica issue wakeup create MUL-124 --until-pr merged`），再变更状态；重复同一变更不会改变任何内容，也不启动运行。`review_gate` 选择一个其所属实验室不在任务任何作者中的评审者并移到 `agent_review`，没有则移到 `need_decision`。仍会启动运行的 code，每个任务每个 code 每 24 小时最多启动一次。工作流未列出目标状态时，任务保持 `blocked`。
+要说明任务为何被阻塞，在状态变更时加上 `--reason-code <code>`：`multica issue status MUL-124 blocked --reason-code dependency --blocked-on pr:merged`。该参数只能与 `blocked` 一起使用；code 取 `human`、`dependency`、`host`、`access`、`review_gate`、`obsolete` 或 `other`。任务处于 `blocked` 时，服务器把它保存到任务元数据键 `blocked_reason_code`，并写入一条 `blocked_reason_recorded` 活动。`human` 和 `access` 将任务移到 `need_decision`，`obsolete` 移到 `cancelled`，均不启动运行。`dependency` 必须带 `--blocked-on`，且任务的智能体负责人在该 ref 上已有有效唤醒；否则该变更被拒绝，任务保持不变。请先创建唤醒（例如 `multica issue wakeup create MUL-124 --until-pr merged --expires-in 24h --on-timeout wake --instruction "Continue once the PR merges"`），再变更状态；重复同一变更不会改变任何内容，也不启动运行。`review_gate` 选择一个其所属实验室不在任务任何作者中的评审者并移到 `agent_review`，没有则移到 `need_decision`。仍会启动运行的 code，每个任务每个 code 每 24 小时最多启动一次。工作流未列出目标状态时，任务保持 `blocked`。
 
 ### 路由任务
 

@@ -15,6 +15,7 @@ var blockedReasonCodes = []string{"human", "dependency", "host", "access", "revi
 const blockedReasonCodeHelp = "human, access: routed to need_decision without a run\n" +
 	"  dependency: needs --blocked-on and a live wakeup of the issue's agent owner on that ref,\n" +
 	"    else the move is refused; create it first, e.g. multica issue wakeup create <id> --until-pr merged\n" +
+	"      --expires-in 24h --on-timeout wake --instruction \"Continue once the PR merges\"\n" +
 	"  review_gate: re-picks a reviewer of a lab absent from every author, else need_decision\n" +
 	"  obsolete: routed to cancelled\n" +
 	"  host, other: stay blocked; at most one run per 24 hours per issue and code"
