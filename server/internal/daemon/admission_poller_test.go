@@ -57,8 +57,15 @@ func newAdmissionPollerFixture(t *testing.T, a *Admission, reply func(call int64
 	sem := newTaskSlotSemaphore(d.cfg.MaxConcurrentTasks)
 	var wg sync.WaitGroup
 	ctx, cancel := context.WithCancel(context.Background())
-	go d.runBatchPoller(ctx, ctx, sem, make(chan struct{}, 1), &wg)
-	return f, func() { cancel(); wg.Wait() }
+	// runBatchPoller does not register itself on wg (wg tracks tasks), so wait on
+	// the goroutine too: a claim in flight at cancel still abandons its batch
+	// after the cancel, and a caller reading the ledger must not race it.
+	pollerDone := make(chan struct{})
+	go func() {
+		defer close(pollerDone)
+		d.runBatchPoller(ctx, ctx, sem, make(chan struct{}, 1), &wg)
+	}()
+	return f, func() { cancel(); <-pollerDone; wg.Wait() }
 }
 
 func admissionWaitFor(t *testing.T, what string, cond func() bool) {
